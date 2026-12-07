@@ -1,3 +1,4 @@
+import { withSendAttempt, traceMainSendWait } from '../send-attempt-diagnostics'
 import {
   loadSessionHistoryPageRequestSchema,
   sessionReadIpcResult,
@@ -233,17 +234,28 @@ const createSessionPersistenceHandlersWithAttributionAuthority = (
     loadHistoryPage: (request) =>
       repository.loadHistoryPage?.(loadSessionHistoryPageRequestSchema.parse(request)) ??
       Promise.resolve(undefined),
-    saveSession: async (session, options, authority) => {
-      const durable = await repository.loadOne({
-        projectId: session.projectId,
-        sessionId: session.id
-      })
-      const authorized = messageAttributionAuthority.authorizeSessionProjection(session, durable)
-      if (authority) return repository.saveSession(authorized, options, authority)
-      return options
-        ? repository.saveSession(authorized, options)
-        : repository.saveSession(authorized)
-    },
+    saveSession: async (session, options, authority) =>
+      withSendAttempt(
+        options?.sendAttempt,
+        { projectId: session.projectId, sessionId: session.id },
+        () =>
+          traceMainSendWait('receive-save', async () => {
+            const durable = await traceMainSendWait('load-attribution', () =>
+              repository.loadOne({
+                projectId: session.projectId,
+                sessionId: session.id
+              })
+            )
+            const authorized = messageAttributionAuthority.authorizeSessionProjection(
+              session,
+              durable
+            )
+            if (authority) return repository.saveSession(authorized, options, authority)
+            return options
+              ? repository.saveSession(authorized, options)
+              : repository.saveSession(authorized)
+          })
+      ),
     setDelegationPolicy: (projectId, sessionId, policy) => {
       if (!repository.setDelegationPolicy) {
         throw new Error('Session delegation policy mutation is unavailable.')

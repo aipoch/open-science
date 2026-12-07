@@ -1,3 +1,4 @@
+import { traceMainSendWait } from '../send-attempt-diagnostics'
 import { createLogger, diagnosticErrorFields, errorLogFields } from '@aipoch/diagnostics/node'
 import { MAIN_PERMISSION_WAIT_LIFECYCLE_CLIENT_ID } from '../../shared/lifecycle-events'
 import { SandboxNetworkApprovalOwner } from '../acp/sandbox-network-approval-owner'
@@ -364,7 +365,9 @@ export function composeSessionProjection({
     },
     saveSession: async (session, options, authority) => {
       const created =
-        (await sessionRepository.loadSession(session.projectId, session.id)) === undefined
+        (await traceMainSendWait('check-existing-session', () =>
+          sessionRepository.loadSession(session.projectId, session.id)
+        )) === undefined
       const save = (candidate: PersistedChatSession): Promise<PersistedChatSession> =>
         authority
           ? sessionPersistenceCoordinator.saveSession(candidate, options, authority)

@@ -1,3 +1,4 @@
+import { traceMainSendWait } from '../send-attempt-diagnostics'
 import { DEFAULT_AGENT_FRAMEWORK_ID } from '../../shared/agent-framework-id'
 import { HARNESS_CHECKPOINT_LOCK_METHOD, harnessCheckpointLockSchema } from '../harness-acp/config'
 import { recordCheckpointLock } from './checkpoint-lock-diagnostics'
@@ -183,16 +184,17 @@ class AcpAgentConnectionAdapter {
     }
 
     try {
-      let backend = await input.resolveBackend()
+      let backend = await traceMainSendWait('resolve-agent-backend', () => input.resolveBackend())
       framework = backend.framework.id
       bridgeLease = backend.responsesTransportLease
       messagesBridgeLease = backend.messagesBridgeLease
       providerTransportLease = backend.providerTransportLease
       startupPhase = 'prepare-backend'
       if (backend.framework.id === 'opencode' && backend.opencodeMajorVersion) {
-        openCodeStore = await acquireOpenCodeStore(
-          backend.env.XDG_DATA_HOME,
-          backend.opencodeMajorVersion
+        const { XDG_DATA_HOME } = backend.env
+        const major = backend.opencodeMajorVersion
+        openCodeStore = await traceMainSendWait('acquire-opencode-store', () =>
+          acquireOpenCodeStore(XDG_DATA_HOME, major)
         )
         input.registerOpenCodeStoreRelease?.(openCodeStore.release)
       }
@@ -237,27 +239,29 @@ class AcpAgentConnectionAdapter {
       try {
         process = input.spawnAgent
           ? trackWriter(input.spawnAgent())
-          : await spawnMainAgentProcess(
-              framework,
-              (spawnProcess) => {
-                spawnAttempted = !spawnProcess
-                return trackWriter(
-                  backend.framework.spawn({
-                    executablePath: backend.executablePath,
-                    env: backend.env,
-                    args: backend.args ?? [],
-                    proxyEnvironmentMode: backend.proxyEnvironmentMode,
-                    spawnProcess: spawnProcess
-                      ? (...args) => {
-                          startupPhase = 'owned-process-spawn'
-                          spawnAttempted = true
-                          return spawnProcess(...args)
-                        }
-                      : undefined
-                  })
-                )
-              },
-              writerReaped
+          : await traceMainSendWait('spawn-agent-process', () =>
+              spawnMainAgentProcess(
+                framework,
+                (spawnProcess) => {
+                  spawnAttempted = !spawnProcess
+                  return trackWriter(
+                    backend.framework.spawn({
+                      executablePath: backend.executablePath,
+                      env: backend.env,
+                      args: backend.args ?? [],
+                      proxyEnvironmentMode: backend.proxyEnvironmentMode,
+                      spawnProcess: spawnProcess
+                        ? (...args) => {
+                            startupPhase = 'owned-process-spawn'
+                            spawnAttempted = true
+                            return spawnProcess(...args)
+                          }
+                        : undefined
+                    })
+                  )
+                },
+                writerReaped
+              )
             )
       } catch (error) {
         // A native spawn can throw after recording a starting receipt; only cancel before admission.

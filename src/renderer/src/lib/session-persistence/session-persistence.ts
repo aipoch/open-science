@@ -1,4 +1,8 @@
-import { workspaceMessageSendAttempt } from '../acp/workspace-send-attempt'
+import { observeSendAttemptWait } from '../../../../shared/send-attempt-diagnostics'
+import {
+  startWorkspaceStoragePhase,
+  workspaceMessageSendAttempt
+} from '../acp/workspace-send-attempt'
 import {
   useDesktopRuntimeRecoveryStore,
   getDesktopRuntimeEpoch,
@@ -1275,6 +1279,21 @@ const sendAttemptSaveOption = (
   return sendAttempt ? { sendAttempt } : {}
 }
 
+const saveSessionWithTrace = (
+  api: Pick<SessionPersistenceApi, 'saveSession'>,
+  session: PersistedChatSession,
+  options?: SaveSessionOptions
+): Promise<PersistedChatSession> => {
+  const save = (): Promise<PersistedChatSession> =>
+    options ? api.saveSession(session, options) : api.saveSession(session)
+  return options?.sendAttempt
+    ? observeSendAttemptWait(
+        startWorkspaceStoragePhase(options.sendAttempt, session, 'save-round-trip'),
+        save
+      )
+    : save()
+}
+
 const withPendingConversationCommands = (
   session: PersistedChatSession,
   options: SaveSessionOptions | undefined
@@ -1529,9 +1548,7 @@ const createOrderedSessionPersistence = (
       acknowledgedRevisions.get(submitted.id) ?? 0
     )
     options = activePreparationSaveOptions(options)
-    const durable = options
-      ? await api.saveSession(submitted, options)
-      : await api.saveSession(submitted)
+    const durable = await saveSessionWithTrace(api, submitted, options)
     assertDesktopRuntimeWrite(epoch, 'after-submit')
     acknowledgeSession(durable)
     acknowledgeSessionConversationCommands(durable)
@@ -1670,6 +1687,11 @@ const createOrderedSessionPersistence = (
     },
     saveSessionWithRecovery: (session, options, recover) => {
       const submittedOptions = withPendingConversationCommands(session, options)
+      const finishQueue = startWorkspaceStoragePhase(
+        submittedOptions?.sendAttempt,
+        session,
+        'renderer-write-queue'
+      )
       const base = acknowledgedSessions.get(session.id)
       const intent = captureSessionWriteIntent(
         base,
@@ -1682,6 +1704,7 @@ const createOrderedSessionPersistence = (
         () => intent,
         () =>
           enqueue(`session:${session.id}`, async () => {
+            finishQueue('completed')
             const submitted = structuredClone(session)
             submitted.revision = Math.max(
               sessionRevision(submitted),
@@ -3200,12 +3223,11 @@ const createStoreSaver = (
                     let durableSession: PersistedChatSession
                     let recoveredRevisionConflict = false
                     try {
-                      durableSession = coalescedOptions
-                        ? await api.saveSession(
-                            persisted,
-                            activePreparationSaveOptions(coalescedOptions)
-                          )
-                        : await api.saveSession(persisted)
+                      durableSession = await saveSessionWithTrace(
+                        api,
+                        persisted,
+                        activePreparationSaveOptions(coalescedOptions)
+                      )
                     } catch (error) {
                       durableSession = await recoverRevisionConflict(
                         error,

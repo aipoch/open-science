@@ -74,3 +74,34 @@ export async function waitForWorkspaceSendStorage<Result>(
     clearTimeout(timer)
   }
 }
+
+// A slow acknowledgement still belongs to the original send. Stop and transport errors own
+// cancellation and recovery respectively; the observation timer never settles the write.
+export async function observeInteractiveSendStorage<Result>(
+  phase: SessionSendStorageOperation,
+  work: Promise<Result>,
+  trace: WorkspaceSendAttemptTrace
+): Promise<Result> {
+  const started = performance.now()
+  const finish = trace.start(phase)
+  const timer = setTimeout(
+    () =>
+      trace.record({
+        phase,
+        result: 'slow',
+        durationMs: Math.round(performance.now() - started),
+        timeoutMs: SEND_STORAGE_DEADLINE_MS
+      }),
+    SEND_STORAGE_DEADLINE_MS
+  )
+  try {
+    const result = await work
+    finish('completed', 'acknowledged')
+    return result
+  } catch (error) {
+    finish(classifySendAttemptError(error))
+    throw error
+  } finally {
+    clearTimeout(timer)
+  }
+}
