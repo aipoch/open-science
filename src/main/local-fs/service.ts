@@ -2,7 +2,7 @@ import { desktopShellInteraction } from '../desktop-interaction'
 import { runtimeMetadata } from '../runtime-metadata'
 import { hostname, userInfo } from 'node:os'
 import { randomUUID } from 'node:crypto'
-import { lstat, mkdir, readdir, realpath, stat } from 'node:fs/promises'
+import { lstat, mkdir, readdir, realpath, rmdir, stat } from 'node:fs/promises'
 import { basename, dirname, join, posix, resolve } from 'node:path'
 import { pathToFileURL } from 'node:url'
 
@@ -45,11 +45,22 @@ const assertGrantCandidateValid = (
   }
 }
 
+const rollbackCreatedDirectories = async (createdDirs: readonly string[]): Promise<void> => {
+  for (let index = createdDirs.length - 1; index >= 0; index -= 1) {
+    try {
+      await rmdir(createdDirs[index])
+    } catch {
+      // Best-effort cleanup of newly created empty directories; never mask the original error.
+    }
+  }
+}
+
 const resolveOrCreateGrantPath = async (
   requestedPath: string,
   getResolvedHome: () => Promise<string>,
   createIfMissing: boolean,
-  platform: NodeJS.Platform
+  platform: NodeJS.Platform,
+  createdDirs: string[]
 ): Promise<string> => {
   try {
     return await realpath(requestedPath)
@@ -85,7 +96,22 @@ const resolveOrCreateGrantPath = async (
       if (missingSegments.length === 0) return canonicalAncestor
       const candidate = join(canonicalAncestor, ...missingSegments)
       assertGrantCandidateValid(candidate, await getResolvedHome(), platform)
-      await mkdir(candidate, { recursive: true })
+      let nextDir = canonicalAncestor
+      for (const segment of missingSegments) {
+        nextDir = join(nextDir, segment)
+        try {
+          await mkdir(nextDir)
+          createdDirs.push(nextDir)
+        } catch (mkdirError) {
+          if ((mkdirError as NodeJS.ErrnoException).code === 'EEXIST') {
+            if (!(await stat(nextDir)).isDirectory()) {
+              throw new Error('Grant path ancestor is not a directory.')
+            }
+            continue
+          }
+          throw mkdirError
+        }
+      }
       return await realpath(candidate)
     }
 
@@ -266,32 +292,42 @@ export class LocalFsService {
       resolvedHomePromise ??= realpath(this.getRoots().home)
       return resolvedHomePromise
     }
-    const resolvedPath = await resolveOrCreateGrantPath(
-      request.path,
-      getResolvedHome,
-      options?.createIfMissing === true,
-      process.platform
-    )
-    // Home must be canonicalized too: runtimeMetadata().homePath may sit behind a symlink (/var on
-    // macOS, /home mounts on some Linux setups), and comparing the realpath'd candidate against
-    // the verbatim string would fail the is-home check.
-    const resolvedHome = await getResolvedHome()
-    assertGrantCandidateValid(resolvedPath, resolvedHome, process.platform)
-    if (!(await stat(resolvedPath)).isDirectory()) throw new Error('Grant path is not a directory.')
-    await this.preflightGrantedRoot(resolvedPath, request.access, request.path)
-    return this.changeGrantedRoots(async () => {
-      const roots = await store.list()
-      if (roots.some((root) => root.path === resolvedPath))
-        await this.ensureGrantedRootsChangeAllowed()
-      // New paths only add authority; existing paths still require verified cleanup before upsert.
-      await store.upsertByPath({
-        id: randomUUID(),
-        path: resolvedPath,
-        name: basename(resolvedPath),
-        access: request.access
+    const createdDirs: string[] = []
+    let persisted = false
+    try {
+      const resolvedPath = await resolveOrCreateGrantPath(
+        request.path,
+        getResolvedHome,
+        options?.createIfMissing === true,
+        process.platform,
+        createdDirs
+      )
+      // Home must be canonicalized too: runtimeMetadata().homePath may sit behind a symlink (/var on
+      // macOS, /home mounts on some Linux setups), and comparing the realpath'd candidate against
+      // the verbatim string would fail the is-home check.
+      const resolvedHome = await getResolvedHome()
+      assertGrantCandidateValid(resolvedPath, resolvedHome, process.platform)
+      if (!(await stat(resolvedPath)).isDirectory())
+        throw new Error('Grant path is not a directory.')
+      await this.preflightGrantedRoot(resolvedPath, request.access, request.path)
+      return await this.changeGrantedRoots(async () => {
+        const roots = await store.list()
+        if (roots.some((root) => root.path === resolvedPath))
+          await this.ensureGrantedRootsChangeAllowed()
+        // New paths only add authority; existing paths still require verified cleanup before upsert.
+        await store.upsertByPath({
+          id: randomUUID(),
+          path: resolvedPath,
+          name: basename(resolvedPath),
+          access: request.access
+        })
+        persisted = true
+        return store.list()
       })
-      return store.list()
-    })
+    } catch (error) {
+      if (!persisted) await rollbackCreatedDirectories(createdDirs)
+      throw error
+    }
   }
 
   // Changes the access level of one granted root and returns the updated list.

@@ -1,5 +1,5 @@
 import type { Dirent } from 'node:fs'
-import { mkdir, mkdtemp, realpath, rm, symlink, writeFile } from 'node:fs/promises'
+import { access, mkdir, mkdtemp, realpath, rm, symlink, writeFile } from 'node:fs/promises'
 import { tmpdir, userInfo } from 'node:os'
 import { join } from 'node:path'
 import { pathToFileURL } from 'node:url'
@@ -663,6 +663,45 @@ describe('LocalFsService granted roots', () => {
       )
     ).rejects.toThrow(/not a directory/i)
     expect(store).toEqual([])
+  })
+
+  it('rolls back newly created multi-level directories when preflightGrantedRoot fails', async () => {
+    const missingParent = join(home, '.config')
+    const missingLeaf = join(missingParent, 'helixlife')
+    preflightGrantedRoot.mockRejectedValueOnce(new Error('preflight blocked'))
+
+    await expect(
+      grantService.grantRoot({ path: missingLeaf, access: 'rw' }, { createIfMissing: true })
+    ).rejects.toThrow(/preflight blocked/)
+
+    await expect(access(missingLeaf)).rejects.toThrow(/ENOENT/)
+    await expect(access(missingParent)).rejects.toThrow(/ENOENT/)
+    await expect(access(home)).resolves.toBeUndefined()
+    expect(store).toEqual([])
+  })
+
+  it('rolls back newly created directories when persistence fails without removing pre-existing ancestors', async () => {
+    const preExistingParent = join(home, 'Documents', 'preexisting')
+    await mkdir(preExistingParent)
+    const createdChild = join(preExistingParent, 'nested')
+    const failingStore: GrantedLocalRootsStore = {
+      ...storeStub,
+      upsertByPath: async () => {
+        throw new Error('db write failed')
+      }
+    }
+    const failingService = new LocalFsService(
+      failingStore,
+      beforeGrantedRootsChange,
+      preflightGrantedRoot
+    )
+
+    await expect(
+      failingService.grantRoot({ path: createdChild, access: 'rw' }, { createIfMissing: true })
+    ).rejects.toThrow(/db write failed/)
+
+    await expect(access(createdChild)).rejects.toThrow(/ENOENT/)
+    await expect(access(preExistingParent)).resolves.toBeUndefined()
   })
 })
 

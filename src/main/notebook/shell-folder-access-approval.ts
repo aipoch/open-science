@@ -1,5 +1,5 @@
 import { lstat, realpath, stat } from 'node:fs/promises'
-import { basename, dirname, extname, join, resolve } from 'node:path'
+import { basename, dirname, join, resolve } from 'node:path'
 
 import {
   isLocalPathCoveredByRoot,
@@ -23,20 +23,6 @@ import type { NotebookShellResult } from './shell-process-contract'
 const MAX_MISSING_FOLDER_DEPTH = 3
 const MAX_DENIED_TURNS = 128
 const MAX_DENIED_PATHS_PER_TURN = 64
-
-const EXTENSIONLESS_FILENAMES = new Set([
-  'credentials',
-  'config',
-  'token',
-  '.netrc',
-  '.npmrc',
-  '.pgpass',
-  '.htpasswd',
-  'id_rsa',
-  'id_dsa',
-  'id_ecdsa',
-  'id_ed25519'
-])
 
 export type ShellFolderAccessRequest = Readonly<{
   projectId: string
@@ -80,30 +66,74 @@ const canonicalizeBestEffort = async (targetPath: string): Promise<string> => {
   }
 }
 
-const isMkdirDiagnosticForPath = (diagnostics: readonly string[], targetPath: string): boolean => {
+const SANDBOX_VIOLATIONS_BLOCK = /<sandbox_violations>[\s\S]*?<\/sandbox_violations>/g
+const DIRECTORY_OPERATION_DIAGNOSTIC =
+  /\b(?:mkdir|makedirs|mkdirs|mkdtemp|opendir|scandir|readdir|rmdir|chdir)\b|:\s*cd:\s|\b(?:cannot create directory|failed to create directory|is a directory|not a directory)\b/i
+const FILE_OPERATION_DIAGNOSTIC =
+  /\b(?:open|fopen|creat|write|writefile|appendfile|truncate|unlink|touch|tee|cat|cp|mv|rm)\b|\b(?:cannot create regular file|cannot open|cannot touch|failed to open|failed to write|could not open|could not write)\b|(?:^|\/)(?:sh|bash|zsh|dash|ksh|ash|fish)(?:\.exe)?:\s*(?:line\s+\d+:\s*)?(?:(?:permission denied|operation not permitted|read-only file system|cannot create):\s*)?(?:['"`])?(?:\/|[A-Za-z]:[\\/]|\\\\)/i
+
+const stripSandboxViolationBlocks = (text: string): string =>
+  text.replace(SANDBOX_VIOLATIONS_BLOCK, '')
+
+const lineMatchesPath = (line: string, targetPath: string): boolean =>
+  line.includes(targetPath) || line.includes(targetPath.replaceAll('\\', '\\\\'))
+
+const diagnosticLinesForPath = (diagnostics: readonly string[], targetPath: string): string[] => {
+  const exact: string[] = []
+  const byBasename: string[] = []
   const base = basename(targetPath)
   for (const text of diagnostics) {
-    for (const line of text.split(/\r?\n/)) {
-      if (!/\bmkdir\b/i.test(line)) continue
-      if (line.includes(targetPath) || (base && line.includes(base))) return true
-      // Also match JSON-escaped Windows backslashes inside diagnostic lines.
-      if (line.includes(targetPath.replaceAll('\\', '\\\\'))) return true
+    for (const rawLine of stripSandboxViolationBlocks(text).split(/\r?\n/)) {
+      const line = rawLine.trim()
+      if (!line) continue
+      if (lineMatchesPath(line, targetPath)) {
+        exact.push(line)
+      } else if (base && line.includes(base)) {
+        byBasename.push(line)
+      }
     }
   }
-  return false
+  return exact.length > 0 ? exact : byBasename
 }
 
-const looksLikeFilePath = (targetPath: string, diagnostics: readonly string[]): boolean => {
-  if (isMkdirDiagnosticForPath(diagnostics, targetPath)) return false
-  const base = basename(targetPath)
-  const lower = base.toLowerCase()
-  if (EXTENSIONLESS_FILENAMES.has(lower)) return true
-  if (lower.startsWith('.env') && lower.length > 4) return true
-  const ext = extname(base)
-  if (!ext) return false
-  // A leading-dot folder name such as ".config" or ".helixlife" has extname === '' in Node,
-  // and ".foo.bar" with extname still treats multiple-dot names as files.
-  return !(base.startsWith('.') && base.indexOf('.', 1) === -1)
+const isDirectoryDiagnosticForPath = (
+  diagnostics: readonly string[],
+  targetPath: string
+): boolean =>
+  targetPath.endsWith('/') ||
+  targetPath.endsWith('\\') ||
+  diagnosticLinesForPath(diagnostics, targetPath).some((line) =>
+    DIRECTORY_OPERATION_DIAGNOSTIC.test(line)
+  )
+
+const isFileDiagnosticForPath = (diagnostics: readonly string[], targetPath: string): boolean =>
+  diagnosticLinesForPath(diagnostics, targetPath).some((line) =>
+    FILE_OPERATION_DIAGNOSTIC.test(line)
+  )
+
+const resolveExistingDirectoryTarget = async (
+  candidateFolder: string
+): Promise<{ targetFolder: string; missingFolder: false } | undefined> => {
+  let entryStats: Awaited<ReturnType<typeof lstat>> | undefined
+  try {
+    entryStats = await lstat(candidateFolder)
+  } catch {
+    return undefined
+  }
+  if (entryStats.isSymbolicLink()) {
+    try {
+      await realpath(candidateFolder)
+    } catch {
+      return undefined
+    }
+  }
+  try {
+    const canonical = await realpath(candidateFolder)
+    if (!(await stat(canonical)).isDirectory()) return undefined
+    return { targetFolder: canonical, missingFolder: false }
+  } catch {
+    return undefined
+  }
 }
 
 const resolveMissingFolderTarget = async (
@@ -195,10 +225,11 @@ const resolveTargetFolder = async (
     }
   }
 
-  const candidateFolder = looksLikeFilePath(requestedPath, diagnostics)
-    ? dirname(requestedPath)
-    : requestedPath
-  const resolved = await resolveMissingFolderTarget(candidateFolder)
+  const resolved = isDirectoryDiagnosticForPath(diagnostics, requestedPath)
+    ? await resolveMissingFolderTarget(requestedPath)
+    : isFileDiagnosticForPath(diagnostics, requestedPath)
+      ? await resolveMissingFolderTarget(dirname(requestedPath))
+      : await resolveExistingDirectoryTarget(dirname(requestedPath))
   if (!resolved) return undefined
   return { ...resolved, requestedPathMissing: true }
 }

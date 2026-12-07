@@ -191,9 +191,97 @@ describe('ShellFolderAccessApprovalOwner', () => {
     expect(outcome).toEqual({ status: 'granted', path: missingDir, access: 'rw' })
     const req = requestPermissionMock.mock.calls[0][0] as AppPermissionRequest
     expect(
-      (req.rawInput as { notebookFolderAccess: { targetFolder: string } }).notebookFolderAccess
-        .targetFolder
-    ).toBe(missingDir)
+      (req.rawInput as { notebookFolderAccess: { targetFolder: string; missingFolder: boolean } })
+        .notebookFolderAccess
+    ).toMatchObject({ targetFolder: missingDir, missingFolder: true })
+  })
+
+  it('grants existing parent without creating target for shell redirection to a missing extensionless file', async () => {
+    const existingParent = join(root, 'external-out')
+    await mkdir(existingParent)
+    const missingFile = join(existingParent, 'foo')
+    const owner = createOwner()
+
+    const outcome = await owner.maybeRequestForShellResult({
+      projectId: 'proj-1',
+      sessionId: 'sess-1',
+      cwd: workspaceCwd,
+      result: failedResult(
+        violationDiagnostic(missingFile, `/bin/sh: line 1: ${missingFile}: Operation not permitted`)
+      )
+    })
+
+    expect(outcome).toEqual({ status: 'granted', path: existingParent, access: 'rw' })
+    const req = requestPermissionMock.mock.calls[0][0] as AppPermissionRequest
+    expect(
+      (
+        req.rawInput as {
+          notebookFolderAccess: {
+            requestedPath: string
+            targetFolder: string
+            missingFolder: boolean
+          }
+        }
+      ).notebookFolderAccess
+    ).toMatchObject({
+      requestedPath: missingFile,
+      targetFolder: existingParent,
+      missingFolder: false
+    })
+    expect(grantRootMock).toHaveBeenCalledWith(
+      { path: existingParent, access: 'rw' },
+      { createIfMissing: false }
+    )
+  })
+
+  it('resolves missing open diagnostic for extensionless file to its missing parent directory', async () => {
+    const missingParent = join(home, '.config', 'helixlife')
+    const missingToken = join(missingParent, 'token')
+    const owner = createOwner()
+
+    const outcome = await owner.maybeRequestForShellResult({
+      projectId: 'proj-1',
+      sessionId: 'sess-1',
+      cwd: workspaceCwd,
+      result: failedResult(
+        violationDiagnostic(missingToken, `EACCES: permission denied, open '${missingToken}'`)
+      )
+    })
+
+    expect(outcome).toEqual({ status: 'granted', path: missingParent, access: 'rw' })
+    expect(grantRootMock).toHaveBeenCalledWith(
+      { path: missingParent, access: 'rw' },
+      { createIfMissing: true }
+    )
+  })
+
+  it('grants existing parent for ambiguous missing extensionless paths and skips when parent is also missing', async () => {
+    const existingParent = join(root, 'existing-parent')
+    await mkdir(existingParent)
+    const ambiguousExistingParent = join(existingParent, 'foo')
+    const owner = createOwner()
+
+    const granted = await owner.maybeRequestForShellResult({
+      projectId: 'proj-1',
+      sessionId: 'sess-1',
+      cwd: workspaceCwd,
+      result: failedResult(violationDiagnostic(ambiguousExistingParent))
+    })
+    expect(granted).toEqual({ status: 'granted', path: existingParent, access: 'rw' })
+    expect(grantRootMock).toHaveBeenCalledWith(
+      { path: existingParent, access: 'rw' },
+      { createIfMissing: false }
+    )
+
+    const ambiguousMissingParent = join(home, '.config', 'helixlife', 'foo')
+    const skipped = await owner.maybeRequestForShellResult({
+      projectId: 'proj-1',
+      sessionId: 'sess-1',
+      cwd: workspaceCwd,
+      result: failedResult(violationDiagnostic(ambiguousMissingParent))
+    })
+    expect(skipped).toEqual({ status: 'skipped' })
+    expect(requestPermissionMock).toHaveBeenCalledTimes(1)
   })
 
   it('prompts for upgrade without allow-ro when an existing ro root covers the target, and skips rw roots', async () => {
