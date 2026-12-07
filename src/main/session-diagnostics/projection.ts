@@ -1,7 +1,7 @@
 import { isSendDiagnosticId, readSendAttemptEvent } from '../../shared/send-attempt-diagnostics'
 import { isProviderRequestId, providerErrorExcerpt } from '@aipoch/providers/errors'
 import { safeNetworkErrorCode } from '../settings/provider-failure-observation'
-import { readHarnessErrorDiagnostics } from '../../shared/failure/contract'
+import { readHarnessErrorDiagnostics, readProviderErrorCode } from '../../shared/failure/contract'
 import { diagnosticText, projectDiagnosticError, type DiagnosticTextOptions } from './detail'
 import { AGENT_FRAMEWORK_ID_VALUES, isAgentFrameworkId } from '../../shared/agent-framework-id'
 import { credentialDiagnosticSchema } from '../credential-identity/diagnostic'
@@ -423,8 +423,14 @@ export function projectDiagnosticLog(
     }
     if (typeof data.connectionFailure === 'boolean')
       diagnostics.connectionFailure = data.connectionFailure
-    const errorCode = safeNetworkErrorCode({ code: data.errorCode })
+    const errorCode =
+      typeof data.errorCode === 'string' &&
+      ['response_failed', 'missing_terminal', 'invalid_response'].includes(data.errorCode)
+        ? data.errorCode
+        : (readProviderErrorCode(data.errorCode) ?? safeNetworkErrorCode({ code: data.errorCode }))
     if (errorCode) diagnostics.errorCode = errorCode
+    const reason = readProviderErrorCode(data.reason)
+    if (reason) diagnostics.reason = reason
     return { ...result, diagnostics }
   }
   if (

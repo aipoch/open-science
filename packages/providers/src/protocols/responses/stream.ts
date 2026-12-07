@@ -2,12 +2,18 @@ type Json = Record<string, unknown>
 type IncompleteReason = 'length' | 'content_filter'
 type FinishReason = 'stop' | 'tool_calls' | IncompleteReason
 
-export type ResponsesToChatCompletionsStreamOptions = Readonly<{
+type ResponsesStreamOptions = Readonly<{
   model: string
-  includeUsage?: boolean
+  /** Classify structured error identifiers without receiving upstream prose. */
+  classifyProviderError?: (error: Readonly<{ code?: string; type?: string }>) => string | undefined
 }>
 
-export type ResponsesToMessagesStreamOptions = Readonly<{ model: string }>
+export type ResponsesToChatCompletionsStreamOptions = ResponsesStreamOptions &
+  Readonly<{
+    includeUsage?: boolean
+  }>
+
+export type ResponsesToMessagesStreamOptions = ResponsesStreamOptions
 
 const heartbeat = ': keep-alive\n\n'
 
@@ -15,7 +21,8 @@ const heartbeat = ': keep-alive\n\n'
 export class ResponsesStreamError extends Error {
   constructor(
     readonly code: 'invalid_response' | 'response_failed' | 'missing_terminal',
-    message: string
+    message: string,
+    readonly reason?: string
   ) {
     super(message)
   }
@@ -45,7 +52,8 @@ function parseRecord(record: string): Json | '[DONE]' | undefined {
     return invalid('Invalid JSON in a Responses stream event.')
   }
   if (!object(value)) return invalid('Invalid Responses stream event.')
-  if (event === 'error' || value.error != null) return { type: 'error' }
+  if (event === 'error' || value.error != null)
+    return { type: 'error', error: value.error ?? value }
   return { ...value, type: value.type ?? event }
 }
 
@@ -106,7 +114,8 @@ type ResponsesUpdate =
 
 async function* readResponsesUpdates(
   source: AsyncIterable<string>,
-  requireValidToolInput: boolean
+  requireValidToolInput: boolean,
+  classifyProviderError: ResponsesStreamOptions['classifyProviderError']
 ): AsyncGenerator<ResponsesUpdate> {
   let reasoningSource: string | undefined
   const byItemId = new Map<string, ToolCall>()
@@ -280,11 +289,20 @@ async function* readResponsesUpdates(
         return
       }
       case 'response.failed':
-      case 'error':
+      case 'error': {
+        const failure = response?.error ?? event.error ?? event
+        const reason = object(failure)
+          ? classifyProviderError?.({
+              code: typeof failure.code === 'string' ? failure.code : undefined,
+              type: typeof failure.type === 'string' ? failure.type : undefined
+            })
+          : undefined
         throw new ResponsesStreamError(
           'response_failed',
-          'The upstream Responses stream reported a failure.'
+          'The upstream Responses stream reported a failure.',
+          reason
         )
+      }
     }
   }
   throw new ResponsesStreamError(
@@ -319,7 +337,7 @@ export async function* responsesStreamToChatCompletionsStream(
     return frame([{ index: 0, delta, finish_reason: reason }])
   }
 
-  for await (const update of readResponsesUpdates(source, false)) {
+  for await (const update of readResponsesUpdates(source, false, options.classifyProviderError)) {
     switch (update.type) {
       case 'progress':
         readIdentity(update.response)
@@ -383,7 +401,7 @@ export async function* responsesStreamToMessagesStream(
     yield frame('content_block_start', { index, content_block })
   }
 
-  for await (const update of readResponsesUpdates(source, true)) {
+  for await (const update of readResponsesUpdates(source, true, options.classifyProviderError)) {
     if (update.type === 'heartbeat' || (update.type === 'progress' && started)) {
       yield heartbeat
       continue

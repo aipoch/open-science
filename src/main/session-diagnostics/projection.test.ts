@@ -24,10 +24,41 @@ describe('diagnostic log projection', () => {
     expect(
       projectDiagnosticLog({
         ...event,
-        data: { phase: 'private', status: 900, requestId: 'invalid value', errorCode: 'private' }
+        data: {
+          phase: 'private',
+          status: 900,
+          requestId: 'invalid value',
+          errorCode: 'private',
+          reason: 'private'
+        }
       }).diagnostics
     ).toEqual({})
   })
+  it.each(['response_failed', 'missing_terminal', 'invalid_response', 'request_timeout'])(
+    'retains the allowlisted xAI stream error code %s',
+    (errorCode) => {
+      expect(
+        projectDiagnosticLog({
+          scope: 'xai-oauth-bridge',
+          msg: 'loopback request failed',
+          data: {
+            phase: 'stream',
+            status: 200,
+            requestId: 'stream-attempt',
+            errorCode,
+            reason: 'request_timeout',
+            message: 'private upstream detail'
+          }
+        }).diagnostics
+      ).toEqual({
+        phase: 'stream',
+        status: 200,
+        requestId: 'stream-attempt',
+        errorCode,
+        reason: 'request_timeout'
+      })
+    }
+  )
   it('exports only allowlisted OpenCode classification failure details', () => {
     const event = {
       scope: 'acp-connection',

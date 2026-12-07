@@ -1,4 +1,4 @@
-import { describe, expect, it } from 'vitest'
+import { describe, expect, it, vi } from 'vitest'
 import { responsesToChatCompletions } from './conversion'
 import { responsesStreamToChatCompletionsStream, responsesStreamToMessagesStream } from './stream'
 
@@ -43,6 +43,26 @@ const argument = (item_id: string, delta: string): Json => ({
   type: 'response.function_call_arguments.delta',
   item_id,
   delta
+})
+
+it('classifies a failed Responses event using only its structured identifiers', async () => {
+  const classifyProviderError = vi.fn(() => 'request_timeout')
+  const source = records({
+    type: 'response.failed',
+    response: { error: { code: 'timeout_error', message: 'private upstream detail' } }
+  })
+
+  await expect(
+    collect(responsesStreamToChatCompletionsStream(source, { model, classifyProviderError }))
+  ).rejects.toMatchObject({
+    code: 'response_failed',
+    reason: 'request_timeout',
+    message: 'The upstream Responses stream reported a failure.'
+  })
+  expect(classifyProviderError).toHaveBeenCalledExactlyOnceWith({
+    code: 'timeout_error',
+    type: undefined
+  })
 })
 
 describe('Responses to Chat Completions streaming', () => {

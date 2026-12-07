@@ -1,8 +1,9 @@
 import { createServer, type ServerResponse } from 'node:http'
 import type { AddressInfo } from 'node:net'
 import { afterEach, describe, expect, it, onTestFinished, vi } from 'vitest'
-import { readSseRecords } from '@aipoch/providers/transport'
+import { DEFAULT_MAX_PROVIDER_RESPONSE_BYTES, readSseRecords } from '@aipoch/providers/transport'
 
+import { XaiOAuthController } from './xai-oauth'
 import {
   createXaiOAuthProviderBridge,
   type XaiOAuthProviderBridge
@@ -138,6 +139,102 @@ describe('xAI OAuth provider bridge', () => {
     expect(await response.json()).toMatchObject({
       error: { status: 504, message: 'Model response timed out' }
     })
+  })
+
+  it.each([
+    ['ECONNRESET', 502, 'Could not connect to the model provider'],
+    ['UND_ERR_HEADERS_TIMEOUT', 504, 'Model response timed out'],
+    [undefined, 502, 'Could not connect to the model provider']
+  ] as const)(
+    'preserves a refresh network failure (%s) after a 401',
+    async (code, status, message) => {
+      warn.mockClear()
+      const getAccessToken = vi.fn(async (refresh?: boolean) => {
+        if (refresh) {
+          throw new TypeError(
+            'fetch failed',
+            code
+              ? { cause: Object.assign(new Error('private network detail'), { code }) }
+              : undefined
+          )
+        }
+        return 'fixture-token'
+      })
+      const upstream = vi.fn<typeof fetch>(async () =>
+        Response.json(
+          { error: { code: 'invalid_api_key' } },
+          { status: 401, headers: { 'request-id': 'first-attempt' } }
+        )
+      )
+      const response = await sendModelRequest(upstream, getAccessToken)
+      expect(response.status).toBe(status)
+      expect(response.headers.get('request-id')).toBe('first-attempt')
+      expect(response.headers.get('x-open-science-provider-failure')).toBe(
+        status === 502 ? 'connection' : null
+      )
+      await expect(response.json()).resolves.toMatchObject({ error: { status, message } })
+      expect(getAccessToken.mock.calls).toEqual([[false], [true]])
+      expect(upstream).toHaveBeenCalledTimes(1)
+      expect(warn).toHaveBeenCalledWith(
+        'loopback request failed',
+        expect.objectContaining({
+          phase: 'refresh',
+          status,
+          upstreamStatus: 401,
+          requestId: 'first-attempt',
+          connectionFailure: status === 502,
+          errorCode: code
+        })
+      )
+    }
+  )
+
+  it.each([
+    ['an OAuth gateway timeout', 504, 'Model response timed out'],
+    ['a reset while reading the OAuth response', 502, 'Could not connect to the model provider']
+  ] as const)('keeps %s separate from credential rejection', async (_case, status, message) => {
+    const fetchOAuth = vi
+      .fn<typeof fetch>()
+      .mockResolvedValueOnce(
+        Response.json({
+          issuer: 'https://auth.x.ai',
+          device_authorization_endpoint: 'https://auth.x.ai/device',
+          token_endpoint: 'https://auth.x.ai/token'
+        })
+      )
+      .mockResolvedValueOnce(Response.json({ access_token: 'fixture-access' }))
+      .mockImplementationOnce(async () =>
+        status === 504
+          ? new Response('<html>private gateway response</html>', { status })
+          : new Response(
+              new ReadableStream({
+                start(controller) {
+                  controller.error(new TypeError('terminated', { cause: { code: 'ECONNRESET' } }))
+                }
+              })
+            )
+      )
+    const store = {
+      load: async () => ({ keyRef: 'fixture-ref', refreshToken: 'fixture-refresh' }),
+      save: vi.fn(async () => 'fixture-ref'),
+      clear: vi.fn(async () => undefined)
+    }
+    const oauth = new XaiOAuthController({ store, fetch: fetchOAuth })
+    onTestFinished(() => oauth.dispose())
+    const response = await sendModelRequest(
+      async () => new Response(null, { status: 401, headers: { 'request-id': 'first-attempt' } }),
+      (refresh) => oauth.getAccessToken(refresh)
+    )
+    expect(response.status).toBe(status)
+    expect(response.headers.get('request-id')).toBe('first-attempt')
+    expect(response.headers.get('x-open-science-provider-failure')).toBe(
+      status === 502 ? 'connection' : null
+    )
+    await expect(response.json()).resolves.toEqual({
+      error: { status, message, type: 'upstream_error' }
+    })
+    expect(store.save).not.toHaveBeenCalled()
+    expect(store.clear).not.toHaveBeenCalled()
   })
 
   it.each(['responses', 'chat-completions'] as const)(
@@ -775,10 +872,8 @@ it('streams Messages headers, thinking, and serialized tool blocks over the hear
 
 it.each([
   ['chat-completions', 'socket disconnect'],
-  ['chat-completions', 'response.failed'],
   ['chat-completions', 'premature EOF'],
   ['messages', 'socket disconnect'],
-  ['messages', 'response.failed'],
   ['messages', 'premature EOF'],
   ['messages', 'invalid tool arguments']
 ] as const)('interrupts the %s stream on %s without a success frame', async (wire, failure) => {
@@ -795,14 +890,7 @@ it.each([
     wire === 'messages' ? '"text":"partial"' : '"content":"partial"'
   )
   if (failure === 'socket disconnect') gateway.response.destroy()
-  else if (failure === 'response.failed') {
-    gateway.response.end(
-      sse({
-        type: 'response.failed',
-        response: { error: { message: 'private upstream detail' } }
-      })
-    )
-  } else if (failure === 'invalid tool arguments') {
+  else if (failure === 'invalid tool arguments') {
     gateway.response.end(
       sse({
         type: 'response.output_item.done',
@@ -827,15 +915,99 @@ it.each([
       requestId: 'stream-attempt',
       connectionFailure: failure === 'socket disconnect' || failure === 'premature EOF',
       errorCode:
-        failure === 'response.failed'
-          ? 'response_failed'
-          : failure === 'premature EOF'
-            ? 'missing_terminal'
-            : failure === 'invalid tool arguments'
-              ? 'invalid_response'
-              : expect.stringMatching(/^(?:UND_ERR_SOCKET|ECONNRESET)$/)
+        failure === 'premature EOF'
+          ? 'missing_terminal'
+          : failure === 'invalid tool arguments'
+            ? 'invalid_response'
+            : expect.stringMatching(/^(?:UND_ERR_SOCKET|ECONNRESET)$/)
     })
   )
+})
+
+it.each([
+  ['chat-completions', 'request_timeout', 'request_timeout'],
+  ['messages', 'request_timeout', 'request_timeout'],
+  ['messages', 'private error identifier', 'provider_error']
+] as const)('emits a sanitized %s SSE error for %s', async (wire, code, reason) => {
+  warn.mockClear()
+  const gateway = await openSseGateway()
+  const response = await sendModelRequest(gateway.fetch, undefined, wire, true)
+  expect(response.status).toBe(200)
+  expect(response.headers.get('x-request-id')).toBe('stream-attempt')
+  const records = readSseRecords(response, 64 * 1024)
+  gateway.response.write(sse({ type: 'response.output_text.delta', delta: 'partial' }))
+  if (wire === 'messages') {
+    expect((await records.next()).value).toContain('event: message_start')
+    expect((await records.next()).value).toContain('event: content_block_start')
+  }
+  expect((await records.next()).value).toContain('partial')
+  const upstreamError = { code, message: 'private upstream detail' }
+  gateway.response.end(
+    wire === 'messages'
+      ? 'event: error\n' + sse({ error: upstreamError })
+      : sse({ type: 'response.failed', response: { error: upstreamError } })
+  )
+  const frame = (await records.next()).value as string
+  const payload = JSON.parse(frame.split('data: ')[1])
+  expect(payload.error).toEqual({
+    type: wire === 'messages' ? 'api_error' : reason,
+    code: reason,
+    message:
+      reason === 'request_timeout'
+        ? 'Model response timed out'
+        : 'The model provider reported a streaming error.'
+  })
+  if (wire === 'messages') {
+    expect(frame).toMatch(/^event: error\n/)
+    expect(payload.type).toBe('error')
+  }
+  expect((await records.next()).done).toBe(true)
+  expect(frame).not.toMatch(/private|\[DONE\]|message_stop/)
+  expect(warn).toHaveBeenCalledWith(
+    'loopback request failed',
+    expect.objectContaining({
+      phase: 'stream',
+      status: 200,
+      requestId: 'stream-attempt',
+      connectionFailure: false,
+      errorCode: 'response_failed',
+      reason
+    })
+  )
+})
+
+it('cancels the native Responses body when an unannounced chunk exceeds the byte limit', async () => {
+  warn.mockClear()
+  let stream!: ReadableStreamDefaultController<Uint8Array>
+  const cancel = vi.fn()
+  const body = new ReadableStream<Uint8Array>({
+    start(controller) {
+      stream = controller
+      controller.enqueue(new TextEncoder().encode('data: first\n\n'))
+    },
+    cancel
+  })
+  const response = await sendModelRequest(
+    async () => new Response(body, { headers: { 'content-type': 'text/event-stream' } }),
+    undefined,
+    'responses',
+    true
+  )
+  expect(response.status).toBe(200)
+  const reader = response.body!.getReader()
+  try {
+    expect(new TextDecoder().decode((await reader.read()).value)).toBe('data: first\n\n')
+    stream.enqueue(new Uint8Array(DEFAULT_MAX_PROVIDER_RESPONSE_BYTES))
+    await expect(reader.read()).rejects.toThrow()
+    expect(cancel).toHaveBeenCalledOnce()
+    expect(warn).toHaveBeenCalledWith(
+      'loopback request failed',
+      expect.objectContaining({ phase: 'stream', connectionFailure: false })
+    )
+  } finally {
+    await reader.cancel().catch(() => undefined)
+    reader.releaseLock()
+  }
 })
 
 it.each(['chat-completions', 'messages'] as const)(

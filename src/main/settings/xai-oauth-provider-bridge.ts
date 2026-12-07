@@ -5,11 +5,14 @@ import { pipeline } from 'node:stream/promises'
 import { createLogger } from '@aipoch/diagnostics/node'
 import {
   isProviderResponseTimeout,
+  normalizeProviderError,
   normalizeUpstreamError,
   providerErrorExcerpt,
-  providerRequestIdHeaders
+  providerRequestIdHeaders,
+  type ProviderErrorReason
 } from '@aipoch/providers/errors'
 import { ApplicationCommandError } from '../../shared/application-command-contract'
+import { readProviderErrorCode } from '../../shared/failure/contract'
 import {
   PROVIDER_CONNECTION_FAILED_PREFIX,
   PROVIDER_RESPONSE_INTERRUPTED_MESSAGE,
@@ -21,6 +24,7 @@ import { safeNetworkErrorCode } from './provider-failure-observation'
 
 import {
   DEFAULT_MAX_PROVIDER_RESPONSE_BYTES,
+  iterateBoundedResponseBody,
   readBoundedResponseText,
   readSseRecords,
   ResponseBodyLimitError,
@@ -56,6 +60,7 @@ type XaiOAuthProviderBridgeOptions = Readonly<{
 
 const log = createLogger('xai-oauth-bridge')
 const STREAM_HEARTBEAT_MS = 15_000
+const XAI_CREDENTIAL_FAILURE = 'Could not obtain the xAI OAuth credential.'
 
 function withoutMessagesThinking(body: Record<string, unknown>): Record<string, unknown> {
   if (!Array.isArray(body.messages)) return body
@@ -132,6 +137,28 @@ function bridgeFailure(
   type?: 'invalid_upstream_response'
   connectionFailure?: boolean
 } {
+  if (isProviderResponseTimeout(error))
+    return { status: 504, message: PROVIDER_RESPONSE_TIMEOUT_MESSAGE }
+  if (phase === 'credential' || phase === 'refresh') {
+    if (error instanceof Error && 'status' in error && typeof error.status === 'number') {
+      const { reason } = normalizeProviderError(undefined, error.status)
+      if (reason === 'request_timeout' || reason === 'server_error') {
+        return {
+          status: error.status,
+          message:
+            reason === 'request_timeout'
+              ? PROVIDER_RESPONSE_TIMEOUT_MESSAGE
+              : XAI_CREDENTIAL_FAILURE
+        }
+      }
+    }
+    if (
+      networkCode ||
+      (error instanceof TypeError && /^(?:fetch failed|failed to fetch)$/i.test(error.message))
+    ) {
+      return { status: 502, message: PROVIDER_CONNECTION_FAILED_PREFIX, connectionFailure: true }
+    }
+  }
   if (
     phase === 'refresh' ||
     (phase === 'credential' &&
@@ -140,10 +167,7 @@ function bridgeFailure(
         error.message === 'Your xAI sign-in expired. Sign in again.'))
   )
     return { status: 401, message: 'Authentication required' }
-  if (phase === 'credential')
-    return { status: 502, message: 'Could not obtain the xAI OAuth credential.' }
-  if (isProviderResponseTimeout(error))
-    return { status: 504, message: PROVIDER_RESPONSE_TIMEOUT_MESSAGE }
+  if (phase === 'credential') return { status: 502, message: XAI_CREDENTIAL_FAILURE }
   if (phase === 'request')
     return { status: 502, message: PROVIDER_CONNECTION_FAILED_PREFIX, connectionFailure: true }
   if (networkCode)
@@ -324,7 +348,12 @@ export class XaiOAuthProviderBridge {
         signal: request.signal
       })
     }
-    const logFailure = (status: number, connectionFailure: boolean, errorCode?: string): void =>
+    const logFailure = (
+      status: number,
+      connectionFailure: boolean,
+      errorCode?: string,
+      reason?: ProviderErrorReason
+    ): void =>
       log.warn('loopback request failed', {
         operationId,
         phase,
@@ -332,7 +361,8 @@ export class XaiOAuthProviderBridge {
         upstreamStatus: upstream?.status,
         requestId: Object.values(requestIds())[0],
         connectionFailure,
-        errorCode
+        errorCode,
+        reason
       })
     try {
       upstream = await send(false)
@@ -368,12 +398,20 @@ export class XaiOAuthProviderBridge {
         if (!upstream.body && this.wire === 'responses') return void response.end()
         phase = 'stream'
         response.flushHeaders()
-        const source =
-          this.wire === 'responses'
-            ? Readable.from(upstream.body as AsyncIterable<Uint8Array>)
-            : this.translateStream(upstream, request.signal, requestModel, includeUsage)
-        // pipeline destroys the client socket on upstream failure, which also aborts request.signal.
         const status = upstream.status
+        const source = Readable.from(
+          this.wire === 'responses'
+            ? iterateBoundedResponseBody(
+                upstream,
+                DEFAULT_MAX_PROVIDER_RESPONSE_BYTES,
+                'xAI Responses upstream stream',
+                request.signal
+              )
+            : this.translateStream(upstream, request.signal, requestModel, includeUsage, (reason) =>
+                logFailure(status, false, 'response_failed', reason)
+              )
+        )
+        // pipeline destroys the client socket on upstream failure, which also aborts request.signal.
         source.once('error', (error) => {
           if (request.signal.aborted) return
           if (error instanceof ResponsesStreamError) {
@@ -419,24 +457,46 @@ export class XaiOAuthProviderBridge {
       } = bridgeFailure(phase, error, networkCode)
       logFailure(status, connectionFailure, networkCode)
       forwardRequestIds()
-      if (connectionFailure && !upstream)
+      if (message === PROVIDER_CONNECTION_FAILED_PREFIX)
         response.setHeader('x-open-science-provider-failure', 'connection')
       return json(response, status, { error: { type, status, message } })
     }
   }
 
-  private translateStream(
+  private async *translateStream(
     upstream: Response,
     signal: AbortSignal,
     model: string,
-    includeUsage: boolean
-  ): Readable {
+    includeUsage: boolean,
+    reportFailure: (reason: ProviderErrorReason) => void
+  ): AsyncGenerator<string> {
     const records = readSseRecords(upstream, DEFAULT_MAX_PROVIDER_RESPONSE_BYTES, signal)
+    const options = {
+      model,
+      classifyProviderError: (error: unknown) => normalizeProviderError(error).reason
+    }
     const frames =
       this.wire === 'messages'
-        ? responsesStreamToMessagesStream(records, { model })
-        : responsesStreamToChatCompletionsStream(records, { model, includeUsage })
-    return Readable.from(withStreamHeartbeat(frames, signal))
+        ? responsesStreamToMessagesStream(records, options)
+        : responsesStreamToChatCompletionsStream(records, { ...options, includeUsage })
+    try {
+      yield* withStreamHeartbeat(frames, signal)
+    } catch (error) {
+      signal.throwIfAborted()
+      if (!(error instanceof ResponsesStreamError) || error.code !== 'response_failed') throw error
+      const reason = readProviderErrorCode(error.reason) ?? 'provider_error'
+      reportFailure(reason)
+      const message =
+        reason === 'request_timeout'
+          ? PROVIDER_RESPONSE_TIMEOUT_MESSAGE
+          : 'The model provider reported a streaming error.'
+      if (this.wire === 'messages') {
+        const event = { type: 'error', error: { type: 'api_error', code: reason, message } }
+        yield `event: error\ndata: ${JSON.stringify(event)}\n\n`
+      } else {
+        yield `data: ${JSON.stringify({ error: { type: reason, code: reason, message } })}\n\n`
+      }
+    }
   }
 
   private advertise(id: string): void {
