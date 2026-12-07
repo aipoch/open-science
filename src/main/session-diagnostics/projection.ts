@@ -1,6 +1,5 @@
 import { isSendDiagnosticId, readSendAttemptEvent } from '../../shared/send-attempt-diagnostics'
-import { providerErrorExcerpt } from '@aipoch/providers/errors'
-import { isProviderRequestId } from '@aipoch/agent-harness/errors'
+import { isProviderRequestId, providerErrorExcerpt } from '@aipoch/providers/errors'
 import { safeNetworkErrorCode } from '../settings/provider-failure-observation'
 import { readHarnessErrorDiagnostics } from '../../shared/failure/contract'
 import { diagnosticText, projectDiagnosticError, type DiagnosticTextOptions } from './detail'

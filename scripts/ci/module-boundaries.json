@@ -4497,6 +4497,7 @@
       "sources": [
         "packages/providers/src/client.ts",
         "packages/providers/src/errors.ts",
+        "packages/providers/src/errors/normalize-upstream-error.ts",
         "packages/providers/src/protocol.ts",
         "packages/providers/src/protocols/messages/text.ts",
         "packages/providers/src/protocols/endpoints.ts",
@@ -4547,6 +4548,7 @@
       "consumerModules": [
         "acp_runtime",
         "desktop_composition",
+        "harness_acp",
         "main_agent_framework",
         "main_pdf_translation",
         "main_session_details",
@@ -4556,6 +4558,7 @@
         "renderer_model_selection",
         "renderer_settings_state",
         "reviewer_tool_contracts",
+        "session_diagnostics",
         "settings_backend_resolution",
         "settings_model_owners",
         "settings_model_presentation",
@@ -4567,6 +4570,7 @@
         "settings_record_contracts",
         "settings_repository",
         "settings_service_facade",
+        "shared_agent_runtime_policy",
         "shared_application_contracts",
         "shared_conversation_contracts",
         "workspace_conversation",
@@ -4577,6 +4581,7 @@
       "requiredTests": [
         "packages/providers/src/boundaries.test.ts",
         "packages/providers/src/errors.test.ts",
+        "packages/providers/src/errors/normalize-upstream-error.test.ts",
         "packages/providers/src/protocols/endpoints.test.ts",
         "packages/providers/src/providers/lookup.test.ts",
         "packages/providers/src/responses/adapter.test.ts",
@@ -4630,6 +4635,7 @@
       "resourceTests": [
         "packages/providers/src/boundaries.test.ts",
         "packages/providers/src/errors.test.ts",
+        "packages/providers/src/errors/normalize-upstream-error.test.ts",
         "packages/providers/src/protocols/endpoints.test.ts",
         "packages/providers/src/providers/lookup.test.ts",
         "packages/providers/src/responses/adapter.test.ts",
@@ -5591,6 +5597,7 @@
       ],
       "externalImports": [
         "@aipoch/diagnostics",
+        "@aipoch/providers/errors",
         "node:crypto",
         "node:fs",
         "node:fs/promises",
@@ -6114,6 +6121,7 @@
         "@aipoch/environment",
         "@aipoch/literature-citations/contracts",
         "@aipoch/providers",
+        "@aipoch/providers/errors",
         "@aipoch/providers/protocol",
         "@aipoch/providers/transport",
         "node:crypto",
@@ -10969,6 +10977,7 @@
       ],
       "externalImports": [
         "@aipoch/diagnostics/node",
+        "@aipoch/providers/errors",
         "@aipoch/providers/protocol",
         "@aipoch/providers/transport",
         "node:crypto",
@@ -11738,6 +11747,7 @@
         "@aipoch/agent-harness",
         "@aipoch/agent-harness/chat-completions",
         "@aipoch/agent-harness/mcp",
+        "@aipoch/providers/errors",
         "@modelcontextprotocol/sdk/client/index.js",
         "@modelcontextprotocol/sdk/client/streamableHttp.js",
         "@modelcontextprotocol/sdk/validation/ajv",

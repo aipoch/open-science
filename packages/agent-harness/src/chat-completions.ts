@@ -1,16 +1,16 @@
 import { mediaCapabilities, nativeMedia, requestBody, type InputCapabilities } from './media'
 import {
+  classifyStandardProviderError,
   isProviderResponseTimeout,
-  normalizeProviderError,
-  type SummarizeProviderError,
-  normalizeUpstreamError,
   responseErrorDiagnostics,
+  type AdapterErrorPhase,
+  type ProviderErrorOptions,
   type ProviderErrorReason
-} from './errors/normalize-upstream-error'
+} from './errors/adapter-error'
 import { frozen, json } from './session-state'
 import type { AgentModel, Json, ModelRequest, ModelUsage, ToolCall } from './session-types'
 
-export type ChatCompletionsOptions = {
+export type ChatCompletionsOptions = ProviderErrorOptions & {
   /** Complete /chat/completions URL; credentials in URLs and redirects are rejected. */
   endpoint: string
   model: string
@@ -18,7 +18,6 @@ export type ChatCompletionsOptions = {
   id?: string
   apiKey(signal: AbortSignal): string | Promise<string>
   fetch?: typeof globalThis.fetch
-  summarizeProviderError?: SummarizeProviderError
   /** Provider tuning only. Cannot replace messages, model, tools, streaming or output limits. */
   parameters?: Readonly<Record<string, Json>>
   maxResponseBytes?: number
@@ -31,17 +30,7 @@ export type ChatCompletionsOptions = {
 /** Parse bounded status and allowed error fields without retaining content, tool arguments, or requests. */
 export type ChatCompletionsDiagnostics = Readonly<{
   httpStatus?: number
-  phase:
-    | 'response'
-    | 'stream'
-    | 'event-json'
-    | 'provider'
-    | 'usage'
-    | 'choice'
-    | 'tool-delta'
-    | 'missing-done'
-    | 'missing-finish'
-    | 'tool-arguments'
+  phase: AdapterErrorPhase
   /** Non-[DONE] SSE data events, including an event that cannot be parsed as JSON. */
   eventCount: number
   receivedDone: boolean
@@ -318,6 +307,7 @@ export function createChatCompletionsModel(input: ChatCompletionsOptions): Agent
   ])
     if (key in parameters) throw new Error('Reserved Chat Completions parameter')
   const limit = input.maxResponseBytes ?? 16 * 1024 * 1024
+  const classifyProviderError = input.classifyProviderError ?? classifyStandardProviderError
   if (!Number.isSafeInteger(limit) || limit < 1) throw new Error('Invalid response limit')
   const requestLimit = input.maxRequestBytes ?? 32 * 1024 * 1024
   if (!Number.isSafeInteger(requestLimit) || requestLimit < 1)
@@ -387,26 +377,11 @@ export function createChatCompletionsModel(input: ChatCompletionsOptions): Agent
         !response.ok ||
         !response.headers.get('content-type')?.toLowerCase().includes('text/event-stream')
       ) {
-        if (!response.ok) {
-          const diagnostics = await normalizeUpstreamError(
-            response,
-            signal,
-            input.summarizeProviderError
-          )
-          throw new ChatCompletionsError('http', response.status, {
-            httpStatus: response.status,
-            phase: 'response',
-            eventCount: 0,
-            receivedDone: false,
-            ...diagnostics
-          })
-        }
-        const diagnostics = await normalizeUpstreamError(
-          response,
-          signal,
+        const diagnostics = await classifyProviderError(
+          { kind: 'http', response, signal },
           input.summarizeProviderError
         )
-        throw new ChatCompletionsError('protocol', response.status, {
+        throw new ChatCompletionsError(response.ok ? 'protocol' : 'http', response.status, {
           httpStatus: response.status,
           phase: 'response',
           eventCount: 0,
@@ -441,11 +416,10 @@ export function createChatCompletionsModel(input: ChatCompletionsOptions): Agent
               phase: 'provider',
               eventCount,
               receivedDone: ended,
-              ...normalizeProviderError(
-                event.error ? event : detail,
-                undefined,
+              ...(await classifyProviderError(
+                { kind: 'event', error: event.error ? event : detail },
                 input.summarizeProviderError
-              )
+              ))
             })
           }
           phase = 'usage'

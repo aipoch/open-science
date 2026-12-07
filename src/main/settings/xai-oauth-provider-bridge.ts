@@ -6,9 +6,9 @@ import { createLogger } from '@aipoch/diagnostics/node'
 import {
   isProviderResponseTimeout,
   normalizeUpstreamError,
+  providerErrorExcerpt,
   providerRequestIdHeaders
-} from '@aipoch/agent-harness/errors'
-import { providerErrorExcerpt } from '@aipoch/providers/errors'
+} from '@aipoch/providers/errors'
 import { ApplicationCommandError } from '../../shared/application-command-contract'
 import {
   PROVIDER_CONNECTION_FAILED_PREFIX,

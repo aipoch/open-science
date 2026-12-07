@@ -1,5 +1,9 @@
 import { z } from 'zod'
-import { providerErrorExcerpt } from '@aipoch/providers/errors'
+import {
+  normalizeProviderError,
+  normalizeUpstreamError,
+  providerErrorExcerpt
+} from '@aipoch/providers/errors'
 import { SCHEDULE_TURN_META } from '../../shared/session-schedules'
 import * as acp from '@agentclientprotocol/sdk'
 import { createHash, randomUUID } from 'node:crypto'
@@ -593,6 +597,10 @@ export function createHarnessAcpAgent(
             : `${target.protocol}:${target.modelIdentity}`,
         apiKey: async () => target.token,
         summarizeProviderError: providerErrorExcerpt,
+        classifyProviderError: (failure, summarize) =>
+          failure.kind === 'http'
+            ? normalizeUpstreamError(failure.response, failure.signal, summarize)
+            : normalizeProviderError(failure.error, undefined, summarize),
         fetch: async (url, init) => {
           const headers = new Headers(init?.headers)
           headers.set('user-agent', 'open-science-agent/0.1.0')

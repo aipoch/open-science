@@ -1,15 +1,3 @@
-export type AdapterErrorPhase =
-  | 'response'
-  | 'stream'
-  | 'event-json'
-  | 'provider'
-  | 'choice'
-  | 'usage'
-  | 'tool-delta'
-  | 'missing-done'
-  | 'missing-finish'
-  | 'tool-arguments'
-
 /** Expose fixed reasons only; keep provider messages and unknown codes inside the adapter. */
 export const PROVIDER_ERROR_CODES = [
   'authentication_error',
@@ -32,7 +20,6 @@ export type SummarizeProviderError = (message: string) => string | undefined
 
 export type UpstreamErrorDiagnostics = Readonly<{
   providerExcerpt?: string
-  phase?: AdapterErrorPhase
   reason?: ProviderErrorReason
   requestId?: string
 }>

@@ -1,9 +1,9 @@
-import { providerErrorExcerpt } from '@aipoch/providers/errors'
 import {
   isProviderRequestId,
   PROVIDER_ERROR_CODES,
+  providerErrorExcerpt,
   type ProviderErrorReason
-} from '@aipoch/agent-harness/errors'
+} from '@aipoch/providers/errors'
 
 export type FailureCategory =
   'configuration' | 'service' | 'environment' | 'input' | 'session' | 'internal'

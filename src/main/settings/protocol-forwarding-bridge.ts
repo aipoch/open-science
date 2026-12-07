@@ -1,5 +1,5 @@
 import { resolveProviderHttpAccess } from './provider-http-access'
-import { normalizeProviderError, providerRequestIdHeaders } from '@aipoch/agent-harness/errors'
+import { normalizeProviderError, providerRequestIdHeaders } from '@aipoch/providers/errors'
 import {
   observeProviderFailure,
   type ProviderFailureObserver

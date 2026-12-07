@@ -12,9 +12,9 @@ import {
 import {
   isProviderRequestId,
   normalizeProviderError,
+  providerErrorExcerpt,
   providerRequestIdHeaders
-} from '@aipoch/agent-harness/errors'
-import { providerErrorExcerpt } from '@aipoch/providers/errors'
+} from '@aipoch/providers/errors'
 import { redactSensitiveText } from '@aipoch/diagnostics'
 
 import { classifyFailure } from '../../shared/failure/classify'

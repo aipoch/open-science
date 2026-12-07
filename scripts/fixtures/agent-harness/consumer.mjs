@@ -2,7 +2,6 @@ import assert from 'node:assert/strict'
 import { createRequire } from 'node:module'
 import { realpathSync } from 'node:fs'
 import { sep } from 'node:path'
-import { normalizeUpstreamError } from '@aipoch/agent-harness/errors'
 import {
   createAgentRunner,
   createDelegationTool,
@@ -14,11 +13,6 @@ import {
   createJournalAgentStore
 } from '@aipoch/agent-harness'
 const require = createRequire(import.meta.url)
-assert.equal(require('@aipoch/agent-harness/errors').normalizeUpstreamError, normalizeUpstreamError)
-assert.deepEqual(
-  await normalizeUpstreamError(new Response(null, { status: 403 }), new AbortController().signal),
-  { reason: 'permission_denied' }
-)
 assert.equal(require('@aipoch/agent-harness').createDelegationTool, createDelegationTool)
 assert.equal(require('@aipoch/agent-harness').createAgentRunner, createAgentRunner)
 assert.equal(require('@aipoch/agent-harness').executeToolCall, executeToolCall)

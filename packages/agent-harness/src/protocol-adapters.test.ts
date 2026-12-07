@@ -318,6 +318,34 @@ describe('independent protocol adapter subpaths', () => {
     }
   )
   it.each([createChatCompletionsModel, createResponsesModel, createMessagesModel])(
+    'classifies standard HTTP codes without requiring host policy',
+    async (create) => {
+      const headers = { 'x-request-id': 'standard-error' }
+      const fetch = vi
+        .fn<typeof globalThis.fetch>()
+        .mockResolvedValueOnce(
+          Response.json({ error: { code: 'model_not_found' } }, { status: 400, headers })
+        )
+        .mockResolvedValueOnce(new Response('Model is unavailable', { status: 400, headers }))
+      const model = create({
+        endpoint: 'https://fixture.example/model',
+        model: 'fixture',
+        apiKey: () => 'key',
+        fetch
+      })
+      await expect(finish(model)).rejects.toMatchObject({
+        code: 'http',
+        status: 400,
+        diagnostics: { reason: 'model_not_found', requestId: 'standard-error' }
+      })
+      await expect(finish(model)).rejects.toMatchObject({
+        status: 400,
+        diagnostics: { reason: 'provider_error', requestId: 'standard-error' }
+      })
+    }
+  )
+
+  it.each([createChatCompletionsModel, createResponsesModel, createMessagesModel])(
     'distinguishes response timeouts from connect timeouts and body interruptions',
     async (create) => {
       const network = (code: string): Error =>

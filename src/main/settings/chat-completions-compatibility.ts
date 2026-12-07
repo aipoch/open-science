@@ -1,9 +1,9 @@
 import {
   normalizeUpstreamErrorBody,
   PROVIDER_ERROR_BODY_LIMITS,
+  providerErrorExcerpt,
   providerRequestIdHeaders
-} from '@aipoch/agent-harness/errors'
-import { providerErrorExcerpt } from '@aipoch/providers/errors'
+} from '@aipoch/providers/errors'
 import { upstreamHttpErrorBody } from '../../shared/failure/messages'
 import { readBoundedProviderErrorBody } from './provider-error-replay'
 import { resolveProviderHttpAccess } from './provider-http-access'

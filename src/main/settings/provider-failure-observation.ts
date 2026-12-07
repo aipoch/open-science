@@ -1,5 +1,5 @@
 import type { ModelProtocol } from '@aipoch/providers'
-import { normalizeProviderError } from '@aipoch/agent-harness/errors'
+import { normalizeProviderError } from '@aipoch/providers/errors'
 
 export type ProviderFailureObservation = Readonly<{
   category: 'auth' | 'model-not-found'
