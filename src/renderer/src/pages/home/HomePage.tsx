@@ -1285,14 +1285,14 @@ const HomePage = ({
                           <div
                             data-projects-scroll-fade="top"
                             aria-hidden="true"
-                            className="pointer-events-none absolute inset-x-0 top-0 z-10 h-6 bg-gradient-to-b from-bg-000 via-bg-000/80 to-transparent"
+                            className="scroll-edge-fade-top pointer-events-none absolute inset-x-0 top-0 z-10 h-8"
                           />
                         ) : null}
                         {projectsScrollCue.canScrollDown ? (
                           <div
                             data-projects-scroll-fade="bottom"
                             aria-hidden="true"
-                            className="pointer-events-none absolute inset-x-0 bottom-0 z-10 h-8 bg-gradient-to-t from-bg-000 via-bg-000/85 to-transparent"
+                            className="scroll-edge-fade-bottom pointer-events-none absolute inset-x-0 bottom-0 z-10 h-10"
                           />
                         ) : null}
                       </div>
