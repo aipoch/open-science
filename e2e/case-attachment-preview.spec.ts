@@ -239,12 +239,14 @@ for (const source of ['official', 'team'] as const) {
         const header = dialog.locator('[data-case-dialog-header]')
         const expectTitleAboveBanner = async (): Promise<void> => {
           await dialog.evaluate(async (element) => {
-            await Promise.all(element.getAnimations().map((animation) => animation.finished))
+            await Promise.allSettled(element.getAnimations().map((animation) => animation.finished))
           })
-          const heading = (await caseTitle.boundingBox())!
-          expect((await banner.boundingBox())!.y).toBeGreaterThanOrEqual(
-            heading.y + heading.height - 1
-          )
+          await expect
+            .poll(async () => {
+              const heading = (await caseTitle.boundingBox())!
+              return (await banner.boundingBox())!.y - heading.y - heading.height
+            })
+            .toBeGreaterThanOrEqual(-1)
           await expect(header.getByRole('heading', { name: title, exact: true })).toBeVisible()
           await expect(header).toHaveCSS('border-bottom-width', '0px')
           await expect(header).not.toHaveCSS('box-shadow', 'none')
