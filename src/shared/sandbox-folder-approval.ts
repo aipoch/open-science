@@ -140,6 +140,42 @@ const rawPermissionPaths = (text: string): string[] => {
   return paths
 }
 
+const parseSanitizedViolationBlockPaths = (
+  text: string,
+  platform: string,
+  paths: Set<string>
+): boolean => {
+  for (const block of text.matchAll(
+    /<sandbox_violations>\r?\n([\s\S]*?)\r?\n<\/sandbox_violations>/g
+  )) {
+    for (const line of block[1].split(/\r?\n/)) {
+      const match =
+        /^OPEN_SCIENCE_FILESYSTEM_ACCESS_BLOCKED: (.+) Filesystem access failed; native permissions, read-only mounts, or the sandbox may be responsible\./.exec(
+          line
+        )
+      if (!match) continue
+      const path = match[1]
+      if (validateLocalPath(path, platform) !== undefined || isLocalPathRoot(path, platform)) {
+        return false
+      }
+      paths.add(path)
+    }
+  }
+  return true
+}
+
+// Extracts a single offending local path strictly from the out-of-band sandbox wrapper annotation.
+// Unlike extractNotebookFolderAccessPath, never falls back to raw command stderr/stdout.
+export const extractAuthenticatedSandboxViolationPath = (
+  annotation: string | undefined,
+  platform: string
+): string | undefined => {
+  if (!annotation) return undefined
+  const paths = new Set<string>()
+  if (!parseSanitizedViolationBlockPaths(annotation, platform, paths)) return undefined
+  return paths.size === 1 ? [...paths][0] : undefined
+}
+
 // Extracts a single offending local path from stderr/traceback diagnostics.
 // Prefers the trusted <sandbox_violations> annotation, falling back to quoted absolute paths
 // in raw permission-error lines when a launcher could not attach the structured block.
@@ -149,22 +185,7 @@ export const extractNotebookFolderAccessPath = (
 ): string | undefined => {
   const paths = new Set<string>()
   for (const text of diagnostics) {
-    for (const block of text.matchAll(
-      /<sandbox_violations>\r?\n([\s\S]*?)\r?\n<\/sandbox_violations>/g
-    )) {
-      for (const line of block[1].split(/\r?\n/)) {
-        const match =
-          /^OPEN_SCIENCE_FILESYSTEM_ACCESS_BLOCKED: (.+) Filesystem access failed; native permissions, read-only mounts, or the sandbox may be responsible\./.exec(
-            line
-          )
-        if (!match) continue
-        const path = match[1]
-        if (validateLocalPath(path, platform) !== undefined || isLocalPathRoot(path, platform)) {
-          return undefined
-        }
-        paths.add(path)
-      }
-    }
+    if (!parseSanitizedViolationBlockPaths(text, platform, paths)) return undefined
   }
   if (paths.size > 0) return paths.size === 1 ? [...paths][0] : undefined
 

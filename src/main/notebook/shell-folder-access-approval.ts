@@ -11,7 +11,7 @@ import {
 } from '../../shared/local-fs'
 import type { ShellRuntimeBinding } from '../../shared/notebook'
 import {
-  extractNotebookFolderAccessPath,
+  extractAuthenticatedSandboxViolationPath,
   hasWriteIntentDiagnostic,
   isSensitiveFolderPath,
   notebookFolderAccessApprovalOptions,
@@ -243,8 +243,9 @@ export class ShellFolderAccessApprovalOwner {
     return this.options.platform ?? process.platform
   }
 
-  private turnKey(sessionId: string, promptMessageId?: string): string {
-    return `${sessionId}\0${promptMessageId ?? 'default'}`
+  private turnKey(sessionId: string, promptMessageId?: string): string | undefined {
+    const trimmed = promptMessageId?.trim()
+    return trimmed ? `${sessionId}\0${trimmed}` : undefined
   }
 
   private normalizePathKey(targetPath: string): string {
@@ -257,6 +258,7 @@ export class ShellFolderAccessApprovalOwner {
     folder: string
   ): boolean {
     const key = this.turnKey(sessionId, promptMessageId)
+    if (!key) return false
     return this.deniedByTurn.get(key)?.has(this.normalizePathKey(folder)) ?? false
   }
 
@@ -266,6 +268,7 @@ export class ShellFolderAccessApprovalOwner {
     folder: string
   ): void {
     const key = this.turnKey(sessionId, promptMessageId)
+    if (!key) return
     let entries = this.deniedByTurn.get(key)
     if (!entries) {
       if (this.deniedByTurn.size >= MAX_DENIED_TURNS) {
@@ -312,12 +315,16 @@ export class ShellFolderAccessApprovalOwner {
       return { status: 'skipped' }
     }
 
-    // Exclude stdout so command output cannot forge a <sandbox_violations> block; the sandbox
-    // wrapper attaches violation annotations exclusively to stderr.
-    const diagnostics = [input.result.stderr]
-    const requestedPath = extractNotebookFolderAccessPath(diagnostics, this.platform)
+    // Only trust the out-of-band annotation attached by the sandbox wrapper; command stderr/stdout
+    // cannot forge a <sandbox_violations> trigger.
+    const requestedPath = extractAuthenticatedSandboxViolationPath(
+      input.result.sandboxViolationAnnotation,
+      this.platform
+    )
     if (!requestedPath) return { status: 'skipped' }
 
+    const commandStderr = stripSandboxViolationBlocks(input.result.stderr)
+    const diagnostics = [commandStderr]
     const resolvedTarget = await resolveTargetFolder(requestedPath, diagnostics)
     if (!resolvedTarget) return { status: 'skipped' }
     const { targetFolder, missingFolder, requestedPathMissing } = resolvedTarget

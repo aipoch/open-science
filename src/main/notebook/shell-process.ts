@@ -984,6 +984,8 @@ const runShellCommand = (
             ? normalizePowerShellStderr(result.stderr, runtimePlatform)
             : result.stderr
         const stderr = sandboxed ? sandboxed.annotateStderr(normalized, result.stdout) : normalized
+        const sandboxViolationAnnotation =
+          sandboxed && stderr.startsWith(normalized) ? stderr.slice(normalized.length) : undefined
         let complete = false
         try {
           const nativeProcessState =
@@ -1056,6 +1058,7 @@ const runShellCommand = (
         const normalizedResult = {
           ...result,
           ...(cleanupReason === 'timeout' ? { timedOut: true as const } : {}),
+          ...(sandboxViolationAnnotation ? { sandboxViolationAnnotation } : {}),
           stderr: sandboxed?.networkApprovalRetryRequired?.()
             ? `${stderr}\n${NOTEBOOK_NETWORK_APPROVAL_RETRY_MESSAGE}`
             : stderr

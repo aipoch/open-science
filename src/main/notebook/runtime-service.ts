@@ -265,6 +265,13 @@ const EMPTY_NOTEBOOK_RUNTIME_SETTINGS: Pick<NotebookRuntimeSettings, 'getSnapsho
 const appendDiagnosticLine = (stderr: string, line: string): string =>
   `${stderr}${stderr && !stderr.endsWith('\n') ? '\n' : ''}${line}\n`
 
+const stripPrivateShellEvidence = (result: NotebookShellResult): NotebookShellResult => {
+  if (!('sandboxViolationAnnotation' in result)) return result
+  const publicResult = { ...result }
+  delete publicResult.sandboxViolationAnnotation
+  return publicResult
+}
+
 const formatShellFolderAccessMarker = (outcome: ShellFolderAccessOutcome): string | undefined => {
   if (outcome.status === 'granted') {
     return `FOLDER_ACCESS_GRANTED_RETRY_REQUIRED: After this command failed, the user interactively approved ${outcome.access} access for ${outcome.path} via a permission prompt (any earlier list_authorized_directories output is now outdated). The sandbox now allows ${outcome.access} access to ${outcome.path}. The failed command was not replayed automatically; check for partial side effects and retry explicitly.`
@@ -2990,7 +2997,7 @@ class NotebookRuntimeService {
       }
     )
     if (!this.options.requestShellFolderAccess || signal?.aborted) {
-      return executed.result
+      return stripPrivateShellEvidence(executed.result)
     }
     const outcome = await this.options.requestShellFolderAccess({
       projectId: executed.projectId,
@@ -3003,9 +3010,10 @@ class NotebookRuntimeService {
       signal
     })
     const marker = formatShellFolderAccessMarker(outcome)
+    const publicResult = stripPrivateShellEvidence(executed.result)
     return marker
-      ? { ...executed.result, stderr: appendDiagnosticLine(executed.result.stderr, marker) }
-      : executed.result
+      ? { ...publicResult, stderr: appendDiagnosticLine(publicResult.stderr, marker) }
+      : publicResult
   }
 
   private async appendDiagnosticToPersistedRun(
@@ -3153,7 +3161,7 @@ class NotebookRuntimeService {
           !this.options.requestShellFolderAccess ||
           controller.signal.aborted
         ) {
-          return executed.result
+          return stripPrivateShellEvidence(executed.result)
         }
         const outcome = await this.options.requestShellFolderAccess({
           projectId: executed.projectId,
@@ -3176,9 +3184,10 @@ class NotebookRuntimeService {
             marker
           )
         }
+        const publicResult = stripPrivateShellEvidence(executed.result)
         return marker
-          ? { ...executed.result, stderr: appendDiagnosticLine(executed.result.stderr, marker) }
-          : executed.result
+          ? { ...publicResult, stderr: appendDiagnosticLine(publicResult.stderr, marker) }
+          : publicResult
       })
       .finally(async () => {
         transportSignal?.removeEventListener('abort', cancelBeforeReceipt)

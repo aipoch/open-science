@@ -1,5 +1,5 @@
 import type { Dirent } from 'node:fs'
-import { access, mkdir, mkdtemp, realpath, rm, symlink, writeFile } from 'node:fs/promises'
+import { access, mkdir, mkdtemp, realpath, rm, rmdir, symlink, writeFile } from 'node:fs/promises'
 import { tmpdir, userInfo } from 'node:os'
 import { join } from 'node:path'
 import { pathToFileURL } from 'node:url'
@@ -702,6 +702,22 @@ describe('LocalFsService granted roots', () => {
 
     await expect(access(createdChild)).rejects.toThrow(/ENOENT/)
     await expect(access(preExistingParent)).resolves.toBeUndefined()
+  })
+
+  it('rejects and avoids persisting when a newly created folder is swapped for a symlink before persistence', async () => {
+    const preExistingParent = join(home, 'Documents', 'race-parent')
+    await mkdir(preExistingParent)
+    const missingLeaf = join(preExistingParent, 'swapped-leaf')
+    preflightGrantedRoot.mockImplementationOnce(async () => {
+      await rmdir(missingLeaf)
+      await symlink(outside, missingLeaf)
+    })
+
+    await expect(
+      grantService.grantRoot({ path: missingLeaf, access: 'rw' }, { createIfMissing: true })
+    ).rejects.toThrow(/changed before persistence/i)
+
+    expect(store).toEqual([])
   })
 })
 

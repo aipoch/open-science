@@ -572,8 +572,16 @@ export class ShellCellSession {
       timer?.cancel()
       const retryRequired = await endExecution?.()
       endExecution = undefined
-      completed.stderr =
-        this.annotateStderr?.(completed.stderr, completed.stdout) ?? completed.stderr
+      const rawStderr = completed.stderr
+      const annotatedStderr = this.annotateStderr?.(rawStderr, completed.stdout) ?? rawStderr
+      const sandboxViolationAnnotation =
+        this.annotateStderr && annotatedStderr.startsWith(rawStderr)
+          ? annotatedStderr.slice(rawStderr.length)
+          : undefined
+      completed.stderr = annotatedStderr
+      if (sandboxViolationAnnotation) {
+        completed.sandboxViolationAnnotation = sandboxViolationAnnotation
+      }
       if (
         (request.signal?.aborted || this.closed) &&
         !(this.lifetime.signal.reason instanceof ShellCellTimeout)

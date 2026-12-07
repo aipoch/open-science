@@ -346,7 +346,7 @@ const controlResultFromRun = (run: NotebookRunRecord): NotebookControlResult => 
 
 const publicShellResult = (
   run: NotebookRunRecord,
-  live?: Pick<NotebookShellResult, 'stdout' | 'stderr' | 'truncated'>
+  live?: Pick<NotebookShellResult, 'stdout' | 'stderr' | 'truncated' | 'sandboxViolationAnnotation'>
 ): NotebookShellResult => ({
   stdout: live?.stdout ?? run.text.stdout,
   stderr: live?.stderr ?? run.text.stderr,
@@ -358,6 +358,9 @@ const publicShellResult = (
   runId: run.runId,
   ...(run.shellErrorCode ? { errorCode: run.shellErrorCode } : {}),
   ...(run.recovery ? { recovery: run.recovery } : {}),
+  ...(live?.sandboxViolationAnnotation
+    ? { sandboxViolationAnnotation: live.sandboxViolationAnnotation }
+    : {}),
   ...((live ? live.truncated : run.truncated) ? { truncated: true } : {})
 })
 
@@ -2002,7 +2005,10 @@ class NotebookExecutionOwner {
                 errorCode: shellResult.errorCode,
                 recovery: shellResult.recovery,
                 kernelDispatched: shellResult.kernelDispatched,
-                executionStarted: shellResult.executionStarted
+                executionStarted: shellResult.executionStarted,
+                ...(shellResult.sandboxViolationAnnotation
+                  ? { sandboxViolationAnnotation: shellResult.sandboxViolationAnnotation }
+                  : {})
               }
             }
           })

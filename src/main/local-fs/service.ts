@@ -20,6 +20,7 @@ import type {
 } from '../../shared/local-fs'
 import {
   LOCAL_DIR_ENTRY_CAP,
+  localPathLookupKey,
   sortLocalEntries,
   validateGrantCandidate,
   validateLocalPath
@@ -104,7 +105,11 @@ const resolveOrCreateGrantPath = async (
           createdDirs.push(nextDir)
         } catch (mkdirError) {
           if ((mkdirError as NodeJS.ErrnoException).code === 'EEXIST') {
-            if (!(await stat(nextDir)).isDirectory()) {
+            const existingStats = await lstat(nextDir)
+            if (existingStats.isSymbolicLink()) {
+              throw new Error('Cannot create folder through a symbolic link.')
+            }
+            if (!existingStats.isDirectory()) {
               throw new Error('Grant path ancestor is not a directory.')
             }
             continue
@@ -112,7 +117,17 @@ const resolveOrCreateGrantPath = async (
           throw mkdirError
         }
       }
-      return await realpath(candidate)
+      const createdStats = await lstat(candidate)
+      if (createdStats.isSymbolicLink() || !createdStats.isDirectory()) {
+        throw new Error('Grant path changed during creation.')
+      }
+      const resolvedCandidate = await realpath(candidate)
+      if (
+        localPathLookupKey(resolvedCandidate, platform) !== localPathLookupKey(candidate, platform)
+      ) {
+        throw new Error('Grant path changed during creation.')
+      }
+      return resolvedCandidate
     }
 
     if (missingSegments.length >= MAX_MISSING_GRANT_DEPTH) {
@@ -314,6 +329,19 @@ export class LocalFsService {
         const roots = await store.list()
         if (roots.some((root) => root.path === resolvedPath))
           await this.ensureGrantedRootsChangeAllowed()
+        if (createdDirs.length > 0) {
+          const currentStats = await lstat(resolvedPath)
+          if (currentStats.isSymbolicLink() || !currentStats.isDirectory()) {
+            throw new Error('Grant path changed before persistence.')
+          }
+          const currentCanonical = await realpath(resolvedPath)
+          if (
+            localPathLookupKey(currentCanonical, process.platform) !==
+            localPathLookupKey(resolvedPath, process.platform)
+          ) {
+            throw new Error('Grant path changed before persistence.')
+          }
+        }
         // New paths only add authority; existing paths still require verified cleanup before upsert.
         await store.upsertByPath({
           id: randomUUID(),

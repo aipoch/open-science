@@ -15,6 +15,8 @@ export type NotebookShellResult = {
   cwdBefore?: string
   truncated?: boolean
   cancelled?: boolean
+  // Out-of-band suffix appended exclusively by the sandbox wrapper (not command stderr).
+  sandboxViolationAnnotation?: string
   // Private evidence from the command deadline and process owner.
   timedOut?: true
   ownedTreeReaped?: boolean

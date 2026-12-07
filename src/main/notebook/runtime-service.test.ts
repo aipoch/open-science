@@ -19171,6 +19171,8 @@ describe('executeShell folder access approval', () => {
             stdout: '',
             stderr:
               '<sandbox_violations>\nOPEN_SCIENCE_FILESYSTEM_ACCESS_BLOCKED: /external/config Filesystem access failed; native permissions, read-only mounts, or the sandbox may be responsible.\n</sandbox_violations>\n',
+            sandboxViolationAnnotation:
+              '<sandbox_violations>\nOPEN_SCIENCE_FILESYSTEM_ACCESS_BLOCKED: /external/config Filesystem access failed; native permissions, read-only mounts, or the sandbox may be responsible.\n</sandbox_violations>\n',
             exitCode: 1
           }
         },
@@ -19200,6 +19202,7 @@ describe('executeShell folder access approval', () => {
     expect(grantedResult.stderr).toContain(
       'FOLDER_ACCESS_GRANTED_RETRY_REQUIRED: After this command failed, the user interactively approved rw access for /external/config via a permission prompt (any earlier list_authorized_directories output is now outdated).'
     )
+    expect(grantedResult.sandboxViolationAnnotation).toBeUndefined()
 
     requestShellFolderAccess.mockResolvedValueOnce({
       status: 'denied',
@@ -19253,6 +19256,8 @@ describe('executeShell folder access approval', () => {
           return {
             stdout: '',
             stderr:
+              '<sandbox_violations>\nOPEN_SCIENCE_FILESYSTEM_ACCESS_BLOCKED: /external/config Filesystem access failed; native permissions, read-only mounts, or the sandbox may be responsible.\n</sandbox_violations>\n',
+            sandboxViolationAnnotation:
               '<sandbox_violations>\nOPEN_SCIENCE_FILESYSTEM_ACCESS_BLOCKED: /external/config Filesystem access failed; native permissions, read-only mounts, or the sandbox may be responsible.\n</sandbox_violations>\n',
             exitCode: 1
           }
