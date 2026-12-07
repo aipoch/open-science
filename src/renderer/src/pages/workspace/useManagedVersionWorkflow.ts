@@ -91,33 +91,38 @@ const useManagedVersionWorkflow = ({
   const activeDiffRequestId = useRef<string | undefined>(undefined)
   const source = item.source ?? 'artifact'
   const draftStagedUploadIds = usePreviewWorkbenchStore((state) => state.draftStagedUploadIds)
+  const publishingUploadIds = usePreviewWorkbenchStore((state) => state.publishingUploadIds)
   // A staged upload has no managed-file row until send-time finalization publishes it. Treat that
-  // window as a pending identity so the panel waits instead of reporting FILE_NOT_FOUND. A pending
-  // conversation may already be presented under its durable binding, so both ids are candidates.
-  const uploadPublicationPending = useSessionStore((state) => {
+  // window as a pending identity so the panel waits instead of reporting FILE_NOT_FOUND.
+  const sessionHoldsStagedUpload = useSessionStore((state) => {
     if (source !== 'upload' || !item.managedFileId) return false
     const uploadId = item.managedFileId
-    const ownsStagedUpload = (session: (typeof state.sessions)[number]): boolean =>
-      session.messages.some((message) =>
-        message.uploads?.some(
-          (upload) =>
-            upload.id === uploadId &&
-            upload.sessionId === PENDING_UPLOAD_SESSION_ID &&
-            !upload.versionId
+    return state.sessions.some(
+      (session) =>
+        // Only a live send can publish these bytes. A settled or failed run keeps the ordinary
+        // missing-file error instead of waiting forever on a stale staged record.
+        (session.status === 'running' || session.isPending === true) &&
+        session.messages.some((message) =>
+          message.uploads?.some(
+            (upload) =>
+              upload.id === uploadId &&
+              upload.sessionId === PENDING_UPLOAD_SESSION_ID &&
+              !upload.versionId
+          )
         )
-      )
-    return (
-      (item.sessionId === PENDING_UPLOAD_SESSION_ID && draftStagedUploadIds.includes(uploadId)) ||
-      // A draft preview keeps `.pending` as its tab session while the optimistic send already has
-      // its own generated id, so match the upload id inside any live send rather than the session
-      // id. Only a live send can publish these bytes; a settled or failed run keeps the ordinary
-      // missing-file error instead of waiting forever on a stale staged record.
-      state.sessions.some(
-        (session) =>
-          (session.status === 'running' || session.isPending === true) && ownsStagedUpload(session)
-      )
     )
   })
+  const uploadPublicationPending =
+    source === 'upload' &&
+    item.managedFileId !== undefined &&
+    (publishingUploadIds.includes(item.managedFileId) ||
+      // A draft preview keeps `.pending` as its tab session while the optimistic send already has
+      // its own generated id, so match the upload id inside any live send rather than the session
+      // id. The explicit publishing set also covers sends into an existing Session, where the
+      // message is appended only after finalization.
+      (item.sessionId === PENDING_UPLOAD_SESSION_ID &&
+        draftStagedUploadIds.includes(item.managedFileId)) ||
+      sessionHoldsStagedUpload)
   const identity = useMemo(
     () =>
       (source === 'artifact' || source === 'upload') && projectId && item.managedFileId

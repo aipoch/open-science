@@ -665,6 +665,32 @@ describe('PreviewFileSurface staged upload publication', () => {
     expect(container.textContent).not.toContain('Preparing document')
     expect(container.querySelector('[data-testid="preview-content"]')).not.toBeNull()
   })
+
+  it('waits for an existing-session send before its uploaded message is appended', async () => {
+    const inspect = vi.mocked(window.api.managedFileVersions.inspect)
+    inspect.mockClear()
+    inspect.mockResolvedValue({
+      ok: false,
+      error: { code: 'FILE_NOT_FOUND', message: 'Managed Upload was not found.' }
+    })
+    // Existing Sessions keep no composer draft ids, and the prompt is appended only after
+    // finalization. The send attempt itself owns the publication window.
+    usePreviewWorkbenchStore.getState().markUploadsPublishing(['staged-file-1'])
+
+    await act(async () => {
+      root.render(<PreviewFileSurface item={stagedItem} onClose={vi.fn()} />)
+    })
+    expect(container.textContent).not.toContain('Version check failed.')
+    expect(container.textContent).toContain('Preparing document')
+
+    inspect.mockResolvedValue({ ok: true, value: managedInspect })
+    await act(async () => {
+      usePreviewWorkbenchStore.getState().settleUploadsPublishing(['staged-file-1'])
+      await Promise.resolve()
+    })
+    expect(container.textContent).not.toContain('Preparing document')
+    expect(container.querySelector('[data-testid="preview-content"]')).not.toBeNull()
+  })
 })
 
 describe('PreviewFileSurface managed text versions', () => {
