@@ -45,6 +45,7 @@ import {
   responsesToChatCompletions,
   responsesStreamToChatCompletionsStream,
   responsesStreamToMessagesStream,
+  sanitizeXaiResponsesRequest,
   ResponsesStreamError
 } from '@aipoch/providers/protocol'
 
@@ -321,7 +322,7 @@ export class XaiOAuthProviderBridge {
       body.stream_options.include_usage === true
     const upstreamBody =
       this.wire === 'responses'
-        ? { ...body, model: this.target.model }
+        ? { ...sanitizeXaiResponsesRequest(body), model: this.target.model }
         : this.wire === 'messages'
           ? {
               ...messagesToResponses(withoutMessagesThinking(body), this.target.model),

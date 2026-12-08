@@ -1493,8 +1493,14 @@ describe('ProviderTransportOwner generations', () => {
     expect(proxy.close).toHaveBeenCalledTimes(1)
   })
 
-  it('gives Pi a native xAI Responses bridge that preserves encrypted reasoning items', async () => {
+  it('sanitizes Pi native xAI requests while preserving encrypted reasoning and SSE', async () => {
     const reasoning = { type: 'reasoning', id: 'rs_1', encrypted_content: 'fixture-ciphertext' }
+    const toolResult = {
+      type: 'function_call_output',
+      call_id: 'call_read',
+      output: 'Fixture data'
+    }
+    const search = { type: 'web_search', filters: { allowed_domains: ['example.test'] } }
     const event = {
       type: 'response.completed',
       response: { id: 'resp_1', status: 'completed', output: [reasoning] }
@@ -1540,7 +1546,15 @@ describe('ProviderTransportOwner generations', () => {
       if (!provider?.baseUrl || !piModelBridge) throw new Error('expected a Pi model bridge')
       expect(provider.apiEndpoints).toEqual(['responses'])
       expect(generation.providerModelCatalog?.[0]?.provider.apiEndpoints).toEqual(['responses'])
-      const body = { model: 'client-alias', stream: true, store: false, input: [reasoning] }
+      const body = {
+        model: 'client-alias',
+        stream: true,
+        store: false,
+        include: ['reasoning.encrypted_content'],
+        safety_identifier: 'caller-fixture',
+        additional_tools: [{ ...search, external_web_access: true, search_context_size: 'low' }],
+        input: [{ ...reasoning, content: null }, toolResult]
+      }
       const response = await fetch(provider.baseUrl + '/v1/responses', {
         method: 'POST',
         headers: {
@@ -1555,7 +1569,14 @@ describe('ProviderTransportOwner generations', () => {
       const [url, init] = upstream.mock.calls[0]
       expect(url).toBe('https://api.x.ai/v1/responses')
       expect(new Headers(init?.headers).get('authorization')).toBe('Bearer xai-fixture')
-      expect(JSON.parse(String(init?.body))).toEqual({ ...body, model: 'grok-4.7' })
+      expect(JSON.parse(String(init?.body))).toEqual({
+        model: 'grok-4.7',
+        stream: true,
+        store: false,
+        include: body.include,
+        tools: [search],
+        input: [reasoning, toolResult]
+      })
     } finally {
       await generation.release()
     }
