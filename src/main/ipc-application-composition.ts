@@ -40,6 +40,7 @@ import { composeComputeAdmission, composeComputeServices } from './composition/c
 import type { ComputeHandlers } from './compute/handler-contract'
 import { composeComputeRecovery } from './composition/compute-recovery'
 import { composeConnectorRecovery, composeConnectors } from './composition/connectors'
+import { composeResearchSources } from './composition/research-sources'
 import { composeDelegation } from './composition/delegation'
 import { composeDesktopUtilities } from './composition/desktop-utilities'
 import { composeDocumentReading } from './composition/document-reading'
@@ -512,6 +513,7 @@ export const createApplicationModules = async (
     ...specialistCatalog,
     modules
   })
+  const researchSources = composeResearchSources(settingsBootstrap)
   const connectors = await composeConnectors({
     canRequestCredential,
     ...settingsBootstrap,
@@ -956,6 +958,7 @@ export const createApplicationModules = async (
     researchCatalog,
     ...notifications,
     connectors,
+    researchSources,
     computeServices,
     computeAdmission,
     delegation,

@@ -8,6 +8,9 @@
       "path": "./packages/connector-core/tsconfig.dev.json"
     },
     {
+      "path": "./packages/research-sources/tsconfig.dev.json"
+    },
+    {
       "path": "./packages/connector-builtins/tsconfig.dev.json"
     },
     {

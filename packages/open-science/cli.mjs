@@ -948,6 +948,22 @@ const authenticatedUrl = async (state, deps = DEFAULT_DEPS) => {
   return `http://127.0.0.1:${state.port}/?token=${encodeURIComponent(token)}`
 }
 
+// A plain login URL can be returned to an SDK or Agent. Use the independent
+// browser credential only for a direct launch on this computer.
+const openLocalWeb = async (state, deps) => {
+  const token = await deps.readWebToken(state.configRoot)
+  const response = await deps.fetch(`http://127.0.0.1:${state.port}/api/open-local-browser`, {
+    method: 'POST',
+    headers: { authorization: `Bearer ${token}` },
+    redirect: 'error'
+  })
+  if (response.status === 404 || response.status === 405) {
+    await openBrowser(await authenticatedUrl(state, deps))
+  } else if (!response.ok) {
+    throw new Error('Could not open the local browser.')
+  }
+}
+
 const readServiceBootstrap = async (state, deps = DEFAULT_DEPS) => {
   if (!state || !deps.isAlive(state.pid)) return false
   try {
@@ -1126,7 +1142,6 @@ export const startCommand = async (options, deps = DEFAULT_DEPS) => {
       'start',
       deps.fetch
     )
-    const url = await authenticatedUrl(existing, deps)
     if (options.json)
       deps.log(
         JSON.stringify({
@@ -1142,7 +1157,7 @@ export const startCommand = async (options, deps = DEFAULT_DEPS) => {
           'Persistent running could not be confirmed for this older service. Stop it from its App and start a compatible service when persistent running is needed.'
         )
     }
-    if (options.open) openBrowser(url)
+    if (options.open) await openLocalWeb(existing, deps)
     else if (!options.json) deps.log('Run "open-science url" to print a browser login URL.')
     return { state: existing, started: false }
   }
@@ -1180,7 +1195,7 @@ export const startCommand = async (options, deps = DEFAULT_DEPS) => {
             'Persistent running could not be confirmed for this older service. Stop it from its App and start a compatible service when persistent running is needed.'
           )
       }
-      if (options.open) openBrowser(await authenticatedUrl(state, deps))
+      if (options.open) await openLocalWeb(state, deps)
       else if (!options.json) deps.log('Run "open-science url" to print a browser login URL.')
       return { state, started: false }
     }
@@ -1327,7 +1342,6 @@ export const startCommand = async (options, deps = DEFAULT_DEPS) => {
     await rm(restartFile, { force: true }).catch(() =>
       deps.warn('Open-Science started, but its saved restart configuration could not be removed.')
     )
-  const url = await authenticatedUrl(state, deps)
   if (options.json) {
     const service = await (deps.requestServiceLifetime ?? requestServiceLifetime)(
       state.configRoot,
@@ -1338,7 +1352,7 @@ export const startCommand = async (options, deps = DEFAULT_DEPS) => {
       JSON.stringify({ result: 'started', ...state, lifetime: service?.lifetime ?? 'unknown' })
     )
   } else deps.log(`Open-Science started (PID ${state.pid}).`)
-  if (options.open) openBrowser(url)
+  if (options.open) await openLocalWeb(state, deps)
   else if (!options.json) deps.log('Run "open-science url" to print a browser login URL.')
   return { state, started: true }
 }
@@ -1605,7 +1619,7 @@ export const restartCommand = async (options, deps = DEFAULT_DEPS) => {
     { ...deps, log: () => {}, warn: () => {} }
   )
   if (options.json) deps.log(JSON.stringify({ result: 'restarted', ...started.state }))
-  else if (options.open !== false) openBrowser(await authenticatedUrl(started.state, deps))
+  else if (options.open !== false) await openLocalWeb(started.state, deps)
   return {
     result: 'restarted',
     ...started,

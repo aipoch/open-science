@@ -712,9 +712,7 @@
     },
     "connector_core": {
       "sources": [
-        "packages/connector-core/src/abortable-delay.ts",
         "packages/connector-core/src/registry.ts",
-        "packages/connector-core/src/request-policy.ts",
         "packages/connector-core/src/types.ts",
         "packages/connector-core/src/engine.ts",
         "packages/connector-core/tsconfig.test.json",
@@ -10489,7 +10487,8 @@
         "src/main/connectors/molecule-artifact-adapter.ts",
         "src/main/connectors/molecule-preview-tool.ts",
         "src/main/connectors/catalog.ts",
-        "src/main/connector-reload.ts"
+        "src/main/connector-reload.ts",
+        "src/main/connectors/pubmed-search-provider.ts"
       ],
       "layer": "application-service",
       "sourceLayers": {
@@ -11660,6 +11659,7 @@
         "src/main/settings/provider-validation-state.ts",
         "src/main/settings/types.ts",
         "src/shared/model-protocol-storage.ts",
+        "src/main/settings/research-source-credentials.ts",
         "src/shared/connector-template.ts"
       ],
       "layer": "record-codec",
@@ -11790,6 +11790,52 @@
         "node:path",
         "node:stream"
       ]
+    },
+    "package_research_sources": {
+      "sources": [
+        "packages/research-sources/package.json",
+        "packages/research-sources/src/pubmed.ts",
+        "packages/research-sources/tsc.cjs",
+        "packages/research-sources/tsconfig.dev.json",
+        "packages/research-sources/tsconfig.json",
+        "packages/research-sources/tsconfig.test.json",
+        "packages/research-sources/vitest.config.ts",
+        "packages/research-sources/test/packed-runtime.mjs",
+        "packages/research-sources/src/errors.ts",
+        "packages/research-sources/src/http.ts",
+        "packages/research-sources/src/abortable-delay.ts",
+        "packages/research-sources/src/request-policy.ts"
+      ],
+      "layer": "package",
+      "sourceLayers": {},
+      "consumerModules": [
+        "connector_builtins",
+        "main_connectors",
+        "desktop_composition",
+        "main_literature",
+        "settings_record_contracts",
+        "connector_core"
+      ],
+      "requiredTests": [
+        "packages/research-sources/src/pubmed.test.ts",
+        "packages/connector-builtins/src/pubmed.test.ts",
+        "src/main/composition/connector-application.test.ts",
+        "src/main/composition/research-sources.test.ts",
+        "packages/research-sources/src/errors.test.ts",
+        "src/main/literature/source-search.test.ts",
+        "packages/connector-core/src/engine.test.ts",
+        "packages/connector-core/src/request-policy.test.ts"
+      ],
+      "externalImports": [
+        "@xmldom/xmldom",
+        "vitest/config",
+        "zod",
+        "node:module",
+        "typescript/lib/tsc.js"
+      ],
+      "resourcePaths": ["packages/research-sources/LICENSE", "packages/research-sources/README.md"],
+      "resourceTests": ["packages/research-sources/src/pubmed.test.ts"],
+      "literalLoaders": true
     }
   }
 }

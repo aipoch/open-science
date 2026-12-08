@@ -83,7 +83,9 @@
     "src/main/literature/pdf-structure/ocr.test.ts",
     "src/main/literature/overview-batch.ts",
     "src/main/literature/overview-batch.test.ts",
-    "src/main/literature/citation-provenance.ts"
+    "src/main/literature/citation-provenance.ts",
+    "src/main/literature/source-search.ts",
+    "src/main/literature/source-search.test.ts"
   ],
   "interfacePaths": [
     "src/main/literature/command-owner.ts",
@@ -114,7 +116,8 @@
     "src/main/literature/full-text-index-sqlite-fixture.ts",
     "src/main/literature/collector.ts",
     "src/main/literature/overview.ts",
-    "src/main/literature/overview-batch.ts"
+    "src/main/literature/overview-batch.ts",
+    "src/main/literature/source-search.ts"
   ],
   "consumerModules": [],
   "testFiles": {
@@ -158,7 +161,8 @@
       "src/main/literature/collector-identity.test.ts",
       "src/main/literature/overview.test.ts",
       "src/main/literature/pdf-structure/ocr.test.ts",
-      "src/main/literature/overview-batch.test.ts"
+      "src/main/literature/overview-batch.test.ts",
+      "src/main/literature/source-search.test.ts"
     ],
     "contract": [
       "src/main/acp/auto-operation-inventory.test.ts",

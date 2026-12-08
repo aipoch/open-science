@@ -36,6 +36,7 @@ const plan = familyVerificationPlan([
   'pdf-structure',
   'pdf-translation',
   'research-film',
+  'research-sources',
   'literature-citations',
   'journal-catalog',
   'literature-discovery',
@@ -255,9 +256,19 @@ for (const e of entries) {
       specs.map((s, i) => `import * as E${i} from '${s}'; void E${i};`).join('\n')
     )
 
+    const privateSpecs = [
+      `${e.manifest.name}/src/index.js`,
+      ...(name === 'research-sources'
+        ? ['pubmed', 'errors'].flatMap((entry) => [
+            `${e.manifest.name}/src/${entry}.js`,
+            `${e.manifest.name}/dist/${entry}.js`
+          ])
+        : []),
+      ...(!Object.hasOwn(e.manifest.exports, '.') ? [e.manifest.name] : [])
+    ]
     await writeFile(
       join(consumer, 'check.mjs'),
-      `import assert from 'node:assert/strict';\nfor(const spec of ${JSON.stringify(specs)}) await import(spec);\nawait assert.rejects(import('${e.manifest.name}/src/index.js'),{code:'ERR_PACKAGE_PATH_NOT_EXPORTED'});\n`
+      `import assert from 'node:assert/strict';\nimport { createRequire } from 'node:module';\nconst require = createRequire(import.meta.url);\nfor(const spec of ${JSON.stringify(specs)}) await import(spec);\nfor(const spec of ${JSON.stringify(privateSpecs)}) {\n  await assert.rejects(import(spec),{code:'ERR_PACKAGE_PATH_NOT_EXPORTED'});\n  assert.throws(() => require(spec),{code:'ERR_PACKAGE_PATH_NOT_EXPORTED'});\n}\n`
     )
     await run(process.execPath, ['check.mjs'], consumer, 'consumer-' + name + '-runtime')
     if (
@@ -265,6 +276,7 @@ for (const e of entries) {
         'pdf-structure',
         'pdf-translation',
         'research-film',
+        'research-sources',
         'literature-citations',
         'journal-catalog',
         'literature-discovery',

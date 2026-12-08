@@ -1118,6 +1118,26 @@ export type CitationLocale = 'en-US' | 'zh-CN'
 
 export type LiteratureDuplicatePolicy = 'reuse' | 'separate' | 'fill-missing'
 
+type LiteratureImportRequest = { selectedItemIndexes?: number[] } & (
+  { content: string; items?: never } | { items: Record<string, unknown>[]; content?: never }
+) &
+  (
+    | {
+        mode: 'preview'
+        duplicatePolicy?: never
+        onTrashedMatch?: never
+        collectionId?: never
+        projectId?: never
+      }
+    | {
+        mode: 'commit'
+        duplicatePolicy?: LiteratureDuplicatePolicy
+        onTrashedMatch?: 'reject'
+        collectionId?: string
+        projectId?: string
+      }
+  )
+
 export type LiteratureReadingStatus = 'unread' | 'reading' | 'read'
 
 export type LiteratureReceipt = { kind: 'item' | 'collection' | 'candidate'; id: string } & Record<
@@ -1127,7 +1147,15 @@ export type LiteratureReceipt = { kind: 'item' | 'collection' | 'candidate'; id:
 
 export type LiteratureImportResult = {
   format: 'bibtex' | 'ris' | 'nbib' | 'items'
-  entries: Array<{ index: number; title: string; status: string } & Record<string, unknown>>
+  entries: Array<
+    {
+      index: number
+      title: string
+      status: string
+      existingItemId?: string
+      existingItemInTrash?: true
+    } & Record<string, unknown>
+  >
   errors: Array<{ preview: string; error: string }>
   truncated: boolean
   imported?: { itemIds: string[]; createdCount: number; reusedCount: number }
@@ -1725,6 +1753,23 @@ export class OpenScienceClient {
     request: { itemIds: string[]; styleId: string; locale: CitationLocale },
     options?: RequestOptions
   ): Promise<FormattedReferences>
+  /** Searches PubMed's first 9,999 matches; offset is 0–9,998 and limit is 1–50. */
+  searchLiteratureSource(
+    request: { source: 'pubmed'; query: string; offset?: number; limit?: number },
+    options?: RequestOptions
+  ): Promise<{
+    source: 'pubmed'
+    query: string
+    total: number
+    searchableTotal: number
+    offset: number
+    nextOffset: number | null
+    items: Record<string, unknown>[]
+    omittedPmids: string[]
+    /** Subset of omittedPmids identified as unsupported PubMed book or chapter records. */
+    unsupportedBookPmids?: string[]
+    unmatchedTerms?: string[]
+  }>
   /** Resolves a DOI, pmid:, pmcid: or arxiv: identifier through the service without saving it. */
   getReferenceMetadata(
     identifier: string,
@@ -1732,13 +1777,7 @@ export class OpenScienceClient {
   ): Promise<Record<string, unknown>>
   /** Preview never saves. Commit links imported records to projectId after import when supplied. */
   importLiterature(
-    request: { mode: 'preview' | 'commit'; selectedItemIndexes?: number[] } & (
-      { content: string; items?: never } | { items: Record<string, unknown>[]; content?: never }
-    ) & {
-        duplicatePolicy?: LiteratureDuplicatePolicy
-        collectionId?: string
-        projectId?: string
-      },
+    request: LiteratureImportRequest,
     options?: RequestOptions
   ): Promise<LiteratureImportResult>
   /** Resolves metadata, then adds or reuses the matching library record. */
