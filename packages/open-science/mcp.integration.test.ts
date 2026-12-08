@@ -609,10 +609,8 @@ it.each(['win32', undefined])('verifies MCP groups on platform %s', async (platf
   const { port } = JSON.parse(await readFile(join(agent.profile, 'web-service.json'), 'utf8'))
   const webService = join(agent.profile, 'web-service.json')
   const runtimeOwner = join(agent.profile, 'runtime-owner.json')
-  await writeFile(
-    webService,
-    JSON.stringify({ ...JSON.parse(await readFile(webService, 'utf8')), generation })
-  )
+  const serviceState = JSON.parse(await readFile(webService, 'utf8'))
+  await rm(webService)
   const writeOwner = (): Promise<void> =>
     writeFile(
       runtimeOwner,
@@ -624,7 +622,6 @@ it.each(['win32', undefined])('verifies MCP groups on platform %s', async (platf
         desktop: { generation, version }
       })
     )
-  await writeOwner()
   const [core, research, literature] = await Promise.all(
     (['core', 'research', 'literature'] as const).map((group) =>
       connectMcp(agent.profile, undefined, cli, group)
@@ -632,13 +629,13 @@ it.each(['win32', undefined])('verifies MCP groups on platform %s', async (platf
   )
   await Promise.all([core.listTools(), research.listTools(), literature.listTools()])
   const status = (): ReturnType<Client['callTool']> => core.callTool({ name: 'get_service_status' })
+  expect((await status()).structuredContent).toMatchObject({ result: { status: 'stopped' } })
+  await writeFile(webService, JSON.stringify({ ...serviceState, generation }))
+  await writeOwner()
   expect((await status()).structuredContent).toMatchObject({
     result: { upgrade: { mcp: { groupsVerified: false } } }
   })
   await research.callTool({ name: 'list_projects' })
-  await core.listTools()
-  await research.listTools()
-  await literature.listTools()
   const searched = await literature.callTool({
     name: 'search_literature',
     arguments: { query: 'readiness' }
@@ -677,7 +674,6 @@ it.each(['win32', undefined])('verifies MCP groups on platform %s', async (platf
       }
     }
   })
-  await Promise.all([core.listTools(), research.listTools(), literature.listTools()])
   await Promise.all([
     status(),
     research.callTool({ name: 'list_projects' }),
@@ -778,7 +774,7 @@ it('does not reuse old backend evidence when the replacement read-only call fail
         groupsVerified: false,
         groups: {
           core: {
-            toolsListVerified: false,
+            toolsListVerified: true,
             readOnlyCallVerified: false,
             readOnlyCallReason: 'service_instance_changed'
           }

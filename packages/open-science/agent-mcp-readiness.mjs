@@ -97,7 +97,6 @@ export const registerMcpGroup = async ({
   let toolsListedAt
   let listedCapabilityNames
   let listedCapabilityDigest
-  let toolsListedServiceInstance
   let readOnlyCall
   let pending = Promise.resolve()
   const enqueue = (task) => {
@@ -125,7 +124,6 @@ export const registerMcpGroup = async ({
         ...(toolsListedAt ? { toolsListedAt } : {}),
         ...(listedCapabilityNames ? { listedCapabilityNames } : {}),
         ...(listedCapabilityDigest ? { listedCapabilityDigest } : {}),
-        ...(toolsListedServiceInstance ? { toolsListedServiceInstance } : {}),
         ...(readOnlyCall ? { readOnlyCall } : {}),
         startedAt,
         lastSeenAt: now()
@@ -149,22 +147,19 @@ export const registerMcpGroup = async ({
     async heartbeat() {
       await write()
     },
-    async recordToolsListed({ names = [], serviceInstance: observedInstance }) {
+    async recordToolsListed({ names = [] }) {
       const normalizedNames = [...new Set(names)].filter((name) => typeof name === 'string').sort()
       const nextDigest = mcpCapabilityDigest(normalizedNames)
-      const instance = serviceInstance(observedInstance)
       if (
         toolsListed &&
         listedCapabilityDigest === nextDigest &&
-        JSON.stringify(listedCapabilityNames) === JSON.stringify(normalizedNames) &&
-        sameServiceInstance(toolsListedServiceInstance, instance)
+        JSON.stringify(listedCapabilityNames) === JSON.stringify(normalizedNames)
       )
         return
       toolsListed = true
       toolsListedAt ??= now()
       listedCapabilityNames = normalizedNames
       listedCapabilityDigest = nextDigest
-      toolsListedServiceInstance = instance
       await write()
     },
     async recordReadOnlyCallSucceeded({ capability, serviceInstance: observedInstance }) {
@@ -269,17 +264,13 @@ export const readMcpGroupStatus = async ({
     const toolsListVerified =
       current?.toolsListed === true &&
       typeof current.listedCapabilityDigest === 'string' &&
-      current.listedCapabilityDigest === (capabilityDigests[group] ?? current.capabilityDigest) &&
-      Boolean(serviceInstance(currentServiceInstance)) &&
-      sameServiceInstance(current.toolsListedServiceInstance, currentServiceInstance)
+      current.listedCapabilityDigest === (capabilityDigests[group] ?? current.capabilityDigest)
     const expectedInstance = serviceInstance(currentServiceInstance)
     const readOnlyCallVerified =
       Boolean(expectedInstance) &&
       sameServiceInstance(current?.readOnlyCall?.serviceInstance, expectedInstance)
     const readOnlyCallReason = !toolsListVerified
-      ? expectedInstance && current?.toolsListed
-        ? 'service_instance_changed'
-        : 'tools_list_required'
+      ? 'tools_list_required'
       : !expectedInstance
         ? 'service_instance_required'
         : !current?.readOnlyCall

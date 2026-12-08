@@ -92,16 +92,7 @@ export const createResearchMcpServer = ({
   // Validate in the adapter so invalid arguments get the same structured errors as CLI.
   server.server.registerCapabilities({ tools: {} })
   server.server.setRequestHandler(ListToolsRequestSchema, async () => {
-    const service = onToolsListed
-      ? await observeService({ configRoot: getRegistryRoot() ?? configRoot }).catch((error) => {
-          logMcpDiagnostic(`MCP ${group} tools/list service observation failed`, error)
-          return undefined
-        })
-      : undefined
-    await onToolsListed?.({
-      names: tools.map(({ name }) => name),
-      serviceInstance: service?.verifiedInstance
-    })
+    await onToolsListed?.({ names: tools.map(({ name }) => name) })
     return { tools }
   })
   server.server.setRequestHandler(CallToolRequestSchema, async ({ params }, extra) => {

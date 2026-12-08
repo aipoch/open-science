@@ -42,7 +42,7 @@ const verify = async (
   group: 'core' | 'research' | 'literature',
   serviceInstance = backend('backend-a')
 ): Promise<void> => {
-  await entry?.recordToolsListed({ names: [group], serviceInstance })
+  await entry?.recordToolsListed({ names: [group] })
   await entry?.recordReadOnlyCallSucceeded({
     capability: `read_${group}`,
     serviceInstance
@@ -248,7 +248,7 @@ it('requires tools/list and a successful read-only call from every MCP group', a
     })
 
   expect((await status()).fullLoopReady).toBe(false)
-  await entries[0]?.recordToolsListed({ names: ['core'], serviceInstance: backend('backend-a') })
+  await entries[0]?.recordToolsListed({ names: ['core'] })
   await entries[0]?.recordReadOnlyCallSucceeded({
     capability: 'read_core',
     serviceInstance: backend('backend-a')
@@ -271,10 +271,7 @@ it('requires tools/list and a successful read-only call from every MCP group', a
     serviceInstance: backend('backend-a')
   })
   expect((await status()).fullLoopReady).toBe(false)
-  await entries[2]?.recordToolsListed({
-    names: ['literature'],
-    serviceInstance: backend('backend-a')
-  })
+  await entries[2]?.recordToolsListed({ names: ['literature'] })
   expect((await status()).fullLoopReady).toBe(true)
   await Promise.all(entries.map((entry) => entry?.close()))
 })
@@ -336,6 +333,7 @@ it('rejects read-only evidence from an earlier backend generation', async () => 
   expect(changed.fullLoopReady).toBe(false)
   for (const group of groups) {
     expect(changed.groups[group]).toMatchObject({
+      toolsListVerified: true,
       readOnlyCallVerified: false,
       readOnlyCallReason: 'service_instance_changed'
     })

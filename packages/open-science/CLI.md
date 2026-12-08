@@ -601,9 +601,10 @@ for `start`, `stop`, and `restart`. Run these operations through the host-manage
 from your own terminal for the same Profile.
 
 Verify the authenticated backend version and instance, each server's initialize version and
-`tools/list`, and an actual read-only call in each group. A successful MCP handshake alone cannot
-confirm an upgrade. If work was interrupted, query its original request, Run, or operation ID
-before continuing.
+`tools/list`, and an actual read-only call in each group. The tool list can be read before the
+backend starts and remains valid for that MCP connection. Each read-only call must succeed on
+the current backend instance. A successful MCP handshake alone cannot confirm an upgrade. If
+work was interrupted, query its original request, Run, or operation ID before continuing.
 
 To uninstall, stop the services using that installation and run
 `npm uninstall --global @aipoch/open-science`. Research data and credentials are retained.
