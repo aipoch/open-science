@@ -4,6 +4,7 @@ import type {
   NotebookMemoryPolicyState,
   NotebookMemoryPolicyStateRequest
 } from '../../shared/notebook-memory'
+import { recoverAnchoredRemoval, removeAnchoredFile } from '../uploads/atomic-no-replace-publisher'
 import { withDataRootWrite } from '../storage/migration-state'
 import {
   forceCloseRetainedInstaller,
@@ -1256,7 +1257,10 @@ class NotebookRuntimeService {
     this.repairPolicy = new NotebookRuntimeRepairPolicy(runtimeRoot)
     this.recoveryCoordinator = new NotebookRecoveryCoordinator(runtimeRoot, this.repairPolicy, {
       ...workingCache,
-      verifyExecutable
+      packArchiveRemoval: { remove: removeAnchoredFile, recover: recoverAnchoredRemoval },
+      verifyExecutable,
+      hasUnreapedKernelProcesses: (environment) => this.hasUnreapedKernelProcesses(environment),
+      platform: options.platform
     })
     this.mcpRpcConnectionResolver = options.getMcpRpcConnection
     const runtimeSettings = options.notebookRuntimeSettings ?? EMPTY_NOTEBOOK_RUNTIME_SETTINGS
@@ -4106,6 +4110,14 @@ class NotebookRuntimeService {
   // Lists sessions with a cell mid-execution, for the pre-migration active-session warning.
   getActiveNotebookSessions(): { projectId: string; sessionId: string }[] {
     return this.sessionLifecycle.activeSessions()
+  }
+
+  // True while any Notebook workload may read or write the shared workload cache: live or pending
+  // kernels and shells, external reproductions, and tracked package/provision/execution operations.
+  hasWorkloadCacheActivity(): boolean {
+    return (
+      this.ownedResources().length > 0 || this.environmentOperations.snapshot().active.length > 0
+    )
   }
 
   // Main-only original-owner handles; never serialized into Notebook or Session packages.

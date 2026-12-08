@@ -351,6 +351,7 @@ describe('module test impact commands', () => {
   })
 
   it.each([
+    ['main_storage', 'src/main/storage/content-repository.ts'],
     ['upload_repository', 'src/main/uploads/pdf-ocr.ts'],
     ['user_skills_repository', 'src/main/skills/catalog.ts'],
     ['user_skills_repository', 'src/main/skills/user-skill-repository.ts'],
@@ -1483,8 +1484,7 @@ describe('Notebook package module boundaries', () => {
     [
       'src/main/notebook/dependency-analysis-adapter.ts',
       'src/main/notebook/dependency-analysis-adapter.test.ts'
-    ],
-    ['src/main/storage/content-repository.ts', 'src/main/storage/content-repository.test.ts']
+    ]
   ])('keeps host integrations without upstream package units for %s', (path, integration) => {
     const plan = createAffectedTestPlan([{ path, status: 'modified' }], graph)
     expect(plan.mode).toBe('selective')

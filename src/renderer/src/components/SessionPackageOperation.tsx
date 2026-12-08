@@ -737,8 +737,18 @@ export const SessionPackageOperation = ({
       })
       .catch(() => undefined)
   }, [sourceOperation, isWeb])
+  const presentationOpen = Boolean(
+    operation && open && !(operation.kind === 'import' && deferImports)
+  )
+  const [dialog, setDialog] = useState({ open: presentationOpen, revision: 0 })
+  if (dialog.open !== presentationOpen) {
+    // Replace any exiting overlay when reopening, but keep the dialog across receipt handoff.
+    setDialog({
+      open: presentationOpen,
+      revision: dialog.revision + (presentationOpen ? 1 : 0)
+    })
+  }
   if (isRemoteWeb || !operation) return null
-  const presentationOpen = open && !(operation.kind === 'import' && deferImports)
   const errorId = operation.browserReceiptOnly
     ? (primaryBrowserTransfer(operation)?.id ?? operation.id)
     : operation.id
@@ -1062,7 +1072,7 @@ export const SessionPackageOperation = ({
   )
   return (
     <>
-      <Dialog.Root open={presentationOpen} onOpenChange={setOpen}>
+      <Dialog.Root key={dialog.revision} open={presentationOpen} onOpenChange={setOpen}>
         <Dialog.Portal>
           <Dialog.Overlay className={dialogOverlayClassName} />
           <Dialog.Content

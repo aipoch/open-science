@@ -1,9 +1,9 @@
-import { mkdtemp, writeFile, rm, mkdir, stat } from 'node:fs/promises'
+import { mkdtemp, writeFile, rm, mkdir, readFile, stat } from 'node:fs/promises'
 import { join } from 'node:path'
 import { tmpdir } from 'node:os'
 import { afterEach, beforeEach, expect, it, vi } from 'vitest'
 import { createEngineAt } from '../src/engine.js'
-import { createPdfStructureEngine } from '../src/index.js'
+import { createPdfStructureEngine, inspectPdfStructureJobScratch } from '../src/index.js'
 const modelRecipe = { revision: 'test' }
 import * as workerResult from '../src/worker-result.js'
 import { isPdfStructureResourceLimitError } from '../src/errors.js'
@@ -170,6 +170,7 @@ it('rejects inputs above the bounded 50 MiB snapshot limit before spawning a wor
   const job = createEngineAt(root, { modelRecipe, runtime }).start(request)
   await expect(job.result).rejects.toThrow('PDF resources or request limits are unsupported.')
   expect(runtime.spawn).not.toHaveBeenCalled()
+  expect(job.pid).toBeNull()
   await job.stop()
 })
 afterEach(async () => {
@@ -255,8 +256,28 @@ it('retains the stop handle when the initial progress observer throws', async ()
     }
   })
   await expect(job.result).rejects.toThrow('observer failed')
+  // Hosts record the supervisor pid in their staging ownership receipt.
+  expect(job.pid).toBeGreaterThan(0)
   await job.stop()
   expect(runtime.stop).toHaveBeenCalledOnce()
+})
+
+it('inspects and removes only extractor-owned job scratch', async () => {
+  const root = await mkdtemp(join(tmpdir(), 'pdf-engine-job-scratch-'))
+  roots.push(root)
+  await expect(inspectPdfStructureJobScratch(root, true)).resolves.toBe(0)
+  await mkdir(join(root, 'extractor', 'geometry'), { recursive: true })
+  await writeFile(join(root, 'extractor', 'geometry', 'probe.json'), '{}')
+  await writeFile(join(root, 'input.pdf'), 'pdf')
+  await expect(inspectPdfStructureJobScratch(root, false)).resolves.toBe(2)
+  await writeFile(join(root, 'extractor', 'notes.txt'), 'keep')
+  // Hosts validate without removal first: removal stops at the first unexpected entry.
+  await expect(inspectPdfStructureJobScratch(root, false)).rejects.toThrow('Unexpected')
+  expect(await readFile(join(root, 'extractor', 'notes.txt'), 'utf8')).toBe('keep')
+  await rm(join(root, 'extractor', 'notes.txt'))
+  await expect(inspectPdfStructureJobScratch(root, true)).resolves.toBe(2)
+  await expect(stat(join(root, 'extractor'))).rejects.toMatchObject({ code: 'ENOENT' })
+  expect((await stat(join(root, 'input.pdf'))).isFile()).toBe(true)
 })
 
 it('retains scratch and retries when termination cannot be confirmed', async () => {

@@ -258,7 +258,8 @@
     "src/main/acp/permission-continuation-workflow.ts",
     "src/main/acp/question-continuation-workflow.ts",
     "src/main/acp/plan-continuation-workflow.ts",
-    "src/main/acp/runtime-continuation-composition.ts"
+    "src/main/acp/runtime-continuation-composition.ts",
+    "src/main/acp/turn-resource-snapshot-store.test.ts"
   ],
   "interfacePaths": [
     "src/main/acp/agent-process.ts",
@@ -445,7 +446,8 @@
       "src/main/acp/opencode-service.test.ts",
       "src/main/acp/opencode-store.test.ts",
       "src/main/acp/opencode-v2.integration.test.ts",
-      "src/main/acp/harness-turn-adapter.test.ts"
+      "src/main/acp/harness-turn-adapter.test.ts",
+      "src/main/acp/turn-resource-snapshot-store.test.ts"
     ],
     "contract": [
       "src/main/agent-framework/app-mcp-names.test.ts",

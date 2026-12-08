@@ -953,6 +953,7 @@ describe('preload bridge — public surface inventory', () => {
       'storage.acceptMissingDataRoot',
       'storage.ackDataRootHandoffFlush',
       'storage.cancelMigrate',
+      'storage.clearNotebookCache',
       'storage.commitAndRelaunch',
       'storage.detectActive',
       'storage.discardMigratedCopy',

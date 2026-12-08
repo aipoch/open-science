@@ -162,15 +162,22 @@ it.each(['deleted', 'unavailable', 'checksum', 'size', 'content-type'] as const)
   }
 )
 
-it.each([false, true])(
-  'round-trips Reading PDF metadata with excluded=%s and keeps it out of the Library',
-  async (excluded) => {
+it.each(['included', 'excluded', 'damaged'] as const)(
+  'round-trips Reading PDF metadata with attachment %s and keeps it out of the Library',
+  async (attachment) => {
+    const excluded = attachment !== 'included'
     const source = await setup(),
       target = await setup()
     await seed(source)
+    if (attachment === 'damaged')
+      await writeFile(join(source.storageRoot, 'content/blobs/paper'), createTestPdf('wrong'))
     const archive = join(source.storageRoot, 'paper.science')
     await source.service.exportTo({ projectId: 'project-1', sessionId: 'session-1' }, archive, {
       selectFiles: async (files) => {
+        if (attachment === 'damaged') {
+          expect(files).toEqual([])
+          return []
+        }
         expect(files).toHaveLength(1)
         expect(files[0]).toMatchObject({
           source: 'literature',
@@ -443,51 +450,45 @@ it('round-trips two versions of one Literature attachment across stored branches
   }
 })
 
-it.each(['bytes', 'binding', 'attachment-owner'])(
+it.each(['binding', 'attachment-owner'])(
   'rejects inconsistent Literature %s before publishing a package',
   async (kind) => {
     const source = await setup()
     await seed(source)
-    if (kind === 'bytes')
-      await writeFile(join(source.storageRoot, 'content/blobs/paper'), createTestPdf('wrong'))
-    else {
-      const value = session()
-      if (kind === 'binding')
-        value.runtimeContext = {
-          ...value.runtimeContext!,
-          pdfContext: {
-            version: 1,
-            bindings: [
-              { ...value.runtimeContext!.pdfContext!.bindings[0], checksum: '0'.repeat(64) }
-            ]
-          }
+    const value = session()
+    if (kind === 'binding')
+      value.runtimeContext = {
+        ...value.runtimeContext!,
+        pdfContext: {
+          version: 1,
+          bindings: [{ ...value.runtimeContext!.pdfContext!.bindings[0], checksum: '0'.repeat(64) }]
         }
-      else
-        value.messages = [
-          {
-            id: 'mention',
-            role: 'user',
-            content: 'Reference',
-            status: 'complete',
-            eventIds: [],
-            createdAt: 1,
-            updatedAt: 1,
-            parts: [
-              {
-                type: 'literature',
-                itemId: 'other-item',
-                metadataRevision: 1,
-                item: literatureItemInputSchema.parse({
-                  itemType: 'journalArticle',
-                  title: 'Another paper'
-                }),
-                attachmentVersionId: 'version-1'
-              }
-            ]
-          }
-        ]
-      await new SessionRepository(source.storageRoot).saveSession(value)
-    }
+      }
+    else
+      value.messages = [
+        {
+          id: 'mention',
+          role: 'user',
+          content: 'Reference',
+          status: 'complete',
+          eventIds: [],
+          createdAt: 1,
+          updatedAt: 1,
+          parts: [
+            {
+              type: 'literature',
+              itemId: 'other-item',
+              metadataRevision: 1,
+              item: literatureItemInputSchema.parse({
+                itemType: 'journalArticle',
+                title: 'Another paper'
+              }),
+              attachmentVersionId: 'version-1'
+            }
+          ]
+        }
+      ]
+    await new SessionRepository(source.storageRoot).saveSession(value)
     await expect(
       source.service.exportTo(
         { projectId: 'project-1', sessionId: 'session-1' },

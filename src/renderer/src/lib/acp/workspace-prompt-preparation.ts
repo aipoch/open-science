@@ -1,3 +1,8 @@
+import {
+  observeSendAttemptWait,
+  type SendAttemptIdentity
+} from '../../../../shared/send-attempt-diagnostics'
+import { startWorkspaceStoragePhase, workspaceMessageSendAttempt } from './workspace-send-attempt'
 import { confirmWorkspaceSendRollback, type WorkspaceSendCheck } from './workspace-operation-error'
 import { i18next } from '../../i18n'
 import { ApplicationCommandError } from '../../../../shared/application-command-contract'
@@ -7,6 +12,7 @@ import { useDesktopRuntimeRecoveryStore } from '../../stores/desktop-runtime-rec
 import { discardPreparedSessionConversationIntents } from '../../stores/session-conversation-intents'
 import { toPersistedSession, useSessionStore } from '../../stores/session-store'
 import {
+  confirmStoppedPreparation,
   loadPersistedSession,
   saveSessionInOrder
 } from '../session-persistence/session-persistence'
@@ -16,12 +22,13 @@ import {
 } from '../session-persistence/session-write-recovery'
 
 export type WorkspacePromptPreparation = SessionPromptPreparation & {
+  sendAttempt?: SendAttemptIdentity
   alreadyAdmitted?: true
 }
 
 type WorkspacePromptReceipt = Pick<
   WorkspacePromptPreparation,
-  'id' | 'sessionId' | 'promptMessageId' | 'authority'
+  'id' | 'sessionId' | 'promptMessageId' | 'authority' | 'sendAttempt'
 >
 
 const expiredPromptReceipts = new Map<string, WorkspacePromptReceipt>()
@@ -70,6 +77,7 @@ export const prepareWorkspacePrompt = async (
     id,
     previousAdmissionIds
   })
+  const sendAttempt = workspaceMessageSendAttempt(session.id, promptMessageId)
   let recovered: { error: unknown; id: string } | undefined
   const authority = await saveSessionInOrder(
     session,
@@ -98,6 +106,7 @@ export const prepareWorkspacePrompt = async (
       mode: 'runtime-transcript-authority'
     })
   const preparation: WorkspacePromptPreparation = {
+    ...(sendAttempt ? { sendAttempt } : {}),
     id: recovered?.id ?? authority.promptPreparation?.id ?? id,
     sessionId: session.id,
     promptMessageId,
@@ -129,6 +138,46 @@ export const prepareWorkspacePrompt = async (
   return preparation
 }
 
+// A direct conditional rollback can reach Main while the ordered renderer queue is
+// waiting for the original reply. Main serializes the decision with the original write.
+export const confirmUnacknowledgedPromptStop = async (
+  check: WorkspaceSendCheck,
+  session: Pick<PersistedChatSession, 'title' | 'cwd' | 'createdAt' | 'updatedAt'>
+): Promise<void> => {
+  const { title, cwd, createdAt, updatedAt } = session
+  const authority = await window.api.sessions.saveSession(
+    {
+      id: check.sessionId,
+      projectId: check.projectId,
+      title,
+      cwd,
+      createdAt,
+      updatedAt,
+      status: 'idle',
+      messages: []
+    },
+    {
+      conversationCommands: [
+        {
+          kind: 'rollback-prompt',
+          id: `prompt-rollback-${crypto.randomUUID()}`,
+          timestamp: Date.now(),
+          preparationId: check.id,
+          cancelUnconfirmed: true
+        }
+      ]
+    }
+  )
+  if (
+    authority.id !== check.sessionId ||
+    authority.projectId !== check.projectId ||
+    authority.promptPreparation?.id === check.id
+  )
+    throw new Error('Session storage did not confirm the stopped preparation.')
+  discardPreparedSessionConversationIntents(check.sessionId, check.id)
+  confirmStoppedPreparation(check.id, authority)
+}
+
 // Check the exact write receipt before releasing the preparation. Keep saved messages for retries with the same ID.
 export const reconcileExpiredWorkspacePrompt = async (
   preparation: WorkspacePromptReceipt
@@ -137,10 +186,16 @@ export const reconcileExpiredWorkspacePrompt = async (
   expiredPromptReceipts.set(sessionId, preparation)
   let authority: PersistedChatSession | undefined
   try {
-    authority = await loadPersistedSession(
-      { projectId: preparation.authority.projectId, sessionId },
-      undefined,
-      { bypassCache: true }
+    authority = await observeSendAttemptWait(
+      startWorkspaceStoragePhase(
+        preparation.sendAttempt,
+        preparation.authority,
+        'read-rollback-receipt'
+      ),
+      () =>
+        loadPersistedSession({ projectId: preparation.authority.projectId, sessionId }, undefined, {
+          bypassCache: true
+        })
     )
   } catch (error) {
     // Recheck before the next send so a failed read does not treat a saved message as missing.
@@ -176,21 +231,26 @@ export const rollbackWorkspacePrompt = async (
 ): Promise<boolean> => {
   discardPreparedSessionConversationIntents(preparation.sessionId, preparation.id)
   const source = useSessionStore.getState().sessions.find(({ id }) => id === preparation.sessionId)
-  const authority = await saveSessionInOrder(
-    source ? toPersistedSession(source) : preparation.authority,
-    undefined,
-    undefined,
-    {
-      conversationCommands: [
+  const authority = await observeSendAttemptWait(
+    startWorkspaceStoragePhase(preparation.sendAttempt, preparation.authority, 'rollback-prompt'),
+    () =>
+      saveSessionInOrder(
+        source ? toPersistedSession(source) : preparation.authority,
+        undefined,
+        undefined,
         {
-          kind: 'rollback-prompt',
-          id: `prompt-rollback-${crypto.randomUUID()}`,
-          timestamp: Date.now(),
-          preparationId: preparation.id,
-          ...(preserveSubmittedMessage ? { preserveSubmittedMessage: true } : {})
+          ...(preparation.sendAttempt ? { sendAttempt: preparation.sendAttempt } : {}),
+          conversationCommands: [
+            {
+              kind: 'rollback-prompt',
+              id: `prompt-rollback-${crypto.randomUUID()}`,
+              timestamp: Date.now(),
+              preparationId: preparation.id,
+              ...(preserveSubmittedMessage ? { preserveSubmittedMessage: true } : {})
+            }
+          ]
         }
-      ]
-    }
+      )
   )
   const admitted = hasNewPromptAdmission(
     authority,

@@ -113,6 +113,29 @@ const commit = (
 }
 
 describe('Main prompt preparation rollback authority', () => {
+  it('scopes cancellation before a prepare arrives to the issuing document and Session', () => {
+    const owner = new SessionPromptPreparationOwner()
+    const caller = new AbortController().signal
+    const other = new AbortController().signal
+    const base = fixture()
+    const command = prepare()
+    const cancel = {
+      kind: 'rollback-prompt' as const,
+      id: 'stop',
+      timestamp: 2,
+      preparationId: command.id,
+      cancelUnconfirmed: true as const
+    }
+    expect(owner.apply(base, [cancel], caller)).toBe(base)
+    expect(() => owner.apply(base, [command], caller)).toThrow()
+    const prepared = owner.apply(base, [command], new AbortController().signal, other)
+    expect(prepared.promptPreparation?.id).toBe(command.id)
+    expect(() => owner.apply(prepared, [cancel], caller)).toThrow()
+    expect(
+      owner.apply(prepared, [cancel], new AbortController().signal, other).promptPreparation
+    ).toBeUndefined()
+  })
+
   it.each([
     null,
     [[]],

@@ -17,6 +17,14 @@ import { useLiteratureHost } from '../renderer-host'
 import { LiteratureTable, LiteratureTextTooltip } from '../LiteratureTable'
 import { LiteratureImportDialogFrame } from './LiteratureImportDialogFrame'
 
+const referenceExamples = [
+  'https://doi.org/10.1038/nphys1170',
+  '10.1038/171737a0',
+  '1706.03762',
+  '35486828',
+  'PMC3690193'
+].join('\n')
+
 export function LiteratureLinkImportDialog({
   onClose,
   onCloseAutoFocus,
@@ -32,6 +40,7 @@ export function LiteratureLinkImportDialog({
   const { api } = useLiteratureHost()
   const id = useId()
   const [input, setInput] = useState('')
+  const [examplesOpen, setExamplesOpen] = useState(false)
   const [busy, setBusy] = useState(false)
   const [error, setError] = useState<string>()
   const [results, setResults] = useState<{ input: string; item?: LiteratureItemInput }[]>([])
@@ -170,6 +179,9 @@ export function LiteratureLinkImportDialog({
             className={cn(dialogFormTextareaClassName, 'min-h-24 resize-y')}
             rows={6}
             id={id}
+            placeholder={t('Examples\n{{examples}}', {
+              examples: referenceExamples
+            })}
             value={input}
             disabled={busy}
             autoFocus
@@ -194,9 +206,29 @@ export function LiteratureLinkImportDialog({
               }
             }}
           />
-          <p id={`${id}-help`} className="mt-2 text-xs leading-relaxed text-muted-foreground">
-            {t('Enter at most 100 references, one per line.')}
-          </p>
+          <div className="mt-2 flex flex-wrap items-center gap-x-2">
+            <p id={`${id}-help`} className="text-xs leading-relaxed text-muted-foreground">
+              {t('Enter at most 100 references, one per line.')}
+            </p>
+            <Button
+              type="button"
+              variant="link"
+              size="xs"
+              className="px-0"
+              aria-expanded={examplesOpen}
+              aria-controls={`${id}-examples`}
+              onClick={() => setExamplesOpen((open) => !open)}
+            >
+              {examplesOpen ? t('Hide examples') : t('View examples')}
+            </Button>
+          </div>
+          <pre
+            id={`${id}-examples`}
+            hidden={!examplesOpen}
+            className="mt-1 rounded-md bg-muted px-3 py-2 font-mono text-xs leading-relaxed whitespace-pre-wrap break-all"
+          >
+            {referenceExamples}
+          </pre>
         </div>
         {busy ? (
           <p role="status">{t('References checked: {{checked}}', { checked: results.length })}</p>

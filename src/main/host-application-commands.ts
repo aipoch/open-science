@@ -75,10 +75,12 @@ import type {
   DataRootValidationResult,
   DiscardMigratedCopyResult,
   MigrationOutcome,
+  NotebookCacheClearResult,
   RevealAppStorageResult,
   StorageInfo,
   StorageStatus
 } from '../shared/storage'
+import { clearNotebookCacheCommandContract } from '../shared/storage-commands'
 import type {
   AppInfo,
   UpdateApplyOptions,
@@ -346,6 +348,11 @@ const storageCommands = Object.freeze({
   cancelMigrate: defineApplicationCommand<'storage:cancel-migrate', readonly [], void>(
     'storage:cancel-migrate'
   ),
+  clearNotebookCache: defineApplicationCommand<
+    'storage:clear-notebook-cache',
+    readonly [],
+    NotebookCacheClearResult
+  >('storage:clear-notebook-cache', clearNotebookCacheCommandContract),
   commitAndRelaunch: defineApplicationCommand<
     'storage:commit-and-relaunch',
     readonly [request: StorageParentRequest],
@@ -661,6 +668,7 @@ type HostApplicationCommandDependencies = Readonly<{
       target?: RendererSessionPersistenceTarget
     ) => Promise<DataRootValidationResult>
     cancelMigrate: () => void
+    clearNotebookCache: () => Promise<NotebookCacheClearResult>
     commitAndRelaunch: (
       request: StorageParentRequest,
       target?: RendererSessionPersistenceTarget
@@ -880,6 +888,10 @@ const registerHostApplicationCommands = (
       'storage:cancel-migrate': ({ callerContext }) =>
         localCommand(callerContext, 'storage:cancel-migrate', () =>
           dependencies.storage.cancelMigrate()
+        ),
+      'storage:clear-notebook-cache': ({ callerContext }) =>
+        localCommand(callerContext, 'storage:clear-notebook-cache', () =>
+          dependencies.storage.clearNotebookCache()
         ),
       'storage:commit-and-relaunch': ({ args, callerContext }) =>
         localCommand(callerContext, 'storage:commit-and-relaunch', () =>

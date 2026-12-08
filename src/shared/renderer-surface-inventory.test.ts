@@ -398,6 +398,7 @@ const REMOTE_LOCAL_ONLY_CHANNELS: GroupedInventory = {
     'accept-missing-data-root',
     'ack-data-root-handoff-flush',
     'cancel-migrate',
+    'clear-notebook-cache',
     'commit-and-relaunch',
     'discard-migrated-copy',
     'inspect-data-root',

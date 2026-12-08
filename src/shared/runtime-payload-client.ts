@@ -1,4 +1,9 @@
 import {
+  isSendDiagnosticId,
+  readSendAttemptIdentity,
+  type SendAttemptScope
+} from './send-attempt-diagnostics'
+import {
   ApplicationCommandError,
   parseApplicationCommandError
 } from './application-command-contract'
@@ -26,6 +31,7 @@ export function createRuntimePayloadClient(options: {
   invoke: Invoke
   encode: (value: unknown) => string
   decode: (value: string) => unknown
+  onSavePayload?: (identity: SendAttemptScope, byteLength: number) => void
   signal: () => AbortSignal
 }): { invoke: Invoke } {
   let pending = 0
@@ -56,6 +62,25 @@ export function createRuntimePayloadClient(options: {
         ? options.encode(args)
         : undefined
       const bytes = encoded === undefined ? undefined : new TextEncoder().encode(encoded)
+      if (channel === 'sessions:save-session' && bytes && options.onSavePayload) {
+        const saveOptions = args[1] as { sendAttempt?: unknown } | undefined
+        const identity = readSendAttemptIdentity(saveOptions?.sendAttempt)
+        if (identity) {
+          try {
+            const session = args[0] as { id?: unknown; projectId?: unknown } | undefined
+            options.onSavePayload(
+              {
+                ...identity,
+                ...(isSendDiagnosticId(session?.id) ? { sessionId: session.id } : {}),
+                ...(isSendDiagnosticId(session?.projectId) ? { projectId: session.projectId } : {})
+              },
+              bytes.byteLength
+            )
+          } catch {
+            // Observing encoded size must never change delivery.
+          }
+        }
+      }
       if (bytes !== undefined && bytes.length > RUNTIME_PAYLOAD_INLINE_BYTES) {
         if (
           bytes.length >

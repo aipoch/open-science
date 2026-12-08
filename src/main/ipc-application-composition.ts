@@ -903,7 +903,7 @@ export const createApplicationModules = async (
     uploadTeamCase: (input, signal) =>
       settingsBootstrap.settingsService.uploadTeamCase(input, signal),
     enqueuePackageFile: (path, onReleased) =>
-      sessionPackageSurfaces.sessionPackageDesktop.enqueueFile(path, onReleased),
+      sessionPackageSurfaces.sessionPackageDesktop.enqueueFile(path, onReleased, true),
     isImportBusy: () =>
       sessionPackageSurfaces.sessionPackageDesktop.operations.active ||
       sessionPackageSurfaces.browserPackageImport.active,

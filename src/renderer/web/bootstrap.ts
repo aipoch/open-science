@@ -95,7 +95,8 @@ const DOMAIN_OWNED_WEB_RPC_CHANNELS = new Set([
   'settings:codebuddy-account',
   'settings:lab-wait-login',
   'settings:install-codex',
-  'settings:install-opencode'
+  'settings:install-opencode',
+  'sessions:import-package'
 ])
 
 // LAN access uses HTTP. Browsers keep getRandomValues available there but hide randomUUID.
@@ -303,8 +304,12 @@ const invokeRaw = async (
   const waitsForBuiltInSteering =
     channel === 'acp:steer-follow-up' &&
     (steeringFramework === undefined || steeringFramework === 'open-science-agent')
+  // Retrying a failed catalog download can wait for project selection after the download.
+  const waitsForPackageRetry =
+    channel === 'sessions:package-operation' &&
+    (args[0] as { action?: string } | undefined)?.action === 'retry-import'
   const { response, body } = await (
-    waitsForBuiltInSteering || DOMAIN_OWNED_WEB_RPC_CHANNELS.has(channel)
+    waitsForBuiltInSteering || waitsForPackageRetry || DOMAIN_OWNED_WEB_RPC_CHANNELS.has(channel)
       ? request(connectionSignal)
       : withRequestTimeout(
           WEB_RPC_TIMEOUT_MS,
@@ -345,6 +350,13 @@ const invokeRaw = async (
 
 let supportsPayload = false
 const payloadClient = createRuntimePayloadClient({
+  onSavePayload: (identity, byteLength) =>
+    window.api?.diagnostics?.reportRendererFailure({
+      source: 'handled-error',
+      surface: 'workspace',
+      errorCategory: 'unknown',
+      sendAttempt: { ...identity, phase: 'save-payload', result: 'completed', byteLength }
+    }),
   invoke: invokeRaw,
   encode: (value) => JSON.stringify(value, encodeBinary),
   decode: (value) => JSON.parse(value, reviveBinary),
