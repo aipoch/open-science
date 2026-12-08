@@ -1,3 +1,9 @@
+import { isLocalPathCoveredByRoot } from '../../shared/local-fs'
+import {
+  physicalShellOperationPath,
+  shellFilesystemOperations,
+  type ShellFilesystemOperation
+} from './shell-filesystem-preflight'
 import { strictNetworkRuleMatches } from '@aipoch/notebook-network-sandbox/network-address'
 import type { NetworkApprovalRecordStatus } from '../../shared/sandbox-network-approval'
 import {
@@ -385,6 +391,19 @@ class NotebookNetworkSandboxOwner implements NotebookProcessSandbox {
       result: Promise<NotebookNetworkDecision>
     }
   >()
+  private readonly filesystemViolations = new Map<string, ShellFilesystemOperation>()
+
+  takeFilesystemViolation(input: {
+    projectId: string
+    sessionId: string
+    runId?: string
+  }): ShellFilesystemOperation | undefined {
+    const key = JSON.stringify([input.projectId, input.sessionId, input.runId])
+    const record = this.filesystemViolations.get(key)
+    this.filesystemViolations.delete(key)
+    return record
+  }
+
   private sandbox: NotebookNetworkSandbox | undefined
   private initializePromise: Promise<void> | undefined
   private initialized = false
@@ -723,6 +742,54 @@ class NotebookNetworkSandboxOwner implements NotebookProcessSandbox {
         return normalized.ok ? [normalized.hostname] : []
       })
     )
+    const filesystem = {
+      restrictFolders,
+      privateRoot: homedir(),
+      readOnlyRoots: [
+        ...invocation.filesystem.readOnlyRoots,
+        ...(authorityRoot && restrictFolders !== true ? [authorityRoot] : []),
+        ...skillReadRoots,
+        ...(invocation.target?.kind === 'wsl2' || this.platform === 'win32'
+          ? []
+          : environmentPathRoots(env, this.platform)),
+        ...(nativeWindows ? [] : applicableGrantedRoots.map((root) => root.path)),
+        ...(this.trustBundle ? [this.trustBundle.path] : [])
+      ],
+      ...(nativeWindows
+        ? {
+            optionalReadOnlyRoots: [
+              ...(invocation.filesystem.optionalReadOnlyRoots ?? []),
+              ...applicableGrantedRoots.map((root) => root.path),
+              ...environmentPathRoots(env, this.platform)
+            ],
+            optionalReadWriteRoots: [
+              ...(invocation.filesystem.optionalReadWriteRoots ?? []),
+              ...applicableGrantedRoots
+                .filter((root) => root.access === 'rw')
+                .map((root) => root.path)
+            ].filter((path) => !coversAuthority(path))
+          }
+        : {}),
+      readWriteRoots: [
+        ...invocation.filesystem.readWriteRoots,
+        commandTempRoot,
+        ...(nativeWindows
+          ? []
+          : applicableGrantedRoots.filter((root) => root.access === 'rw').map((root) => root.path))
+      ].filter((path) => !coversAuthority(path)),
+      deniedReadRoots: invocation.filesystem.deniedReadRoots,
+      deniedWriteRoots: [
+        ...invocation.filesystem.deniedWriteRoots,
+        ...authorityWriteDenyRoots(this.options.configRoot),
+        ...skillReadRoots,
+        ...protectedWriteRoots([
+          ...invocation.filesystem.readWriteRoots,
+          ...(invocation.filesystem.optionalReadWriteRoots ?? []),
+          ...applicableGrantedRoots.filter((root) => root.access === 'rw').map((root) => root.path)
+        ]),
+        ...(this.trustBundle ? [this.trustBundle.path] : [])
+      ]
+    }
     let wrapped: Awaited<ReturnType<NotebookNetworkSandbox['wrap']>> | undefined
     try {
       wrapped = await this.sandbox!.wrap({
@@ -751,58 +818,7 @@ class NotebookNetworkSandboxOwner implements NotebookProcessSandbox {
         ...(invocation.windowsShellControlPipe
           ? { windowsShellControlPipe: invocation.windowsShellControlPipe }
           : {}),
-        filesystem: {
-          restrictFolders,
-          privateRoot: homedir(),
-          readOnlyRoots: [
-            ...invocation.filesystem.readOnlyRoots,
-            ...(authorityRoot && restrictFolders !== true ? [authorityRoot] : []),
-            ...skillReadRoots,
-            ...(invocation.target?.kind === 'wsl2' || this.platform === 'win32'
-              ? []
-              : environmentPathRoots(env, this.platform)),
-            ...(nativeWindows ? [] : applicableGrantedRoots.map((root) => root.path)),
-            ...(this.trustBundle ? [this.trustBundle.path] : [])
-          ],
-          ...(nativeWindows
-            ? {
-                optionalReadOnlyRoots: [
-                  ...(invocation.filesystem.optionalReadOnlyRoots ?? []),
-                  ...applicableGrantedRoots.map((root) => root.path),
-                  ...environmentPathRoots(env, this.platform)
-                ],
-                optionalReadWriteRoots: [
-                  ...(invocation.filesystem.optionalReadWriteRoots ?? []),
-                  ...applicableGrantedRoots
-                    .filter((root) => root.access === 'rw')
-                    .map((root) => root.path)
-                ].filter((path) => !coversAuthority(path))
-              }
-            : {}),
-          readWriteRoots: [
-            ...invocation.filesystem.readWriteRoots,
-            commandTempRoot,
-            ...(nativeWindows
-              ? []
-              : applicableGrantedRoots
-                  .filter((root) => root.access === 'rw')
-                  .map((root) => root.path))
-          ].filter((path) => !coversAuthority(path)),
-          deniedReadRoots: invocation.filesystem.deniedReadRoots,
-          deniedWriteRoots: [
-            ...invocation.filesystem.deniedWriteRoots,
-            ...authorityWriteDenyRoots(this.options.configRoot),
-            ...skillReadRoots,
-            ...protectedWriteRoots([
-              ...invocation.filesystem.readWriteRoots,
-              ...(invocation.filesystem.optionalReadWriteRoots ?? []),
-              ...applicableGrantedRoots
-                .filter((root) => root.access === 'rw')
-                .map((root) => root.path)
-            ]),
-            ...(this.trustBundle ? [this.trustBundle.path] : [])
-          ]
-        },
+        filesystem,
         ...(invocation.signal ? { signal: invocation.signal } : {}),
         onNetworkAccessRequest: async (request) => {
           if (activeSignal?.aborted) return false
@@ -1322,6 +1338,54 @@ class NotebookNetworkSandboxOwner implements NotebookProcessSandbox {
           wrapped.setExecutionActive(false)
           wrapped.resetNetworkConnections()
         }
+      },
+      checkFilesystemAccess: async (request) => {
+        if (this.platform === 'win32' || target.kind === 'wsl2' || invocation.runtime !== 'bash')
+          return undefined
+        const operations = await shellFilesystemOperations(request.commandText, request.cwd)
+        const covered = (roots: readonly string[], path: string): boolean =>
+          roots.some((root) => isLocalPathCoveredByRoot(path, physicalPath(root), this.platform))
+        for (const operation of operations) {
+          const path = await physicalShellOperationPath(operation.path)
+          if (!path) continue
+          if (path === '/dev/null') continue
+          const denied =
+            operation.access === 'rw'
+              ? covered([...filesystem.deniedReadRoots, ...filesystem.deniedWriteRoots], path) ||
+                (restrictFolders !== false && !covered(filesystem.readWriteRoots, path)) ||
+                (covered(filesystem.readOnlyRoots, path) &&
+                  !covered(filesystem.readWriteRoots, path))
+              : covered(filesystem.deniedReadRoots, path) ||
+                (restrictFolders !== false &&
+                  covered(
+                    this.platform === 'darwin'
+                      ? [
+                          homedir(),
+                          '/Users',
+                          '/Volumes',
+                          tmpdir(),
+                          '/tmp',
+                          '/private/tmp',
+                          '/var/tmp',
+                          '/private/var/tmp'
+                        ]
+                      : [homedir(), '/home', '/mnt', '/media', '/run/media', '/tmp', '/var/tmp'],
+                    path
+                  ) &&
+                  !covered([...filesystem.readOnlyRoots, ...filesystem.readWriteRoots], path))
+          if (!denied) continue
+          const key = JSON.stringify([
+            invocation.projectId,
+            invocation.sessionId,
+            request.executionReference
+          ])
+          if (!request.executionReference) return undefined
+          if (this.filesystemViolations.size >= 1024)
+            this.filesystemViolations.delete(this.filesystemViolations.keys().next().value!)
+          this.filesystemViolations.set(key, { ...operation, path })
+          return `OPEN_SCIENCE_FILESYSTEM_ACCESS_BLOCKED: ${path}. The host refused this literal file operation before dispatch; folder access requires approval.`
+        }
+        return undefined
       },
       waitForNetworkApprovals,
       networkApprovalRetryRequired: () => retryRequired,
@@ -2051,6 +2115,7 @@ class NotebookNetworkSandboxOwner implements NotebookProcessSandbox {
   async dispose(): Promise<void> {
     await this.runtimeAccessQueue
     this.cancelledRuntimeAccess.clear()
+    this.filesystemViolations.clear()
     await this.initializePromise?.catch(() => undefined)
     try {
       await this.sandbox?.dispose()

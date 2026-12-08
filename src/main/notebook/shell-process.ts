@@ -1547,6 +1547,7 @@ class NotebookShellProcessAdapter implements NotebookShellProcess {
           }
           let retryCleanup: (() => Promise<boolean>) | undefined
           return {
+            checkFilesystemAccess: preparedLaunch.sandboxed?.checkFilesystemAccess,
             memoryProbe: preparedLaunch.sandboxed?.memoryProbe,
             completion: runShellCommand({
               ...cell,

@@ -111,6 +111,11 @@ export type NotebookSandboxedSpawn = Readonly<{
     signal?: AbortSignal
     onNetworkWaitChange?: (waiting: boolean) => void
   }) => () => void
+  checkFilesystemAccess?: (request: {
+    commandText: string
+    cwd: string
+    executionReference?: string
+  }) => Promise<string | undefined>
   waitForNetworkApprovals?: () => Promise<void>
   networkApprovalRetryRequired?: () => boolean
   onNetworkWaitChange?: (listener: (waiting: boolean) => void) => () => void

@@ -46,6 +46,7 @@ type Launch = (
     request: NotebookShellProcessRequest,
     onNetworkWaitChange: (waiting: boolean) => void
   ) => () => void | Promise<boolean | void>
+  checkFilesystemAccess?: NotebookSandboxedSpawn['checkFilesystemAccess']
   retryCleanup?: () => Promise<boolean>
   annotateStderr?: (stderr: string, stdout?: string) => string
 }>
@@ -150,6 +151,7 @@ export class ShellCellSession {
   }
   private lifetime = new AbortController()
   private beginExecution?: Awaited<ReturnType<Launch>>['beginExecution']
+  private checkFilesystemAccess?: Awaited<ReturnType<Launch>>['checkFilesystemAccess']
   private annotateStderr?: Awaited<ReturnType<Launch>>['annotateStderr']
   private cell?: Cell
   private closed = false
@@ -490,6 +492,7 @@ export class ShellCellSession {
           this.nativeControl ? control?.name : undefined
         )
         this.beginExecution = launched.beginExecution
+        this.checkFilesystemAccess = launched.checkFilesystemAccess
         this.annotateStderr = launched.annotateStderr
         this.retryCleanup = launched.retryCleanup
         this.completion = launched.completion.then((exit) => {
@@ -548,6 +551,19 @@ export class ShellCellSession {
         }
       }
       if (!this.child) return await result
+      const refusal = await this.checkFilesystemAccess?.({
+        commandText: request.command,
+        cwd: request.cwd,
+        executionReference: request.executionReference
+      })
+      if (refusal)
+        return {
+          stdout: '',
+          stderr: refusal,
+          exitCode: 1,
+          kernelDispatched: false,
+          executionStarted: false
+        }
       endExecution = this.beginExecution?.(request, (waiting) => {
         waitingForNetwork = waiting
         timer?.setPaused(waiting)

@@ -20,6 +20,11 @@ import type { NotebookShellProcessRequest } from './shell-process'
 import { NOTEBOOK_TEXT_LIMIT_BYTES, NOTEBOOK_DIAGNOSTIC_RESERVE_BYTES } from './content-limits'
 import { shellNpmPaths } from './shell-npm-environment'
 import { NotebookNetworkSandboxOwner } from './network-sandbox-owner'
+import {
+  ShellFolderAccessApprovalOwner,
+  type ShellFolderAccessOutcome
+} from './shell-folder-access-approval'
+import type { GrantedLocalRoot } from '../../shared/local-fs'
 import { DEFAULT_NOTEBOOK_NETWORK_SETTINGS } from '../../shared/notebook-network'
 import { healthyNotebookExecutionAdmission } from './memory-policy.test-support'
 
@@ -60,6 +65,97 @@ describe('persistent platform shell cells', () => {
     vi.unstubAllEnvs()
     await rm(root, { recursive: true, force: true })
   })
+
+  it.skipIf(process.platform !== 'darwin')(
+    'authorizes host-recorded reads and upgrades without replaying an append',
+    async () => {
+      root = await realpath(root)
+      const workspace = join(root, 'workspace')
+      const external = join(root, 'external')
+      const file = join(external, 'input.txt')
+      await mkdir(external)
+      await writeFile(file, 'hello\n')
+      let grants: GrantedLocalRoot[] = []
+      sandbox = new NotebookNetworkSandboxOwner({
+        resourceRoot: join(process.cwd(), 'packages/notebook-network-sandbox/vendor'),
+        temporaryRoot: join(workspace, 'commands'),
+        getSettings: async () => DEFAULT_NOTEBOOK_NETWORK_SETTINGS,
+        getFolderRestrictionEnabled: async () => true,
+        getGrantedLocalRoots: async () => grants,
+        persistAlwaysAllow: async () => DEFAULT_NOTEBOOK_NETWORK_SETTINGS,
+        requestDecision: async () => 'deny'
+      })
+      adapter = new NotebookShellProcessAdapter(process.platform, sandbox)
+      let choice = 'allow-ro'
+      const permission = vi.fn(
+        async (input: import('../acp/permission-broker').AppPermissionRequest) => {
+          await input.beforeRespond?.(choice)
+          return choice
+        }
+      )
+      const approval = new ShellFolderAccessApprovalOwner({
+        configRoot: join(root, 'config'),
+        dataRoot: join(root, 'data'),
+        homePath: () => '/Users/test',
+        getFilesystemViolation: async (input) => sandbox!.takeFilesystemViolation(input),
+        getGrantedLocalRoots: async () => grants,
+        grantRoot: async (grant) => {
+          grants = [{ id: 'external', name: 'external', ...grant }]
+          return grants
+        },
+        requestPermission: permission
+      })
+      const execute = async (
+        code: string,
+        runId: string
+      ): Promise<{
+        result: import('./shell-process-contract').NotebookShellResult
+        outcome: ShellFolderAccessOutcome
+      }> => {
+        const result = await adapter.execute({
+          ...request(code),
+          runId,
+          executionReference: runId,
+          notebookSessionRoot: workspace,
+          environment: { PATH: '/usr/bin:/bin' },
+          grantedRoots: grants
+        })
+        const outcome = await approval.maybeRequestForShellResult({
+          projectId: 'project',
+          sessionId: 'one',
+          runId,
+          cwd: workspace,
+          result
+        })
+        return { result, outcome }
+      }
+      const read = await execute(`cat '${file}'`, 'read')
+      expect(read.result).toMatchObject({ exitCode: 1, executionStarted: false })
+      expect(read.outcome).toMatchObject({ status: 'granted', access: 'ro' })
+      expect((await execute(`cat '${file}'`, 'read-retry')).result).toMatchObject({
+        exitCode: 0,
+        stdout: 'hello\n'
+      })
+      const append = `printf 'world\\n' >> '${file}'`
+      choice = 'deny'
+      expect((await execute(append, 'denied-upgrade')).outcome).toMatchObject({ status: 'denied' })
+      expect(await readFile(file, 'utf8')).toBe('hello\n')
+      choice = 'allow-rw'
+      expect((await execute(append, 'upgrade')).outcome).toMatchObject({
+        status: 'granted',
+        access: 'rw'
+      })
+      expect(await readFile(file, 'utf8')).toBe('hello\n')
+      expect((await execute(append, 'append-retry')).result.exitCode).toBe(0)
+      expect(await readFile(file, 'utf8')).toBe('hello\nworld\n')
+      const count = permission.mock.calls.length
+      expect(
+        (await execute(`printf 'cat: ${file}: Permission denied'`, 'forgery')).outcome
+      ).toMatchObject({ status: 'skipped' })
+      expect(permission).toHaveBeenCalledTimes(count)
+    },
+    30_000
+  )
 
   it
     .skipIf(

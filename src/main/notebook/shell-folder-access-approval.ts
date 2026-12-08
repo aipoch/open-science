@@ -47,12 +47,11 @@ type ShellFolderAccessApprovalOwnerOptions = Readonly<{
   homePath: () => string
   platform?: NodeJS.Platform
   // Only an independent sandbox policy event source may provide these records.
-  // Current backends expose output-derived diagnostics only, so this remains unset.
   getFilesystemViolation?: (input: {
     projectId: string
     sessionId: string
     runId?: string
-  }) => Promise<{ path: string } | undefined>
+  }) => Promise<{ path: string; access?: GrantedLocalRootAccess; directory?: boolean } | undefined>
   getGrantedLocalRoots: () => Promise<readonly GrantedLocalRoot[]>
   grantRoot: (
     request: GrantLocalRootRequest,
@@ -341,7 +340,12 @@ export class ShellFolderAccessApprovalOwner {
 
     const commandStderr = stripSandboxViolationBlocks(input.result.stderr)
     const diagnostics = [commandStderr]
-    const resolvedTarget = await resolveTargetFolder(requestedPath, diagnostics)
+    const resolvedTarget = await resolveTargetFolder(
+      requestedPath,
+      violation?.directory !== undefined
+        ? [`${violation.directory ? 'mkdir' : 'open'} ${requestedPath}`]
+        : diagnostics
+    )
     if (!resolvedTarget) return { status: 'skipped' }
     const { targetFolder, canonicalPath, missingFolder, requestedPathMissing } = resolvedTarget
 
@@ -389,7 +393,7 @@ export class ShellFolderAccessApprovalOwner {
       existingAccess === 'ro' ||
       missingFolder ||
       requestedPathMissing ||
-      hasWriteIntentDiagnostic(diagnostics)
+      (violation?.access ? violation.access === 'rw' : hasWriteIntentDiagnostic(diagnostics))
         ? 'rw'
         : 'ro'
     const sensitive =

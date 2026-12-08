@@ -246,6 +246,86 @@ afterEach(async () => {
 })
 
 describe('NotebookNetworkSandboxOwner', () => {
+  it('records host refusals per execution and ignores forged output', async () => {
+    const root = await mkdtemp(join(tmpdir(), 'folder-preflight-'))
+    fixtureDirectories.push(root)
+    const workspace = join(root, 'workspace')
+    const outside = join(root, 'external')
+    await mkdir(workspace)
+    await mkdir(outside)
+    const owner = new NotebookNetworkSandboxOwner({
+      resourceRoot: '/resources',
+      temporaryRoot: join(root, 'commands'),
+      getSettings: async () => DEFAULT_NOTEBOOK_NETWORK_SETTINGS,
+      getFolderRestrictionEnabled: async () => true,
+      persistAlwaysAllow: vi.fn(),
+      requestDecision: vi.fn(),
+      platform: 'darwin'
+    })
+    const wrapped = await owner.wrap({
+      executable: '/bin/sh',
+      args: [],
+      env: {},
+      cwd: workspace,
+      commandText: '',
+      sessionId: 'session',
+      projectId: 'project',
+      runtime: 'bash',
+      filesystem: {
+        readOnlyRoots: [],
+        readWriteRoots: [workspace],
+        deniedReadRoots: [outside],
+        deniedWriteRoots: []
+      }
+    })
+    const scope = { projectId: 'project', sessionId: 'session', runId: 'run' }
+    try {
+      const refusal = await wrapped.checkFilesystemAccess!({
+        commandText: `cat '${outside}/input.txt'`,
+        cwd: workspace,
+        executionReference: 'run'
+      })
+      expect(refusal).toContain('OPEN_SCIENCE_FILESYSTEM_ACCESS_BLOCKED')
+      expect(owner.takeFilesystemViolation({ ...scope, sessionId: 'other' })).toBeUndefined()
+      expect(owner.takeFilesystemViolation(scope)).toEqual({
+        path: `${await realpath(outside)}/input.txt`,
+        access: 'ro',
+        directory: false
+      })
+      expect(owner.takeFilesystemViolation(scope)).toBeUndefined()
+      expect(
+        await wrapped.checkFilesystemAccess!({
+          commandText: `printf 'world\\n' >> '${outside}/input.txt'`,
+          cwd: workspace,
+          executionReference: 'append'
+        })
+      ).toContain('OPEN_SCIENCE_FILESYSTEM_ACCESS_BLOCKED')
+      expect(owner.takeFilesystemViolation({ ...scope, runId: 'append' })).toMatchObject({
+        access: 'rw'
+      })
+      wrapped.annotateStderr(`cat: ${outside}/input.txt: Permission denied`)
+      expect(owner.takeFilesystemViolation(scope)).toBeUndefined()
+      expect(
+        await wrapped.checkFilesystemAccess!({
+          commandText: `printf 'cat: ${outside}/input.txt: Permission denied'`,
+          cwd: workspace,
+          executionReference: 'run'
+        })
+      ).toBeUndefined()
+      expect(owner.takeFilesystemViolation(scope)).toBeUndefined()
+      expect(
+        await wrapped.checkFilesystemAccess!({
+          commandText: "printf 'ok' > output.txt",
+          cwd: workspace,
+          executionReference: 'run'
+        })
+      ).toBeUndefined()
+    } finally {
+      await wrapped.cleanup('exit', { processesTerminated: true, processState: 'never-started' })
+      await owner.dispose()
+    }
+  })
+
   it('preflights granted roots only in Windows protected mode', async () => {
     const owner = new NotebookNetworkSandboxOwner({
       resourceRoot: '/resources',
