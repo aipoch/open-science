@@ -568,6 +568,7 @@ export type TaskApiErrorCode =
   | 'session_archived'
   | 'project_archived'
   | 'run_not_found'
+  | 'film_busy'
   | 'film_generation_changed'
   | 'film_not_found'
   | 'film_export_setup_required'

@@ -389,6 +389,11 @@ const policies = {
     'The receipt store is unavailable. Check the original request after the service becomes available.',
     { action: 'get_submission' }
   ],
+  film_busy: [
+    'agent',
+    'Another Film operation is already using the generator or MP4 encoder. Wait for it to finish before retrying.',
+    { action: 'get_session_film' }
+  ],
   film_generation_changed: [
     'agent',
     'The observed Film generation has changed. Read its status again.',

@@ -68,6 +68,15 @@ describe('Session Film Task API', () => {
     expect(result).toMatchObject({ branchId: 'other', result: { filmId: 'f' } })
     expect(JSON.stringify(result)).not.toContain('private')
   })
+  it('reports a busy generator and the public cause of an overlong scene draft', async () => {
+    const f = fixture()
+    f.start.mockRejectedValue(new Error('Another film is being generated. Wait for it to finish.'))
+    await expect(f.call('generate', {})).rejects.toMatchObject({ code: 'film_busy' })
+    f.status.mockResolvedValue({ error: 'The draft has 159 spoken words. Private diagnostics.' })
+    expect(await f.call('status', { mode: 'scene-video' })).toMatchObject({
+      error: 'The 3D narration draft exceeded the word limit (159 words).'
+    })
+  })
   it('rejects stale cancellation and only exports the exact published result', async () => {
     const f = fixture()
     await expect(f.call('cancel', { expectedStartedAt: 1 })).rejects.toThrow(/changed/)

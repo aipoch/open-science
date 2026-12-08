@@ -57,6 +57,13 @@ type FilmOutput = {
 }
 export type FilmResponse = (ResearchVideoPresentationRequest & StatusView) | FilmOutput
 
+function publicFilmError(message: string): string {
+  if (message === RESEARCH_FILM_SCENE_REQUIRED) return message
+  const words = /^The draft has (\d+) spoken words\./u.exec(message)
+  if (words) return `The 3D narration draft exceeded the word limit (${words[1]} words).`
+  return 'Film generation failed. Check the Film host logs.'
+}
+
 function statusView(value: ResearchVideoPresentationStatus): StatusView {
   const { result, progress, filmStep, generationBlock, canResume } = value
   return {
@@ -64,12 +71,7 @@ function statusView(value: ResearchVideoPresentationStatus): StatusView {
     filmStep,
     generationBlock,
     canResume,
-    ...(value.error && {
-      error:
-        value.error === RESEARCH_FILM_SCENE_REQUIRED
-          ? value.error
-          : 'Film generation failed. Check the Film host logs.'
-    }),
+    ...(value.error && { error: publicFilmError(value.error) }),
     ...(value.preflightError && {
       preflightError: [RESEARCH_FILM_SCENE_REQUIRED, RESEARCH_FILM_BUSY_MESSAGE].includes(
         value.preflightError
@@ -102,7 +104,15 @@ export async function sessionFilm(
   const target = { projectId: session.projectId, sessionId, branchId, mode: args.mode }
   const owner = ports.researchVideoPresentation
   signal.throwIfAborted()
-  if (action === 'generate') return { ...target, ...statusView(await owner.start(target, 'web')) }
+  if (action === 'generate') {
+    try {
+      return { ...target, ...statusView(await owner.start(target, 'web')) }
+    } catch (error) {
+      if (error instanceof Error && error.message === RESEARCH_FILM_BUSY_MESSAGE)
+        throw new TaskRunnerError('film_busy', error.message)
+      throw error
+    }
+  }
   if (action === 'cancel') {
     const { expectedStartedAt } = cancel.parse(raw)
     if (!owner.cancelObserved(target, expectedStartedAt))
@@ -186,6 +196,8 @@ export async function sessionFilm(
     }
   } catch (error) {
     await dispose()
+    if (error instanceof Error && error.message === 'A Film export is already running.')
+      throw new TaskRunnerError('film_busy', error.message)
     throw error
   }
 }

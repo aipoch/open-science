@@ -717,6 +717,7 @@ const taskErrorStatus = (error: TaskApiError): number => {
     error.code === 'notebook_runtime_unavailable' ||
     error.code === 'notebook_continuation_expired' ||
     error.code === 'session_read_only' ||
+    error.code === 'film_busy' ||
     error.code === 'film_generation_changed' ||
     error.code === 'session_branch_conflict' ||
     error.code === 'session_history_cursor_stale' ||
