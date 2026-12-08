@@ -50,6 +50,7 @@ const getProjectDbClient = (
         await mkdir(configRoot, { recursive: true })
         client = createProjectDbClient(configRoot)
         await migrationService.migrateApplicationDatabase(client, {
+          verificationMode: 'fast',
           ...migrationOptions,
           databasePath: projectDatabasePath(configRoot)
         })

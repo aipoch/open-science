@@ -51,12 +51,14 @@ import { permissionApprovalSummaryMigration } from './migrations/0032-permission
 import { computeJobHarvestRetryMigration } from './migrations/0033-compute-job-harvest-retry'
 import { projectArchiveRevisionMigration } from './migrations/0031-project-archive-revision'
 import { createHash } from 'node:crypto'
-import { access, rename, rm } from 'node:fs/promises'
+import { access, readdir, rename, rm } from 'node:fs/promises'
+import { basename, dirname } from 'node:path'
 
 import type { PrismaClient } from '@prisma/client'
 import type { DatabaseStartupErrorCode } from '../../shared/database-startup'
 
 import {
+  CURRENT_RUNTIME_SCHEMA_TABLES,
   RUNTIME_SCHEMA_BASELINE_CONTRACT,
   adaptMigrationOperationsForCurrentSchema,
   applyRuntimeSchemaBaseline,
@@ -1154,8 +1156,11 @@ type DatabaseMigrationBackupRetirement = {
   error?: unknown
 }
 
+type DatabaseVerificationMode = 'full' | 'fast'
+
 type SchemaMigrationOptions = {
   databasePath?: string
+  verificationMode?: DatabaseVerificationMode
   onProgress?: (progress: SchemaMigrationProgress) => void
   onCompatibilityVerified?: (compatibility: DatabaseCompatibility) => void
   onBackupReady?: (backup: DatabaseMigrationBackup) => void
@@ -1189,8 +1194,13 @@ const verifyForeignKeyIntegrity = async (client: PrismaClient): Promise<void> =>
   }
 }
 
-const verifyManagedFileVersionDomain = async (client: PrismaClient): Promise<void> => {
-  await verifyForeignKeyIntegrity(client)
+const verifyManagedFileVersionDomain = async (
+  client: PrismaClient,
+  options: { skipForeignKeyCheck?: boolean } = {}
+): Promise<void> => {
+  if (!options.skipForeignKeyCheck) {
+    await verifyForeignKeyIntegrity(client)
+  }
   // Repeated saves can durably reference a pending revision before the turn finalizes. Accept
   // that ancestry only within the same unfinished Agent ownership context, including crash staging.
   const violations = await migrationSqlExecutor.query<Array<{ kind: string; id: string }>>(
@@ -1272,8 +1282,10 @@ const runMigrationVerifiers = async (
   client: PrismaClient,
   verifiers: MigrationVerifiers,
   allowedSuffixChecks: AllowedSuffixCheckConstraints = {},
-  currentTableNames: ReadonlySet<string> = new Set()
+  currentTableNames: ReadonlySet<string> = new Set(),
+  options: { skipForeignKeyDataCheck?: boolean } = {}
 ): Promise<void> => {
+  let checkedExistingTables: ReadonlySet<string> | undefined
   for (const verifier of verifiers) {
     switch (verifier.kind) {
       case 'runtime-schema-baseline':
@@ -1287,11 +1299,26 @@ const runMigrationVerifiers = async (
         break
       case 'table-exists': {
         if (currentTableNames.has(verifier.table)) break
-        const rows = await client.$queryRaw<Array<{ name: string }>>`
-          SELECT "name" FROM "sqlite_schema"
-          WHERE "type" = 'table' AND "name" = ${verifier.table}
-        `
-        if (rows.length !== 1) {
+        if (!checkedExistingTables) {
+          const pendingTables = [
+            ...new Set(
+              verifiers.flatMap((entry) =>
+                entry.kind === 'table-exists' && !currentTableNames.has(entry.table)
+                  ? [entry.table]
+                  : []
+              )
+            )
+          ]
+          const placeholders = pendingTables.map(() => '?').join(', ')
+          const rows = await migrationSqlExecutor.query<Array<{ name: string }>>(
+            client,
+            `SELECT "name" FROM "sqlite_schema"
+             WHERE "type" = 'table' AND "name" IN (${placeholders})`,
+            ...pendingTables
+          )
+          checkedExistingTables = new Set(rows.map((row) => row.name))
+        }
+        if (!checkedExistingTables.has(verifier.table)) {
           throw new Error(`Migration verification found missing table ${verifier.table}.`)
         }
         break
@@ -1330,14 +1357,16 @@ const runMigrationVerifiers = async (
             `Migration verification found missing foreign key ${verifier.table}.${verifier.column} -> ${verifier.referencedTable}.${verifier.referencedColumn}.`
           )
         }
-        const violations = await migrationSqlExecutor.query<Array<{ table: string }>>(
-          client,
-          `PRAGMA foreign_key_check(${quotedTable})`
-        )
-        if (violations.length > 0) {
-          throw new Error(
-            `Migration verification found foreign-key violations in ${verifier.table}.`
+        if (!options.skipForeignKeyDataCheck) {
+          const violations = await migrationSqlExecutor.query<Array<{ table: string }>>(
+            client,
+            `PRAGMA foreign_key_check(${quotedTable})`
           )
+          if (violations.length > 0) {
+            throw new Error(
+              `Migration verification found foreign-key violations in ${verifier.table}.`
+            )
+          }
         }
         break
       }
@@ -1491,60 +1520,32 @@ const currentApplicationSchemaExtensions = {
   )
 } as const
 
-const verifyCurrentApplicationSchema = async (client: PrismaClient): Promise<void> => {
-  await verifyCurrentRuntimeSchema(client, currentApplicationSchemaExtensions)
-  await runMigrationVerifiers(client, literatureTranslationMigration.verifiers)
-  await runMigrationVerifiers(client, sessionHistoryMigration.verifiers)
-  await runMigrationVerifiers(client, literatureReadingStatusMigration.verifiers)
-  await runMigrationVerifiers(client, literaturePersonalNoteSearchMigration.verifiers)
-  await runMigrationVerifiers(client, slurmJobReliabilityMigration.verifiers)
-  // The generated schema enforces the latest checks; frozen auxiliary verifiers also accept
-  // the exact stronger expressions from the immutable suffix.
+type ApplicationSchemaVerificationOptions = Readonly<{
+  verifyIntegrity?: boolean
+  verifyForeignKeyData?: boolean
+}>
+
+const CURRENT_APPLICATION_TABLE_SET: ReadonlySet<string> = new Set(CURRENT_RUNTIME_SCHEMA_TABLES)
+
+const verifyCurrentApplicationSchema = async (
+  client: PrismaClient,
+  options: ApplicationSchemaVerificationOptions = {}
+): Promise<void> => {
+  await verifyCurrentRuntimeSchema(client, currentApplicationSchemaExtensions, {
+    verifyIntegrity: options.verifyIntegrity ?? true
+  })
+  // CURRENT_SCHEMA_TARGET strictly verifies all columns, CHECKs, FKs, and indexes of all 87 Prisma
+  // tables above; only the non-Prisma FTS virtual table, triggers, and config table remain here.
   await runMigrationVerifiers(
     client,
     agentMemoryProjectScopeMigration.verifiers,
-    NUMERIC_AND_NULL_ALLOWED_SUFFIX_CHECKS
+    NUMERIC_AND_NULL_ALLOWED_SUFFIX_CHECKS,
+    CURRENT_APPLICATION_TABLE_SET,
+    { skipForeignKeyDataCheck: true }
   )
-  await runMigrationVerifiers(
-    client,
-    sessionAuxiliaryTurnUsageMigration.verifiers,
-    mergeAllowedSuffixChecks(
-      NUMERIC_AND_NULL_ALLOWED_SUFFIX_CHECKS,
-      CLASSIFICATION_ALLOWED_SUFFIX_CHECKS,
-      IMAGE_MODELS_ALLOWED_SUFFIX_CHECKS
-    )
-  )
-  await runMigrationVerifiers(client, sessionUsageAttributionMigration.verifiers)
-  await runMigrationVerifiers(client, computeJobAnalysisStateMigration.verifiers)
-  await runMigrationVerifiers(client, computeJobAnalysisConstraintsMigration.verifiers)
-  await runMigrationVerifiers(client, memoryGlobalContentUniqueMigration.verifiers)
-  await runMigrationVerifiers(
-    client,
-    computeJobOperationMigration.verifiers,
-    mergeAllowedSuffixChecks(
-      NUMERIC_AND_NULL_ALLOWED_SUFFIX_CHECKS,
-      SLURM_JOB_RELIABILITY_ALLOWED_SUFFIX_CHECKS
-    )
-  )
-  await runMigrationVerifiers(client, computeJobFileEvidenceMigration.verifiers)
-  // The generated contract verifies the owner-scoped source indexes introduced by the suffix.
-  await runMigrationVerifiers(
-    client,
-    literatureFoundationMigration.verifiers,
-    {},
-    new Set(['LiteratureSourceRecord'])
-  )
-  await runMigrationVerifiers(client, literatureInboxIntegrityMigration.verifiers)
-  await runMigrationVerifiers(client, computeJobRemoteCleanupMigration.verifiers)
-  await runMigrationVerifiers(
-    client,
-    backgroundResultDeliveryMigration.verifiers,
-    SLURM_JOB_RELIABILITY_ALLOWED_SUFFIX_CHECKS
-  )
-  await runMigrationVerifiers(client, literaturePdfProvenanceMigration.verifiers)
-  await runMigrationVerifiers(client, contentVerificationObservationMigration.verifiers)
-  await runMigrationVerifiers(client, literatureMetadataCommitReceiptMigration.verifiers)
-  await runMigrationVerifiers(client, literatureCollectionRevisionMigration.verifiers)
+  if (options.verifyForeignKeyData !== false) {
+    await verifyForeignKeyIntegrity(client)
+  }
 }
 
 const readLedger = async (client: PrismaClient): Promise<LedgerRow[]> => {
@@ -1777,11 +1778,19 @@ const retireDatabaseMigrationBackups = async (
 
   // Retain the newest backups that actually exist. A history bridge may create an older backup
   // after newer ledger entries are already present, and that recovery point must survive startup.
+  let existingDirectoryEntries: Set<string> | undefined
+  try {
+    existingDirectoryEntries = new Set(await readdir(dirname(databasePath)))
+  } catch {
+    existingDirectoryEntries = undefined
+  }
   const existingRetainedCandidates: MigrationManifestEntry[] = []
   for (const migration of retainedCandidates) {
-    if (await pathExists(`${databasePath}.before-${migration.id}.backup`)) {
-      existingRetainedCandidates.push(migration)
-    }
+    const candidatePath = `${databasePath}.before-${migration.id}.backup`
+    const exists = existingDirectoryEntries
+      ? existingDirectoryEntries.has(basename(candidatePath))
+      : await pathExists(candidatePath)
+    if (exists) existingRetainedCandidates.push(migration)
   }
   const retainedMigrationIds = new Set(
     existingRetainedCandidates
@@ -1792,6 +1801,7 @@ const retireDatabaseMigrationBackups = async (
   if (retired.length === 0) return
   for (const migration of retired) {
     const path = `${databasePath}.before-${migration.id}.backup`
+    if (existingDirectoryEntries && !existingDirectoryEntries.has(basename(path))) continue
     try {
       await rm(path)
     } catch (error) {
@@ -2380,20 +2390,28 @@ const migrateApplicationDatabaseWithManifest = async (
   )
   const from = ledger.at(-1)?.id ?? null
   const latest = manifest.at(-1)!
+  const verificationMode = options.verificationMode ?? 'full'
   const complete = async (result: SchemaMigrationResult): Promise<SchemaMigrationResult> => {
+    const runFastStartupChecks =
+      verificationMode === 'fast' && result.applied.length === 0 && !result.adoptedLegacy
     try {
-      await verifyCurrentApplicationSchema(client)
-      if (adoptsManagedFileVersionFoundation) {
-        await verifyManagedFileVersionDomain(client)
+      await verifyCurrentApplicationSchema(client, {
+        verifyIntegrity: !runFastStartupChecks,
+        verifyForeignKeyData: !runFastStartupChecks
+      })
+      if (!runFastStartupChecks && adoptsManagedFileVersionFoundation) {
+        await verifyManagedFileVersionDomain(client, { skipForeignKeyCheck: true })
       }
     } catch (error) {
       throw classifyDatabaseFailure(error, 'validation', latest.id)
     }
     await reportDatabaseCompatibility(client, options)
-    await retireDatabaseMigrationBackups(client, manifest, options, {
-      throughMigrationId: latest.id,
-      includeDeleteAfterSuccess: true
-    })
+    if (!runFastStartupChecks) {
+      await retireDatabaseMigrationBackups(client, manifest, options, {
+        throughMigrationId: latest.id,
+        includeDeleteAfterSuccess: true
+      })
+    }
     try {
       options.onCompleted?.(result)
     } catch {
@@ -2715,6 +2733,7 @@ export type {
   DatabaseMigrationBackup,
   DatabaseMigrationBackupRetirement,
   DatabaseMigrationErrorCode,
+  DatabaseVerificationMode,
   MigrationManifestEntry,
   MigrationVerifierDescriptor,
   MigrationVerifiers,

@@ -11,7 +11,11 @@ import { grantedLocalRootsMigration } from './migrations/0003-granted-local-root
 
 import { literatureCandidateInputSchema } from '@aipoch/literature-library/contracts'
 import { LiteratureCatalog } from '../literature/catalog'
-import { createProjectDbClient } from '../projects/prisma-client'
+import {
+  createProjectDbClient,
+  disconnectProjectDbClient,
+  getProjectDbClient
+} from '../projects/prisma-client'
 import { adaptMigrationOperationsForCurrentSchema } from './legacy-baseline-adapter'
 import {
   BASELINE_CHECKSUM,
@@ -3943,5 +3947,162 @@ describe('application database migrations', () => {
       expect.arrayContaining(['originKind', 'basedOnVersionId', 'storageTag', 'storedFilename'])
     )
     expect(table('ComputeHost').columns).not.toContain('authenticationMode')
+  })
+
+  it('batches schema introspection in verifyCurrentApplicationSchema into a bounded query set', async () => {
+    storageRoot = await mkdtemp(join(tmpdir(), 'open-science-database-batched-verify-'))
+    client = createProjectDbClient(storageRoot)
+    await migrateApplicationDatabase(client)
+
+    const executedQueries: string[] = []
+    const originalQuery = migrationSqlExecutor.query
+    vi.spyOn(migrationSqlExecutor, 'query').mockImplementation((db, sql, ...values) => {
+      executedQueries.push(sql)
+      return originalQuery(db, sql, ...values)
+    })
+
+    await expect(verifyCurrentApplicationSchema(client)).resolves.toBeUndefined()
+
+    expect(executedQueries.length).toBeLessThanOrEqual(12)
+    expect(executedQueries.some((sql) => sql.includes('pragma_table_info('))).toBe(true)
+    expect(executedQueries.some((sql) => sql.includes('pragma_foreign_key_list('))).toBe(true)
+    expect(executedQueries.some((sql) => sql.includes('pragma_index_list('))).toBe(true)
+    expect(executedQueries.some((sql) => sql.includes('pragma_index_info('))).toBe(true)
+    expect(executedQueries.filter((sql) => sql === 'PRAGMA integrity_check')).toHaveLength(1)
+    expect(executedQueries.filter((sql) => sql === 'PRAGMA foreign_key_check')).toHaveLength(1)
+  })
+
+  it('skips full-database scans on fast getProjectDbClient reopen while honoring explicit full mode', async () => {
+    storageRoot = await mkdtemp(join(tmpdir(), 'open-science-database-fast-reopen-'))
+    const initialQueries: string[] = []
+    const reopenQueries: string[] = []
+    const explicitFullQueries: string[] = []
+    const originalQuery = migrationSqlExecutor.query
+    let bucket = initialQueries
+    vi.spyOn(migrationSqlExecutor, 'query').mockImplementation((db, sql, ...values) => {
+      bucket.push(sql)
+      return originalQuery(db, sql, ...values)
+    })
+
+    try {
+      await getProjectDbClient(storageRoot)
+      await disconnectProjectDbClient()
+
+      expect(initialQueries).toContain('PRAGMA integrity_check')
+      expect(initialQueries).toContain('PRAGMA foreign_key_check')
+      expect(initialQueries.some((sql) => sql.includes('FROM "ArtifactLineage"'))).toBe(true)
+
+      bucket = reopenQueries
+      const onCompatibilityVerified = vi.fn()
+      const onCompleted = vi.fn()
+      await getProjectDbClient(storageRoot, { onCompatibilityVerified, onCompleted })
+      await disconnectProjectDbClient()
+
+      expect(onCompatibilityVerified).toHaveBeenCalledWith({
+        sqliteVersion: expect.stringMatching(/^\d+\.\d+\.\d+$/)
+      })
+      expect(onCompleted).toHaveBeenCalledWith(
+        expect.objectContaining({ applied: [], adoptedLegacy: false })
+      )
+      expect(reopenQueries.length).toBeLessThanOrEqual(10)
+      expect(reopenQueries).not.toContain('PRAGMA integrity_check')
+      expect(reopenQueries).not.toContain('PRAGMA foreign_key_check')
+      expect(reopenQueries.some((sql) => sql.includes('FROM "ArtifactLineage"'))).toBe(false)
+
+      bucket = explicitFullQueries
+      await getProjectDbClient(storageRoot, { verificationMode: 'full' })
+
+      expect(explicitFullQueries).toContain('PRAGMA integrity_check')
+      expect(explicitFullQueries).toContain('PRAGMA foreign_key_check')
+      expect(explicitFullQueries.some((sql) => sql.includes('FROM "ArtifactLineage"'))).toBe(true)
+    } finally {
+      await disconnectProjectDbClient()
+    }
+  })
+
+  it('runs full integrity verification in fast mode when migrations run or legacy schema is adopted', async () => {
+    storageRoot = await mkdtemp(join(tmpdir(), 'open-science-database-fast-pending-'))
+    const databasePath = join(storageRoot, 'open-science.db')
+    client = createProjectDbClient(storageRoot)
+    const previousManifest = MIGRATION_MANIFEST.slice(0, -1)
+    await createDatabaseAtReleasedManifest(client, previousManifest)
+
+    const appliedRunQueries: string[] = []
+    const originalQuery = migrationSqlExecutor.query
+    vi.spyOn(migrationSqlExecutor, 'query').mockImplementation((db, sql, ...values) => {
+      appliedRunQueries.push(sql)
+      return originalQuery(db, sql, ...values)
+    })
+
+    const appliedResult = await migrateApplicationDatabase(client, {
+      databasePath,
+      verificationMode: 'fast'
+    })
+    expect(appliedResult.applied).toEqual([MIGRATION_MANIFEST.at(-1)!.id])
+    expect(appliedRunQueries).toContain('PRAGMA integrity_check')
+    expect(appliedRunQueries).toContain('PRAGMA foreign_key_check')
+    expect(appliedRunQueries.some((sql) => sql.includes('FROM "ArtifactLineage"'))).toBe(true)
+    await client.$disconnect()
+    client = undefined
+
+    const legacyRoot = await mkdtemp(join(tmpdir(), 'open-science-database-fast-legacy-'))
+    const legacySeed = createProjectDbClient(legacyRoot)
+    try {
+      await legacySeed.$executeRawUnsafe(`CREATE TABLE "Project" (
+        "id" TEXT NOT NULL PRIMARY KEY,
+        "name" TEXT NOT NULL,
+        "description" TEXT NOT NULL DEFAULT '',
+        "isExample" BOOLEAN NOT NULL DEFAULT false,
+        "createdAt" DATETIME NOT NULL DEFAULT CURRENT_TIMESTAMP,
+        "updatedAt" DATETIME NOT NULL
+      )`)
+      await legacySeed.$disconnect()
+
+      appliedRunQueries.length = 0
+      await getProjectDbClient(legacyRoot)
+      expect(appliedRunQueries).toContain('PRAGMA integrity_check')
+      expect(appliedRunQueries).toContain('PRAGMA foreign_key_check')
+      expect(appliedRunQueries.some((sql) => sql.includes('FROM "ArtifactLineage"'))).toBe(true)
+    } finally {
+      await disconnectProjectDbClient()
+      await legacySeed.$disconnect().catch(() => undefined)
+      await rm(legacyRoot, { force: true, recursive: true })
+    }
+  })
+
+  it('detects external schema drift and FTS tampering even on fast cold startup', async () => {
+    storageRoot = await mkdtemp(join(tmpdir(), 'open-science-database-fast-drift-'))
+    const databasePath = join(storageRoot, 'open-science.db')
+    client = createProjectDbClient(storageRoot)
+    await migrateApplicationDatabase(client, { databasePath })
+
+    await client.$executeRawUnsafe('CREATE TABLE "RogueDriftTable" ("id" TEXT PRIMARY KEY)')
+    await client.$disconnect()
+    client = undefined
+
+    try {
+      await expect(getProjectDbClient(storageRoot)).rejects.toMatchObject({
+        code: 'database_validation_failed',
+        cause: {
+          data: {
+            kind: 'unexpected-tables',
+            actual: ['RogueDriftTable']
+          }
+        }
+      })
+    } finally {
+      await disconnectProjectDbClient()
+    }
+
+    client = createProjectDbClient(storageRoot)
+    await client.$executeRawUnsafe('DROP TABLE "RogueDriftTable"')
+    await client.$executeRawUnsafe(
+      `INSERT INTO "MemoryEntryFts"("MemoryEntryFts", "rank") VALUES('secure-delete', 0)`
+    )
+    await expect(
+      migrateApplicationDatabase(client, { databasePath, verificationMode: 'fast' })
+    ).rejects.toMatchObject({
+      code: 'database_validation_failed'
+    })
   })
 })
