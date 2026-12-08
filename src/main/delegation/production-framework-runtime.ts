@@ -74,7 +74,8 @@ type ProductionFrameworkRuntimeOptions = Readonly<{
   resolvePermissionProfile?(sessionId: string): PermissionProfileId | undefined
   /**
    * Share one framework process between Attempts that resolve the same process configuration.
-   * Supported for OpenCode, Codex and Pi; other frameworks cannot reuse one process.
+   * OpenCode, Codex and Pi can reuse a compatible process across batches. The built-in Agent
+   * can reuse a compatible process within one multi-child admission.
    * Off by default: the shared runtime changes Attempt isolation and cleanup guarantees.
    */
   shareDelegateRuntimes?: boolean
@@ -150,7 +151,8 @@ const sharedDelegateRuntimeKey = (
   backend: ResolvedAgentBackend,
   session: Readonly<{ projectId: string; sessionId: string }>,
   specialist?: SharedSpecialistScope,
-  launchFiles: ReadonlyArray<readonly [string, string]> = []
+  launchFiles: ReadonlyArray<readonly [string, string]> = [],
+  delegateBatchId?: string
 ): string => {
   const args = backend.args ?? []
   // prepareOpenCodeRuntime replaces the 1.x usage listener with a pool-owned one.
@@ -169,6 +171,7 @@ const sharedDelegateRuntimeKey = (
   return createHash('sha256')
     .update(
       JSON.stringify({
+        delegateBatchId,
         framework: backend.framework.id,
         executablePath: backend.executablePath,
         args: processArgs,
@@ -284,9 +287,7 @@ const createProductionDelegatedFrameworkRuntime = (
           sharedCleanup: { retry?: () => Promise<void> }
         }>
       >()
-      // Delegated Attempts that resolve the same OpenCode process configuration share one process.
-      // Specialists carry their own prepared Skills and configuration, so they keep a distinct
-      // runtime until Agent selection is expressible per Session.
+      // Each entry owns a process and its prepared Specialist configuration.
       const poolId = { projectId: session.projectId, sessionId: session.id }
       const getPool = (): SharedDelegateRuntimePool => {
         if (draining) throw new Error('Shared delegate runtimes are shutting down.')
@@ -296,7 +297,8 @@ const createProductionDelegatedFrameworkRuntime = (
           SharedDelegateRuntime,
           SharedDelegateRuntimeConfig
         >({
-          idleMs: SHARED_RUNTIME_IDLE_MS,
+          // The built-in Agent only serves this batch; a later batch has its own admission.
+          idleMs: frameworkId === 'open-science-agent' ? 0 : SHARED_RUNTIME_IDLE_MS,
           onEmpty: () => {
             if (pools.get(poolId) === sharedRuntimes) pools.delete(poolId)
           },
@@ -340,7 +342,11 @@ const createProductionDelegatedFrameworkRuntime = (
               if (config.frameworkId === 'opencode') {
                 prepared = await prepareOpenCodeRuntime(config.backend, config.home)
                 backend = prepared.backend
-              } else if (config.frameworkId === 'pi' || config.frameworkId === 'codex') {
+              } else if (
+                config.frameworkId === 'pi' ||
+                config.frameworkId === 'codex' ||
+                config.frameworkId === 'open-science-agent'
+              ) {
                 const prepare = config.backend.framework.prepareDelegatedSpawn
                 if (!prepare)
                   throw new Error(
@@ -354,7 +360,8 @@ const createProductionDelegatedFrameworkRuntime = (
                 // The shared process must satisfy the same certification guard as a per-Attempt
                 // launch; the Attempt no longer spawns one to be audited.
                 if (config.frameworkId === 'pi') assertPiNativeDelegationDisabled(spawnInput)
-                else assertCodexLaunchIsolated(spawnInput, config.home, SHARED_CODEX_IDENTITY)
+                else if (config.frameworkId === 'codex')
+                  assertCodexLaunchIsolated(spawnInput, config.home, SHARED_CODEX_IDENTITY)
               } else {
                 throw new Error(`Framework ${config.frameworkId} cannot share a delegated runtime.`)
               }
@@ -631,8 +638,15 @@ const createProductionDelegatedFrameworkRuntime = (
           const specialistScope = input.profile
             ? await resolveSpecialistScope(input.profile)
             : undefined
+          const harnessBatchId =
+            frameworkId === 'open-science-agent' && input.executionBackend
+              ? input.delegateBatchId
+              : undefined
           const shareableFramework =
-            frameworkId === 'opencode' || frameworkId === 'pi' || frameworkId === 'codex'
+            frameworkId === 'opencode' ||
+            frameworkId === 'pi' ||
+            frameworkId === 'codex' ||
+            harnessBatchId !== undefined
           // Codex keeps Skill roots in one process-wide registry, so a Session that grants extra
           // directories would race every other Session in the pool. Keep those Attempts separate.
           const extraRootsBlockSharing =
@@ -645,7 +659,8 @@ const createProductionDelegatedFrameworkRuntime = (
                   backend,
                   input.session,
                   specialistScope,
-                  frameworkId === 'pi' ? await piLaunchFiles(backend) : []
+                  frameworkId === 'pi' ? await piLaunchFiles(backend) : [],
+                  harnessBatchId
                 )
               : undefined
           const sharedConfig = sharedRuntimeKey
@@ -670,8 +685,7 @@ const createProductionDelegatedFrameworkRuntime = (
           }
           // Spawn preparation copies authentication/configuration first; project Skills afterwards
           // so copied Main configuration cannot overwrite the Attempt-owned bound packages.
-          // A pooled Codex or Pi process isolates its profile in the shared home instead, and the
-          // pool audits that launch before it is shared.
+          // For a pooled process, the pool prepares the launch once in its own home.
           const delegatedSpawn =
             sharedRuntimeKey && frameworkId !== 'opencode'
               ? undefined
