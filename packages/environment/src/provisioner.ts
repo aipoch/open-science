@@ -36,7 +36,11 @@ import type {
 
 import { DEFAULT_MAX_ENV_RELATIVE_PATH, type PackPathBudget } from './bundle-manifest'
 import { withExclusiveCacheLocks, withSharedCacheLocks } from './pkgs-cache-lock'
-import { validateAndSeedPackIntoCache } from './pack-content'
+import {
+  pruneVerifiedPackArchives,
+  validateAndSeedPackIntoCache,
+  type PackArchiveRemoval
+} from './pack-content'
 import {
   recoverWindowsMaxPathPackage,
   removeOverBudgetUrlPackages,
@@ -54,7 +58,10 @@ import {
   type WorkingCacheArchivePublication
 } from './windows-micromamba-working-cache'
 import { archiveAuthorizationsFromExplicitLock } from './micromamba-archive-store'
-import { maintainPackageCacheBestEffort } from './micromamba-cache-maintenance'
+import {
+  maintainPackageCacheAfterMutation,
+  maintainPackageCacheBestEffort
+} from './micromamba-cache-maintenance'
 import { createFromLockArgv, createFromPackagesArgv, installFromLockArgv } from './micromamba'
 import { prepareNotebookWorkloadCache } from './notebook-workload-cache-paths'
 
@@ -172,6 +179,7 @@ export const BASE_R_PACKAGES: string[] = ['r-base', 'r-jsonlite', 'r-biocmanager
 // Injected dependencies so the orchestration unit-tests without network or real subprocesses
 // (mirrors globalenv.rs::provision_with).
 export type ProvisionerDeps<Context = unknown> = {
+  packArchiveRemoval?: PackArchiveRemoval
   root: string
   mm: string
   channel: string | (() => Promise<string>)
@@ -416,17 +424,61 @@ export class DefaultRuntimeProvisioner<Context = unknown> implements RuntimeProv
     if (signal?.aborted) throw signal.reason
   }
 
+  // A committed mutation can orphan extracted package directories (replaced versions, a removed
+  // environment's packages). Reclaim them now instead of waiting for the next mutation. The mutation
+  // already succeeded, so cancellation skips or stops only this cleanup and never fails the operation;
+  // a cleanup child whose stop could not be confirmed still propagates so recovery keeps its evidence.
+  private async maintainCacheAfterMutation(
+    caches: readonly MicromambaCache[],
+    onBeforeSpawn: () => void,
+    onChild: (pid: number) => void,
+    onSettled: () => Promise<void>,
+    signal?: AbortSignal
+  ): Promise<void> {
+    const maintainCache = this.deps.maintainCache
+    if (!maintainCache) return
+    const seen = new Set<string>()
+    for (const cache of caches) {
+      if (seen.has(cache.path)) continue
+      seen.add(cache.path)
+      await maintainPackageCacheAfterMutation(
+        this.cacheLockKeys(cache),
+        () => maintainCache(cache, onBeforeSpawn, onChild, signal),
+        onSettled,
+        signal
+      )
+    }
+  }
+
   private async seedBundleCache(bundle: FetchedBundle, cache: MicromambaCache): Promise<void> {
     if (!bundle.packageSourceDir) return
     const legacyCache = pkgsCache(this.deps.root)
     const legacyLockKey = micromambaCacheLockKey(legacyCache, {
       platform: this.platform
     })
-    const selectedLockKey = micromambaCacheLockKey(cache.path, {
-      platform: this.platform
+    // Pruning may split a single lock across both locations.
+    await validateAndSeedPackIntoCache(bundle.packageSourceDir, bundle.lockPath, cache, undefined, {
+      path: legacyCache,
+      lockKey: legacyLockKey
     })
-    if (legacyLockKey === selectedLockKey) return
-    await validateAndSeedPackIntoCache(bundle.packageSourceDir, bundle.lockPath, cache)
+  }
+
+  // Best-effort: a successful install already has verified archives in pkgs, so the pack copies only
+  // duplicate them. Failure here never fails the install.
+  private async prunePackArchives(bundle: FetchedBundle): Promise<void> {
+    const packDir = bundle.packageSourceDir
+    if (!packDir) return
+    const pkgs = pkgsCache(this.deps.root)
+    await withExclusiveCacheLocks([micromambaCacheLockKey(pkgs, { platform: this.platform })], () =>
+      pruneVerifiedPackArchives(
+        packDir,
+        bundle.lockPath,
+        pkgs,
+        this.deps.packArchiveRemoval
+          ? { root: this.deps.root, removal: this.deps.packArchiveRemoval }
+          : undefined
+      )
+    ).catch(() => undefined)
   }
 
   private cacheForBundle(
@@ -598,7 +650,17 @@ export class DefaultRuntimeProvisioner<Context = unknown> implements RuntimeProv
       onBeforeSpawn: () => void,
       onChild: (pid: number) => void,
       onCacheMaintenanceSettled: () => Promise<void>
-    ) => Promise<void | readonly WorkingCacheArchivePublication[]>
+    ) => Promise<void | readonly WorkingCacheArchivePublication[]>,
+    // Runs after the mutation's publication state is durable, still inside the journaled window so a
+    // post-mutation cache-cleanup child is supervised like the pre-mutation one. A crash here leaves a
+    // committed record (no pending-publication ambiguity) for recovery to verify. Skipped for Windows
+    // archive-cache transactions: they extract only into the operation-scoped working cache that the
+    // lease release deletes, and a record carrying archive publications must never name a live child.
+    afterCommit?: (
+      onBeforeSpawn: () => void,
+      onChild: (pid: number) => void,
+      onCacheMaintenanceSettled: () => Promise<void>
+    ) => Promise<void>
   ): Promise<void> {
     const journal = RuntimeOperationJournal.forPath(operationJournalPath(this.deps.root))
     const operationId = randomUUID()
@@ -677,6 +739,9 @@ export class DefaultRuntimeProvisioner<Context = unknown> implements RuntimeProv
         archivePublications: archivePublications.length > 0 ? archivePublications : undefined
       })
       publicationIntentPersisted = true
+      if (!archiveCacheTransaction) {
+        await afterCommit?.(onBeforeSpawn, onChild, onCacheMaintenanceSettled)
+      }
     } catch (error) {
       if (!mutationReturned && !isChildUnconfirmedError(error)) {
         try {
@@ -1414,54 +1479,81 @@ export class DefaultRuntimeProvisioner<Context = unknown> implements RuntimeProv
       prefix,
       `create-${language}`,
       async (onBeforeSpawn, onChild, onCacheMaintenanceSettled) => {
-        signal?.throwIfAborted()
-        await this.maintainCacheBeforeMutation(
-          this.cache,
+        // Set only when the prefix was absent immediately before this call's micromamba spawn, so a
+        // failure removes exactly what this attempt produced and never a pre-existing environment.
+        let prefixCreatedByThisCall = false
+        try {
+          signal?.throwIfAborted()
+          await this.maintainCacheBeforeMutation(
+            this.cache,
+            onBeforeSpawn,
+            onChild,
+            onCacheMaintenanceSettled,
+            signal
+          )
+          await this.runWithMaxPathRecovery(
+            () =>
+              withSharedCacheLocks(this.cacheLockKeys(this.cache), async () => {
+                signal?.throwIfAborted()
+                // Clear a half-built prefix from an interrupted prior create (incl. conda-meta-but-no-
+                // interpreter) so micromamba doesn't abort on it.
+                this.prepareExistingPrefixForCreate(name, prefix, bin)
+                if (!existsSync(prefix)) prefixCreatedByThisCall = true
+                // Named creates use their own caller signal. Never substitute this.abort here: that
+                // controller belongs to a concurrently running default provision and would
+                // cross-cancel unrelated work.
+                await this.deps.runArgv(
+                  createFromPackagesArgv(this.deps.mm, this.deps.root, prefix, [channel], pkgs),
+                  signal,
+                  onChild,
+                  onBeforeSpawn,
+                  this.cache,
+                  DEFAULT_MAX_CACHE_RELATIVE_PATH,
+                  {
+                    language,
+                    packages,
+                    ...request
+                  }
+                )
+              }),
+            undefined,
+            this.cache,
+            signal
+          )
+          await this.deps.verify(bin, prefix)
+          signal?.throwIfAborted()
+          if (!this.deps.retainWorkingCache) return []
+          const explicitLock = await this.deps.captureExplicitLock?.(prefix)
+          return explicitLock
+            ? [
+                {
+                  workingRoot: this.cache.path,
+                  authorizations: archiveAuthorizationsFromExplicitLock(explicitLock)
+                }
+              ]
+            : []
+        } catch (error) {
+          // listEnvironments hides an interpreter-less prefix, so a failed create would otherwise
+          // leak an invisible partial environment. Remove it before the journal clears, mirroring
+          // the import path. An unconfirmed worker keeps its files under the recovery barrier.
+          if (
+            prefixCreatedByThisCall &&
+            !isChildUnconfirmedError(error) &&
+            !this.deps.hasUnreapedKernelProcesses?.(name)
+          ) {
+            rmSync(prefix, { recursive: true, force: true })
+          }
+          throw error
+        }
+      },
+      (onBeforeSpawn, onChild, onCacheMaintenanceSettled) =>
+        this.maintainCacheAfterMutation(
+          [this.cache],
           onBeforeSpawn,
           onChild,
           onCacheMaintenanceSettled,
           signal
         )
-        await this.runWithMaxPathRecovery(
-          () =>
-            withSharedCacheLocks(this.cacheLockKeys(this.cache), async () => {
-              signal?.throwIfAborted()
-              // Clear a half-built prefix from an interrupted prior create (incl. conda-meta-but-no-
-              // interpreter) so micromamba doesn't abort on it.
-              this.prepareExistingPrefixForCreate(name, prefix, bin)
-              // Named creates use their own caller signal. Never substitute this.abort here: that controller
-              // belongs to a concurrently running default provision and would cross-cancel unrelated work.
-              await this.deps.runArgv(
-                createFromPackagesArgv(this.deps.mm, this.deps.root, prefix, [channel], pkgs),
-                signal,
-                onChild,
-                onBeforeSpawn,
-                this.cache,
-                DEFAULT_MAX_CACHE_RELATIVE_PATH,
-                {
-                  language,
-                  packages,
-                  ...request
-                }
-              )
-            }),
-          undefined,
-          this.cache,
-          signal
-        )
-        await this.deps.verify(bin, prefix)
-        signal?.throwIfAborted()
-        if (!this.deps.retainWorkingCache) return []
-        const explicitLock = await this.deps.captureExplicitLock?.(prefix)
-        return explicitLock
-          ? [
-              {
-                workingRoot: this.cache.path,
-                authorizations: archiveAuthorizationsFromExplicitLock(explicitLock)
-              }
-            ]
-          : []
-      }
     )
     await this.deps.verify(bin, prefix)
     signal?.throwIfAborted()
@@ -1519,80 +1611,101 @@ export class DefaultRuntimeProvisioner<Context = unknown> implements RuntimeProv
     mkdirSync(lockDirectory, { recursive: true })
     writeFileSync(lockPath, conda.explicitLock, { mode: 0o600 })
     const nativeLocksRoot = join(lockDirectory, lockChecksum)
-    await this.withJournaledPrefixWrite(
-      'materialize',
-      name,
-      prefix,
-      `import-${language}`,
-      async (onBeforeSpawn, onChild, onCacheMaintenanceSettled) => {
-        let prefixWriteStarted = false
-        try {
-          await this.maintainCacheBeforeMutation(
-            this.cache,
+    try {
+      await this.withJournaledPrefixWrite(
+        'materialize',
+        name,
+        prefix,
+        `import-${language}`,
+        async (onBeforeSpawn, onChild, onCacheMaintenanceSettled) => {
+          let prefixWriteStarted = false
+          try {
+            await this.maintainCacheBeforeMutation(
+              this.cache,
+              onBeforeSpawn,
+              onChild,
+              onCacheMaintenanceSettled
+            )
+            await this.runWithMaxPathRecovery(() =>
+              withSharedCacheLocks(this.cacheLockKeys(this.cache), async () => {
+                this.prepareExistingPrefixForCreate(name, prefix, bin)
+                prefixWriteStarted = true
+                await this.deps.runArgv(
+                  createFromLockArgv(this.deps.mm, this.deps.root, prefix, lockPath, {
+                    offline: false
+                  }),
+                  undefined,
+                  onChild,
+                  onBeforeSpawn,
+                  this.cache,
+                  DEFAULT_MAX_CACHE_RELATIVE_PATH,
+                  { language, packages: [], environment: name, ...request }
+                )
+              })
+            )
+            const nativeRequest: InstallRequest<Context> = {
+              language,
+              packages: [],
+              environment: name,
+              ...request,
+              cwd: nativeLocksRoot
+            }
+            await restoreNativeEnvironmentLock({
+              lock,
+              prefix,
+              locksRoot: nativeLocksRoot,
+              platform: this.platform,
+              inheritedEnv: prepareNotebookWorkloadCache(this.deps.root),
+              spawn:
+                this.deps.nativeSpawn?.(nativeRequest, { command: bin, condaPrefix: prefix }) ??
+                missingInstallSpawn,
+              onBeforeSpawn,
+              onChild
+            })
+            await this.deps.verify(bin, prefix)
+            writeFileSync(markerPath, `${lockChecksum}\n`, { mode: 0o600 })
+            return [
+              {
+                workingRoot: this.cache.path,
+                authorizations: archiveAuthorizationsFromExplicitLock(conda.explicitLock)
+              }
+            ]
+          } catch (error) {
+            // The interpreter alone is not a completed import: native restore or verification may
+            // still fail. Remove only this attempt's partial prefix, before its journal is cleared,
+            // so a transient failure can retry the same lock. Unknown workers retain their files
+            // and the existing recovery barrier; pre-existing environments returned above.
+            if (
+              prefixWriteStarted &&
+              !isChildUnconfirmedError(error) &&
+              !this.deps.hasUnreapedKernelProcesses?.(name)
+            ) {
+              rmSync(prefix, { recursive: true, force: true })
+            }
+            throw error
+          }
+        },
+        (onBeforeSpawn, onChild, onCacheMaintenanceSettled) =>
+          this.maintainCacheAfterMutation(
+            [this.cache],
             onBeforeSpawn,
             onChild,
             onCacheMaintenanceSettled
           )
-          await this.runWithMaxPathRecovery(() =>
-            withSharedCacheLocks(this.cacheLockKeys(this.cache), async () => {
-              this.prepareExistingPrefixForCreate(name, prefix, bin)
-              prefixWriteStarted = true
-              await this.deps.runArgv(
-                createFromLockArgv(this.deps.mm, this.deps.root, prefix, lockPath, {
-                  offline: false
-                }),
-                undefined,
-                onChild,
-                onBeforeSpawn,
-                this.cache,
-                DEFAULT_MAX_CACHE_RELATIVE_PATH,
-                { language, packages: [], environment: name, ...request }
-              )
-            })
-          )
-          const nativeRequest: InstallRequest<Context> = {
-            language,
-            packages: [],
-            environment: name,
-            ...request,
-            cwd: nativeLocksRoot
-          }
-          await restoreNativeEnvironmentLock({
-            lock,
-            prefix,
-            locksRoot: nativeLocksRoot,
-            platform: this.platform,
-            inheritedEnv: prepareNotebookWorkloadCache(this.deps.root),
-            spawn:
-              this.deps.nativeSpawn?.(nativeRequest, { command: bin, condaPrefix: prefix }) ??
-              missingInstallSpawn,
-            onBeforeSpawn,
-            onChild
-          })
-          await this.deps.verify(bin, prefix)
-          writeFileSync(markerPath, `${lockChecksum}\n`, { mode: 0o600 })
-          return [
-            {
-              workingRoot: this.cache.path,
-              authorizations: archiveAuthorizationsFromExplicitLock(conda.explicitLock)
-            }
-          ]
-        } catch (error) {
-          // The interpreter alone is not a completed import: native restore or verification may
-          // still fail. Remove only this attempt's partial prefix, before its journal is cleared,
-          // so a transient failure can retry the same lock. Unknown workers retain their files
-          // and the existing recovery barrier; pre-existing environments returned above.
-          if (
-            prefixWriteStarted &&
-            !isChildUnconfirmedError(error) &&
-            !this.deps.hasUnreapedKernelProcesses?.(name)
-          ) {
-            rmSync(prefix, { recursive: true, force: true })
-          }
-          throw error
+      )
+    } catch (error) {
+      // The lock files only back a completed import, whose marker names them. Without that marker
+      // they are unreachable residue. Keep them while a worker may still use them as its cwd.
+      if (!isChildUnconfirmedError(error) && !existsSync(markerPath)) {
+        try {
+          rmSync(lockPath, { force: true })
+          rmSync(nativeLocksRoot, { recursive: true, force: true })
+        } catch {
+          // Residue only; the next import of this lock rewrites both paths.
         }
       }
-    )
+      throw error
+    }
     await this.deps.verify(bin, prefix)
     return {
       environment: {
@@ -1648,13 +1761,45 @@ export class DefaultRuntimeProvisioner<Context = unknown> implements RuntimeProv
 
   // rm -rf the env prefix; refuses the two default envs (app baseline, D2). "refuse if live" is
   // enforced by the service layer, not here. Inventory refresh is an explicit list operation.
-  removeEnvironment(name: string): void {
+  // Validation and the prefix removal stay synchronous; the returned promise covers only the
+  // best-effort cache cleanup, which never rejects.
+  removeEnvironment(name: string): Promise<void> {
     if (name === DEFAULT_PY_ENV || name === DEFAULT_R_ENV) {
       throw new Error(`Refusing to remove the default environment "${name}"`)
     }
     const prefix = envPrefix(this.deps.root, name, this.platform)
     discardImportedEnvironmentLock(this.deps.root, prefix)
     rmSync(prefix, { recursive: true, force: true })
+    return this.maintainCacheAfterRemoval(name, prefix)
+  }
+
+  // A removed environment's extracted packages are orphaned in the persistent cache. Reclaim them now
+  // under the same cache locks and a journal record, so a crash leaves the cleanup child supervised by
+  // startup recovery (the record targets the already-absent prefix, which recovery leaves absent).
+  // Windows archive-cache transactions extract only into operation-scoped working caches that are
+  // deleted when their lease is released, so there is no persistent extraction to reclaim there.
+  // The removal itself already succeeded: no cleanup outcome fails it.
+  private async maintainCacheAfterRemoval(name: string, prefix: string): Promise<void> {
+    if (!this.deps.maintainCache || this.deps.retainWorkingCache) return
+    try {
+      await this.withJournaledPrefixWrite(
+        'materialize',
+        name,
+        prefix,
+        'remove-cache-maintenance',
+        async () => [],
+        (onBeforeSpawn, onChild, onCacheMaintenanceSettled) =>
+          this.maintainCacheAfterMutation(
+            [this.cache],
+            onBeforeSpawn,
+            onChild,
+            onCacheMaintenanceSettled
+          )
+      )
+    } catch {
+      // Best-effort. An unconfirmed cleanup child is already retained in the journal and blocks this
+      // prefix, so a later create cannot race it.
+    }
   }
 
   // Keeps a healthy legacy R prefix additive, but replaces an invalid partial prefix from the lock.
@@ -1756,9 +1901,18 @@ export class DefaultRuntimeProvisioner<Context = unknown> implements RuntimeProv
               }
             ]
           : []
-      }
+      },
+      (onBeforeSpawn, onChild, onCacheMaintenanceSettled) =>
+        this.maintainCacheAfterMutation(
+          [fetchCache, selected.cache],
+          onBeforeSpawn,
+          onChild,
+          onCacheMaintenanceSettled,
+          this.abort?.signal
+        )
     )
     await this.deps.verify(bin, prefix)
+    await this.prunePackArchives(bundle)
   }
 
   // Clears a HALF-BUILT prefix before a create so micromamba starts clean. A prefix is incomplete —
@@ -1837,6 +1991,8 @@ export class DefaultRuntimeProvisioner<Context = unknown> implements RuntimeProv
     // Select the cache scoped to this bundle (Windows budget) and clear any legacy over-budget URL
     // packages before the create, so a Windows path-limit blocker doesn't fail the first attempt.
     const selected = this.cacheForBundle(spec, bundle)
+    // Post-mutation cleanup covers the pre-mutation caches plus a cache-repair retry's cache.
+    const postMutationCaches: MicromambaCache[] = [fetchCache, selected.cache]
     // Journal the create (child PID + prefix) so a process death mid-materialize is reconciled at next
     // startup: the recorded child is killed if it survived and, if liveness is unconfirmed, the prefix
     // is blocked. verify() is read-only and stays outside the journaled window.
@@ -1952,6 +2108,7 @@ export class DefaultRuntimeProvisioner<Context = unknown> implements RuntimeProv
           completedLockPath = reseeded.lockPath
           completedCache = retrySelected.cache
         }
+        postMutationCaches.push(completedCache)
         return this.deps.retainWorkingCache
           ? [
               {
@@ -1962,9 +2119,18 @@ export class DefaultRuntimeProvisioner<Context = unknown> implements RuntimeProv
               }
             ]
           : []
-      }
+      },
+      (onBeforeSpawn, onChild, onCacheMaintenanceSettled) =>
+        this.maintainCacheAfterMutation(
+          postMutationCaches,
+          onBeforeSpawn,
+          onChild,
+          onCacheMaintenanceSettled,
+          this.abort?.signal
+        )
     )
 
+    await this.prunePackArchives(bundle)
     onProgress({
       phase: `verify-${spec.language}`,
       event: { code: 'verifying-interpreter', environment: spec.name },

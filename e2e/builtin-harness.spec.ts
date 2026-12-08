@@ -1,10 +1,11 @@
 import { createServer } from 'node:http'
 import { createHash } from 'node:crypto'
-import { readFile, readdir } from 'node:fs/promises'
+import { readFile, readdir, writeFile } from 'node:fs/promises'
 import { dirname, join } from 'node:path'
 import type { AddressInfo } from 'node:net'
 import { expect, type Locator } from '@playwright/test'
 import { createJournalAgentStore } from '@aipoch/agent-harness'
+import type { PersistedChatSession } from '../src/shared/session-persistence'
 import { test } from './fixtures/electron-app'
 import { createProject, openProjectSession, openRecentSession } from './certification/helpers'
 import { submitPromptViaUi } from './fixtures/conversation'
@@ -1475,6 +1476,172 @@ test('built-in harness completes parallel delegated children with separate evide
     ))
       expect(JSON.stringify(request.messages)).not.toContain('PRIVATE_PARENT')
   } finally {
+    await host.close()
+  }
+})
+
+test('cancelling a running delegated Notebook cell preserves its sibling session', async ({
+  app
+}) => {
+  test.setTimeout(240000)
+  let releaseFile: string | undefined
+  let stopSubmitted = false
+  let profile: string
+  let delegated = false
+  const host = await capabilityHost(app, async (body) => {
+    const outputs = body.messages.filter((message) => message.role === 'tool')
+    if (/RUN_HELD_CELL|RUN_SIBLING/.test(lastUser(body))) {
+      if (lastUser(body).includes('RUN_HELD_CELL')) {
+        if (!outputs.length) return { tool: 'load_skill', args: { skill: 'batch-evidence' } }
+        if (outputs.length === 1)
+          return {
+            tool: 'repl_execute',
+            args: {
+              code: 'require("node:fs").writeFileSync("cell-entered.txt", "inside"); await new Promise(resolve => setTimeout(resolve, 90000)); console.log("CELL_FINISHED")'
+            }
+          }
+        return 'HELD_CELL_RETURNED'
+      }
+      if (!outputs.length)
+        return {
+          tool: 'repl_execute',
+          args: {
+            code: 'var batchValue = 41; const cellFs = require("node:fs"); cellFs.writeFileSync("sibling-entered.txt", "inside"); while (!cellFs.existsSync("continue.txt")) await new Promise(resolve => setTimeout(resolve, 100)); console.log(batchValue)'
+          }
+        }
+      if (outputs.length === 1) return { tool: 'load_skill', args: { skill: 'batch-evidence' } }
+      if (outputs.length === 2) return { tool: 'load_skill', args: { skill: 'excluded-evidence' } }
+      if (outputs.length === 3)
+        return {
+          tool: 'repl_execute',
+          args: { code: 'console.log("SIBLING_VALUE_" + (batchValue + 1))' }
+        }
+      return 'SIBLING_FINISHED'
+    }
+    if (!delegated) {
+      delegated = true
+      return {
+        tool: 'repl_execute',
+        args: {
+          code: `return await host.delegate([{ name: "Held cell", task: "RUN_HELD_CELL", profile: ${JSON.stringify(profile)} }, { name: "Sibling", task: "RUN_SIBLING", profile: ${JSON.stringify(profile)} }], { wait: false })`
+        }
+      }
+    }
+    if (!stopSubmitted && lastUser(body).includes('STOP_HELD')) {
+      stopSubmitted = true
+      return {
+        tool: 'repl_execute',
+        args: {
+          code: 'const child = (await host.children()).find(c => c.name === "Held cell"); return await host.stopChild([child.frameId])'
+        }
+      }
+    }
+    return 'PARENT_FINISHED'
+  })
+  try {
+    profile = await host.page.evaluate(async () => {
+      await window.api.settings.setDefaultPermissionProfile({ profile: 'auto' })
+      await window.api.settings.createSkill({
+        name: 'excluded-evidence',
+        description: 'Outside Specialist scope',
+        body: 'EXCLUDED_DOCUMENT'
+      })
+      const skills = await window.api.settings.createSkill({
+        name: 'batch-evidence',
+        description: 'Batch Skill fixture',
+        body: 'BATCH_SKILL_CONTENT'
+      })
+      const specialist = await window.api.specialist.create({
+        name: 'batch-reader',
+        displayName: 'Batch reader',
+        description: 'Read one Skill',
+        systemPrompt: 'Use only the requested tools.',
+        capabilityMode: 'selected',
+        selectedCapabilities: {
+          skillIds: [skills.find((s) => s.name === 'batch-evidence')!.id],
+          connectorIds: [],
+          connectorTools: []
+        }
+      })
+      return specialist.id
+    })
+    const projectId = await createProject(host.page, 'Shared delegate Notebook cancellation')
+    await submitPromptViaUi(host.page, 'Run the two child tasks.')
+    const session = (): Promise<PersistedChatSession> =>
+      host.page.evaluate(
+        async (id) =>
+          (await window.api.sessions.loadAll()).sessions.find((s) => s.projectId === id)!,
+        projectId
+      )
+    const root = await host.page.evaluate(async () => (await window.api.storage.getInfo()).dataRoot)
+    await expect
+      .poll(async () => (await session())?.runtimeContext?.delegatedWork?.records.length, {
+        timeout: 60000
+      })
+      .toBe(2)
+    const active = await session()
+    const frames = active.runtimeContext!.delegatedWork!.records.map(
+      (record) => record.agentFrameId
+    )
+    const folder = (frame: string): string =>
+      join(root, 'notebooks', projectId, active.id, 'frames', frame, 'data')
+    async function entered(name: string): Promise<string | undefined> {
+      for (const frame of frames)
+        if ((await readFile(join(folder(frame), name), 'utf8').catch(() => undefined)) === 'inside')
+          return frame
+      return undefined
+    }
+    // Both barriers are written by executing kernels in their private working directories.
+    await expect.poll(() => entered('cell-entered.txt'), { timeout: 60000 }).toBeTruthy()
+    await expect.poll(() => entered('sibling-entered.txt'), { timeout: 60000 }).toBeTruthy()
+    const heldFrame = await entered('cell-entered.txt')
+    const siblingFrame = (await entered('sibling-entered.txt'))!
+    expect(siblingFrame).not.toBe(heldFrame)
+    releaseFile = join(folder(siblingFrame), 'continue.txt')
+    const receipts = join(root, 'delegation-process-ownership', projectId, active.id)
+    const owned = (): Promise<string[]> =>
+      readdir(receipts).then((names) => names.filter((n) => n.endsWith('.json')))
+    const receiptsBefore = await owned()
+    expect(receiptsBefore).toHaveLength(1)
+    const heldRequests = host.requests.filter((r) => lastUser(r).includes('RUN_HELD_CELL'))
+    expect(JSON.stringify(heldRequests.at(-1)?.messages.at(-1)?.content)).toContain(
+      'BATCH_SKILL_CONTENT'
+    )
+    await submitPromptViaUi(host.page, 'STOP_HELD: cancel only the child with the active cell.')
+    const status = async (held: boolean): Promise<string | undefined> =>
+      (await session()).runtimeContext?.delegatedWork?.records
+        .find((r) => (r.agentFrameId === heldFrame) === held)
+        ?.attempts.at(-1)?.status
+    await expect.poll(() => status(true)).toBe('cancelled')
+    expect(await owned()).toEqual(receiptsBefore)
+    await writeFile(releaseFile, 'continue')
+    await expect.poll(() => status(false), { timeout: 60000 }).toBe('completed')
+    const result = host.requests.findLast((r) => lastUser(r).includes('RUN_SIBLING'))!
+    const evidence = result.messages
+      .filter((m) => m.role === 'tool')
+      .map((m) => JSON.stringify(m.content))
+    expect(evidence[1]).toContain('BATCH_SKILL_CONTENT')
+    expect(evidence[2]).toContain('SKILL_NOT_FOUND')
+    expect(evidence[2]).not.toContain('EXCLUDED_DOCUMENT')
+    expect(evidence[3]).toContain('SIBLING_VALUE_42')
+    const runs = await app.readNotebookFixtureRuns(projectId, active.id)
+    const held = runs.find(
+      (r) => r.agentFrameId === heldFrame && r.script.includes('cell-entered.txt')
+    )
+    expect(['cancelled', 'interrupted']).toContain(held?.status)
+    expect(held?.text.stdout).not.toContain('CELL_FINISHED')
+    const siblingRuns = runs.filter((r) => r.agentFrameId === siblingFrame)
+    expect(siblingRuns.find((r) => r.script.includes('sibling-entered.txt'))).toMatchObject({
+      status: 'completed',
+      text: { stdout: expect.stringContaining('41') }
+    })
+    expect(
+      siblingRuns.some(
+        (r) => r.status === 'completed' && r.text.stdout.includes('SIBLING_VALUE_42')
+      )
+    ).toBe(true)
+  } finally {
+    if (releaseFile) await writeFile(releaseFile, 'continue').catch(() => undefined)
     await host.close()
   }
 })

@@ -8905,10 +8905,10 @@ describe('ConversationPanel fix loop lock', () => {
       ).toBe(true)
 
       const controls = container.querySelector('[data-testid="mock-agent-controls"]')
-      const chooseButton = [...(notice?.querySelectorAll<HTMLButtonElement>('button') ?? [])].find(
-        (button) => button.textContent === 'Choose Specialist'
-      )
-      expect(chooseButton?.closest('[data-testid="specialist-unavailable-notice"]')).toBe(notice)
+      const chooseButton = notice
+        ?.closest('[role="dialog"]')
+        ?.querySelector<HTMLButtonElement>('[data-slot="popover-panel-footer"] button')
+      expect(chooseButton?.textContent).toBe('Choose Specialist')
       expect(controls?.getAttribute('data-open-request')).toBe('0')
       act(() => {
         chooseButton?.click()
@@ -9095,9 +9095,9 @@ describe('ConversationPanel fix loop lock', () => {
     const send = (): void =>
       act(() => container.querySelector<HTMLButtonElement>('[aria-label="Send message"]')!.click())
     send()
-    const choose = [...notice()!.querySelectorAll<HTMLButtonElement>('button')].find(
-      (button) => button.textContent === 'Choose Specialist'
-    )!
+    const choose = notice()!
+      .closest('[role="dialog"]')!
+      .querySelector<HTMLButtonElement>('[data-slot="popover-panel-footer"] button')!
     act(() => choose.focus())
     await act(async () => vi.advanceTimersByTimeAsync(7000))
     expect(notice()).not.toBeNull()

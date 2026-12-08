@@ -166,7 +166,7 @@ const piWireFor = (
   target: ProviderRuntimeTarget
 ): Pick<PiPlannedTarget, 'wire' | 'endpoint' | 'oauth'> | undefined => {
   if (isXaiSubscriptionProvider(target.provider.type)) {
-    return { wire: 'chat-completions', oauth: 'xai' }
+    return { wire: 'responses', oauth: 'xai' }
   }
   if (isTeamProvider(target.provider.type)) {
     const wire = preferredEndpoint(target.apiEndpoints, [

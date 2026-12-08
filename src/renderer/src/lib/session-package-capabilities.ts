@@ -1,9 +1,11 @@
+import { isDesktopRenderer } from './interface-scale'
 import { WEB_CALLER_LOCATION_ATTRIBUTE } from '../../../shared/web-caller-location'
 import { WEB_EVENT_SURFACE_ATTRIBUTE } from '../../../shared/web-event-connection'
 
-const isWebEventSurface = (): boolean =>
+export const isLocalWebSurface = (): boolean =>
   typeof document !== 'undefined' &&
-  document.documentElement.hasAttribute(WEB_EVENT_SURFACE_ATTRIBUTE)
+  document.documentElement.getAttribute(WEB_EVENT_SURFACE_ATTRIBUTE) === 'true' &&
+  document.documentElement.getAttribute(WEB_CALLER_LOCATION_ATTRIBUTE) === 'local'
 
 export const isRemoteWebSurface = (): boolean =>
   typeof document !== 'undefined' &&
@@ -18,5 +20,12 @@ export const sessionPackageImportAvailable = (): boolean =>
 export const teamCaseSharingAvailable = (): boolean =>
   Boolean(window.api?.sessions?.orgCasesList) && !isRemoteWebSurface()
 
-// Team server and account settings are only configurable in the desktop app (TeamPanel blocks Web).
-export const teamSettingsAvailable = (): boolean => !isWebEventSurface()
+// A remote Web contract can install a rejecting stub. Check the caller as well as the methods.
+export const localSettingsCommandsAvailable = (
+  ...methods: (keyof Window['api']['settings'])[]
+): boolean =>
+  isDesktopRenderer() ||
+  (!isRemoteWebSurface() &&
+    methods.every((method) => typeof window.api?.settings?.[method] === 'function'))
+
+export const teamSettingsAvailable = (): boolean => localSettingsCommandsAvailable('labSetServer')

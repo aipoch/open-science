@@ -12,7 +12,7 @@ import { resourceActivity } from '../resource-diagnostics/activity'
 import { resolveExternalRLibrary } from '@aipoch/environment'
 import { spawn, type ChildProcessWithoutNullStreams } from 'node:child_process'
 import { randomUUID } from 'node:crypto'
-import { existsSync, mkdtempSync, realpathSync } from 'node:fs'
+import { existsSync, realpathSync } from 'node:fs'
 import { readFile, rm, stat, unlink } from 'node:fs/promises'
 import { tmpdir } from 'node:os'
 import { delimiter, dirname, join } from 'node:path'
@@ -128,6 +128,10 @@ import type {
 import { notebookInterpreterIdentity } from './session-aggregate'
 import { TimeoutController } from './timeout-controller'
 import { startWorkingFileObservation, type WorkingFileObservation } from './working-file-observer'
+import {
+  OS_TEMPORARY_PREFIXES,
+  createOwnedTemporaryDirectorySync
+} from '../owned-temporary-directory'
 
 // Driver-internal process kind. 'python'/'r' are the data kernels selected by the agent-facing
 // NotebookLanguage; 'repl' is the control-plane Node kernel reached only via the control path. The
@@ -2597,7 +2601,10 @@ class NotebookKernelExecutor implements NotebookExecutor {
   // Creates the per-executor figures dir on first use and reuses it thereafter.
   private ensureFiguresDir(): string {
     if (!this.figuresDir) {
-      this.figuresDir = mkdtempSync(join(tmpdir(), 'open-science-kernel-figs-'))
+      this.figuresDir = createOwnedTemporaryDirectorySync(
+        tmpdir(),
+        OS_TEMPORARY_PREFIXES.kernelFigures
+      )
     }
     return this.figuresDir
   }

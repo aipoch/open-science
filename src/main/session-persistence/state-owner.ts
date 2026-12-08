@@ -78,6 +78,7 @@ type SessionSaveAuthority = Readonly<{
   taskRunCommit: boolean
   // Ends with the IPC caller lease that issued the save; preparation receipts follow it.
   callerSignal?: AbortSignal
+  callerDocument?: object
 }>
 
 type PatchSessionRuntimeContextCommand = Readonly<{
@@ -1560,6 +1561,22 @@ class SessionPersistenceStateOwner {
       )
     )
       throw new Error('Conversation Branch changed before the user Message was admitted.')
+    const cancellation = options.conversationCommands?.find(
+      (command) => command.kind === 'rollback-prompt' && command.cancelUnconfirmed
+    )
+    if (cancellation) {
+      if (!authority || !saveAuthority.callerSignal)
+        throw new Error('Missing preparation authority.')
+      // The request can overtake an older write. Never merge its renderer snapshot into storage.
+      const next = this.promptPreparations.apply(
+        authority,
+        [cancellation],
+        saveAuthority.callerSignal,
+        saveAuthority.callerDocument
+      )
+      if (next === authority) return authority
+      return this.mutateRuntimeSession({ projectId, sessionId }, () => next)
+    }
     session = preserveMainTurnOutcomes(session, authority)
     const prepareMainOwnership =
       authority && options.conversationCommands?.some(({ kind }) => kind === 'prepare-prompt')
@@ -1589,7 +1606,8 @@ class SessionPersistenceStateOwner {
             this.promptPreparations.apply(
               candidate,
               options.conversationCommands,
-              saveAuthority.callerSignal
+              saveAuthority.callerSignal,
+              saveAuthority.callerDocument
             ),
             authority,
             false,
@@ -1679,7 +1697,8 @@ class SessionPersistenceStateOwner {
           this.promptPreparations.apply(
             authority,
             options.conversationCommands,
-            saveAuthority.callerSignal
+            saveAuthority.callerSignal,
+            saveAuthority.callerDocument
           ),
           authority,
           false,

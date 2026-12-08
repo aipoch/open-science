@@ -691,13 +691,13 @@ describe('probeConnectivity', () => {
     expect(checkConnectivity).toHaveBeenCalledTimes(2)
   })
 
-  it('falls back to reachable when there is no probe bridge', async () => {
+  it('clears a previous registry result when the probe bridge is unavailable', async () => {
     stubCheckConnectivity()
-    useNetworkStore.setState({ isOnline: true, connectivity: 'unknown' })
+    useNetworkStore.setState({ isOnline: true, connectivity: 'reachable' })
 
     await useNetworkStore.getState().probeConnectivity()
 
-    expect(useNetworkStore.getState().connectivity).toBe('reachable')
+    expect(useNetworkStore.getState().connectivity).toBe('unknown')
   })
 
   it('short-circuits to unreachable without calling the bridge when the link is down', async () => {

@@ -10,6 +10,7 @@ import { withReproducibilityNotebookLifecycle } from '../artifacts/reproducibili
 import { BackendShutdownCoordinator, UPDATE_SHUTDOWN_BUDGET_MS } from '../lifecycle-shutdown'
 import { createLogger } from '@aipoch/diagnostics/node'
 import { createProductionMicromambaRunner } from '../notebook/environment-runner'
+import type { NotebookRuntimeService } from '../notebook/runtime-service'
 import {
   createWebSessionPersistenceFlush,
   rendererSessionPersistenceFlushBlocksShutdown,
@@ -294,6 +295,7 @@ export function composeStorageHandoff({
   getActiveSideChatSessions,
   micromambaRunner,
   notebookLifecycle,
+  notebookService,
   runtime,
   sideChatRuntime,
   reviewerModelRuntimeShutdown,
@@ -310,6 +312,7 @@ export function composeStorageHandoff({
   getActiveSideChatSessions: () => { projectId: string; sessionId: string }[]
   micromambaRunner: ReturnType<typeof createProductionMicromambaRunner>
   notebookLifecycle: ReturnType<typeof withReproducibilityNotebookLifecycle>
+  notebookService: Pick<NotebookRuntimeService, 'hasWorkloadCacheActivity'>
   runtime: ReturnType<typeof createAcpRuntime>
   sideChatRuntime: SideChatRuntimeOwner
   reviewerModelRuntimeShutdown: { current: ReviewerRuntimeShutdownOwner | undefined }
@@ -331,6 +334,7 @@ export function composeStorageHandoff({
     hasActivePackageOperation: () => sessionPackageDesktopLifecycle.isActive(),
     runtime,
     notebook: notebookLifecycle,
+    hasNotebookWorkloadActivity: () => notebookService.hasWorkloadCacheActivity(),
     getActivePromptSessions: () => runtime.getActivePromptSessions(),
     getActiveSideChatSessions,
     getActiveDelegatedSessions,

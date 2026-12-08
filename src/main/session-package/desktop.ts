@@ -4,6 +4,7 @@ import {
   sessionExportBlockerMessage
 } from '../archive/availability-error'
 import { downloadUseCase, UseCaseDownloadError } from './use-case-download'
+import { resolveSessionPackageWebPolicy } from './web-evidence'
 import type { UseCaseSource } from '../../shared/use-cases'
 import { desktopShellInteraction, desktopFileInteraction } from '../desktop-interaction'
 import { ApplicationCommandError } from '../../shared/application-command-contract'
@@ -15,7 +16,7 @@ import {
 import { ForkPendingApprovalError, ForkRecoveryRequiredError } from './fork-session'
 import { NotebookExecutionAdmissionError } from '../notebook/execution-admission'
 import { redactSensitiveText } from '@aipoch/diagnostics'
-import { formatPackageBytes } from '../../shared/session-package'
+import { formatPackageBytes, packageImportPercent } from '../../shared/session-package'
 import { createHash, randomUUID } from 'node:crypto'
 import { lstat, mkdir, mkdtemp, opendir, readdir, realpath, rm, stat } from 'node:fs/promises'
 import { homedir, tmpdir } from 'node:os'
@@ -39,7 +40,11 @@ import { createLogger, diagnosticErrorFields } from '@aipoch/diagnostics/node'
 import { copyFileWithinBudget, digestFileWithinBudget } from '../bounded-file-io'
 import { PackageExportBlockedError, SessionPackageOperation } from './operation'
 import { readExportReceipt, saveExportReceipt } from './export-receipt'
-import { PackageCleanupPendingError, withPackageCleanup } from './cleanup'
+import {
+  createOwnedTemporaryDirectory,
+  PackageCleanupPendingError,
+  withPackageCleanup
+} from './cleanup'
 import { assertPackageCapacity, PackageCapacityError } from './capacity'
 import { withPackageTransfer } from './transfer'
 import type {
@@ -145,6 +150,7 @@ type NativeImportFile = {
   target?: import('../../shared/session-package').SessionPackageImportRequest
   originClientId?: string
   onReleased?: () => void
+  validateBeforeTarget?: boolean
   work?: Promise<void>
   recovery?: PackageImportRecoveryRequiredError
 }
@@ -237,7 +243,11 @@ export class SessionPackageDesktop {
     )
   }
 
-  enqueueFile(path: string, onReleased?: () => void): Promise<boolean> {
+  enqueueFile(
+    path: string,
+    onReleased?: () => void,
+    validateBeforeTarget = false
+  ): Promise<boolean> {
     const releaseSource = onReleased
     let released = false
     onReleased = releaseSource
@@ -281,7 +291,8 @@ export class SessionPackageDesktop {
           id: randomUUID(),
           path: canonical,
           filename: basename(path),
-          onReleased
+          onReleased,
+          validateBeforeTarget
         })
         this.operations.setPendingImports(
           this.pendingFiles.map(({ id, filename }) => ({ id, filename }))
@@ -317,7 +328,9 @@ export class SessionPackageDesktop {
     this.operations.setPendingImports(
       this.pendingFiles.map(({ id, filename }) => ({ id, filename }))
     )
-    file.work = this.import(undefined, file.originClientId, file.target ?? {}, file.path)
+    file.work = this.import(undefined, file.originClientId, file.target ?? {}, file.path, {
+      validateBeforeTarget: file.validateBeforeTarget
+    })
       .then((result) => {
         if (result) file.onReleased?.()
       })
@@ -863,7 +876,10 @@ export class SessionPackageDesktop {
       if (temporaryRoot === this.options.service.packageTemporaryRoot)
         await this.options.service.ensurePackageTemporaryRoot()
       else await mkdir(temporaryRoot, { recursive: true, mode: 0o700 })
-      const directory = await mkdtemp(join(temporaryRoot, 'open-science-package-dialog-'))
+      const directory = await createOwnedTemporaryDirectory(
+        temporaryRoot,
+        'open-science-package-dialog-'
+      )
       return await this.acceptCleanup(() =>
         withPackageCleanup(
           async () => {
@@ -1071,13 +1087,6 @@ export class SessionPackageDesktop {
               'A historical file reference in this session has no immutable version. Use Export conversation to save the messages.'
             )
           )
-        case 'Session package references a missing immutable Version.':
-        case 'Session or Notebook references missing file evidence.':
-          throw blocked(
-            translate(
-              'This session refers to a file version that is unavailable. Restore the original file version from a backup, or export the conversation to save the messages.'
-            )
-          )
         case 'Wait for the scheduled task to finish before exporting.':
           throw blocked(translate('A scheduled task is running. Export again after it finishes.'))
         case 'Wait for the compute job to finish before exporting.':
@@ -1107,6 +1116,16 @@ export class SessionPackageDesktop {
               'This session exceeds the 10,000-file package limit. Use Export conversation to save a copy of the messages.'
             )
           )
+        case 'Session package references a missing immutable Version.':
+        case 'Session or Notebook references missing file evidence.':
+        case 'Required Session package evidence is unavailable.':
+        case 'Session package content metadata mismatch.':
+        case 'RO-Crate content metadata mismatch.':
+          throw blocked(
+            translate(
+              'This session could not be packaged. Open the session menu and choose Export conversation to save the messages.'
+            )
+          )
         case 'The Session changed during export. Try again.':
         case 'Research film changed during export.':
           message = translate(
@@ -1115,6 +1134,10 @@ export class SessionPackageDesktop {
           break
       }
       const code = (error as NodeJS.ErrnoException | null)?.code
+      if (snapshot?.progress.phase === 'validating' && (code === 'ENOENT' || code === 'ENOTDIR'))
+        message = translate(
+          'A file needed for verification is missing. Restart Open-Science and export again. If it still fails, export diagnostics from the session menu.'
+        )
       if (code === 'ENOSPC' || code === 'EDQUOT')
         message = translate(
           'There is not enough space to write the package. Free up disk space and export again.'
@@ -1324,6 +1347,7 @@ export class SessionPackageDesktop {
               const { webOmissions, fileCount } = await this.options.withDataRootWrite(() =>
                 this.acceptCleanup(() =>
                   this.options.service.exportTo(request, archive, {
+                    resolveWebPolicy: resolveSessionPackageWebPolicy,
                     onArchiveDigest: (digest) => {
                       archivedDigest = digest
                     },
@@ -1545,12 +1569,14 @@ export class SessionPackageDesktop {
     options?: {
       readonly nonInteractive?: true
       readonly onReleased?: () => Promise<void>
+      readonly validateBeforeTarget?: boolean
       readonly agent?: AgentPackageOperationReference
     }
   ): Promise<SessionPackageImportResult> {
     let sourcePath = typeof source === 'string' ? source : undefined
     const useCase = typeof source === 'object' ? source.useCase : undefined
     const nonInteractive = options?.nonInteractive === true
+    const validateBeforeTarget = Boolean(useCase || options?.validateBeforeTarget)
     let released: Promise<void> | undefined
     const releaseSource = options?.onReleased
       ? () => (released ??= options.onReleased!())
@@ -1581,6 +1607,7 @@ export class SessionPackageDesktop {
         target: { ...target },
         originClientId,
         onReleased,
+        validateBeforeTarget,
         recovery
       }
       importFile = this.lastImportFile
@@ -1691,14 +1718,13 @@ export class SessionPackageDesktop {
               release?.()
             }
           }
-          const release = target.projectId
+          let release = target.projectId
             ? await this.options.reserveImport?.(target.projectId, signal)
             : undefined
-          let selectedInput: string | undefined
           try {
             return await this.staged(
               async () => {
-                const input = sourcePath ?? selectedInput!
+                const input = sourcePath!
                 rememberSource(input)
                 const info = await stat(input).catch((error: NodeJS.ErrnoException) => {
                   if (['ENOENT', 'ENOTDIR', 'EACCES', 'EPERM'].includes(error.code ?? ''))
@@ -1711,6 +1737,33 @@ export class SessionPackageDesktop {
                   throw new PackageSourceUnavailableError('Package source is not a file.')
                 if (info.size > PACKAGE_MAX_BYTES)
                   throw new Error('Session package exceeds the archive limit.')
+                if (!nonInteractive && !target.projectId && !target.projectName) {
+                  if (validateBeforeTarget) {
+                    this.operations.report({ phase: 'validating' })
+                    await this.acceptCleanup(() =>
+                      this.options.service.inspect(input, signal, (progress) =>
+                        this.operations.report({
+                          ...progress,
+                          overallPercent: (packageImportPercent(progress) ?? 0) / 4
+                        })
+                      )
+                    )
+                  }
+                  const selected = await withPackageTransfer((transfer) =>
+                    transfer.waitForUser(() =>
+                      this.operations.waitForImport({ filename: basename(input) }, transfer.signal)
+                    )
+                  )
+                  signal.throwIfAborted()
+                  if (!selected?.projectId && !selected?.projectName)
+                    throw new Error('Choose an import destination.')
+                  target = selected
+                  rememberSource(input)
+                  this.options.assertCanStart?.()
+                  if (target.projectId)
+                    release = await this.options.reserveImport?.(target.projectId, signal)
+                }
+
                 this.operations.report({ phase: 'validating' })
                 let importing = false
                 const result = await this.options.withDataRootWrite(() =>
@@ -1737,7 +1790,14 @@ export class SessionPackageDesktop {
                                 ).length
                               }
                             }
-                          : undefined,
+                          : nonInteractive
+                            ? undefined
+                            : async (preview, budgetSignal) => {
+                                await this.operations.waitForImport(
+                                  { preview, filename: basename(input) },
+                                  budgetSignal
+                                )
+                              },
                         target
                       )
                       .catch((error: unknown) => {
@@ -1749,7 +1809,7 @@ export class SessionPackageDesktop {
                       })
                   )
                 )
-                return completeImport(result)
+                return await completeImport(result)
               },
               undefined,
               this.options.service.packageTemporaryRoot ?? tmpdir(),
@@ -1768,7 +1828,7 @@ export class SessionPackageDesktop {
                   this.operations.cancel()
                   signal.throwIfAborted()
                 }
-                selectedInput = selected.filePaths[0]
+                sourcePath = selected.filePaths[0]
               }
             )
           } finally {

@@ -69,9 +69,9 @@ _2026 年 12 月 4 日_
 
 ## 一份可分享的研究记录，一部可观看的研究影片
 
-用[`.science` 包](https://aipoch.com/docs/guides/research-packages/)交接研究结果。选择要分享的对话分支、文件版本、Notebook 记录和验证证据。接收者可将包导入自己的项目，打开只读记录，查看图表所用的输入。验证记录反映发送方做过的检查。在桌面端选择“创建分支以继续”可获得可编辑的副本。
+用[`.science` 包](https://aipoch.com/docs/guides/research-packages/)交接研究结果。选择要分享的对话分支、文件版本、Notebook 记录和验证证据。接收者可将包导入自己的项目，打开只读记录，查看图表所用的输入。验证记录反映发送方做过的检查。在桌面端选择“创建副本以继续”可获得可编辑的副本。
 
-用[研究影片](https://aipoch.com/docs/guides/research-films/)展示同一项工作。在桌面端对已完成的对话分支选择“生成研究影片”。配置的模型根据会话记录编写演示内容，影片配有英文旁白。预览后可下载 HTML 播放器或导出 MP4。如果所选分支已生成影片，`.science` 包也可携带其播放器。
+用[研究影片](https://aipoch.com/docs/guides/research-films/)展示同一项工作。在桌面端对已完成的对话分支选择“生成研究短片”。配置的模型根据会话记录编写演示内容，影片配有英文旁白。预览后可下载 HTML 播放器或导出 MP4。如果所选分支已生成影片，`.science` 包也可携带其播放器。
 
 ## 🚀 快速开始
 
@@ -167,6 +167,7 @@ AIPOCH 对 AIPOCH Open-Science 进行了评测，任务涵盖查找论文、回�
 | 综合带引用的答案 | ScholarQA-CS2                          | 使用 deepseek-v4-flash，在 ScholarQA-CS2 的 100 道验证题上获得 **0.9289/1 的综合质量分数**。官方测试参考结果使用不同的题目。                |
 | 执行研究流程     | ASI-Bench                              | 在使用相同模型的本地 ASI-Bench 测试中，Open-Science 的 B4 得分为 **59.46**，Codex 为 **55.45**。B2 得分几乎相同（**56.11** 与 **56.09**）。 |
 | 复现 ML/NLP 实验 | AstaBench SUPER-Expert                 | 使用 DeepSeek Flash/Max 在 45 题本地测试中取得 **46.30%** output_match/mean。                                                               |
+| 修复科研软件     | SWE-bench Science，119 道任务          | 使用 GPT-6 Astra 的本地测试通过 **62/119** 道任务（**52.10%**）。                                                                           |
 | 执行科研工作流   | TB-Science 0.1                         | 70 道任务，GPT-6 Astra/max：210 次本地执行中 **145 次通过**（**69.05%**）；非官方榜单名次，逐次记录未公开。                                 |
 | 分析生物医学数据 | BiomniBench-DA                         | 在 BiomniBench-DA Public 50 上，两位评审模型的评分分别为 **81.04** 和 **77.06**，等权平均为 **79.05**。                                     |
 | 复现已发表的结果 | CORE-Bench-Hard                        | CORE-Bench-Hard — 本地评测答对 37 项测试任务中的 36 项（97.30%），最终统计包含复测。                                                        |
@@ -176,9 +177,9 @@ AIPOCH 对 AIPOCH Open-Science 进行了评测，任务涵盖查找论文、回�
 <details>
 <summary>评测范围与报告</summary>
 
-**评测范围：** 报告涵盖 2026 年 8 月至 11 月、使用所列模型与数据划分开展的本地或内部测试，并未针对当前版本重新运行。参考成绩是历史快照，并非实时排名。不同基准系列的分数不能直接比较，数值差距不代表统计显著性。
+**评测范围：** 报告涵盖 2026 年 8 月至 12 月、使用所列模型与数据划分开展的本地或内部测试，并未针对当前版本重新运行。参考成绩是历史快照，并非实时排名。不同基准系列的分数不能直接比较，数值差距不代表统计显著性。
 
-评测详情见 [AstaBench 与 ASI-Bench 报告](https://aipoch.com/benchmark/open-science)、[BiomniBench-DA 报告](https://aipoch.com/blog/open-science-biomnibench-da)和 [TB-Science 0.1 本地测试报告](https://aipoch.com/blog/aipoch-open-science-terminal-bench-science-local-result)。另见 [SUPER-Expert 本地测试报告](https://aipoch.com/blog/aipoch-open-science-astabench-super-expert-local-result)。
+评测详情见 [AstaBench 与 ASI-Bench 报告](https://aipoch.com/benchmark/open-science)、[BiomniBench-DA 报告](https://aipoch.com/blog/open-science-biomnibench-da)和 [TB-Science 0.1 本地测试报告](https://aipoch.com/blog/aipoch-open-science-terminal-bench-science-local-result)。另见 [SUPER-Expert 本地测试报告](https://aipoch.com/blog/aipoch-open-science-astabench-super-expert-local-result)。 另见 [SWE-bench Science 本地测试报告](https://aipoch.com/blog/aipoch-open-science-swe-bench-science-local-result)。
 
 [CORE-Bench-Hard · 复现评测报告](https://aipoch.com/blog/aipoch-open-science-core-bench-hard)
 

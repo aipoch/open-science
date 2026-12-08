@@ -95,6 +95,9 @@ export class TeamAccountOwner {
   >()
   private loginAttempt = 0
   private activeLoginAttempt: number | undefined
+  private releaseLoginLease?: () => void
+  private loginExpiry?: ReturnType<typeof setTimeout>
+  private loginCancellation?: Promise<TeamView>
   // Distinguishes concurrent quota reads on the same connection. A slower earlier response must
   // not overwrite a newer snapshot.
   private usageRequest = 0
@@ -201,7 +204,7 @@ export class TeamAccountOwner {
       this.advanceConnectionGeneration()
       this.access = undefined
       this.loginAttempt += 1
-      this.activeLoginAttempt = undefined
+      this.releaseLoginAttempt()
       await this.oauth.cancelLogin().catch(() => undefined)
       await this.credentials.replaceServer(serverUrl)
       // Switching institutions must not silently reuse a same-named model from the previous
@@ -264,11 +267,35 @@ export class TeamAccountOwner {
     }
   }
 
-  async beginLogin(): Promise<TeamSignInChallenge> {
+  private releaseLoginAttempt(): void {
+    this.activeLoginAttempt = undefined
+    clearTimeout(this.loginExpiry)
+    this.loginExpiry = undefined
+    this.releaseLoginLease?.()
+    this.releaseLoginLease = undefined
+  }
+
+  async beginLogin(openBrowser = true, signal?: AbortSignal): Promise<TeamSignInChallenge> {
     // Register the attempt before reading the saved address: Cancel/leaving the panel may arrive
     // while that read is still pending, and it must invalidate this flow before OAuth starts.
+    if (this.loginCancellation) await this.loginCancellation
+    signal?.throwIfAborted()
+    if (this.activeLoginAttempt !== undefined) {
+      throw new TeamApiError('cancelled', 'Sign-in cancelled because another sign-in is pending.')
+    }
     const attempt = ++this.loginAttempt
     this.activeLoginAttempt = attempt
+    const cancelIfCurrent = (): void => {
+      if (this.activeLoginAttempt === attempt) {
+        void this.cancelLogin().catch((error) =>
+          log.warn('team login cancellation failed', diagnosticErrorFields(error))
+        )
+      }
+    }
+    if (signal) {
+      signal.addEventListener('abort', cancelIfCurrent, { once: true })
+      this.releaseLoginLease = () => signal.removeEventListener('abort', cancelIfCurrent)
+    }
     let serverUrl: string | undefined
     try {
       const document = await this.credentials.readDocument()
@@ -279,17 +306,22 @@ export class TeamAccountOwner {
       if (!serverUrl) {
         throw new TeamApiError('server-url-missing', 'Configure the team server address first.')
       }
-      const challenge = await this.oauth.beginLogin(serverUrl)
+      const challenge = await this.oauth.beginLogin(serverUrl, openBrowser)
       // Cancel covers the whole attempt, including the window where a fast browser callback has
       // already saved a session but openExternal has not returned yet.
       if (this.activeLoginAttempt !== attempt) {
         throw new TeamApiError('cancelled', 'team sign-in was cancelled.')
       }
+      if (signal)
+        this.loginExpiry = setTimeout(
+          cancelIfCurrent,
+          Math.max(0, challenge.expiresAt - this.now())
+        )
       this.publish({ state: 'signingIn', serverUrl })
       return challenge
     } catch (error) {
       if (this.activeLoginAttempt === attempt) {
-        this.activeLoginAttempt = undefined
+        this.releaseLoginAttempt()
         this.publish({
           state: 'signedOut',
           ...(serverUrl ? { serverUrl } : {}),
@@ -301,13 +333,16 @@ export class TeamAccountOwner {
   }
 
   async waitLogin(): Promise<TeamView> {
-    const document = await this.credentials.readDocument()
-    const serverUrl = document.serverUrl
     const attempt = this.activeLoginAttempt
+    if (attempt === undefined) return this.view
+    clearTimeout(this.loginExpiry)
+    let serverUrl: string | undefined
     let generation = this.refreshGeneration
     try {
+      serverUrl = (await this.credentials.readDocument()).serverUrl
+      if (this.activeLoginAttempt !== attempt) return this.view
       const session = await this.oauth.waitForLogin()
-      if (attempt !== undefined && this.activeLoginAttempt !== attempt) {
+      if (this.activeLoginAttempt !== attempt) {
         throw new TeamApiError('cancelled', 'team sign-in was cancelled.')
       }
       this.access = {
@@ -319,20 +354,28 @@ export class TeamAccountOwner {
       generation = this.refreshGeneration
       await this.credentials.clearPreviousSelection().catch(() => undefined)
       const bootstrap = await this.bootstrapWithAuth()
-      if (attempt !== undefined && this.activeLoginAttempt !== attempt) {
+      if (this.activeLoginAttempt !== attempt) {
         throw new TeamApiError('cancelled', 'team sign-in was cancelled.')
       }
       return await this.applyBootstrap(serverUrl!, bootstrap, generation)
     } catch (error) {
+      if (this.activeLoginAttempt !== attempt) return this.view
       return this.handleRequestFailure(error, serverUrl, generation)
     } finally {
-      if (attempt !== undefined && this.activeLoginAttempt === attempt) {
-        this.activeLoginAttempt = undefined
+      if (this.activeLoginAttempt === attempt) {
+        this.releaseLoginAttempt()
       }
     }
   }
 
-  async cancelLogin(): Promise<TeamView> {
+  cancelLogin(): Promise<TeamView> {
+    this.loginCancellation ??= this.cancelCurrentLogin().finally(() => {
+      this.loginCancellation = undefined
+    })
+    return this.loginCancellation
+  }
+
+  private async cancelCurrentLogin(): Promise<TeamView> {
     const wasLoginActive = this.activeLoginAttempt !== undefined || this.view.state === 'signingIn'
     if (!wasLoginActive) {
       // A late cancel (e.g. panel unmount after the login already completed) must not turn a
@@ -340,17 +383,15 @@ export class TeamAccountOwner {
       await this.oauth.cancelLogin().catch(() => undefined)
       return this.view
     }
-    if (wasLoginActive) {
-      // Cancel covers the whole sign-in flow, including the window before beginLogin publishes
-      // signingIn and the catalog load after the browser callback. Advance the attempt and
-      // generation so old results cannot publish, and remove any session the callback saved.
-      this.loginAttempt += 1
-      this.activeLoginAttempt = undefined
-      this.advanceConnectionGeneration()
-      this.access = undefined
-    }
+    // Cancel covers the whole sign-in flow, including the window before beginLogin publishes
+    // signingIn and the catalog load after the browser callback. Advance the attempt and
+    // generation so old results cannot publish, and remove any session the callback saved.
+    this.loginAttempt += 1
+    this.releaseLoginAttempt()
+    this.advanceConnectionGeneration()
+    this.access = undefined
     await this.oauth.cancelLogin()
-    if (wasLoginActive) await this.credentials.clearSession().catch(() => undefined)
+    await this.credentials.clearSession().catch(() => undefined)
     const document = await this.credentials.readDocument()
     return this.publish({
       state: document.serverUrl ? 'signedOut' : 'unconfigured',
@@ -384,7 +425,7 @@ export class TeamAccountOwner {
     this.refreshState = undefined
     this.advanceConnectionGeneration()
     this.loginAttempt += 1
-    this.activeLoginAttempt = undefined
+    this.releaseLoginAttempt()
     await this.removeProviderRecord()
     const view = this.publish({
       state: serverUrl ? 'signedOut' : 'unconfigured',
@@ -641,7 +682,8 @@ export class TeamAccountOwner {
   }
 
   async dispose(): Promise<void> {
-    await Promise.all([this.oauth.dispose(), this.pendingSessionClear])
+    this.releaseLoginAttempt()
+    await Promise.all([this.oauth.dispose(), this.pendingSessionClear, this.loginCancellation])
   }
 
   private async refreshAccessToken(generation: number, expectedServerUrl: string): Promise<string> {

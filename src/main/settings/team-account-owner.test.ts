@@ -618,12 +618,39 @@ describe('Team account owner', () => {
     })
     const starting = owner.beginLogin().catch((error: unknown) => error)
     await vi.waitFor(() => expect(readPaused).toBe(true))
+    await expect(owner.beginLogin(false)).rejects.toMatchObject({ code: 'cancelled' })
     await owner.cancelLogin()
     releaseRead?.()
     const error = await starting
     expect(error).toBeInstanceOf(TeamApiError)
     expect((error as TeamApiError).code).toBe('cancelled')
     expect(oauth.beginLogin).not.toHaveBeenCalled()
+  })
+
+  it('releases sign-in when its Web page disconnects between begin and wait', async () => {
+    const dir = await createRoot()
+    await seedSettings(dir)
+    const credentials = new TeamCredentialStore(dir)
+    await credentials.saveServerUrl(SERVER)
+    const challenge = { authorizationUrl: SERVER, expiresAt: Date.now() + 60_000 }
+    const oauth = {
+      beginLogin: vi.fn().mockResolvedValue(challenge),
+      cancelLogin: vi.fn().mockResolvedValue(undefined),
+      dispose: vi.fn()
+    }
+    const owner = new TeamAccountOwner({
+      configRoot: dir,
+      repository: new SettingsRepository(dir),
+      credentials,
+      oauth: oauth as unknown as never
+    })
+    const page = new AbortController()
+    await owner.beginLogin(false, page.signal)
+    page.abort()
+    await expect(owner.beginLogin(false)).resolves.toEqual(challenge)
+    expect(oauth.cancelLogin).toHaveBeenCalledOnce()
+    expect(owner.getView().state).toBe('signingIn')
+    await owner.dispose()
   })
 
   it('clears a session saved by a fast callback before beginLogin returns', async () => {

@@ -3,17 +3,21 @@
 Repository-wide rules every change must follow. Each rule names its owner document; read that
 document before changing the area it covers.
 
+<a id="shared-renderer-controls"></a>
+<a id="error-surfaces"></a>
+
 ## Where to look
 
-| Need                                                      | Owner document                                                                         |
-| --------------------------------------------------------- | -------------------------------------------------------------------------------------- |
-| Commands, worktrees, approval boundaries, per-area checks | [Coding-agent navigation](docs/development-quick-reference.md#coding-agent-navigation) |
-| Test selection, Test Impact Set, module registration      | [Testing](docs/testing.md)                                                             |
-| Renderer components, tokens, interaction rules            | [Design specification](docs/design.md)                                                 |
-| Error and warning placement, lifetime, modal contract     | [Error surfaces](docs/error-surfaces.md)                                               |
-| Locale catalogs, plurals, contexts, terminology, guard    | [Localization glossary](docs/i18n-glossary.md)                                         |
-| Database schema changes                                   | [Database schema changes](docs/development-quick-reference.md#database-schema-changes) |
-| Commit and PR conventions                                 | [Commit messages](CONTRIBUTING.md#commit-messages)                                     |
+| Need                                                             | Owner document                                                                         |
+| ---------------------------------------------------------------- | -------------------------------------------------------------------------------------- |
+| Commands, worktrees, approval boundaries, per-area checks        | [Coding-agent navigation](docs/development-quick-reference.md#coding-agent-navigation) |
+| Test selection, Test Impact Set, module registration             | [Testing](docs/testing.md)                                                             |
+| Before adding or changing renderer UI, choose a shared component | [Component guide](docs/components.md)                                                  |
+| Design tokens, visual styles, and interaction rules              | [Design specification](docs/design.md)                                                 |
+| Error and warning placement, lifetime, modal contract            | [Error surfaces](docs/error-surfaces.md)                                               |
+| Locale catalogs, plurals, contexts, terminology, guard           | [Localization glossary](docs/i18n-glossary.md)                                         |
+| Database schema changes                                          | [Database schema changes](docs/development-quick-reference.md#database-schema-changes) |
+| Commit and PR conventions                                        | [Commit messages](CONTRIBUTING.md#commit-messages)                                     |
 
 ## CLI/MCP contract
 
@@ -30,7 +34,16 @@ MCP group, CLI entrypoint, and validation commands in the PR.
 
 For Desktop-only or internal capabilities, record the CLI/MCP boundary and rationale in the PR.
 
-## User-visible strings
+## User interface
+
+### Components and design
+
+Before adding or changing a user-visible element in the renderer, you must read and follow both
+the [component guide](docs/components.md) and the [design specification](docs/design.md).
+Use the component guide to choose a shared component and the design specification to apply the
+project's tokens, visual styles, and interaction rules.
+
+### User-visible strings
 
 Details: [Localization glossary](docs/i18n-glossary.md).
 
@@ -44,22 +57,3 @@ Details: [Localization glossary](docs/i18n-glossary.md).
 - Follow the glossary's binding terminology and keep technical identifiers unchanged.
 - Before committing, run `npx vitest run src/renderer/src/i18n/resources.test.ts`; the same guard
   runs in `npm test` and fails the PR on any violation.
-
-## Error surfaces
-
-Compose `src/renderer/src/components/error-notice.tsx` for new error surfaces instead of rolling
-your own layout. The caller translates all copy; the component holds none. Choose placement and
-lifetime by the failure's actual scope per [Error surfaces](docs/error-surfaces.md); see the
-[ErrorNotice API](docs/design.md#errornotice-api) for props and tones.
-
-## Shared renderer controls
-
-- **Split buttons:** for a primary action with a separate dropdown arrow, reuse
-  `src/renderer/src/components/ui/split-button.tsx`. Keep options, permissions and effects in the
-  caller. See [SplitButton](docs/design.md#splitbutton).
-- **Context menus:** integrate through `src/renderer/src/components/action-menu/`; do not build a
-  surface-specific Radix menu. Iframe preview changes need a real Playwright right-click at non-100%
-  Electron zoom. See [Shared context menus](docs/design.md#shared-context-menus).
-- **Tooltip on a menu or dialog trigger:** guard `TooltipTrigger`'s `onFocus` with a
-  `:focus-visible` check, or the tooltip reopens when the menu closes. See
-  [Tooltip on menu and dialog triggers](docs/design.md#tooltip-on-menu-and-dialog-triggers).

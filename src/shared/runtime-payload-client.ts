@@ -1,4 +1,9 @@
 import {
+  isSendDiagnosticId,
+  readSendAttemptIdentity,
+  type SendAttemptScope
+} from './send-attempt-diagnostics'
+import {
   ApplicationCommandError,
   parseApplicationCommandError
 } from './application-command-contract'
@@ -6,6 +11,7 @@ import {
   MAX_RUNTIME_PAYLOAD_BYTES,
   RUNTIME_PAYLOAD_READ_CHANNELS,
   RUNTIME_PAYLOAD_CHANNELS,
+  RUNTIME_PAYLOAD_CHANNEL_MAX_BYTES,
   RUNTIME_PAYLOAD_UPLOAD_CHANNELS,
   RUNTIME_PAYLOAD_INLINE_BYTES,
   RUNTIME_PAYLOAD_PAGE_BYTES,
@@ -25,6 +31,7 @@ export function createRuntimePayloadClient(options: {
   invoke: Invoke
   encode: (value: unknown) => string
   decode: (value: string) => unknown
+  onSavePayload?: (identity: SendAttemptScope, byteLength: number) => void
   signal: () => AbortSignal
 }): { invoke: Invoke } {
   let pending = 0
@@ -55,8 +62,30 @@ export function createRuntimePayloadClient(options: {
         ? options.encode(args)
         : undefined
       const bytes = encoded === undefined ? undefined : new TextEncoder().encode(encoded)
+      if (channel === 'sessions:save-session' && bytes && options.onSavePayload) {
+        const saveOptions = args[1] as { sendAttempt?: unknown } | undefined
+        const identity = readSendAttemptIdentity(saveOptions?.sendAttempt)
+        if (identity) {
+          try {
+            const session = args[0] as { id?: unknown; projectId?: unknown } | undefined
+            options.onSavePayload(
+              {
+                ...identity,
+                ...(isSendDiagnosticId(session?.id) ? { sessionId: session.id } : {}),
+                ...(isSendDiagnosticId(session?.projectId) ? { projectId: session.projectId } : {})
+              },
+              bytes.byteLength
+            )
+          } catch {
+            // Observing encoded size must never change delivery.
+          }
+        }
+      }
       if (bytes !== undefined && bytes.length > RUNTIME_PAYLOAD_INLINE_BYTES) {
-        if (bytes.length > MAX_RUNTIME_PAYLOAD_BYTES)
+        if (
+          bytes.length >
+          (RUNTIME_PAYLOAD_CHANNEL_MAX_BYTES.get(channel) ?? MAX_RUNTIME_PAYLOAD_BYTES)
+        )
           throw new Error('Payload upload exceeds the byte budget.')
         const descriptor = runtimePayloadDescriptorSchema.parse(
           await call([], { kind: 'upload', byteLength: bytes.length })

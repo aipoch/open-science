@@ -15,6 +15,10 @@
       "types": "./dist/index.d.ts",
       "default": "./dist/index.js"
     },
+    "./contribution-template": {
+      "types": "./dist/package/contribution-template.d.ts",
+      "default": "./dist/package/contribution-template.js"
+    },
     "./node": {
       "types": "./dist/node.d.ts",
       "default": "./dist/node.js"

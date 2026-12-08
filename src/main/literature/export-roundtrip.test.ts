@@ -1,13 +1,20 @@
+import { ResearchHttpClient } from '@aipoch/research-sources/http'
+import { createConnectorRegistry, ParserEngine } from '@aipoch/connector-core'
+import { PUBMED_TOOLS } from '@aipoch/connector-builtins/pubmed'
 import { LiteratureCitationFormatter } from '@aipoch/literature-citations'
 import { literatureItemInputSchema } from '@aipoch/literature-library/item'
 import { mkdtemp, rm } from 'node:fs/promises'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
-import { describe, expect, it } from 'vitest'
+import { describe, expect, it, vi } from 'vitest'
 import { configureTestRuntimeMetadata } from '../../../test/runtime-metadata'
 import { migrateApplicationDatabase } from '../database/migration-service'
 import { createProjectDbClient } from '../projects/prisma-client'
 import { LiteratureCatalog } from './catalog'
+import { LiteratureSourceSearch } from './source-search'
+import { connectorPubmedSearchProvider } from '../connectors/pubmed-search-provider'
+import { ConnectorService } from '../connectors/service'
+import { createManualPubmedTransport } from '../composition/research-sources'
 import { createLiteratureCommandOwner } from './command-owner'
 import { literatureRecordImportRequestSchema } from '@aipoch/literature-library/contracts'
 
@@ -20,6 +27,89 @@ const reference = literatureItemInputSchema.parse({
 })
 
 describe('Literature export round trips', () => {
+  it('imports manually searched PubMed records through preview and commit while its Connector is disabled', async () => {
+    const root = await mkdtemp(join(tmpdir(), 'literature-manual-pubmed-import-'))
+    const client = createProjectDbClient(root)
+    const fetchImpl = vi.fn<typeof fetch>(async (input) =>
+      String(input).includes('esearch.fcgi')
+        ? Response.json({ esearchresult: { count: '1', idlist: ['123'] } })
+        : new Response(`<PubmedArticleSet><PubmedArticle>
+            <MedlineCitation><PMID>123</PMID><Article><ArticleTitle>Manual PubMed import</ArticleTitle>
+            <AuthorList><Author><ForeName>Ada</ForeName><LastName>Author</LastName></Author></AuthorList>
+            <Journal><Title>Research Journal</Title><JournalIssue><PubDate><Year>2024</Year></PubDate></JournalIssue></Journal>
+            </Article></MedlineCitation>
+            <PubmedData><ArticleIdList><ArticleId IdType="doi">10.1234/manual-import</ArticleId></ArticleIdList></PubmedData>
+            </PubmedArticle></PubmedArticleSet>`)
+    )
+    const settings = {
+      enabledIds: [],
+      autoAllowIds: ['pubmed'],
+      disabledConnectorIds: ['pubmed']
+    }
+    const engine = new ParserEngine({ fetchImpl, retries: 0 })
+    const connectors = new ConnectorService({
+      registry: createConnectorRegistry(PUBMED_TOOLS),
+      engine,
+      getConnectors: () => settings,
+      resolveApiKey: () => undefined
+    })
+    try {
+      await migrateApplicationDatabase(client)
+      const catalog = new LiteratureCatalog(async () => client)
+      const owner = createLiteratureCommandOwner({
+        literatureCatalog: catalog,
+        literatureSourceSearch: new LiteratureSourceSearch(
+          connectorPubmedSearchProvider(connectors)
+        ),
+        manualLiteratureSourceSearch: new LiteratureSourceSearch(
+          createManualPubmedTransport({
+            transport: new ResearchHttpClient({ fetchImpl, retries: 0 }),
+            readCredentials: async () => ({})
+          })
+        )
+      } as unknown as Parameters<typeof createLiteratureCommandOwner>[0])
+      const request = { source: 'pubmed' as const, query: 'Manual PubMed import' }
+      await expect(owner.searchSource(request)).rejects.toMatchObject({
+        message: '[literature-source-search:disabled]'
+      })
+      expect(fetchImpl).not.toHaveBeenCalled()
+      const result = await owner.searchSource(request, undefined, 'manual')
+      expect(fetchImpl).toHaveBeenCalledTimes(2)
+      expect(result.items).toHaveLength(1)
+      expect(await client.literatureItem.count()).toBe(0)
+      const preview = await owner.importRecords(
+        literatureRecordImportRequestSchema.parse({ mode: 'preview', items: result.items })
+      )
+      expect(preview.items).toEqual(result.items)
+      expect(preview.entries[0]).toMatchObject({ status: 'ready', item: result.items[0] })
+      expect(await client.literatureItem.count()).toBe(0)
+      const receipt = await owner.importRecords(
+        literatureRecordImportRequestSchema.parse({ mode: 'commit', items: preview.items })
+      )
+      expect(receipt.imported).toMatchObject({ createdCount: 1, reusedCount: 0 })
+      const saved = await catalog.get(receipt.imported!.itemIds[0])
+      expect(saved?.item).toMatchObject(result.items[0])
+      expect(saved?.item).toMatchObject({
+        title: 'Manual PubMed import',
+        issuedYear: 2024,
+        creators: [{ givenName: 'Ada', familyName: 'Author' }],
+        identifiers: [
+          { scheme: 'pmid', value: '123', isPrimary: true },
+          { scheme: 'doi', value: '10.1234/manual-import', isPrimary: false }
+        ]
+      })
+      expect(await client.literatureItem.count()).toBe(1)
+      await expect(owner.searchSource(request)).rejects.toMatchObject({
+        message: '[literature-source-search:disabled]'
+      })
+      expect(fetchImpl).toHaveBeenCalledTimes(2)
+      expect(settings.disabledConnectorIds).toEqual(['pubmed'])
+    } finally {
+      await client.$disconnect()
+      await rm(root, { recursive: true, force: true })
+    }
+  }, 120000)
+
   it('imports resolved records losslessly through the real preview and commit boundary', async () => {
     const root = await mkdtemp(join(tmpdir(), 'literature-resolved-import-'))
     const client = createProjectDbClient(root)

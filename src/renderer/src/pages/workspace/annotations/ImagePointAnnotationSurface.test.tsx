@@ -47,6 +47,7 @@ describe('ImagePointAnnotationSurface', () => {
     await act(async () => root.unmount())
     subscribeAnnotationReveal(() => true)()
     container.remove()
+    vi.unstubAllGlobals()
   })
 
   const renderSurface = async (
@@ -341,6 +342,9 @@ describe('ImagePointAnnotationSurface', () => {
           notifyResize = callback
         }
         observe(): void {
+          return undefined
+        }
+        unobserve(): void {
           return undefined
         }
         disconnect(): void {

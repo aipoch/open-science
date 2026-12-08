@@ -1,4 +1,4 @@
-import { isDesktopRenderer } from '@/lib/interface-scale'
+import { localSettingsCommandsAvailable } from '@/lib/session-package-capabilities'
 import { resolveProviderEffectiveModel } from '../../../../shared/provider-reasoning-effort'
 import { ErrorNotice } from '@/components/error-notice'
 import { useRetainedDialogValue } from '@/components/ui/use-retained-dialog-value'
@@ -231,7 +231,8 @@ const ProvidersPanel = ({
   }, [cancelXaiOAuthLogin])
 
   // Subscription accounts stay visible for the frameworks that own their authentication transport.
-  const showCodeBuddyAccounts = agentFrameworkId === 'codebuddy' && isDesktopRenderer()
+  const showCodeBuddyAccounts =
+    agentFrameworkId === 'codebuddy' && localSettingsCommandsAvailable('codeBuddyAccount')
   const visibleProviders = providers.filter((provider) => {
     // Team is a separate enterprise surface with its own Settings panel; it is never an editable
     // personal provider and must not offer Add/Edit/Delete/Test controls here.

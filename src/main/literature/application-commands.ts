@@ -61,6 +61,11 @@ import {
   type LiteratureExportRecordResult
 } from '../../shared/literature-export'
 import { literatureJobsContract } from '../../shared/literature-jobs'
+import {
+  literatureSourceSearchContract,
+  type LiteratureSourceSearchRequest,
+  type LiteratureSourceSearchResult
+} from '../../shared/literature-source-search'
 import type { PdfAddToLiteratureRequest } from '../../shared/pdf-annotations'
 import {
   defineApplicationCommand,
@@ -69,9 +74,15 @@ import {
   type ApplicationCallerLease,
   type ApplicationCommandRegistrar
 } from '../application-command-router'
+import { canSatisfyHumanApproval } from '../caller-context'
 import { withDataRootWrite } from '../storage/migration-state'
 
 type LiteratureCommandOwner = Readonly<{
+  searchSource(
+    request: LiteratureSourceSearchRequest,
+    signal?: AbortSignal,
+    access?: 'manual' | 'connector'
+  ): Promise<LiteratureSourceSearchResult>
   overviewBatch(request: OverviewBatchRequest, signal?: AbortSignal): Promise<OverviewBatch | null>
   studySnapshot(
     request: LiteratureOverviewRequest,
@@ -127,6 +138,11 @@ type LiteratureCommandOwner = Readonly<{
 }>
 
 const literatureApplicationCommands = Object.freeze({
+  searchSource: defineApplicationCommand<
+    'literature:search-source',
+    readonly [LiteratureSourceSearchRequest],
+    LiteratureSourceSearchResult
+  >('literature:search-source', literatureSourceSearchContract),
   getCandidateStates: defineApplicationCommand<
     'literature:get-candidate-states',
     readonly [LiteratureCandidateStatesRequest],
@@ -268,6 +284,7 @@ const literatureApplicationCommands = Object.freeze({
 })
 
 const literatureApplicationCommandGroup = defineApplicationCommandGroup('literature', [
+  literatureApplicationCommands.searchSource,
   literatureApplicationCommands.getCandidateStates,
   literatureApplicationCommands.journals,
   literatureApplicationCommands.collect,
@@ -353,6 +370,16 @@ const registerLiteratureApplicationCommands = (
   }
   try {
     scope.registerGroup(literatureApplicationCommandGroup, {
+      'literature:search-source': ({ args, callerLease, callerContext }) => {
+        const manual =
+          canSatisfyHumanApproval(callerContext) &&
+          (callerContext.surface === 'electron' ||
+            (callerContext.surface === 'web' &&
+              callerContext.authorities.includes('manual-literature-search')))
+        return runLookup(callerLease, args[0].requestId, (signal) =>
+          owner.searchSource(args[0], signal, manual ? 'manual' : 'connector')
+        )
+      },
       'literature:collect': ({ args, callerLease }) =>
         run(() => owner.collect(args[0], AbortSignal.any([callerLease.signal, lifetime.signal]))),
       'literature:get-candidate-states': ({ args }) => run(() => owner.getCandidateStates(args[0])),

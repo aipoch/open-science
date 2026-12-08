@@ -188,14 +188,17 @@ export type ArtifactGroupPage = {
   totalCount: number
 }
 
-export type ProjectFilesOverview = {
+export type ProjectFilesIndexStatus = {
+  isIndexComplete: boolean
+  // Omitted when another failure in this scope may still benefit from repair.
+  onlyUnsupportedLegacyArtifacts?: true
+}
+
+export type ProjectFilesOverview = ProjectFilesIndexStatus & {
   totalCount: number
   uploadCount: number
   artifactCount: number
   artifactGroupCount: number
-  // False means the current rows are usable but may be partial; the renderer must expose repair
-  // rather than treating a zero count as an authoritative empty project.
-  isIndexComplete: boolean
 }
 
 // Main-process invalidation event. A missing sessionId or reset kind invalidates every cursor layer;

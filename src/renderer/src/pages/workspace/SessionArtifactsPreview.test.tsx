@@ -1,4 +1,6 @@
 // @vitest-environment jsdom
+import { WEB_EVENT_SURFACE_ATTRIBUTE } from '../../../../shared/web-event-connection'
+import { WEB_CALLER_LOCATION_ATTRIBUTE } from '../../../../shared/web-caller-location'
 import { fireEvent, waitFor } from '@testing-library/react'
 import { act } from 'react'
 import { createRoot, type Root } from 'react-dom/client'
@@ -171,6 +173,21 @@ describe('SessionArtifactsPreview', () => {
     )
   })
 
+  it('opens bulk download to local Web users with the managed-file save adapter', async () => {
+    document.documentElement.setAttribute(WEB_EVENT_SURFACE_ATTRIBUTE, 'true')
+    document.documentElement.setAttribute(WEB_CALLER_LOCATION_ATTRIBUTE, 'local')
+    try {
+      Object.assign(window.api, { saveManagedFile: vi.fn() })
+      await renderView({ session: createSession(), files: [createArtifactFile()] })
+      expect(
+        container.querySelector('[data-testid="session-artifacts-download-all"]')
+      ).not.toBeNull()
+    } finally {
+      document.documentElement.removeAttribute(WEB_EVENT_SURFACE_ATTRIBUTE)
+      document.documentElement.removeAttribute(WEB_CALLER_LOCATION_ATTRIBUTE)
+    }
+  })
+
   it('hides the bulk download until the Session exports are available', async () => {
     await renderView({ session: createSession(), files: [createArtifactFile()] })
 
@@ -215,6 +232,23 @@ describe('SessionArtifactsPreview', () => {
       await Promise.resolve()
     })
     expect(vi.mocked(window.api.projectFiles.repairIndex)).toHaveBeenCalled()
+  })
+
+  it('explains unsupported legacy artifacts without offering an ineffective repair', async () => {
+    vi.mocked(window.api.projectFiles.getOverview).mockResolvedValue({
+      totalCount: 0,
+      uploadCount: 0,
+      artifactCount: 0,
+      artifactGroupCount: 0,
+      isIndexComplete: false,
+      onlyUnsupportedLegacyArtifacts: true
+    })
+    await renderView({ session: createSession() })
+    await waitFor(() =>
+      expect(container.textContent).toContain('This version cannot index some older artifacts.')
+    )
+    expect(container.textContent).not.toContain('Retry')
+    expect(container.textContent).not.toContain('No artifacts yet')
   })
 
   it('shows the empty state only after the overview confirms the index', async () => {

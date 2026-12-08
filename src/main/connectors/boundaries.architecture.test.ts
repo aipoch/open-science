@@ -26,7 +26,12 @@ it('consumes Connector packages only through exports and keeps packages independ
   const resolutionCaches = resolutionOptions.map((options) =>
     createModuleResolutionCache(root, (path) => path, options)
   )
-  const packages = ['connector-core', 'connector-builtins', 'connector-mcp-client'].map((name) => {
+  const packages = [
+    'connector-core',
+    'connector-builtins',
+    'connector-mcp-client',
+    'research-sources'
+  ].map((name) => {
     const directory = resolve(root, 'packages', name)
     const manifest = JSON.parse(readFileSync(resolve(directory, 'package.json'), 'utf8'))
     return {
@@ -39,13 +44,18 @@ it('consumes Connector packages only through exports and keeps packages independ
       )
     }
   })
-  // Only provider distributions and MCP may depend on core; neither may depend on the other.
+  // HTTP is shared below core; providers may use both, and MCP depends only on core.
+  const allowedDependencies: Record<string, string[]> = {
+    '@aipoch/research-sources': [],
+    '@aipoch/connector-core': ['@aipoch/research-sources'],
+    '@aipoch/connector-builtins': ['@aipoch/connector-core', '@aipoch/research-sources'],
+    '@aipoch/connector-mcp-client': ['@aipoch/connector-core']
+  }
   for (const owner of packages) {
     const declared = { ...owner.manifest.dependencies, ...owner.manifest.peerDependencies }
     for (const dependency of packages) {
       if (dependency.manifest.name in declared) {
-        expect(owner.manifest.name).not.toBe('@aipoch/connector-core')
-        expect(dependency.manifest.name).toBe('@aipoch/connector-core')
+        expect(allowedDependencies[owner.manifest.name]).toContain(dependency.manifest.name)
       }
     }
   }
@@ -57,6 +67,11 @@ it('consumes Connector packages only through exports and keeps packages independ
   expect([...packages[2].entries]).toEqual([
     '@aipoch/connector-mcp-client',
     '@aipoch/connector-mcp-client/oauth-redirect'
+  ])
+  expect([...packages[3].entries]).toEqual([
+    '@aipoch/research-sources/pubmed',
+    '@aipoch/research-sources/errors',
+    '@aipoch/research-sources/http'
   ])
   const files = execFileSync(
     'git',
@@ -100,7 +115,7 @@ it('consumes Connector packages only through exports and keeps packages independ
             ? owner.manifest.devDependencies
             : {})
         }
-        if (!(dependency in declared))
+        if (dependency !== owner.manifest.name && !(dependency in declared))
           violations.push(`${path} -> undeclared dependency ${specifier}`)
       }
     }

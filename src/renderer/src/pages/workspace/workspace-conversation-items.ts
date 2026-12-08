@@ -406,7 +406,18 @@ const createConversationItems = (
         }
       ]
     }) ?? []
-  const handoffs: ConversationItem[] = projectHandoffLifecycle(handoffEvents).map((handoff) => ({
+  // Session history is scoped to the selected branch and loaded page; its handoffs follow their user messages.
+  const visibleUsers =
+    handoffEvents.length && (session?.conversationGraph || session?.historyPage)
+      ? new Set(messages.filter(({ message }) => message.role === 'user').map(({ id }) => id))
+      : undefined
+  const handoffs: ConversationItem[] = projectHandoffLifecycle(
+    handoffEvents.filter(
+      (event) =>
+        event.sessionId === session?.id &&
+        (!visibleUsers || visibleUsers.has(event.provenance.originatingUserMessageId))
+    )
+  ).map((handoff) => ({
     ...handoff,
     type: 'handoff',
     createdAt: handoff.timelineAt,

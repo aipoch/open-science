@@ -2,7 +2,10 @@ import { useDesktopRuntimeRecoveryStore } from '@/stores/desktop-runtime-recover
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react'
 
 import type { OpenSessionFromNotificationRequest } from '../../../shared/notifications'
-import type { WebEventConnectionPhase } from '../../../shared/web-event-connection'
+import {
+  WEB_EVENTS_OPEN_EVENT,
+  type WebEventConnectionPhase
+} from '../../../shared/web-event-connection'
 import {
   resolveAppShellPresentation,
   type AppShellPresentationProjection
@@ -13,6 +16,7 @@ import {
 } from '@/hooks/useCloseActivePaneShortcut'
 import { useLifecycleSync } from '@/hooks/useLifecycleSync'
 import { useUnreadTaskViewSync } from '@/hooks/useUnreadTaskViewSync'
+import { isLocalWebSurface } from '@/lib/session-package-capabilities'
 import { useWebEventConnection } from '@/hooks/useWebEventConnection'
 import { useWindowFindAppearanceSync } from '@/hooks/useWindowFindAppearanceSync'
 import { useWindowsTitleBarCommands } from '@/components/windows-titlebar-context'
@@ -160,7 +164,9 @@ const useApplicationEventBindings = ({
 
   const isPreviewModalOpen = view === 'workspace' && (isFilePreviewOpen || isExpandedPreviewOpen)
   const webEventConnectionPhase = useWebEventConnection(
-    startupView === 'app' && sessionPersistence.isHydrated
+    // A local data-root change during setup waits for a flush request on this stream.
+    sessionPersistence.isHydrated &&
+      (startupView === 'app' || (startupView === 'onboarding' && isLocalWebSurface()))
   )
   const presentation = useMemo(
     () =>
@@ -354,8 +360,13 @@ const useApplicationEventBindings = ({
     const removeSettled =
       window.api.settings.onConnectorCredentialSettled?.(dismissCredentialRequest) ??
       (() => undefined)
-    void window.api.settings.replayPendingConnectorCredentialRequests?.().catch(() => undefined)
+    const replay = (): void => {
+      void window.api.settings.replayPendingConnectorCredentialRequests?.().catch(() => undefined)
+    }
+    replay()
+    window.addEventListener(WEB_EVENTS_OPEN_EVENT, replay)
     return () => {
+      window.removeEventListener(WEB_EVENTS_OPEN_EVENT, replay)
       removeSettled()
       removeRequest()
     }

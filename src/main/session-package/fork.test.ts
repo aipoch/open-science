@@ -177,6 +177,37 @@ it.each(['local', 'imported'] as const)(
   }
 )
 
+it('stages fork snapshots under the swept data temp root with the host PID', async () => {
+  const { fixture } = await setup()
+  const redirected = join(fixture.storageRoot, '..', `redirected-temp-${process.pid}`)
+  const service = new SessionPackageService({
+    storageRoot: fixture.storageRoot,
+    packageTemporaryRoot: redirected,
+    getClient: async () => fixture.client
+  })
+  const dataTemp = join(fixture.storageRoot, 'session-package-temp')
+  const originalRename = fileSystem.rename
+  const snapshots: string[] = []
+  vi.spyOn(fileSystem, 'rename').mockImplementation(async (from, to) => {
+    if (String(from).includes(`${sep}open-science-package-`)) snapshots.push(String(from))
+    return originalRename(from, to)
+  })
+  try {
+    await service.fork({ projectId: 'project-1', sessionId: 'session-1' })
+    expect(snapshots).toHaveLength(1)
+    expect(snapshots[0].startsWith(dataTemp + sep)).toBe(true)
+    expect(snapshots[0].slice(dataTemp.length + 1)).toMatch(
+      new RegExp(`^open-science-package-export-${process.pid}-[A-Za-z0-9]{6}$`)
+    )
+    expect(await fileSystem.readdir(dataTemp)).toEqual([])
+    expect(await fileSystem.readdir(fixture.storageRoot)).not.toEqual(
+      expect.arrayContaining([expect.stringMatching(/^open-science-package-(?:export|forward)-/)])
+    )
+  } finally {
+    await rm(redirected, { recursive: true, force: true })
+  }
+})
+
 it('forks all branches with fresh identities, independent files, replay and no Side Chat', async () => {
   const { fixture, repository, service } = await setup()
   await fixture.stagePng('fork artifact', 'figure.png')
@@ -1130,7 +1161,13 @@ const setupImportPublication = async (
     service,
     translate: englishNativeTranslator,
     withDataRootWrite: async (work) => work(),
-    afterImport
+    afterImport,
+    onOperationChanged: (snapshot) => {
+      if (snapshot.state === 'awaiting-selection' && snapshot.importPreview)
+        queueMicrotask(() =>
+          desktop.respond({ action: 'confirm-import', operationId: snapshot.id })
+        )
+    }
   })
   const archive = join(fixture.storageRoot, 'research.science')
   await service.exportTo({ projectId: 'source', sessionId: 'source-session' }, archive)

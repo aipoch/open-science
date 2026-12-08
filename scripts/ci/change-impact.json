@@ -279,6 +279,8 @@
         "src/main/lifecycle-shutdown.ts",
         "src/main/second-instance-router.ts",
         "src/main/session-package/materialize.ts",
+        "src/main/bounded-file-io.ts",
+        "src/main/managed-file-versions/version-file-operator.ts",
         "src/main/literature/pdf-structure/engine.ts",
         "src/main/local-rpc-transport.ts",
         "packages/notebook-code-risk/src/index.ts",
@@ -418,6 +420,7 @@
         "src/main/system-boot-identity.ts",
         "src/main/update/installation-artifact.ts",
         "src/main/update/installation-executor.ts",
+        "src/main/update/post-update-reclamation.ts",
         "src/main/update/installation-occupancy.ts",
         "src/main/update/installation-protection.ts",
         "src/main/update/installation-reboot-recovery.ts",
@@ -425,7 +428,8 @@
         "src/main/agent-framework/harness.ts",
         "src/main/harness-acp/tool-receipts.ts",
         "src/main/harness-acp/storage-cleanup.ts",
-        "src/main/web/invocation-store.ts"
+        "src/main/web/invocation-store.ts",
+        "src/main/web-service/http-server.ts"
       ],
       "capabilities": ["windows_sensitive"]
     },

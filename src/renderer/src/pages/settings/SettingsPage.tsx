@@ -7,7 +7,7 @@ import {
 import { modelCatalogErrorMessage } from './model-catalog-feedback'
 import type { RefreshProviderModelsResult } from '../../../../shared/settings'
 import { codeBuddySiteForId } from '../../../../shared/codebuddy-subscription'
-import { isDesktopRenderer } from '@/lib/interface-scale'
+import { localSettingsCommandsAvailable } from '@/lib/session-package-capabilities'
 import { CodeBuddySignIn } from './CodeBuddySubscriptionRow'
 import { type SettingsEditorLeaveState, SettingsFormFooter } from './SettingsLayout'
 import { dismissSettingsManualUpdateGuide } from './settings-manual-update-guide'
@@ -1118,7 +1118,7 @@ const SettingsPage = forwardRef<SettingsPageHandle, SettingsPageProps>(function 
   const createKindAvailability = providerKindAvailability(
     agentFrameworkId,
     providers,
-    isDesktopRenderer()
+    localSettingsCommandsAvailable('codeBuddyAccount')
   )
   // Resolve the edited provider from the live store so a model refresh (which updates the cache) is
   // reflected in the form; undefined until the provider is found (or when creating).

@@ -3,7 +3,7 @@ import { useLayoutEffect, useRef, useState } from 'react'
 import { useTranslation } from 'react-i18next'
 import { ErrorNotice } from '@/components/error-notice'
 import { Button } from '@/components/ui/button'
-import { Popover, PopoverContent, PopoverTrigger } from '@/components/ui/popover'
+import { Popover, PopoverPanel, PopoverTrigger } from '@/components/ui/popover'
 import { Tooltip, TooltipContent, TooltipProvider, TooltipTrigger } from '@/components/ui/tooltip'
 import { useSpecialistStore } from '@/stores/specialist-store'
 import {
@@ -256,10 +256,12 @@ export const ResourceSelectionBar = ({
                     <ChevronDown className="size-3" aria-hidden="true" />
                   </Button>
                 </PopoverTrigger>
-                <PopoverContent
+                <PopoverPanel
+                  layout="custom"
+                  aria-label={t('Add to Specialist')}
                   align="start"
                   side="bottom"
-                  className="flex w-72 max-h-[var(--radix-popover-content-available-height)] max-w-[calc(100vw-2rem)] flex-col gap-1 overscroll-contain rounded-[15px] border border-border bg-popover p-1.5 text-popover-foreground shadow-menu"
+                  className="flex w-72 max-h-[var(--radix-popover-content-available-height)] max-w-[calc(100vw-2rem)] flex-col gap-1 overscroll-contain p-1.5"
                 >
                   {showSearch ? (
                     <div className="shrink-0">
@@ -297,7 +299,7 @@ export const ResourceSelectionBar = ({
                       </p>
                     ) : null}
                   </div>
-                </PopoverContent>
+                </PopoverPanel>
               </Popover>
               <TooltipProvider>
                 {actions.unlink.length > 0 ? (

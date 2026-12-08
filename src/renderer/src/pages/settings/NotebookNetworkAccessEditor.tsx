@@ -20,7 +20,7 @@ import {
 import { useSettingsStore } from '@/stores/settings-store'
 import { useProjectStore } from '@/stores/project-store'
 import { Button } from '@/components/ui/button'
-import { Popover, PopoverContent, PopoverTrigger } from '@/components/ui/popover'
+import { Popover, PopoverClose, PopoverPanel, PopoverTrigger } from '@/components/ui/popover'
 import {
   Select,
   SelectContent,
@@ -57,11 +57,10 @@ function NetworkAddressDeleteButton({
   revoke?: boolean
 }): React.JSX.Element {
   const { t } = useTranslation()
-  const [open, setOpen] = useState(false)
   const title = revoke ? t('Revoke {{name}}', { name: hostname }) : t('Delete address?')
   const action = revoke ? t('Revoke') : t('Delete')
   return (
-    <Popover open={open} onOpenChange={setOpen}>
+    <Popover>
       <PopoverTrigger asChild>
         <Button
           type="button"
@@ -72,26 +71,32 @@ function NetworkAddressDeleteButton({
           {action}
         </Button>
       </PopoverTrigger>
-      <PopoverContent align="end" className="w-72 space-y-3 p-3" aria-label={title}>
+      <PopoverPanel
+        aria-label={title}
+        footer={
+          <>
+            <PopoverClose asChild>
+              <Button type="button" size="xs" variant="ghost">
+                {t('Cancel')}
+              </Button>
+            </PopoverClose>
+            <PopoverClose asChild>
+              <Button
+                type="button"
+                size="xs"
+                variant="destructive"
+                disabled={disabled}
+                onClick={onConfirm}
+              >
+                {action}
+              </Button>
+            </PopoverClose>
+          </>
+        }
+      >
         <p className="text-sm font-medium">{title}</p>
-        <code className="block break-all text-xs text-muted-foreground">{address}</code>
-        <div className="flex justify-end gap-2">
-          <Button type="button" variant="ghost" onClick={() => setOpen(false)}>
-            {t('Cancel')}
-          </Button>
-          <Button
-            type="button"
-            variant="destructive"
-            disabled={disabled}
-            onClick={() => {
-              setOpen(false)
-              onConfirm()
-            }}
-          >
-            {action}
-          </Button>
-        </div>
-      </PopoverContent>
+        <code className="mt-2 block break-all text-xs text-muted-foreground">{address}</code>
+      </PopoverPanel>
     </Popover>
   )
 }

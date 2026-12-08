@@ -3,6 +3,7 @@ import { createHash, randomUUID } from 'node:crypto'
 import { promisify } from 'node:util'
 import { basename, dirname, join } from 'node:path'
 import { installationFs } from './installation-filesystem'
+import { createOwnedUpdateDirectory, sweepOwnedUpdateDirectories } from './update-temporary'
 import { resolveWindowsPowerShellExecutable } from '../windows-powershell'
 import { isNewer, type UpdateStatus } from '../../shared/update'
 import { createLogger } from '@aipoch/diagnostics/node'
@@ -127,7 +128,8 @@ async function publishWindowsDesktopVersion(
   const destination = join(root, preparedWindowsUpdateId(receipt.executable, artifactSha512))
   if (!existsSync(destination)) {
     await fs.mkdir(root, { recursive: true })
-    const stage = await fs.mkdtemp(join(pending, 'prepare-'))
+    // PID-tagged so a crashed Desktop's unpublished extraction can be reclaimed later.
+    const stage = await createOwnedUpdateDirectory(pending, 'prepare-', fs)
     let published = false
     try {
       if (marker === 'ready.json')
@@ -284,7 +286,8 @@ export async function readWindowsInstallerRetry(
 }
 
 // The installer keeps ownership of shortcut/registry publication, recovery and the next delta
-// basis. Start the original executable after NSIS exits, forwarding this cold launch's exact argv.
+// basis. Start the original executable after the visible NSIS flow exits, forwarding this cold
+// launch's exact argv.
 // Claim the receipt once, so even a failed installer cannot put the user in a relaunch loop.
 const install = String.raw`
 $target = [IO.DriveInfo]::new([IO.Path]::GetPathRoot($env:OPEN_SCIENCE_UPDATE_SOURCE))
@@ -297,7 +300,7 @@ $stage = [IO.Path]::GetDirectoryName($env:OPEN_SCIENCE_UPDATE_ACK)
 [IO.File]::WriteAllText($env:OPEN_SCIENCE_UPDATE_ACK, '')
 if (!$parent.WaitForExit(30000)) { throw 'Desktop did not exit' }
 try {
-  $setup = Start-Process -FilePath $file -ArgumentList '/S --updated /currentuser' -Wait -PassThru
+  $setup = Start-Process -FilePath $file -ArgumentList '--updated /currentuser' -Wait -PassThru
 } finally {
   Remove-Item Env:\OPEN_SCIENCE_PREPARED_ID -ErrorAction SilentlyContinue
   $next = [Diagnostics.ProcessStartInfo]::new($env:OPEN_SCIENCE_UPDATE_SOURCE, $env:OPEN_SCIENCE_UPDATE_ARGUMENTS)
@@ -369,7 +372,7 @@ $null = $parent.Handle
 if (!$parent.WaitForExit(30000)) { throw 'Desktop did not exit' }
 $installed = $false
 try {
-  $arguments = if ($env:OPEN_SCIENCE_UPDATE_OPERATION) { "--updated --force-run --open-science-update-operation=$env:OPEN_SCIENCE_UPDATE_OPERATION" } else { '/S --updated' }
+  $arguments = if ($env:OPEN_SCIENCE_UPDATE_OPERATION) { "--updated --force-run --open-science-update-operation=$env:OPEN_SCIENCE_UPDATE_OPERATION" } else { '--updated /currentuser' }
   $setup = Start-Process -FilePath $file -ArgumentList $arguments -PassThru
   $lock.Dispose()
   $setup.WaitForExit()
@@ -436,6 +439,9 @@ export async function reclaimInstalledWindowsUpdates(
   executable: string,
   current: string
 ): Promise<void> {
+  // Unpublished extraction directories of a Desktop that exited before publishing or removing
+  // them. Only PID-tagged names whose owner process is gone are removed; legacy names stay.
+  await sweepOwnedUpdateDirectories(pending, ['prepare-'], { fs })
   const root = preparedRoot(pending)
   if (!existsSync(root) || !(await fs.lstat(root)).isDirectory()) return
   for (const entry of await fs.readdir(root, { withFileTypes: true })) {

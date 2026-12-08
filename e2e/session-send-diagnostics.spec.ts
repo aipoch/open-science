@@ -100,6 +100,11 @@ test('exports correlated send phases for a new, resumed, and live OpenCode conve
     )
     for (const phase of [
       'prepare-prompt',
+      'renderer-write-queue',
+      'save-round-trip',
+      'receive-save',
+      'load-attribution',
+      'check-existing-session',
       'commit-session',
       'dispatch-prompt',
       'prompt-admission',
@@ -115,6 +120,8 @@ test('exports correlated send phases for a new, resumed, and live OpenCode conve
       expect.objectContaining({ phase: 'send', mode: 'new-session' }),
       expect.objectContaining({ phase: 'bind-session', sessionId, detail: 'resume-required' }),
       expect.objectContaining({ phase: 'bind-session', sessionId, detail: 'reuse-live' }),
+      expect.objectContaining({ phase: 'resolve-agent-backend', result: 'completed' }),
+      expect.objectContaining({ phase: 'save-payload', sessionId, byteLength: expect.any(Number) }),
       expect.objectContaining({ phase: 'acp-initialize', result: 'completed' }),
       expect.objectContaining({ phase: 'acp-session-new', result: 'completed' }),
       expect.objectContaining({ phase: 'acp-resume', result: 'completed' })

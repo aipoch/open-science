@@ -135,7 +135,9 @@ export const createResearchVideoGenerator = (options: {
           signal: remoteAbort.signal
         })
       : undefined
-    const temporaryDirectory = await mkdtemp(join(temporaryRoot, 'research-video-'))
+    // The host PID in the name lets a later host reap scratch abandoned by a crash while never
+    // touching scratch whose owner is still running (`research-video-<pid>-XXXXXX`).
+    const temporaryDirectory = await mkdtemp(join(temporaryRoot, `research-video-${process.pid}-`))
     // Register cancellation only after setup can no longer throw: a failed synthesizer
     // validation or scratch allocation must never leave a listener (and the generation
     // state it captures) attached to the caller's reused signal.

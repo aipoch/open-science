@@ -253,12 +253,8 @@ export async function composeSessionSurfaces({
     marketplace: marketplaceService,
     sessionReconfiguration: sessionSpecialistReconfiguration,
     onProfilesChanged: () => void runtime.requestSkillsReload(),
-    disposeMarketplace: (id) => marketplaceService.dispose(id),
     desktop: {
-      service: specialistService,
       packages: specialistPackageService,
-      marketplace: marketplaceService,
-      bindings: sessionBindingService,
       translate,
       reportProgress: (clientId, progress) => reportMarketplaceProgress?.(clientId, progress)
     }

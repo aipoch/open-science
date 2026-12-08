@@ -206,8 +206,43 @@ const writeExclusiveFile = (name, contents) => {
     closeSync(descriptor)
   }
 }
+// Interrupted publications leave `.publish-<pid>-<uuid>.tmp` or `.receipt-<pid>-<uuid>.tmp` in the
+// directory being published: the host discards (SIGKILLs) a worker on any timeout or abort, and a
+// crash skips every finally. This worker handles one synchronous request at a time and its own
+// temporaries never outlive the call that wrote them, so a sweep at a request boundary may remove
+// its own leftovers. Another worker's are removed only once its PID is gone (ESRCH); any other
+// answer keeps them. Untagged names from earlier releases are only aged out.
+const WORKER_TEMPORARY =
+  /^\.(?:publish|receipt)-(?:([1-9]\d{0,9})-)?[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}\.tmp$/u
+const LEGACY_WORKER_TEMPORARY_MAX_AGE_MS = 24 * 60 * 60 * 1000
+const workerTemporaryName = (kind) => `.${kind}-${process.pid}-${randomUUID()}.tmp`
+const workerTemporaryOwnerGone = (pid) => {
+  if (pid === process.pid) return true
+  try {
+    process.kill(pid, 0)
+    return false
+  } catch (error) {
+    return error.code === 'ESRCH'
+  }
+}
+const sweepWorkerTemporaries = () => {
+  try {
+    for (const entry of readdirSync('.', { withFileTypes: true })) {
+      const match = WORKER_TEMPORARY.exec(entry.name)
+      if (!match || !entry.isFile()) continue
+      if (match[1]) {
+        if (!workerTemporaryOwnerGone(Number(match[1]))) continue
+      } else if (lstatSync(entry.name).mtimeMs > Date.now() - LEGACY_WORKER_TEMPORARY_MAX_AGE_MS) {
+        continue
+      }
+      rmSync(entry.name, { force: true })
+    }
+  } catch {
+    // Reclaiming scratch must never fail the request; the next request retries.
+  }
+}
 const publishExclusiveFile = (name, contents, withoutLinks = false) => {
-  const temporaryName = `.publish-${randomUUID()}.tmp`
+  const temporaryName = workerTemporaryName('publish')
   try {
     writeExclusiveFile(temporaryName, contents)
     let needsRename = withoutLinks
@@ -241,7 +276,7 @@ const publishExclusiveFile = (name, contents, withoutLinks = false) => {
   }
 }
 const replaceJson = (name, value) => {
-  const temporaryName = `.receipt-${randomUUID()}.tmp`
+  const temporaryName = workerTemporaryName('receipt')
   writeExclusiveFile(temporaryName, `${JSON.stringify(value, null, 2)}\n`)
   replaceReceipt(temporaryName, name)
   syncDirectory()
@@ -2094,6 +2129,8 @@ const persist = (request) => {
 
   try {
     verifyOwnershipMarker('.', receipt.ownershipToken, 'File-evidence staging')
+    // A retried publication may follow a killed worker that was writing evidence.json here.
+    sweepWorkerTemporaries()
     // An old unfinished staging directory may contain only a sidecar. It cannot prove that
     // newly downloaded output still matches, so keep it intact rather than adopting it.
     const capture = readCapture(receipt)
@@ -2809,9 +2846,16 @@ const operationHandlers = new Map([
   ['reconcile-legacy-notebook', reconcileLegacyNotebook]
 ])
 
+const sweptRoots = new Set()
 const dispatch = (request) => {
   const handler = operationHandlers.get(request.operation)
   if (!handler) throw new Error('Unsupported file-evidence worker operation.')
+  // Receipts are published in the bound evidence root. A failed request discards this worker, so
+  // one sweep per root per worker reaches every leftover without listing the root per request.
+  if (!sweptRoots.has(currentDirectory())) {
+    sweepWorkerTemporaries()
+    sweptRoots.add(currentDirectory())
+  }
   return handler(request)
 }
 

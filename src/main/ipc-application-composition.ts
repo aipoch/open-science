@@ -40,6 +40,7 @@ import { composeComputeAdmission, composeComputeServices } from './composition/c
 import type { ComputeHandlers } from './compute/handler-contract'
 import { composeComputeRecovery } from './composition/compute-recovery'
 import { composeConnectorRecovery, composeConnectors } from './composition/connectors'
+import { composeResearchSources } from './composition/research-sources'
 import { composeDelegation } from './composition/delegation'
 import { composeDesktopUtilities } from './composition/desktop-utilities'
 import { composeDocumentReading } from './composition/document-reading'
@@ -133,7 +134,7 @@ export type IpcRegistrationOptions = {
     clientId: string,
     state: import('../shared/office-preview').OfficePreviewRuntimeState
   ) => void
-  canRequestDesktopCredential?: () => boolean
+  canRequestCredential?: () => boolean
   reportMarketplaceProgress?: (
     clientId: string,
     progress: import('../shared/specialist-marketplace').MarketplaceDownloadProgress
@@ -236,7 +237,7 @@ export const createApplicationModules = async (
     systemLanguageTags,
     reportUploadProgress,
     reportOfficePreviewState,
-    canRequestDesktopCredential,
+    canRequestCredential,
     reportMarketplaceProgress,
     reportReproducibilityCheck,
     notificationDelivery,
@@ -512,8 +513,9 @@ export const createApplicationModules = async (
     ...specialistCatalog,
     modules
   })
+  const researchSources = composeResearchSources(settingsBootstrap)
   const connectors = await composeConnectors({
-    canRequestDesktopCredential,
+    canRequestCredential,
     ...settingsBootstrap,
     uploadRepository: uploadStorage.uploadRepository,
     managedFileVersionService: uploadStorage.managedFileVersionService,
@@ -901,7 +903,7 @@ export const createApplicationModules = async (
     uploadTeamCase: (input, signal) =>
       settingsBootstrap.settingsService.uploadTeamCase(input, signal),
     enqueuePackageFile: (path, onReleased) =>
-      sessionPackageSurfaces.sessionPackageDesktop.enqueueFile(path, onReleased),
+      sessionPackageSurfaces.sessionPackageDesktop.enqueueFile(path, onReleased, true),
     isImportBusy: () =>
       sessionPackageSurfaces.sessionPackageDesktop.operations.active ||
       sessionPackageSurfaces.browserPackageImport.active,
@@ -956,6 +958,7 @@ export const createApplicationModules = async (
     researchCatalog,
     ...notifications,
     connectors,
+    researchSources,
     computeServices,
     computeAdmission,
     delegation,

@@ -3199,6 +3199,26 @@ describe('local service CLI status', () => {
     expect(requestServiceLifetime).not.toHaveBeenCalled()
   })
 
+  it('asks the host to launch the manual browser session without returning credentials', async () => {
+    const state = { pid: 12345, port: 12345, configRoot: '/private-fixture' }
+    const fetch = vi.fn().mockResolvedValue({ ok: true })
+    const log = vi.fn()
+    const result = await startCommand(parseCliArgs(['start', '--json']).options, {
+      findServiceState: async () => state,
+      isAlive: () => true,
+      readWebToken: async () => 'fixture-token',
+      fetch,
+      log,
+      requestServiceLifetime: async () => ({ lifetime: 'explicit' })
+    })
+    expect(fetch).toHaveBeenCalledWith('http://127.0.0.1:12345/api/open-local-browser', {
+      method: 'POST',
+      headers: { authorization: 'Bearer fixture-token' },
+      redirect: 'error'
+    })
+    expect(JSON.stringify([result, log.mock.calls])).not.toContain('fixture-token')
+  })
+
   it('emits a single JSON result when start reuses an existing App service', async () => {
     const state = { pid: 12345, port: 12345, configRoot: '/private-fixture' }
     const lifetime = {

@@ -4,6 +4,61 @@ import { OPENCODE_CLASSIFICATION_FAILURE_EVENT } from '../diagnostics/opencode-c
 import { projectDiagnosticLog, projectDiagnosticSession } from './projection'
 
 describe('diagnostic log projection', () => {
+  it('exports only checked xAI bridge failure evidence', () => {
+    const data = {
+      operationId: 'attempt-1',
+      phase: 'response',
+      status: 502,
+      upstreamStatus: 200,
+      requestId: 'gateway-1',
+      connectionFailure: true,
+      errorCode: 'UND_ERR_SOCKET'
+    }
+    const event = { scope: 'xai-oauth-bridge', msg: 'loopback request failed' }
+    expect(
+      projectDiagnosticLog({
+        ...event,
+        data: { ...data, body: 'private', authorization: 'private' }
+      }).diagnostics
+    ).toEqual(data)
+    expect(
+      projectDiagnosticLog({
+        ...event,
+        data: {
+          phase: 'private',
+          status: 900,
+          requestId: 'invalid value',
+          errorCode: 'private',
+          reason: 'private'
+        }
+      }).diagnostics
+    ).toEqual({})
+  })
+  it.each(['response_failed', 'missing_terminal', 'invalid_response', 'request_timeout'])(
+    'retains the allowlisted xAI stream error code %s',
+    (errorCode) => {
+      expect(
+        projectDiagnosticLog({
+          scope: 'xai-oauth-bridge',
+          msg: 'loopback request failed',
+          data: {
+            phase: 'stream',
+            status: 200,
+            requestId: 'stream-attempt',
+            errorCode,
+            reason: 'request_timeout',
+            message: 'private upstream detail'
+          }
+        }).diagnostics
+      ).toEqual({
+        phase: 'stream',
+        status: 200,
+        requestId: 'stream-attempt',
+        errorCode,
+        reason: 'request_timeout'
+      })
+    }
+  )
   it('exports only allowlisted OpenCode classification failure details', () => {
     const event = {
       scope: 'acp-connection',
