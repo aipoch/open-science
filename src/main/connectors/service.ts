@@ -1,3 +1,4 @@
+import { resolvePubmedCredentials } from '../settings/research-source-credentials'
 import { isBundledConnectorEnabled } from './catalog'
 import { isSensitiveDiagnosticKey, redactSensitiveText } from '@aipoch/diagnostics'
 import { ConnectorArgumentsError, ConnectorHttpError, ParserEngine } from '@aipoch/connector-core'
@@ -15,9 +16,11 @@ import type { StoredConnectors, StoredCustomMcpServer } from '../settings/types'
 import { customServerSecurityFingerprint } from '../settings/custom-server-identity'
 import type { PermissionGrantRegistry } from '../permission-grants/registry'
 import { ConnectorPermissionBroker } from '../permission-grants/connector-broker'
-import type { ConnectorPermissionRequest } from '../permission-grants/connector-broker'
+import type {
+  ConnectorPermissionPrompt,
+  ConnectorPermissionRequest
+} from '../permission-grants/connector-broker'
 import type { PermissionGrantScope } from '../../shared/permission-grants'
-import type { ApprovalDecision, ConnectorApprovalScope } from '../../shared/settings'
 import {
   CONNECTOR_TOOL_PATTERN_MAX_LENGTH,
   CONNECTOR_TOOL_RULE_MAX_COUNT
@@ -47,19 +50,7 @@ type ConnectorServiceDeps = {
   // Human approval gate for a tool call that isn't pre-approved. A connector call sends data to an
   // external service, so a call that is neither pre-allowed nor skip-approved fails closed when this
   // transport is absent.
-  requestApproval?: (
-    info: {
-      connector: string
-      method: string
-      args: Record<string, unknown>
-      // The session that triggered the call, when one is known, so the resulting notification can
-      // open the right conversation.
-      sessionId?: string
-      availableScopes: ConnectorApprovalScope[]
-      approvalTarget?: NonNullable<ConnectorPermissionRequest['approvalTarget']>
-    },
-    signal?: AbortSignal
-  ) => Promise<ApprovalDecision>
+  requestApproval?: ConnectorPermissionPrompt
   requestCredential?: (
     info: {
       credentialId: 'openalex'
@@ -459,7 +450,7 @@ export class ConnectorService {
     // approval already granted to this exact Main call.
     if (credentialResult.prompted && access.specialistScoped) {
       await this.resolveAccess(connector, method, context, [connector], signal)
-      credentials = this.credentials(await this.currentConnectors())
+      credentials = this.credentials(await this.currentConnectors(), descriptor)
       signal?.throwIfAborted()
       if (
         descriptor.requiredCredential &&
@@ -479,7 +470,7 @@ export class ConnectorService {
         signal,
         authorization
       )
-      credentials = this.credentials(authorization.connectors)
+      credentials = this.credentials(authorization.connectors, descriptor)
       if (
         descriptor.requiredCredential &&
         !this.hasCredential(credentials, descriptor.requiredCredential)
@@ -566,7 +557,8 @@ export class ConnectorService {
         )
       }
       const refreshed = this.credentials(
-        refreshedAuthorization?.connectors ?? (await this.currentConnectors())
+        refreshedAuthorization?.connectors ?? (await this.currentConnectors()),
+        descriptor
       )
       if (!refreshed.openAlexApiKey) throw error
       return invoke(refreshed)
@@ -968,7 +960,7 @@ export class ConnectorService {
     connectors: StoredConnectors | undefined,
     signal?: AbortSignal
   ): Promise<{ credentials: ConnectorCredentials; prompted: boolean }> {
-    let credentials = this.credentials(connectors)
+    let credentials = this.credentials(connectors, descriptor)
     const credentialId = descriptor.requiredCredential
     if (!credentialId || this.hasCredential(credentials, credentialId)) {
       return { credentials, prompted: false }
@@ -989,7 +981,7 @@ export class ConnectorService {
     signal?.throwIfAborted()
     if (!configured) throw new ConnectorGateError('credential_required')
 
-    credentials = this.credentials(await this.currentConnectors())
+    credentials = this.credentials(await this.currentConnectors(), descriptor)
     if (!this.hasCredential(credentials, credentialId)) {
       throw new ConnectorGateError('credential_required')
     }
@@ -1026,7 +1018,13 @@ export class ConnectorService {
     }
   }
 
-  private credentials(c: StoredConnectors | undefined): ConnectorCredentials {
+  private credentials(
+    c: StoredConnectors | undefined,
+    descriptor: ToolDescriptor
+  ): ConnectorCredentials {
+    if (descriptor.connector === 'pubmed') {
+      return { ...resolvePubmedCredentials(c, this.deps.resolveApiKey) }
+    }
     return {
       ncbiEmail: c?.contactEmail,
       ncbiApiKey: this.deps.resolveApiKey(c?.ncbiApiKeyRef),

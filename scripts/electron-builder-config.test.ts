@@ -60,6 +60,7 @@ describe('electron-builder local evidence exclusion', () => {
       '@aipoch/diagnostics',
       '@aipoch/providers',
       '@aipoch/connector-core',
+      '@aipoch/research-sources',
       '@aipoch/connector-mcp-client',
       '@aipoch/process-tree-native',
       '@aipoch/safe-file-publisher-native',

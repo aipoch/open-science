@@ -1,3 +1,4 @@
+import { linkImportedProjectItems } from './link-imported-project-items'
 import { useLiteratureHost } from '../renderer-host'
 import { useRetainedDialogValue } from '@/components/ui/use-retained-dialog-value'
 import { createLiteratureCreation } from '@aipoch/literature-library/client'
@@ -23,7 +24,6 @@ import { formatUploadSizeLimit } from '../../../../../shared/uploads'
 import { stageUploadFile as stageComposerFile } from '@/lib/upload-transfer'
 import { type RecordImportDraft } from './LiteratureRecordImportDialog'
 
-const LITERATURE_BATCH_COMMAND_SIZE = 200
 export const pdfImportErrorMessage = (error: unknown, t: TFunction): string => {
   const message = error instanceof Error ? error.message : String(error)
   if (message.includes('[pdf-password]'))
@@ -453,23 +453,8 @@ export function useLiteratureImport({
             }
           : current
       )
-      if (projectId && imported.imported?.itemIds.length) {
-        for (
-          let offset = 0;
-          offset < imported.imported.itemIds.length;
-          offset += LITERATURE_BATCH_COMMAND_SIZE
-        ) {
-          await hostApi.literature.transact({
-            kind: 'set-project-items',
-            projectId,
-            itemIds: imported.imported.itemIds.slice(
-              offset,
-              offset + LITERATURE_BATCH_COMMAND_SIZE
-            ),
-            included: true,
-            source: 'library'
-          })
-        }
+      if (projectId && imported.imported) {
+        await linkImportedProjectItems(hostApi.literature, projectId, imported.imported.itemIds)
       }
       await Promise.all([
         loadEntries(true),

@@ -1,4 +1,17 @@
 import type { CslItem, CslName } from './csl.js'
+import type { BibliographicRecord } from './contracts.js'
+
+// PubMed XML and NBIB PT fields share publication types; a preprint may also be a review.
+export const pubmedPublicationItemType = (
+  publicationTypes: readonly string[]
+): BibliographicRecord['itemType'] => {
+  const types = publicationTypes.map((value) => value.trim().toLowerCase())
+  return types.includes('preprint')
+    ? 'preprint'
+    : types.includes('review')
+      ? 'review'
+      : 'journalArticle'
+}
 
 // citeme-engine-wasm 0.3.8 exposes BibTeX month and day components as zero-based values.
 // Keep the correction at this format boundary; RIS and CSL dates are one-based.

@@ -76,11 +76,11 @@ const safeEqual = (left: string | undefined, right: string): boolean => {
   return a.length === b.length && timingSafeEqual(a, b)
 }
 
-const cookieToken = (request: IncomingMessage): string | undefined => {
+const cookieToken = (request: IncomingMessage, cookieName = COOKIE_NAME): string | undefined => {
   const cookies = request.headers.cookie?.split(';') ?? []
   for (const cookie of cookies) {
     const [name, ...value] = cookie.trim().split('=')
-    if (name === COOKIE_NAME) {
+    if (name === cookieName) {
       try {
         return decodeURIComponent(value.join('='))
       } catch {
@@ -131,11 +131,32 @@ const authenticateRequest = (
   }
 }
 
+// This proof is issued by the host to its system browser. The CLI bearer and legacy
+// browser cookie remain valid for ordinary RPC, without conveying this authority.
+const BROWSER_COOKIE = 'open_science_manual_session'
+const hasBrowserSession = (request: IncomingMessage, secret: string): boolean =>
+  request.headers.authorization === undefined &&
+  safeEqual(cookieToken(request, BROWSER_COOKIE), secret)
+const persistBrowserSession = (response: ServerResponse, token: string, secret: string): void => {
+  response.setHeader('set-cookie', [
+    authCookie(COOKIE_NAME, token),
+    authCookie(BROWSER_COOKIE, secret, '/rpc/literature%3Asearch-source')
+  ])
+}
+const authCookie = (name: string, value: string, path = '/'): string =>
+  `${name}=${encodeURIComponent(value)}; HttpOnly; SameSite=Strict; Path=${path}`
+
 const persistAuthCookie = (response: ServerResponse, token: string): void => {
-  response.setHeader(
-    'set-cookie',
-    `${COOKIE_NAME}=${encodeURIComponent(token)}; HttpOnly; SameSite=Strict; Path=/`
-  )
+  response.setHeader('set-cookie', authCookie(COOKIE_NAME, token))
 }
 
-export { authenticateRequest, loadOrCreateWebToken, persistAuthCookie, TOKEN_FILE }
+export {
+  authenticateRequest,
+  hasBrowserSession,
+  persistBrowserSession,
+  isLoopbackHost,
+  isAllowedOrigin,
+  loadOrCreateWebToken,
+  persistAuthCookie,
+  TOKEN_FILE
+}

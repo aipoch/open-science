@@ -61,6 +61,28 @@ describe('independent package verification', () => {
       { script: 'check:package-isolation', packages: ['literature-discovery'] }
     ])
   })
+  it('verifies research sources independently and builds them as Connector prerequisites', () => {
+    const sources = verificationPlanFromArguments(['--packages=research-sources'], {})
+    expect(sources).toEqual({
+      builds: ['packages/research-sources'],
+      tests: ['packages/research-sources']
+    })
+    expect(verificationCommands(sources)).toEqual([
+      { script: 'check:package-isolation', packages: ['research-sources'] }
+    ])
+    expect(verificationPlanFromArguments(['--packages=connector-core'], {})).toEqual({
+      builds: ['packages/research-sources', 'packages/connector-core'],
+      tests: ['packages/connector-core']
+    })
+    expect(verificationPlanFromArguments(['--packages=connector-builtins'], {})).toEqual({
+      builds: [
+        'packages/research-sources',
+        'packages/connector-core',
+        'packages/connector-builtins'
+      ],
+      tests: ['packages/connector-builtins']
+    })
+  })
   it.each(['environment', 'compute'])('builds diagnostics without its tests for %s', (name) => {
     const plan = verificationPlanFromArguments([`--packages=${name}`], {})
     expect(plan).toEqual({
