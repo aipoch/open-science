@@ -368,22 +368,14 @@ describe('WorkspaceSidebarContainer Session previews', () => {
 })
 
 describe('WorkspaceSidebarContainer Project switching', () => {
-  it('keeps other active projects in creation order across activity and reloads', async () => {
+  it('passes only other active projects in store order and opens one without a mobile close callback', async () => {
     useProjectStore.setState({
       ...createInitialProjectState(),
       projects: [
-        createProject({ id: 'project-old', name: 'Older', createdAt: 1, updatedAt: 10 }),
+        createProject({ id: 'project-new', name: 'Newer', description: 'Newest active project' }),
         createProject({ id: 'project-1', name: 'Current', updatedAt: 3 }),
         createProject({ id: 'project-archived', name: 'Archived', archivedAt: 4, updatedAt: 2 }),
-        createProject({
-          id: 'project-new',
-          name: 'Newer',
-          description: 'Newest active project',
-          createdAt: 3,
-          updatedAt: 3
-        }),
-        createProject({ id: 'project-tie-b', createdAt: 2 }),
-        createProject({ id: 'project-tie-a', createdAt: 2 })
+        createProject({ id: 'project-old', name: 'Older', description: 'Older active project' })
       ],
       isLoaded: true
     })
@@ -407,50 +399,107 @@ describe('WorkspaceSidebarContainer Project switching', () => {
       )
       expect(projectButtons.map((button) => button.dataset.projectId)).toEqual([
         'project-new',
-        'project-tie-a',
-        'project-tie-b',
         'project-old'
       ])
       expect(projectButtons[0]?.textContent).toBe('NewerNewest active project')
-      const displayedIds = (): (string | undefined)[] =>
-        Array.from(container.querySelectorAll<HTMLElement>('[data-project-id]')).map(
-          (element) => element.dataset.projectId
-        )
-      const expectedOrder = displayedIds()
-      const originalProjects = useProjectStore.getState().projects
-      expect(originalProjects[0]?.id).toBe('project-old')
-
-      await act(async () => {
-        useProjectStore
-          .getState()
-          .upsertProject(
-            createProject({ id: 'project-tie-b', name: 'Renamed', createdAt: 2, updatedAt: 100 })
-          )
-      })
-      expect(displayedIds()).toEqual(expectedOrder)
-      expect(container.querySelector('[data-project-id="project-tie-b"]')?.textContent).toBe(
-        'Renamed'
-      )
-
-      window.api = {
-        projects: {
-          list: vi.fn().mockResolvedValue([...useProjectStore.getState().projects].reverse())
-        }
-      } as unknown as Window['api']
-      await act(async () => useProjectStore.getState().loadProjects())
-      expect(displayedIds()).toEqual(expectedOrder)
-
-      await act(async () => {
-        useProjectStore
-          .getState()
-          .upsertProject(createProject({ id: 'project-newest', createdAt: 4, updatedAt: 4 }))
-      })
-      expect(displayedIds()).toEqual(['project-newest', ...expectedOrder])
 
       await act(async () => projectButtons[0]?.click())
 
       expect(useNavigationStore.getState().activeProjectId).toBe('project-new')
       expect(useNavigationStore.getState().userNavigationRevision).toBe(1)
+    } finally {
+      act(() => root.unmount())
+    }
+  })
+
+  it('matches Home pin and activity ordering as projects and sessions change', async () => {
+    const projects = [
+      createProject({ id: 'project-1', pinned: true, updatedAt: 1000 }),
+      createProject({ id: 'archived', archivedAt: 0, pinned: true, updatedAt: 1000 }),
+      createProject({ id: 'recent-project', updatedAt: 400, createdAt: 1 }),
+      createProject({ id: 'recent-session', updatedAt: 100, createdAt: 500 }),
+      createProject({ id: 'pinned-project', pinned: true, updatedAt: 300 }),
+      createProject({ id: 'pinned-session', pinned: true, updatedAt: 100 })
+    ]
+    const sessions = [
+      { ...lazySession, id: 'recent', projectId: 'recent-session', updatedAt: 500 },
+      { ...lazySession, id: 'pinned', projectId: 'pinned-session', updatedAt: 350 },
+      {
+        ...lazySession,
+        id: 'pending',
+        projectId: 'pinned-project',
+        isPending: true,
+        updatedAt: 900
+      },
+      { ...lazySession, id: 'archived', projectId: 'recent-project', archivedAt: 0, updatedAt: 900 }
+    ]
+    useProjectStore.setState({ projects, isLoaded: true })
+    useSessionStore.setState({ sessions })
+    const container = document.createElement('div')
+    const root = createRoot(container)
+    const projectIds = (): (string | undefined)[] =>
+      Array.from(container.querySelectorAll<HTMLButtonElement>('[data-project-id]')).map(
+        (button) => button.dataset.projectId
+      )
+
+    try {
+      await act(async () => {
+        root.render(
+          <WorkspaceSidebarContainer
+            {...({ projectId: 'project-1', isProjectArchived: false } as ComponentProps<
+              typeof WorkspaceSidebarContainer
+            >)}
+          />
+        )
+      })
+      expect(projectIds()).toEqual([
+        'pinned-session',
+        'pinned-project',
+        'recent-session',
+        'recent-project'
+      ])
+      expect(useProjectStore.getState().projects).toEqual(projects)
+      expect(useSessionStore.getState().sessions).toEqual(sessions)
+
+      await act(async () => {
+        useSessionStore.setState({
+          sessions: [
+            ...sessions,
+            { ...lazySession, id: 'new', projectId: 'recent-project', updatedAt: 600 }
+          ]
+        })
+      })
+      expect(projectIds()).toEqual([
+        'pinned-session',
+        'pinned-project',
+        'recent-project',
+        'recent-session'
+      ])
+
+      await act(async () => {
+        useProjectStore.setState({
+          projects: projects.map((project) =>
+            project.id === 'pinned-session' ? { ...project, pinned: false } : project
+          )
+        })
+      })
+      expect(projectIds()).toEqual([
+        'pinned-project',
+        'recent-project',
+        'recent-session',
+        'pinned-session'
+      ])
+
+      await act(async () => {
+        useSessionStore.setState({ sessions: [] })
+        useProjectStore.setState({
+          projects: [
+            createProject({ id: 'tie-b', updatedAt: 10 }),
+            createProject({ id: 'tie-a', updatedAt: 10 })
+          ]
+        })
+      })
+      expect(projectIds()).toEqual(['tie-b', 'tie-a'])
     } finally {
       act(() => root.unmount())
     }
