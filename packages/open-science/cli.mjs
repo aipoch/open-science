@@ -5,7 +5,7 @@
 import { randomUUID } from 'node:crypto'
 import { closeSync, existsSync, openSync, realpathSync } from 'node:fs'
 import { lstat, mkdir, open, readFile, rename, rm, stat, writeFile } from 'node:fs/promises'
-import { isAbsolute, join, resolve } from 'node:path'
+import { extname, isAbsolute, join, resolve } from 'node:path'
 import { text as readStreamText } from 'node:stream/consumers'
 import { createInterface } from 'node:readline'
 import { Writable } from 'node:stream'
@@ -110,6 +110,10 @@ Commands:
   session status <session-id>
   session open --project <id-or-name> --session <id>
   url [--project <project-id> --session <session-id>]
+  session film generate <session-id> [--project <id-or-name>] [--branch <id>] [--mode <mode>]
+  session film status <session-id> [--project <id-or-name>] [--branch <id>] [--mode <mode>]
+  session film cancel <session-id> [--project <id-or-name>] [--branch <id>] [--mode <mode>]
+  session film export <session-id> --film-id <id> --output <file.html|file.mp4> [--branch <id>] [--mode <mode>] [--resolution <720p|1080p|4k>]
   session config show <session-id>
   session config update <session-id> --revision <number> [session options]
   session fork <session-id> --project <id-or-name>
@@ -356,6 +360,7 @@ const POSITIONAL_LIMITS = new Map([
   ['session status', 1],
   ['session open', 0],
   ['session config', 2],
+  ['session film', 2],
   ['session export', 1],
   ['session fork', 1],
   ['session import', 1],
@@ -445,7 +450,16 @@ export const parseCliArgs = (argv) => {
     if (localOptions && arg.startsWith('-') && !localOptions.includes(arg) && !inlineMcpGroup) {
       throw new CliUsageError(`Unknown option for ${command}: ${arg}`)
     }
-    if (arg.startsWith('--credential-store=')) {
+    if (
+      command === 'session' &&
+      subcommand === 'film' &&
+      ['--mode', '--film-id', '--resolution'].includes(arg)
+    ) {
+      const value = args.shift()
+      if (!value || value.startsWith('--')) throw new CliUsageError(`${arg} requires a value.`)
+      options[{ '--mode': 'mode', '--film-id': 'filmId', '--resolution': 'resolution' }[arg]] =
+        value
+    } else if (arg.startsWith('--credential-store=')) {
       if (options.credentialStore !== undefined)
         throw new CliUsageError('Specify --credential-store only once.')
       options.credentialStore = arg.slice('--credential-store='.length)
@@ -865,7 +879,7 @@ export const parseCliArgs = (argv) => {
     !isSessionConfigUpdate &&
     (options.artifactVersion !== undefined ||
       (options.revision !== undefined && !isSessionConfigUpdate) ||
-      options.branchId !== undefined ||
+      (options.branchId !== undefined && !(command === 'session' && subcommand === 'film')) ||
       options.feedback !== undefined)
   ) {
     throw new CliUsageError('Plan response options require a plan command.')
@@ -2650,6 +2664,54 @@ export const runTaskCommand = async (parsed, dependencies = {}) => {
     const sessionId = positionals[0]
     if (!sessionId) throw new CliUsageError('Session id is required.')
     outputValue(await call('get_session', { sessionId }), options, deps)
+    return
+  }
+  if (command === 'session' && subcommand === 'film') {
+    const [action, sessionId] = positionals
+    if (!sessionId || !['status', 'generate', 'cancel', 'export'].includes(action))
+      throw new CliUsageError(
+        'Use session film generate, status, cancel or export with a Session ID.'
+      )
+    const scope = {
+      sessionId,
+      ...(options.project && { projectId: await resolveCliProjectId(client, options.project) }),
+      ...(options.branchId && { branchId: options.branchId }),
+      ...(options.mode && { mode: options.mode })
+    }
+    if (action !== 'export' && (options.filmId || options.output || options.resolution))
+      throw new CliUsageError('Film output options require session film export.')
+    let result
+    if (action === 'export') {
+      if (!options.output || !options.filmId)
+        throw new CliUsageError('Provide --film-id and --output.')
+      const outputPath = resolve(options.output)
+      result = await call('export_session_film', {
+        ...scope,
+        filmId: options.filmId,
+        outputPath,
+        format: extname(outputPath).toLowerCase().slice(1),
+        ...(options.resolution && { resolution: options.resolution })
+      })
+    } else if (action === 'cancel') {
+      const observed = await call('get_session_film', scope)
+      if (
+        !observed.progress ||
+        ['completed', 'cancelled', 'failed'].includes(observed.progress.phase)
+      )
+        throw new CliUsageError('No Film generation is active in this scope.')
+      result = await call('cancel_session_film', {
+        ...scope,
+        projectId: observed.projectId,
+        branchId: observed.branchId,
+        mode: observed.mode,
+        expectedStartedAt: observed.progress.startedAt
+      })
+    } else
+      result = await call(
+        action === 'generate' ? 'generate_session_film' : 'get_session_film',
+        scope
+      )
+    outputValue(result, options, deps)
     return
   }
   if (command === 'session' && subcommand === 'config') {

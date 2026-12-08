@@ -6,6 +6,8 @@ const defaultSleep = (milliseconds) =>
   new Promise((resolveSleep) => setTimeout(resolveSleep, milliseconds))
 
 const DEFAULT_REQUEST_TIMEOUT_MS = 30_000
+// Allow headless rendering to complete before the first response body byte.
+const FILM_EXPORT_TIMEOUT_MS = 48 * 60 * 60 * 1_000
 const PACKAGE_REQUEST_TIMEOUT_MS = 60 * 60 * 1_000
 const DEFAULT_EVENT_IDLE_TIMEOUT_MS = 30_000
 const EVENT_RECONNECT_DELAY_MS = 100
@@ -1291,20 +1293,74 @@ export class OpenScienceClient {
     return { itemIds: [...new Set(itemIds)], state }
   }
 
-  async downloadArtifact(artifactId, { signal, timeoutMs } = {}) {
+  generateSessionFilm(scope, options) {
+    return this.#sessionFilm('generate', scope, options)
+  }
+
+  getSessionFilm(scope, options) {
+    return this.#sessionFilm('status', scope, options)
+  }
+
+  cancelSessionFilm(scope, options) {
+    return this.#sessionFilm('cancel', scope, options)
+  }
+
+  exportSessionFilm(scope, options) {
+    return this.#sessionFilm('export', scope, options)
+  }
+
+  async #sessionFilm(action, { sessionId, ...body }, options) {
+    const path = `/api/v1/sessions/${encodeURIComponent(sessionId)}/film/${action}`
+    try {
+      if (action === 'export') {
+        return await this.#downloadResponse(
+          path,
+          {
+            method: 'POST',
+            headers: { 'content-type': 'application/json' },
+            body: JSON.stringify(body)
+          },
+          { timeoutMs: FILM_EXPORT_TIMEOUT_MS, ...options }
+        )
+      }
+      return await this.request(path, { ...options, method: 'POST', body })
+    } catch (error) {
+      if (
+        error instanceof OpenScienceApiError &&
+        error.code === 'not_found' &&
+        error.status === 404
+      )
+        throw new OpenScienceApiError(
+          'Update the Open-Science service to use Session Film commands.',
+          {
+            code: 'unsupported_capability',
+            status: 404
+          }
+        )
+      throw error
+    }
+  }
+
+  downloadArtifact(artifactId, options) {
+    return this.#downloadResponse(
+      `/api/v1/artifacts/${encodeURIComponent(artifactId)}/content`,
+      {},
+      options
+    )
+  }
+
+  async #downloadResponse(path, init, { signal, timeoutMs } = {}) {
     const lifecycle = createRequestLifecycle({
       defaultTimeoutMs: this.requestTimeoutMs,
       signal,
       timeoutMs
     })
     try {
-      const response = await this.fetch(
-        `${this.baseUrl}/api/v1/artifacts/${encodeURIComponent(artifactId)}/content`,
-        {
-          headers: { authorization: `Bearer ${this.token}` },
-          signal: lifecycle.signal
-        }
-      )
+      const response = await this.fetch(`${this.baseUrl}${path}`, {
+        ...init,
+        headers: { ...init.headers, authorization: `Bearer ${this.token}` },
+        signal: lifecycle.signal
+      })
       if (!response.ok) {
         await this.throwResponseError(response)
       }

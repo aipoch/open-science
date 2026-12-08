@@ -193,6 +193,7 @@ export type ApplicationRuntimeInterfaces = {
     import('./notebook/runtime-service').NotebookRuntimeService,
     'inspectTaskExecution' | 'readAgentRunIndex' | 'readAgentRun'
   >
+  sessionFilms: import('./web-service/session-film').SessionFilmPorts
   taskNotebookEnvironment: import('./notebook/environment-lifecycle-workflows').ManagedNotebookSetup
   taskNotebookRuntimes: import('./web-service/task-api').TaskNotebookRuntimes
   taskControls: TaskControlPorts
@@ -1089,6 +1090,7 @@ export const createApplicationModules = async (
     },
     taskAgent: agentWorkflows.taskAgent,
     taskNotebook: notebookRuntime.notebookService,
+    sessionFilms: { ...researchFilm, filmFileAccess },
     taskNotebookEnvironment: notebookSurfaces.notebookEnvironmentLifecycle.managedSetup,
     taskNotebookRuntimes: notebookSurfaces.runtimeWorkflows,
     taskControls: {

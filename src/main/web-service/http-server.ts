@@ -5,7 +5,7 @@ import { RUNTIME_PAYLOAD_CAPABILITY } from '../../shared/runtime-payload-transfe
 import { isProviderSetupAction } from '../../shared/bootstrap'
 import { runtimePayloadTransfers } from '../runtime-payload-transfers'
 import { createHash } from 'node:crypto'
-import { constants } from 'node:fs'
+import { constants, createReadStream } from 'node:fs'
 import { open, readFile, stat } from 'node:fs/promises'
 import { createServer, type IncomingMessage, type Server, type ServerResponse } from 'node:http'
 import { extname, isAbsolute, resolve, sep } from 'node:path'
@@ -216,6 +216,8 @@ type WebServerOptions = {
     Partial<
       Pick<
         HeadlessTaskApi,
+        | 'sessionFilm'
+        | 'supportsSessionFilms'
         | 'releaseRemoteClient'
         | 'supportsSubmissions'
         | 'supportsRunUploadInputs'
@@ -702,7 +704,8 @@ const readJsonBody = async (
 
 const taskErrorStatus = (error: TaskApiError): number => {
   if (error.code === 'task_relay_required' || error.code === 'task_delegation_required') return 403
-  if (error.code === 'notebook_setup_failed') return 503
+  if (error.code === 'notebook_setup_failed' || error.code === 'film_export_setup_required')
+    return 503
   if (error.code === 'submission_unavailable') return 503
   if (error.code === 'project_file_upload_failed') return 422
   if (
@@ -714,6 +717,7 @@ const taskErrorStatus = (error: TaskApiError): number => {
     error.code === 'notebook_runtime_unavailable' ||
     error.code === 'notebook_continuation_expired' ||
     error.code === 'session_read_only' ||
+    error.code === 'film_generation_changed' ||
     error.code === 'session_branch_conflict' ||
     error.code === 'session_history_cursor_stale' ||
     error.code === 'notebook_run_cursor_stale' ||
@@ -1268,6 +1272,67 @@ const handleTaskApiRequest = async (
     }
     try {
       await waitUntilTasksReady?.()
+      const filmMatch =
+        /^\/api\/v1\/sessions\/([^/]+)\/film\/(generate|status|cancel|export)$/.exec(url.pathname)
+      if (
+        filmMatch &&
+        request.method === 'POST' &&
+        tasks.sessionFilm &&
+        tasks.supportsSessionFilms?.()
+      ) {
+        if (!localBearer) {
+          reply(403, {
+            error: { code: 'forbidden', message: 'Film requires local authentication.' }
+          })
+          return true
+        }
+        const input = await readJsonBody(
+          request,
+          response,
+          requestBodyBudgetRegistry,
+          requestBodyClientId
+        )
+        const controller = new AbortController()
+        const abort = (): void => controller.abort()
+        response.once('close', abort)
+        if (response.destroyed) abort()
+        // The final headers include a digest of the finished MP4. Keep HTTP clients
+        // waiting for those headers alive during long renders.
+        const processing =
+          filmMatch[2] === 'export'
+            ? setInterval(() => {
+                if (!response.destroyed && !response.headersSent) response.writeProcessing()
+              }, 30_000).unref()
+            : undefined
+        try {
+          const result = await tasks.sessionFilm(
+            decodeURIComponent(filmMatch[1]),
+            filmMatch[2] as import('./session-film').FilmAction,
+            input,
+            controller.signal
+          )
+          if ('dispose' in result) {
+            try {
+              response.writeHead(200, {
+                'Content-Type': result.contentType,
+                'Content-Length': result.size,
+                'X-Open-Science-Sha256': result.sha256,
+                'Content-Disposition': 'attachment',
+                'Cache-Control': 'no-store',
+                'Content-Security-Policy': 'sandbox',
+                'X-Content-Type-Options': 'nosniff'
+              })
+              await pipeline(createReadStream(result.path), response, { signal: controller.signal })
+            } finally {
+              await result.dispose()
+            }
+          } else reply(200, { data: result })
+        } finally {
+          clearInterval(processing)
+          response.off('close', abort)
+        }
+        return true
+      }
       const computeHostMatch = url.pathname.match(
         /^\/api\/v1\/compute\/hosts(?:\/([^/]+)\/test|\/([^/]+))?$/
       )
@@ -2657,6 +2722,9 @@ const startWebHttpServer = async (options: WebServerOptions): Promise<RunningWeb
               ? [
                   'permission-prompts-none',
                   'task-artifacts',
+                  ...(auth.localBearer && options.tasks.supportsSessionFilms?.()
+                    ? ['session-films']
+                    : []),
                   ...(auth.localBearer &&
                   options.tasks.listInteractions &&
                   options.tasks.getInteraction &&

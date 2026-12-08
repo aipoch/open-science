@@ -5675,6 +5675,56 @@ describe('Web preview reconnect owner contract', () => {
   })
 })
 
+it('requires a local bearer for Session Film automation and capability discovery', async () => {
+  const tasks = new HeadlessTaskApi({
+    commands: { commandNames: () => [], invoke: async () => undefined },
+    agent: {} as never
+  })
+  vi.spyOn(tasks, 'supportsSessionFilms').mockReturnValue(true)
+  const call = vi.spyOn(tasks, 'sessionFilm').mockResolvedValue({ projectId: 'p', sessionId: 's' })
+  try {
+    const server = await startTestWebHttpServer({
+      host: '127.0.0.1',
+      port: 0,
+      token: 'test-token',
+      staticRoot: '/unused',
+      tasks,
+      rpc: { channels: () => [], invoke: async () => undefined },
+      externalAccess: {
+        authorizeHttp: async () => accessOnlyExternalAccess(),
+        authorizeWebSocket: async () => undefined
+      },
+      bootstrap: {
+        appName: 'Open-Science',
+        appVersion: 'test',
+        configRoot: '/unused',
+        platform: 'test',
+        versions: { node: 'test' }
+      }
+    })
+    servers.push(server)
+    const base = `http://127.0.0.1:${server.port}`
+    const headers = { authorization: 'Bearer test-token' }
+    expect(
+      (await (await fetch(base + '/api/bootstrap')).json()).taskCapabilities ?? []
+    ).not.toContain('session-films')
+    expect(
+      (await (await fetch(base + '/api/bootstrap', { headers })).json()).taskCapabilities
+    ).toContain('session-films')
+    for (const action of ['generate', 'status', 'cancel', 'export']) {
+      const blocked = await fetch(base + '/api/v1/sessions/s/film/' + action, { method: 'POST' })
+      expect(blocked.status).toBe(403)
+    }
+    expect(call).not.toHaveBeenCalled()
+    expect(
+      (await fetch(base + '/api/v1/sessions/s/film/status', { method: 'POST', headers })).status
+    ).toBe(200)
+    expect(call).toHaveBeenCalledOnce()
+  } finally {
+    await tasks.dispose()
+  }
+})
+
 it('distinguishes Notebook state conflicts from missing branches and Runs over HTTP', async () => {
   const tasks = new HeadlessTaskApi({
     commands: { commandNames: () => [], invoke: async () => undefined },
