@@ -250,6 +250,7 @@ const TASK_COMMAND_NAMES = Object.freeze([
   'notebook-env:status',
   'notebook-env:provision',
   'settings:get-notebook-network-status',
+  'settings:install-notebook-network',
   'notebook:memory-policy-state',
   'settings:list-skills',
   'settings:list-connectors',

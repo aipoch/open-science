@@ -16,6 +16,8 @@ import { describe, expect, it, vi } from 'vitest'
 import type { ReasoningEffort } from './index'
 import { PUBLIC_TERMINAL_FIXTURE } from './test/fixtures'
 import {
+  buildBackendLaunchEnvironment,
+  classifyStartupFailure,
   CliUsageError,
   initCommand,
   parseCliArgs,
@@ -47,6 +49,90 @@ const acceptedSubmission = (runId = 'run-1'): ReturnType<typeof vi.fn> =>
 const running = { id: 'run-1', sessionId: 'session-1', status: 'running' }
 const artifactList = (): Promise<Array<{ id: string; name: string }>> =>
   Promise.resolve([{ id: 'artifact-1', name: 'report.md' }])
+
+it('classifies a port conflict with the selected Profile and recovery action', () => {
+  expect(
+    classifyStartupFailure(
+      { kind: 'exit', code: 1, signal: null },
+      {
+        configRoot: 'C:\\profiles\\research',
+        port: 44100,
+        logPath: 'C:\\profiles\\research\\cli-daemon.log',
+        launcherPid: 1234,
+        logTail: 'Error: listen EADDRINUSE: address already in use'
+      }
+    )
+  ).toMatchObject({
+    code: 'service_port_conflict',
+    phase: 'bind',
+    configRoot: 'C:\\profiles\\research',
+    port: 44100,
+    next: [
+      {
+        action: 'get_service_status',
+        executable: process.execPath,
+        argv: expect.arrayContaining(['status', '--json', '--profile', 'C:\\profiles\\research'])
+      }
+    ]
+  })
+})
+
+it('keeps profile failures and backend exits distinct', () => {
+  expect(
+    classifyStartupFailure(
+      {
+        kind: 'error',
+        error: Object.assign(new Error('Profile is not readable.'), { code: 'EACCES' })
+      },
+      { configRoot: 'C:\\profiles\\research', port: 44100, phase: 'profile' }
+    )
+  ).toMatchObject({ code: 'profile_read_failed', phase: 'profile' })
+  expect(
+    classifyStartupFailure(
+      { kind: 'exit', code: 1, signal: null },
+      { configRoot: 'C:\\profiles\\research', port: 44100 }
+    )
+  ).toMatchObject({ code: 'service_process_exit', phase: 'process-exit' })
+})
+
+it('removes only recognized host loaders and task broker markers from a backend environment', () => {
+  expect(
+    buildBackendLaunchEnvironment({
+      PATH: 'C:\\Windows\\System32',
+      NODE_OPTIONS: '--require C:\\host\\node-safe-delete-shim.cjs',
+      NODE_PATH: 'C:\\host\\node_modules',
+      CODEBUDDY_SANDBOX_BROKER_TOOL_CALL_ID: 'tool-call-1',
+      OPEN_SCIENCE_CONFIG_ROOT: 'C:\\profiles\\research'
+    })
+  ).toEqual({
+    PATH: 'C:\\Windows\\System32',
+    OPEN_SCIENCE_CONFIG_ROOT: 'C:\\profiles\\research',
+    NODE_PATH: 'C:\\host\\node_modules'
+  })
+  expect(
+    buildBackendLaunchEnvironment({
+      NODE_OPTIONS: '--preserve-symlinks --require C:\\host\\preload.cjs',
+      NODE_PATH: 'C:\\host\\node_modules'
+    })
+  ).toMatchObject({
+    NODE_OPTIONS: '--preserve-symlinks --require C:\\host\\preload.cjs',
+    NODE_PATH: 'C:\\host\\node_modules'
+  })
+})
+
+it('does not include startup log contents or arbitrary error text in Agent diagnostics', () => {
+  const failure = classifyStartupFailure(
+    { kind: 'exit', code: 1, signal: null },
+    {
+      configRoot: 'C:\\profiles\\research',
+      port: 44100,
+      logPath: 'C:\\profiles\\research\\cli-daemon.log',
+      logTail: 'private startup output'
+    }
+  )
+  expect(failure).toMatchObject({ code: 'service_process_exit', logPath: expect.any(String) })
+  expect(JSON.stringify(failure)).not.toContain('private startup output')
+})
 
 it.each([
   { stage: 'recorded', code: 'host_key_unknown', json: false },
@@ -309,6 +395,27 @@ describe('CLI help', () => {
     try {
       await runCli(argv)
       expect(log).toHaveBeenCalledWith(expect.stringContaining(`Usage: open-science ${argv[0]}`))
+    } finally {
+      log.mockRestore()
+    }
+  })
+
+  it('renders import-specific help for both import help forms', async () => {
+    const log = vi.spyOn(console, 'log').mockImplementation(() => {})
+    try {
+      await runCli(['session', 'import', '--help'])
+      const importHelp = String(log.mock.calls.at(-1)?.[0])
+      await runCli(['help', 'session', 'import'])
+      const explicitImportHelp = String(log.mock.calls.at(-1)?.[0])
+      await runCli(['session', '--help'])
+      const sessionHelp = String(log.mock.calls.at(-1)?.[0])
+
+      expect(importHelp).toBe(explicitImportHelp)
+      expect(importHelp).toContain('session import <path>')
+      expect(importHelp).toContain('--non-interactive')
+      expect(importHelp).toContain('read-only')
+      expect(importHelp).toContain('get_package_operation')
+      expect(importHelp).not.toBe(sessionHelp)
     } finally {
       log.mockRestore()
     }
@@ -2640,6 +2747,13 @@ describe('Session package CLI', () => {
       ])
     ).toThrow('Use only one of --project and --new-project.')
   })
+
+  it('accepts a source path for doctor import readiness', () => {
+    expect(
+      parseCliArgs(['doctor', '--json', '--source-path', 'C:\\packages\\research.science']).options
+        .sourcePath
+    ).toBe('C:\\packages\\research.science')
+  })
 })
 
 describe('service interruption results', () => {
@@ -2870,6 +2984,28 @@ describe('service interruption results', () => {
 })
 
 describe('local service CLI status', () => {
+  it('does not launch a second backend while a recorded instance is still starting', async () => {
+    const state = { pid: 12345, port: 12345, configRoot: '/private-fixture' }
+    const locateBackend = vi.fn()
+    await expect(
+      startCommand(
+        { configRoot: state.configRoot, open: false },
+        {
+          findServiceState: async () => state,
+          isAlive: () => true,
+          fetch: async () => ({ ok: false }),
+          readWebToken: async () => 'fixture-token',
+          locateBackend
+        }
+      )
+    ).rejects.toMatchObject({
+      code: 'service_status_unconfirmed',
+      completionStatus: 'unconfirmed',
+      reason: 'process_unreachable'
+    })
+    expect(locateBackend).not.toHaveBeenCalled()
+  })
+
   it('prints an authenticated URL for a validated target Session', async () => {
     const log = vi.fn()
     await urlCommand(
@@ -3172,6 +3308,154 @@ describe('local service CLI status', () => {
     expect(locateBackend).not.toHaveBeenCalled()
   })
 
+  it('keeps an unreachable service distinct from a corrupt Profile during restart', async () => {
+    const state = { pid: 22222, port: 12345, configRoot: '/private-fixture' }
+    await expect(
+      restartCommand(
+        { open: false },
+        {
+          findServiceState: async () => state,
+          isAlive: () => true,
+          readWebToken: async () => 'fixture-token',
+          fetch: async () => ({ ok: true, json: async () => ({}) }),
+          requestServiceLifetime: async () => {
+            throw new Error('fetch failed')
+          }
+        }
+      )
+    ).rejects.toMatchObject({
+      code: 'service_status_unconfirmed',
+      completionStatus: 'unconfirmed',
+      reason: 'process_unreachable'
+    })
+  })
+
+  it('does not classify a corrupt Profile without Local State as a stopped service', async () => {
+    await expect(
+      restartCommand(
+        { configRoot: '/private-fixture', open: false },
+        {
+          findServiceState: async () => undefined,
+          isAlive: () => false,
+          requestServiceLifetime: async () => {
+            throw new SyntaxError('Unexpected end of JSON input')
+          }
+        }
+      )
+    ).rejects.toMatchObject({ code: 'profile_read_failed', phase: 'profile' })
+  })
+
+  it('keeps a corrupt owner record classified as a Profile failure during restart', async () => {
+    const state = { pid: 22222, port: 12345, configRoot: '/private-fixture' }
+    await expect(
+      restartCommand(
+        { open: false },
+        {
+          findServiceState: async () => state,
+          isAlive: () => true,
+          readWebToken: async () => 'fixture-token',
+          fetch: async () => ({ ok: true, json: async () => ({}) }),
+          requestServiceLifetime: async () => {
+            throw new SyntaxError('Unexpected end of JSON input')
+          }
+        }
+      )
+    ).rejects.toMatchObject({ code: 'profile_read_failed', phase: 'profile' })
+  })
+
+  it('does not restart when the same service reports active work', async () => {
+    const state = { pid: 22222, port: 12345, configRoot: '/private-fixture' }
+    const generation = 'd1ed69cd-9883-452a-9ddd-e67c4a530a1e'
+    const serviceGeneration = '042a3798-beda-4e60-9d8a-179223668d45'
+    const startupOptions = {
+      configRoot: state.configRoot,
+      dataRoot: state.configRoot,
+      profilePath: state.configRoot,
+      host: '127.0.0.1',
+      port: 12345,
+      credentialStore: 'os'
+    }
+    await expect(
+      restartCommand(
+        { open: false },
+        {
+          findServiceState: async () => state,
+          isAlive: () => true,
+          readWebToken: async () => 'fixture-token',
+          fetch: async () => ({ ok: true, json: async () => ({}) }),
+          locateBackend: async () => {
+            throw new Error('busy restart must stop before locating a backend')
+          },
+          verifyServiceConfigRoot: async () => undefined,
+          requestServiceLifetime: async (_root, operation) => {
+            if (operation === 'status')
+              return {
+                pid: state.pid,
+                lifetime: { generation: serviceGeneration },
+                identity: { generation },
+                launch: 'cli',
+                restartAdmission: 'active',
+                startupOptions
+              }
+            throw Object.assign(
+              new Error('The local service refused the bound shutdown request.'),
+              {
+                code: 'service_busy',
+                status: 409
+              }
+            )
+          }
+        }
+      )
+    ).rejects.toMatchObject({ code: 'service_busy', status: 409 })
+  })
+
+  it('does not stop a service that becomes idle after the restart precheck', async () => {
+    const root = await mkdtemp(join(tmpdir(), 'open-science-restart-busy-'))
+    const state = { pid: 22222, port: 12345, configRoot: root }
+    const status = {
+      pid: state.pid,
+      lifetime: { generation: 'service-generation', stopping: false },
+      identity: { generation: 'owner-generation' },
+      launch: 'cli',
+      startupOptions: {
+        configRoot: root,
+        dataRoot: root,
+        profilePath: root,
+        host: '127.0.0.1',
+        port: state.port,
+        credentialStore: 'os'
+      }
+    }
+    let reads = 0
+    const requestServiceLifetime = vi.fn(async (_root, operation) => {
+      if (operation === 'status')
+        return { ...status, restartAdmission: ++reads === 1 ? 'active' : 'idle' }
+      return { ...status, lifetime: { ...status.lifetime, stopping: true } }
+    })
+    try {
+      await expect(
+        restartCommand(
+          { open: false },
+          {
+            findServiceState: async () => state,
+            isAlive: () => true,
+            readWebToken: async () => 'fixture-token',
+            fetch: async () => ({ ok: true, json: async () => ({}) }),
+            locateBackend: async () => ({ development: true, entry: 'fixture-backend' }),
+            waitForServiceStopped: async () => ({ stopped: true }),
+            requestServiceLifetime
+          }
+        )
+      ).rejects.toMatchObject({ code: 'service_busy', status: 409 })
+      expect(requestServiceLifetime.mock.calls.map(([, operation]) => operation)).toEqual([
+        'status'
+      ])
+    } finally {
+      await rm(root, { recursive: true, force: true })
+    }
+  })
+
   it('reports a live but unreachable service as unknown rather than stopped', async () => {
     const state = { pid: 12345, port: 12345, configRoot: '/private-fixture' }
     const log = vi.fn(),
@@ -3197,6 +3481,59 @@ describe('local service CLI status', () => {
     })
     expect(setExitCode).toHaveBeenCalledWith(1)
     expect(requestServiceLifetime).not.toHaveBeenCalled()
+  })
+
+  it('does not require Windows Notebook protection capabilities for a Unix status response', async () => {
+    const root = await mkdtemp(join(tmpdir(), 'open-science-status-unix-'))
+    const state = { pid: 12345, port: 12345, configRoot: root }
+    const log = vi.fn()
+    try {
+      await statusCommand(
+        { json: true },
+        {
+          findServiceState: async () => state,
+          isAlive: () => true,
+          readWebToken: async () => 'fixture-token',
+          fetch: async () => ({
+            ok: true,
+            json: async () => ({
+              configRoot: root,
+              platform: 'linux',
+              taskCapabilities: [],
+              identity: { version: '0.0.0' }
+            })
+          }),
+          log,
+          requestServiceLifetime: async () => ({
+            pid: state.pid,
+            lifetime: { generation: 'backend-a' },
+            identity: {}
+          })
+        }
+      )
+      const result = JSON.parse(log.mock.calls[0][0])
+      expect(result.upgrade.backend.platform).toBe('linux')
+      expect(result.upgrade.mcp.groups.core.missingCapabilities).not.toContain(
+        'notebook-network-protection-setup'
+      )
+    } finally {
+      await rm(root, { recursive: true, force: true })
+    }
+  })
+
+  it('does not report a corrupt Profile as stopped when Local State is absent', async () => {
+    await expect(
+      statusCommand(
+        { configRoot: '/private-fixture', json: true },
+        {
+          findServiceState: async () => undefined,
+          isAlive: () => false,
+          requestServiceLifetime: async () => {
+            throw new SyntaxError('Unexpected end of JSON input')
+          }
+        }
+      )
+    ).rejects.toMatchObject({ code: 'profile_read_failed', phase: 'profile' })
   })
 
   it('asks the host to launch the manual browser session without returning credentials', async () => {

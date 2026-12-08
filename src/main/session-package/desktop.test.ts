@@ -83,6 +83,99 @@ const causeMessages = (error: unknown): string[] => {
 }
 const fixtures: Awaited<ReturnType<typeof createProvenanceTestFixture>>[] = []
 
+it('preserves allowlisted archive diagnostics through Desktop and its durable receipt', async () => {
+  const correlationId = '449ce896-0b08-4de2-8a94-06c911674e14'
+  const profile = await createProvenanceTestFixture()
+  fixtures.push(profile)
+  const error = new Error(
+    'RO-Crate metadata does not match the Session package. File: README.md; field: sha256; expected: ' +
+      `${'a'.repeat(64)}; actual: ${'b'.repeat(64)}.`
+  )
+  const service = {
+    ensurePackageTemporaryRoot: async () => undefined,
+    importFrom: async () => {
+      throw error
+    },
+    packageTemporaryRoot: profile.storageRoot
+  } as unknown as SessionPackageService
+  const desktop = new SessionPackageDesktop({
+    service,
+    exportReceiptProfile: profile.storageRoot,
+    translate: englishNativeTranslator,
+    withDataRootWrite: async (work) => work(),
+    afterImport: async () => undefined
+  })
+  try {
+    await writeFile(join(profile.storageRoot, 'invalid.science'), 'fixture')
+    const initial = await desktop.respond({
+      action: 'agent-import',
+      sourcePath: join(profile.storageRoot, 'invalid.science'),
+      target: { projectId: 'project-1' },
+      correlationId
+    })
+    const operationId = initial!.id
+    expect(initial?.id).toBe(operationId)
+    await vi.waitFor(() => expect(desktop.operations.snapshot?.state).toBe('failed'))
+    expect(desktop.operations.snapshot?.agent?.failure).toBe('ro-crate-mismatch')
+    const recovered = new SessionPackageDesktop({
+      service,
+      exportReceiptProfile: profile.storageRoot,
+      translate: englishNativeTranslator,
+      withDataRootWrite: async (work) => work(),
+      afterImport: async () => undefined
+    })
+    const receipt = await recovered.respond({ action: 'lookup-agent-operation', operationId })
+    expect(receipt?.agent?.failure).toBe('ro-crate-mismatch')
+  } finally {
+    await desktop.operations.close()
+  }
+})
+
+it('recovers operation-owned import cleanup after the Desktop owner is restarted', async () => {
+  const operationId = 'aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaaa'
+  const inspectImportRecovery = vi.fn(async () => ({
+    operationId,
+    projectId: 'project-1',
+    sessionId: 'session-1',
+    committed: true
+  }))
+  const recover = vi.fn(async () => undefined)
+  const withPackageCleanupWriteMock = vi.fn(
+    async (_operationId: string, work: () => Promise<unknown>) => work()
+  )
+  const withPackageCleanupWrite = withPackageCleanupWriteMock as unknown as <T>(
+    operationId: string,
+    work: () => Promise<T>
+  ) => Promise<T>
+  const desktop = new SessionPackageDesktop({
+    service: { inspectImportRecovery, recover } as unknown as SessionPackageService,
+    translate: englishNativeTranslator,
+    withDataRootWrite: async (work) => work(),
+    withPackageCleanupWrite,
+    afterImport: async () => undefined
+  })
+  try {
+    await expect(
+      desktop.respond({ action: 'lookup-agent-operation', operationId })
+    ).resolves.toMatchObject({
+      id: operationId,
+      state: 'succeeded',
+      cleanupPending: true,
+      result: { imported: { projectId: 'project-1', sessionId: 'session-1' } }
+    })
+    await expect(desktop.respond({ action: 'retry-cleanup', operationId })).resolves.toMatchObject({
+      id: operationId,
+      state: 'succeeded',
+      cleanupPending: false,
+      result: { imported: { projectId: 'project-1', sessionId: 'session-1' } }
+    })
+    expect(withPackageCleanupWriteMock).toHaveBeenCalledWith(operationId, expect.any(Function))
+    expect(recover).toHaveBeenCalledWith({ operationId })
+  } finally {
+    await desktop.close()
+  }
+})
+
 it.each([
   { status: 'failed', exitCode: -1 },
   { status: 'failed', exitCode: 1 },

@@ -88,6 +88,120 @@ vi.mock('electron', () => ({
 
 const fixtures: Awaited<ReturnType<typeof createProvenanceTestFixture>>[] = []
 
+it('exports neutral package guidance with upstream installation links', async () => {
+  const source = await createProvenanceTestFixture()
+  fixtures.push(source)
+  initDataRoot(source.storageRoot)
+  await source.client.project.create({ data: { id: 'project-1', name: 'Research' } })
+  await new SessionRepository(source.storageRoot).saveSession({
+    id: 'session-1',
+    projectId: 'project-1',
+    title: 'Package guidance',
+    cwd: '',
+    status: 'idle',
+    messages: [],
+    createdAt: 1,
+    updatedAt: 2
+  })
+  const archive = join(source.storageRoot, 'guidance.science')
+  const exporter = new SessionPackageService({
+    storageRoot: source.storageRoot,
+    getClient: async () => source.client
+  })
+  try {
+    await exporter.exportTo({ projectId: 'project-1', sessionId: 'session-1' }, archive)
+    const expanded = join(source.storageRoot, 'guidance-expanded')
+    await readPackageArchive(archive, expanded)
+    const readme = await readFile(join(expanded, 'README.md'), 'utf8')
+    expect(readme).toContain("The user's request or an explicit host action determines the task.")
+    expect(readme).toContain('**Installation choices when Open-Science is missing**')
+    expect(readme).toContain('https://github.com/aipoch/open-science/')
+    expect(readme).not.toContain('treat opening the package as the task')
+    expect(readme).not.toContain('guch96/open-science')
+  } finally {
+    await exporter.close()
+  }
+})
+
+it.each([
+  {
+    change: 'different checksum',
+    actual: sha256('different bytes'),
+    reported: sha256('different bytes')
+  },
+  { change: 'unsafe checksum', actual: 'token=do-not-reflect', reported: '<redacted or missing>' }
+])(
+  'reports allowlisted RO-Crate metadata differences without reflecting package content: $change',
+  async ({ actual, reported }) => {
+    const source = await createProvenanceTestFixture()
+    fixtures.push(source)
+    initDataRoot(source.storageRoot)
+    await source.client.project.create({ data: { id: 'project-1', name: 'Research' } })
+    await new SessionRepository(source.storageRoot).saveSession({
+      id: 'session-1',
+      projectId: 'project-1',
+      title: 'Package metadata',
+      cwd: '',
+      status: 'idle',
+      messages: [],
+      createdAt: 1,
+      updatedAt: 2
+    })
+    const directory = source.storageRoot
+    const archive = join(directory, 'ro-crate-mismatch.science')
+    const exporter = new SessionPackageService({
+      storageRoot: directory,
+      getClient: async () => source.client
+    })
+    try {
+      await exporter.exportTo({ projectId: 'project-1', sessionId: 'session-1' }, archive)
+      const expanded = join(directory, 'ro-crate-mismatch-expanded')
+      await readPackageArchive(archive, expanded)
+      const document = JSON.parse(await readFile(join(expanded, 'ro-crate-metadata.json'), 'utf8'))
+      const readme = document['@graph'].find(
+        (entity: { '@id'?: string }) => entity['@id'] === 'README.md'
+      )
+      readme.sha256 = actual
+      await writeFile(join(expanded, 'ro-crate-metadata.json'), JSON.stringify(document))
+      const manifest = JSON.parse(await readFile(join(expanded, 'manifest.json'), 'utf8'))
+      const metadataIndex = manifest.inventory.findIndex(
+        (entry: { path: string }) => entry.path === 'ro-crate-metadata.json'
+      )
+      manifest.inventory[metadataIndex] = await packageEntry(
+        expanded,
+        'ro-crate-metadata.json',
+        'metadata'
+      )
+      await writeFile(join(expanded, 'manifest.json'), JSON.stringify(manifest))
+      await createTar({ cwd: expanded, file: archive, gzip: true }, [
+        'manifest.json',
+        'session.json',
+        'records.json',
+        'README.md',
+        'ro-crate-metadata.json'
+      ])
+      const service = new SessionPackageService({
+        storageRoot: directory,
+        getClient: async () => {
+          throw new Error('Application database must not be reached')
+        }
+      })
+      const expected = manifest.inventory.find(
+        (entry: { path: string }) => entry.path === 'README.md'
+      ).checksum
+      const pending = service.inspect(archive)
+      const result = expect(pending).rejects
+      await result.toThrow(
+        `RO-Crate metadata does not match the Session package. File: README.md; field: sha256; expected: ${expected}; actual: ${reported}.`
+      )
+      await result.not.toThrow('do-not-reflect')
+      await service.close()
+    } finally {
+      await exporter.close()
+    }
+  }
+)
+
 it('round-trips a compaction activity and its conversation through a science package', async () => {
   const source = await createProvenanceTestFixture()
   const target = await createProvenanceTestFixture()

@@ -47,6 +47,8 @@ export const createSessionPackageDesktop = ({
     cancelBrowserTransfer,
     translate,
     withDataRootWrite,
+    withPackageCleanupWrite: (operationId, work) =>
+      withDataRootWrite(work, { owner: 'session-package-cleanup', operationId }),
     assertCanStart: () => {
       if (isPackageHandoffHeld() || isMigrationInProgress() || isMigrationPending())
         throw new Error('Wait for the application handoff to finish before transferring research.')

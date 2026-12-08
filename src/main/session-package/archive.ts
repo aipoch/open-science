@@ -1,7 +1,7 @@
 import { createHash } from 'node:crypto'
 import { z } from 'zod'
 import { createReadStream, createWriteStream, type ReadStream } from 'node:fs'
-import { lstat, mkdir, open, stat } from 'node:fs/promises'
+import { lstat, mkdir, open, rm, stat } from 'node:fs/promises'
 import { dirname, join } from 'node:path'
 import { finished, pipeline } from 'node:stream/promises'
 import { createGzip } from 'node:zlib'
@@ -23,8 +23,18 @@ import { createPackageContentVerifier, fileIdentity } from './materialize'
 
 // Keep this diagnostic stable across the inspection worker's error-message boundary.
 export const PACKAGE_REQUIRES_UPDATE = 'Session package requires a newer version of Open Science.'
+export const PACKAGE_DOT_SLASH_MEMBER = 'Session package archive members must not start with "./".'
+const safeArchiveMemberName = (name: string): string | undefined =>
+  /^\.\/[A-Za-z0-9][A-Za-z0-9._/-]{0,255}$/.test(name) &&
+  !name.split('/').some((segment) => segment === '..')
+    ? name
+    : undefined
+const archiveMemberNameDiagnostic = (name: string): string =>
+  safeArchiveMemberName(name) ?? '<unsafe archive member name; re-export the package>'
 export const isInvalidPackageArchive = (error: unknown): boolean =>
-  error instanceof Error && 'tarCode' in error && error.tarCode === 'TAR_BAD_ARCHIVE'
+  error instanceof Error &&
+  (('tarCode' in error && error.tarCode === 'TAR_BAD_ARCHIVE') ||
+    ('code' in error && error.code === 'Z_BUF_ERROR'))
 const compatibilityHeaderSchema = z.object({
   format: z.literal('open-science-session'),
   schemaVersion: z.number().int().positive(),
@@ -47,7 +57,10 @@ const MAX_ENTRIES = 10004
 const ENTRY_PATH =
   /^(manifest\.json|session\.json|records\.json|ro-crate-metadata\.json|README\.md|objects\/[a-f0-9]{64})$/
 const GZIP_HEADER_BYTES = 10
-const GZIP_COMMENT = Buffer.from('AIPOCH Open-Science session package.\0', 'latin1')
+const GZIP_COMMENT = Buffer.from(
+  'AIPOCH Open-Science session package. Guide: https://github.com/aipoch/open-science/blob/main/README.md#open-a-science-package-with-an-agent\0',
+  'latin1'
+)
 
 async function* withPackageGzipComment(chunks: AsyncIterable<Buffer>): AsyncGenerator<Buffer> {
   // Node's gzip stream emits a fixed header without optional fields. FCOMMENT is a
@@ -242,6 +255,8 @@ export const readPackageArchive = async (
   onVerified?: (result: VerifiedArchive) => void
 ): Promise<SessionPackageManifest> => {
   const input = await open(path, 'r')
+  const extractedFiles = new Set<string>()
+  let completed = false
   try {
     const metadata = await input.stat()
     if (!metadata.isFile() || metadata.size > PACKAGE_MAX_BYTES)
@@ -252,6 +267,7 @@ export const readPackageArchive = async (
     const entries = new Set<string>()
     let total = 0
     let unknownEntries = false
+    let dotSlashMember: string | undefined
     let invalid: Error | undefined
     const controller = new AbortController()
     const abort = (): void => controller.abort(signal?.reason)
@@ -297,6 +313,7 @@ export const readPackageArchive = async (
           // Never extract unknown entries. Read the manifest before choosing an incompatibility
           // diagnostic, including archives whose future metadata precedes manifest.json.
           unknownEntries = true
+          if (name.startsWith('./')) dotSlashMember ??= archiveMemberNameDiagnostic(name)
           return false
         }
         return true
@@ -315,6 +332,11 @@ export const readPackageArchive = async (
             }
             await mkdir(dirname(file), { recursive: true, mode: 0o700 })
             controller.signal.throwIfAborted()
+            const existing = await lstat(file).catch((error: NodeJS.ErrnoException) => {
+              if (error.code === 'ENOENT') return undefined
+              throw error
+            })
+            if (!existing) extractedFiles.add(file)
             const hash = createHash('sha256')
             const paced = pacedFileTransform(controller.signal, 1, (chunk) => hash.update(chunk))
             await pipeline(
@@ -367,6 +389,7 @@ export const readPackageArchive = async (
     } finally {
       signal?.removeEventListener('abort', abort)
     }
+    if (dotSlashMember) throw new Error(`${PACKAGE_DOT_SLASH_MEMBER} Member: ${dotSlashMember}`)
     if (unknownEntries)
       throw new Error('Session package contains an unsafe, duplicate or oversized entry.')
     const after = await stat(path)
@@ -389,8 +412,13 @@ export const readPackageArchive = async (
       onVerified ? files : undefined
     )
     if (compressedHash) onVerified!({ checksum: compressedHash.digest('hex'), files })
+    completed = true
     return manifest
   } finally {
+    if (!completed)
+      await Promise.all(
+        [...extractedFiles].map((file) => rm(file, { force: true }).catch(() => undefined))
+      )
     await input.close()
   }
 }

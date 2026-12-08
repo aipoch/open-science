@@ -405,6 +405,22 @@ started preparing to replace the environment, it must finish. After completion, 
 `get_setup_status` to verify language readiness. Setup, binding approval, and actual Notebook execution
 are separate checks.
 
+On Windows, `checks.notebook.executionMode` distinguishes `standard` from `protected`.
+When protection is off and the language and memory checks pass, the Notebook can be ready for
+standard execution. The sandbox check separately reports the missing network protection. If a
+configured protection probe fails, review its diagnostics before running protected code.
+
+After the user agrees, call `enable_notebook_network_protection` with a new `operationId` and
+`confirm: true` to enable or repair protection on the local Windows service. The user approves
+the Windows administrator prompt when it appears. Poll `get_notebook_network_protection_operation`
+with the returned `operationId` and use `get_setup_status` to verify the final mode. If a service
+restart leaves the result `unconfirmed`, check the current mode before requesting another setup.
+
+```powershell
+'{"operationId":"notebook-protection-1","confirm":true}' | open-science tools call enable_notebook_network_protection --json
+'{"operationId":"notebook-protection-1"}' | open-science tools call get_notebook_network_protection_operation --json
+```
+
 Both `execute_notebook` and `get_notebook_run` can return `waiting_for_user`. A first runtime
 review can appear before a Run exists. A code-risk review can appear after the Run is admitted.
 Read the review with `get_interaction` using the same Project and Session. Show the selected
@@ -585,9 +601,10 @@ for `start`, `stop`, and `restart`. Run these operations through the host-manage
 from your own terminal for the same Profile.
 
 Verify the authenticated backend version and instance, each server's initialize version and
-`tools/list`, and an actual read-only call in each group. A successful MCP handshake alone cannot
-confirm an upgrade. If work was interrupted, query its original request, Run, or operation ID
-before continuing.
+`tools/list`, and an actual read-only call in each group. The tool list can be read before the
+backend starts and remains valid for that MCP connection. Each read-only call must succeed on
+the current backend instance. A successful MCP handshake alone cannot confirm an upgrade. If
+work was interrupted, query its original request, Run, or operation ID before continuing.
 
 To uninstall, stop the services using that installation and run
 `npm uninstall --global @aipoch/open-science`. Research data and credentials are retained.
@@ -1161,9 +1178,10 @@ separately in the new environment.
 
 If the result is `unconfirmed`, query `get_package_operation` with the original operation or
 correlation ID and `kind: "import"`. Add the original `sourcePath`, `targetProjectId`, or
-`newProjectName` when available to check the scope. The service may still complete the import;
-do not submit it again automatically. If the original snapshot has been replaced, a newer
-import of the same file cannot confirm the earlier attempt.
+`newProjectName` when available to check the scope. Saved import receipts remain queryable
+after another operation or a backend restart. The service may still complete an unconfirmed
+import. Keep the original identifiers for follow-up. If a failed import reports
+`cleanupPending: true`, follow its `retry_package_cleanup` action for that operation.
 
 Both commands reuse the Package Owner over the authenticated loopback channel. They are
 unavailable to remote Web sessions: arbitrary-path file reads and writes require local access.
@@ -1694,6 +1712,10 @@ The returned data is limited to what Notebook retained and the call never starts
 | `update_collection_items`               | Add or remove records in a collection                                      |
 | `set_reading_status`                    | Set unread, reading, or read                                               |
 | `set_literature_lifecycle`              | Move records to the trash or restore them                                  |
+
+Core also exposes `retry_package_cleanup` by original operation ID or correlation ID, and the
+Windows setup tools `start_notebook_network_protection` and
+`get_notebook_network_protection_operation`.
 
 `search_literature_source` accepts `source: "pubmed"`, a PubMed `query`, optional `offset`
 (0–9,998) and `limit` (1–50). `total` retains the full match count; `searchableTotal` is capped at
