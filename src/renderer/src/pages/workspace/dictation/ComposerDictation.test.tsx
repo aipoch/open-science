@@ -94,6 +94,31 @@ it('ignores a late microphone grant after cancellation', async () => {
   expect(captureDictation).not.toHaveBeenCalled()
 })
 
+it('keeps the microphone in place and offers cancellation for a slow start', async () => {
+  const permission = Promise.withResolvers<MicrophoneAccess>()
+  microphoneAccess.mockReturnValue(permission.promise)
+  const mic = await screen.findByRole('button', { name: 'Voice input' })
+  vi.useFakeTimers()
+  try {
+    await act(async () => {
+      fireEvent.click(mic)
+    })
+    expect(microphoneAccess).toHaveBeenCalledWith(true)
+    expect(screen.queryByRole('button', { name: 'Cancel' })).toBeNull()
+    expect(mic.getAttribute('aria-busy')).toBe('true')
+
+    await act(async () => vi.advanceTimersByTimeAsync(250))
+    expect(screen.getByRole('button', { name: 'Cancel' })).toBe(mic)
+    fireEvent.click(mic)
+    await act(async () => permission.resolve('granted'))
+    expect(screen.getByRole('button', { name: 'Voice input' })).toBe(mic)
+    expect(localModels.cancelTranscription).toHaveBeenCalledOnce()
+    expect(captureDictation).not.toHaveBeenCalled()
+  } finally {
+    vi.useRealTimers()
+  }
+})
+
 it.each(['notInstalled', 'error'] as const)(
   'starts base dictation on the first click after a pending extension install is lost: %s',
   async (availability) => {
@@ -208,6 +233,7 @@ it('downloads before requesting permission and waits for Start dictation', async
     snapshot.availability = 'ready'
   })
   fireEvent.click(await screen.findByRole('button', { name: 'Voice input' }))
+  expect(screen.queryByRole('button', { name: 'Cancel' })).toBeNull()
   fireEvent.click(await screen.findByRole('button', { name: /Download.*MiB/ }))
   const start = await screen.findByRole('button', { name: 'Start dictation' }, { timeout: 2500 })
   expect(microphoneAccess).not.toHaveBeenCalled()

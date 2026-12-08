@@ -30,6 +30,7 @@ import type { MicrophoneAccess } from '../../../../../shared/window-controls'
 import { captureDictation, MicrophoneDisconnected } from './capture'
 
 const capability = 'speech-recognition'
+const startCancelDelayMs = 250
 const isReady = (model?: LocalModelSnapshot): boolean =>
   model?.availability === 'ready' && !model.updateAvailable && !model.error
 type Phase = 'idle' | 'checking' | 'install' | 'permission' | 'recording' | 'transcribing'
@@ -58,6 +59,7 @@ export function ComposerDictation({
   )
   const [supported, setSupported] = useState(false)
   const [phase, setPhase] = useState<Phase>('idle')
+  const [showStartCancel, setShowStartCancel] = useState(false)
   const [snapshot, setSnapshot] = useState<LocalModelSnapshot>()
   const [feedback, setFeedback] = useState<Feedback>()
   const [maskHost, setMaskHost] = useState<HTMLFormElement | null>(null)
@@ -130,6 +132,8 @@ export function ComposerDictation({
     }
   }, [showingSettings, nativeWindow, permissionIssue, t])
   const working = phase !== 'idle' && phase !== 'install'
+  const starting = phase === 'checking' || phase === 'permission'
+  const canCancelStart = starting && showStartCancel
 
   useLayoutEffect(() => {
     return () => {
@@ -263,7 +267,11 @@ export function ComposerDictation({
     }
     active.current = controller
     setFeedback(undefined)
+    setShowStartCancel(false)
     setPhase('checking')
+    const cancelHintTimer = setTimeout(() => {
+      if (!signal.aborted) setShowStartCancel(true)
+    }, startCancelDelayMs)
     try {
       let selected = requestedDictationLanguage()
       if (selected !== 'auto') {
@@ -348,6 +356,7 @@ export function ComposerDictation({
         )
       const pcm = await captureDictation(signal, {
         onReady: (finish) => {
+          clearTimeout(cancelHintTimer)
           stop.current = () => {
             if (finalizing) return
             finalizing = true
@@ -440,6 +449,7 @@ export function ComposerDictation({
         setFeedback(issue)
       }
     } finally {
+      clearTimeout(cancelHintTimer)
       rolling?.stop()
       insert.clear()
       signal.removeEventListener('abort', interrupt)
@@ -589,23 +599,7 @@ export function ComposerDictation({
           </Button>
         </div>
       )}
-      <div
-        className="relative flex h-8 w-16 shrink-0 items-center justify-end rounded-full transition-colors duration-150 motion-reduce:transition-none data-[working=true]:bg-muted"
-        data-working={working}
-      >
-        {working && !showingBar && (
-          <Button
-            type="button"
-            variant="ghost"
-            size="icon-xs"
-            className="absolute left-0 rounded-full text-muted-foreground hover:text-foreground"
-            aria-label={t('Cancel')}
-            title={t('Cancel')}
-            onClick={cancel}
-          >
-            <X className="size-3.5" />
-          </Button>
-        )}
+      <div className="relative flex size-8 shrink-0">
         <Popover
           open={phase === 'install' || Boolean(feedback)}
           onOpenChange={(open) => {
@@ -618,30 +612,28 @@ export function ComposerDictation({
           <PopoverAnchor asChild>
             <Button
               ref={mic}
+              type="button"
               variant="ghost"
               size="icon"
-              className="relative h-8 w-10 rounded-full disabled:opacity-100"
-              title={t('Voice input')}
-              aria-label={t('Voice input')}
-              disabled={working}
+              className="size-8 rounded-full data-[cancellable=true]:bg-muted"
+              data-cancellable={canCancelStart}
+              title={canCancelStart ? t('Cancel') : t('Voice input')}
+              aria-label={canCancelStart ? t('Cancel') : t('Voice input')}
+              aria-busy={starting && !canCancelStart ? true : undefined}
+              aria-disabled={starting && !canCancelStart ? true : undefined}
+              disabled={showingBar}
               onPointerDown={(event) => event.preventDefault()}
               onClick={() => {
-                if (phase === 'install' && !ready) cancel()
+                if (working) {
+                  if (canCancelStart) cancel()
+                } else if (phase === 'install' && !ready) cancel()
                 else void activate()
               }}
             >
-              <Mic
-                aria-hidden="true"
-                className="absolute right-2 size-4 transition-opacity duration-150 motion-reduce:transition-none"
-                style={{ opacity: working ? 0 : 1, transitionDelay: working ? '160ms' : '0ms' }}
-              />
-              {working && (
-                <span
-                  aria-hidden="true"
-                  className="absolute right-2 motion-safe:animate-in motion-safe:fade-in-0 motion-safe:duration-150 motion-safe:[animation-delay:160ms] motion-safe:[animation-fill-mode:backwards]"
-                >
-                  <Loader2 className="size-4 motion-safe:animate-spin" />
-                </span>
+              {canCancelStart ? (
+                <X aria-hidden="true" className="size-4" />
+              ) : (
+                <Mic aria-hidden="true" className="size-4" />
               )}
             </Button>
           </PopoverAnchor>
