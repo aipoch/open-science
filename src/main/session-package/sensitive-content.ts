@@ -207,8 +207,8 @@ const jsonSourceOffsetCursor = (raw: string): ((offset: number) => number) => {
 }
 
 // Follow a serialized notebook inside one session string. Record only real JSON
-// line escapes, in both source coordinates used by the raw and decoded scans.
-class NestedHelpLines {
+// line and tab escapes, in both source coordinates used by the raw and decoded scans.
+class NestedHelpEscapes {
   private syntax?: PackageJsonSyntax
   private ignored = false
   private outerEscape = ''
@@ -242,7 +242,7 @@ class NestedHelpLines {
       const ready = member.slice(0, member.length - pending)
       this.innerEscape = member.slice(ready.length)
       for (const escape of ready.matchAll(/\\(?:u[\da-fA-F]{4}|.)/g)) {
-        if (escape[0] !== '\\n' && escape[0] !== '\\r') continue
+        if (!/^\\[nrt]$/.test(escape[0])) continue
         const position = base + escape.index + escape[0].length
         this.decodedEnds.add(this.decodedLength + position)
         sourceEnds.add(offset + sourceOffset(position))
@@ -265,7 +265,7 @@ const findPackageTextMatch = (
   jsonMetadata: boolean,
   beforeText = '',
   inspectEncodedValues = true,
-  knownLineEnd?: (end: number) => boolean
+  knownEscapeEnd?: (end: number) => boolean
 ): PackageTextMatch | undefined => {
   const nonCredentialField = (index: number): boolean => {
     if (!jsonMetadata) return false
@@ -299,7 +299,7 @@ const findPackageTextMatch = (
     const preceding = jsonMetadata ? prefix.replace(/(?<=[^\\])(?:\\\\)*\\[rn]/g, '\n') : prefix
     if (!/(?:^|[\r\n])[ \t]{0,64}(?:-[a-z\d],?[ \t]+)?$/i.test(preceding)) {
       const escaped = /\\[rn]([ \t]{0,64}(?:-[a-z\d],?[ \t]+)?)$/i.exec(prefix)
-      if (!escaped || !knownLineEnd?.(index - escaped[1].length)) return false
+      if (!escaped || !knownEscapeEnd?.(index - escaped[1].length)) return false
     }
     const declaration = /^--[\w.-]+(?:=|[ \t]+)/.exec(text.slice(index))
     if (!declaration) return false
@@ -307,11 +307,17 @@ const findPackageTextMatch = (
     const value = text.slice(start)
     const metavar = /^<[a-z][\w-]{0,63}>/i.exec(value)
     if (!metavar) return !complete && /^<(?:[a-z][\w-]{0,63})?$/i.test(value)
-    const column = value.slice(metavar[0].length)
+    const columnStart = start + metavar[0].length
+    const column = text.slice(columnStart)
+    const tab = /^\\{1,2}t/.exec(column)?.[0]
     return (
       /^(?: {2}|\t)/.test(column) ||
-      (jsonMetadata && /^\\t/.test(column)) ||
-      (!complete && (column === '' || column === ' ' || (jsonMetadata && column === '\\')))
+      (jsonMetadata && tab === '\\t') ||
+      (tab !== undefined && knownEscapeEnd?.(columnStart + tab.length) === true) ||
+      (!complete &&
+        (column === '' ||
+          column === ' ' ||
+          ((jsonMetadata || knownEscapeEnd !== undefined) && /^\\{1,2}$/.test(column))))
     )
   }
   const finished = (end: number): boolean =>
@@ -727,14 +733,14 @@ const scanPackageText = (
   text: string,
   complete: boolean,
   inspectEncodedValues: boolean,
-  knownLineEnd?: (end: number) => boolean
+  knownEscapeEnd?: (end: number) => boolean
 ): PackageTextMatch | undefined => {
   if (!mayContainCredential(text)) return undefined
   const syntax = new PackageJsonSyntax()
   const ends = new Set<number>()
   if (inspectEncodedValues && text.includes('--') && text.includes('\\\\')) {
     syntax.write(text, (start, end, _closed, pending) => {
-      new NestedHelpLines().write(text.slice(start, end), start, pending, ends)
+      new NestedHelpEscapes().write(text.slice(start, end), start, pending, ends)
     })
   } else if (complete) syntax.write(text)
   const json = !complete || syntax.finish()
@@ -744,7 +750,7 @@ const scanPackageText = (
     json,
     '',
     inspectEncodedValues,
-    knownLineEnd ?? (json ? (end) => ends.has(end) : undefined)
+    knownEscapeEnd ?? (json ? (end) => ends.has(end) : undefined)
   )
 }
 
@@ -798,8 +804,8 @@ export class PackageTextScanner {
   private encoded?: TextFinding
   private scanCredentialTail = false
 
-  private nestedHelp?: NestedHelpLines
-  private readonly helpLineEnds = new Set<number>()
+  private nestedHelp?: NestedHelpEscapes
+  private readonly helpEscapeEnds = new Set<number>()
 
   private inspectString(
     source: string,
@@ -875,8 +881,8 @@ export class PackageTextScanner {
   write(decoded: string, complete = false): void {
     this.syntax.write(decoded, (start, end, closed, pendingEscape) => {
       const source = decoded.slice(start, end)
-      const nested = (this.nestedHelp ??= new NestedHelpLines())
-      nested.write(source, this.offset + start, pendingEscape, this.helpLineEnds)
+      const nested = (this.nestedHelp ??= new NestedHelpEscapes())
+      nested.write(source, this.offset + start, pendingEscape, this.helpEscapeEnds)
       this.inspectString(source, this.offset + start, closed, pendingEscape)
       if (closed) this.nestedHelp = undefined
       else discardBefore(nested.decodedEnds, nested.decodedLength - this.stringTail.length - 128)
@@ -890,7 +896,7 @@ export class PackageTextScanner {
         jsonMetadata,
         this.beforeTail,
         true,
-        jsonMetadata ? (end) => this.helpLineEnds.has(base + end) : undefined
+        jsonMetadata ? (end) => this.helpEscapeEnds.has(base + end) : undefined
       )
       return match ? { text, match, offset: this.offset - this.tail.length } : undefined
     }
@@ -901,7 +907,7 @@ export class PackageTextScanner {
     const start = retainedWindowStart(text)
     if (start > 0) this.beforeTail = (this.beforeTail + text.slice(0, start)).slice(-512)
     this.tail = text.slice(start)
-    discardBefore(this.helpLineEnds, base + start - 128)
+    discardBefore(this.helpEscapeEnds, base + start - 128)
   }
 
   finish(): TextFinding | undefined {

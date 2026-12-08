@@ -32,6 +32,18 @@ describe('CLI help in notebook output', () => {
     [execution(help.replace('OPTIONS', 'OPTIONS\\')), false],
     [JSON.stringify({ content: execution(help + '\n' + help) }), false],
     [execution('Options:\n  -p, --password <PASSWORD>\tSet the password'), false],
+    [
+      JSON.stringify({
+        content: execution('Options:\n  -p, --password <PASSWORD>\tSet the password')
+      }),
+      false
+    ],
+    [
+      JSON.stringify({
+        content: execution('Options:\n  -p, --password <PASSWORD>\\tSet the password')
+      }),
+      true
+    ],
     ['Options:\n  --api-key=<api-key>  Use this key', false],
     ['run --token=<value>  now', true],
     ['run\\n  --token=<value>  now', true],
