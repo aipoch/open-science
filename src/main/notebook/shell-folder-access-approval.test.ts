@@ -1,6 +1,6 @@
 import { mkdir, mkdtemp, realpath, rm, symlink, writeFile } from 'node:fs/promises'
 import { tmpdir } from 'node:os'
-import { join } from 'node:path'
+import { dirname, join } from 'node:path'
 
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 
@@ -153,6 +153,83 @@ describe('ShellFolderAccessApprovalOwner', () => {
       { path: folder, access: 'ro' },
       { createIfMissing: false }
     )
+  })
+
+  it.each(['.ssh/config', 'secrets/id_ed25519'])(
+    'resolves linked files and flags canonical secrets: %s',
+    async (target) => {
+      const file = join(home, target)
+      const folder = dirname(file)
+      await mkdir(folder, { recursive: true })
+      await writeFile(file, 'secret')
+      const link = join(workspaceCwd, 'linked-file')
+      await symlink(file, link)
+
+      const outcome = await createOwner().maybeRequestForShellResult({
+        projectId: 'proj-1',
+        sessionId: 'sess-1',
+        cwd: workspaceCwd,
+        result: authenticatedResult(link)
+      })
+
+      expect(outcome).toEqual({ status: 'granted', path: folder, access: 'rw' })
+      expect(requestPermissionMock.mock.calls[0][0].rawInput).toMatchObject({
+        notebookFolderAccess: { requestedPath: link, targetFolder: folder, sensitive: true }
+      })
+      expect(grantRootMock).toHaveBeenCalledWith(
+        { path: folder, access: 'rw' },
+        { createIfMissing: false }
+      )
+    }
+  )
+
+  it.each(['config', 'data', 'home', 'workspace'] as const)(
+    'rejects linked files in forbidden %s folders',
+    async (target) => {
+      const folder = { config: configRoot, data: dataRoot, home, workspace: workspaceCwd }[target]
+      const file = join(folder, 'private-file')
+      await writeFile(file, 'secret')
+      const link = join(root, 'linked-file')
+      await symlink(file, link)
+
+      expect(
+        await createOwner().maybeRequestForShellResult({
+          projectId: 'proj-1',
+          sessionId: 'sess-1',
+          cwd: workspaceCwd,
+          result: authenticatedResult(link)
+        })
+      ).toEqual({ status: 'skipped' })
+      expect(requestPermissionMock).not.toHaveBeenCalled()
+      expect(grantRootMock).not.toHaveBeenCalled()
+    }
+  )
+
+  it.each([
+    ['bash: line 1: PATH: Permission denied', 'rw'],
+    ['/bin/sh: PATH: Permission denied', 'rw'],
+    ['zsh: permission denied: PATH', 'rw'],
+    ["rm: cannot remove 'PATH': Permission denied", 'rw'],
+    ["cp: cannot create regular file 'PATH': Permission denied", 'rw'],
+    ["mv: cannot move 'source' to 'PATH': Permission denied", 'rw'],
+    ["touch: cannot touch 'PATH': Permission denied", 'rw'],
+    ['tee: PATH: Permission denied', 'rw'],
+    ['cat: PATH: Permission denied', 'ro'],
+    ["head: cannot open 'PATH' for reading: Permission denied", 'ro']
+  ])('recommends appropriate access for %s', async (diagnostic, recommendedAccess) => {
+    const folder = join(home, 'dataset')
+    const file = join(folder, 'data.csv')
+    await mkdir(folder)
+    await writeFile(file, 'data')
+    await createOwner().maybeRequestForShellResult({
+      projectId: 'proj-1',
+      sessionId: 'sess-1',
+      cwd: workspaceCwd,
+      result: authenticatedResult(file, diagnostic.replace('PATH', file))
+    })
+    expect(requestPermissionMock.mock.calls[0][0].rawInput).toMatchObject({
+      notebookFolderAccess: { recommendedAccess }
+    })
   })
 
   it('handles missing 2-level directory like ~/.config/helixlife and passes createIfMissing: true', async () => {

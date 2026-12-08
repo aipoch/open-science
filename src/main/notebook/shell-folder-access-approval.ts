@@ -186,7 +186,13 @@ const resolveTargetFolder = async (
   requestedPath: string,
   diagnostics: readonly string[]
 ): Promise<
-  { targetFolder: string; missingFolder: boolean; requestedPathMissing: boolean } | undefined
+  | {
+      targetFolder: string
+      canonicalPath: string
+      missingFolder: boolean
+      requestedPathMissing: boolean
+    }
+  | undefined
 > => {
   let entryStats: Awaited<ReturnType<typeof lstat>> | undefined
   try {
@@ -196,25 +202,13 @@ const resolveTargetFolder = async (
   }
 
   if (entryStats) {
-    if (entryStats.isSymbolicLink()) {
-      try {
-        await realpath(requestedPath)
-      } catch {
-        return undefined
-      }
-    }
     try {
-      const stats = await stat(requestedPath)
-      if (stats.isDirectory()) {
+      const canonicalPath = await realpath(requestedPath)
+      const stats = await stat(canonicalPath)
+      if (stats.isDirectory() || stats.isFile()) {
         return {
-          targetFolder: await realpath(requestedPath),
-          missingFolder: false,
-          requestedPathMissing: false
-        }
-      }
-      if (stats.isFile()) {
-        return {
-          targetFolder: await realpath(dirname(requestedPath)),
+          targetFolder: stats.isDirectory() ? canonicalPath : dirname(canonicalPath),
+          canonicalPath,
           missingFolder: false,
           requestedPathMissing: false
         }
@@ -231,7 +225,7 @@ const resolveTargetFolder = async (
       ? await resolveMissingFolderTarget(dirname(requestedPath))
       : await resolveExistingDirectoryTarget(dirname(requestedPath))
   if (!resolved) return undefined
-  return { ...resolved, requestedPathMissing: true }
+  return { ...resolved, canonicalPath: requestedPath, requestedPathMissing: true }
 }
 
 export class ShellFolderAccessApprovalOwner {
@@ -327,7 +321,7 @@ export class ShellFolderAccessApprovalOwner {
     const diagnostics = [commandStderr]
     const resolvedTarget = await resolveTargetFolder(requestedPath, diagnostics)
     if (!resolvedTarget) return { status: 'skipped' }
-    const { targetFolder, missingFolder, requestedPathMissing } = resolvedTarget
+    const { targetFolder, canonicalPath, missingFolder, requestedPathMissing } = resolvedTarget
 
     const [resolvedHome, resolvedConfigRoot, resolvedDataRoot, resolvedCwd] = await Promise.all([
       canonicalizeBestEffort(this.options.homePath()),
@@ -378,6 +372,7 @@ export class ShellFolderAccessApprovalOwner {
         : 'ro'
     const sensitive =
       isSensitiveFolderPath(targetFolder, this.platform) ||
+      isSensitiveFolderPath(canonicalPath, this.platform) ||
       isSensitiveFolderPath(requestedPath, this.platform)
 
     const runId = input.runId ?? input.result.runId

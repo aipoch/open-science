@@ -199,10 +199,15 @@ export const extractNotebookFolderAccessPath = (
 }
 
 const WRITE_INTENT_PATTERN =
-  /\b(?:mkdir|erofs|read-only file system|write|unlink|rename|rmdir|truncate|chmod|chown|mkdtemp|create|append|open[^\r\n]*(?:for writing|w\+?['"]?))\b/i
+  /\b(?:mkdir|touch|tee|rm|cp|mv|install|erofs|read-only file system|write|unlink|rename|rmdir|truncate|chmod|chown|mkdtemp|create|append|open[^\r\n]*(?:for writing|w\+?['"]?))\b/i
+
+const SHELL_REDIRECTION_DIAGNOSTIC =
+  /(?:^|\n)(?:[^\r\n]*\/)?(?:sh|bash|zsh|dash|ksh|ash|fish)(?:\.exe)?:\s*(?:line\s+\d+:\s*)?(?:(?:permission denied|operation not permitted|read-only file system|cannot create):\s*)?(?:['"`])?(?:\/|[A-Za-z]:[\\/]|\\\\)[^\r\n]*/i
 
 export const hasWriteIntentDiagnostic = (diagnostics: readonly string[]): boolean =>
-  diagnostics.some((text) => WRITE_INTENT_PATTERN.test(text))
+  diagnostics.some(
+    (text) => WRITE_INTENT_PATTERN.test(text) || SHELL_REDIRECTION_DIAGNOSTIC.test(text)
+  )
 
 export const isSensitiveFolderPath = (path: string, platform: string): boolean =>
   splitLocalPathPrefixes(path, platform).some((prefix) => isSensitiveLocalPath(prefix, platform))

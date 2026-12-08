@@ -287,9 +287,10 @@ export const splitLocalPathPrefixes = (targetPath: string, platform: string): st
   const windows = platform === 'win32'
   const parts = targetPath.split(windows ? /[\\/]/ : '/').filter(Boolean)
   const hasDrivePrefix = windows && /^[A-Za-z]:/.test(targetPath)
-  let current = hasDrivePrefix ? parts[0] : ''
-  const startIndex = hasDrivePrefix ? 1 : 0
-  const prefixes: string[] = []
+  const hasUncPrefix = windows && /^[\\/]{2}[^\\/]+[\\/][^\\/]+/.test(targetPath)
+  let current = hasUncPrefix ? `\\\\${parts[0]}\\${parts[1]}` : hasDrivePrefix ? parts[0] : ''
+  const startIndex = hasUncPrefix ? 2 : hasDrivePrefix ? 1 : 0
+  const prefixes: string[] = hasUncPrefix ? [current] : []
   for (let i = startIndex; i < parts.length; i += 1) {
     current = current ? `${current}${windows ? '\\' : '/'}${parts[i]}` : `/${parts[i]}`
     prefixes.push(current)

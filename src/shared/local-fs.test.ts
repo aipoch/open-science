@@ -18,6 +18,7 @@ import {
   type LocalDirEntry,
   type LocalDrive
 } from './local-fs'
+import { isSensitiveFolderPath } from './sandbox-folder-approval'
 
 describe('validateLocalPath', () => {
   it('accepts absolute paths', () => {
@@ -366,5 +367,26 @@ describe('localPathLookupKey and splitLocalPathPrefixes', () => {
       'C:\\Users\\a',
       'C:\\Users\\a\\.ssh'
     ])
+  })
+})
+
+describe('UNC folder sensitivity', () => {
+  it.each([String.raw`\\server\share\.ssh\config`, '//server/share/.ssh/config'])(
+    'preserves the share root for %s',
+    (path) => {
+      expect(splitLocalPathPrefixes(path, 'win32')).toEqual([
+        String.raw`\\server\share`,
+        String.raw`\\server\share\.ssh`,
+        String.raw`\\server\share\.ssh\config`
+      ])
+      expect(isSensitiveFolderPath(path, 'win32')).toBe(true)
+    }
+  )
+
+  it('checks sensitive share roots without flagging ordinary shares or server names', () => {
+    expect(isSensitiveFolderPath(String.raw`\\server\.ssh\config`, 'win32')).toBe(true)
+    expect(isSensitiveFolderPath(String.raw`\\server\share\data.csv`, 'win32')).toBe(false)
+    expect(isSensitiveFolderPath(String.raw`\\.ssh\share\data.csv`, 'win32')).toBe(false)
+    expect(splitLocalPathPrefixes('//server/share', 'win32')).toEqual([String.raw`\\server\share`])
   })
 })
