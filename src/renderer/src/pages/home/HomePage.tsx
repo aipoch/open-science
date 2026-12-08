@@ -1090,7 +1090,8 @@ const HomePage = ({
                       </div>
                     ) : (
                       // Match the full 5-item Recent sessions card height (5 * 3.625rem rows + 0.75rem
-                      // card padding = 18.875rem / 302px) so both Home columns align cleanly.
+                      // card padding = 18.875rem / 302px). With 54px project rows (py-[13px]), 5 rows
+                      // fit cleanly and 6+ rows reveal ~5.5 rows so overflow is immediately obvious.
                       <div
                         data-projects-list-card
                         className="group/projects-card relative overflow-hidden rounded-2xl bg-bg-000 shadow-card"
@@ -1112,7 +1113,7 @@ const HomePage = ({
                               }) => (
                                 <div
                                   key={project.id}
-                                  className={cn(rowClassName, 'relative')}
+                                  className={cn(rowClassName, 'relative py-[13px]')}
                                   title={project.description || project.name}
                                 >
                                   <button

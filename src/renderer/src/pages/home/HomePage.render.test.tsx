@@ -889,6 +889,7 @@ describe('HomePage activity overview', () => {
       expect(projectsList?.classList.contains('overflow-y-auto')).toBe(true)
       expect(projectsList?.classList.contains('scrollbar-thin-visible')).toBe(true)
       expect(projectsList?.querySelectorAll('[aria-label^="Open actions for "]')).toHaveLength(20)
+      expect(projectsListContent?.firstElementChild?.classList.contains('py-[13px]')).toBe(true)
 
       // Relative time labels must not wrap in narrow widths (e.g. CJK "1 分钟前").
       const firstRowTime = projectsList?.querySelector<HTMLElement>(
