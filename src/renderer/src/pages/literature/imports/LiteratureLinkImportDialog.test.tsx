@@ -21,6 +21,44 @@ const enter = (value: string): void => {
   fireEvent.change(screen.getByLabelText('DOI, arXiv, PMID, PMCID or links'), { target: { value } })
 }
 
+it('shows examples in the empty input without enabling lookup', () => {
+  render(
+    <LiteratureLinkImportDialog onBatchResolved={vi.fn()} onClose={vi.fn()} onResolved={vi.fn()} />
+  )
+  const input = screen.getByRole('textbox') as HTMLTextAreaElement
+  expect(input.placeholder.split('\n')).toEqual([
+    'Examples',
+    'https://doi.org/10.1038/nphys1170',
+    '10.1038/171737a0',
+    '1706.03762',
+    '35486828',
+    'PMC3690193'
+  ])
+  expect(input.value).toBe('')
+  expect(
+    (screen.getByRole('button', { name: 'Find reference' }) as HTMLButtonElement).disabled
+  ).toBe(true)
+})
+
+it('can compare examples while editing and collapse them without changing the input', () => {
+  render(
+    <LiteratureLinkImportDialog onBatchResolved={vi.fn()} onClose={vi.fn()} onResolved={vi.fn()} />
+  )
+  const input = screen.getByRole('textbox') as HTMLTextAreaElement
+  enter('10.1234/paper')
+  const toggle = screen.getByRole('button', { name: 'View examples', expanded: false })
+  const examples = document.getElementById(toggle.getAttribute('aria-controls')!)!
+  expect(examples.hidden).toBe(true)
+  fireEvent.click(toggle)
+  expect(examples.hidden).toBe(false)
+  expect(examples.textContent).toBe(input.placeholder.split('\n').slice(1).join('\n'))
+  enter('10.1234/paper\nPMC3690193')
+  fireEvent.click(screen.getByRole('button', { name: 'Hide examples', expanded: true }))
+  expect(examples.hidden).toBe(true)
+  expect(input.value).toBe('10.1234/paper\nPMC3690193')
+  expect(lookupMetadata).not.toHaveBeenCalled()
+})
+
 it('focuses the input and only describes arXiv version handling for arXiv input', async () => {
   render(
     <LiteratureLinkImportDialog onBatchResolved={vi.fn()} onClose={vi.fn()} onResolved={vi.fn()} />
