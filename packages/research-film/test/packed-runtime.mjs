@@ -60,10 +60,28 @@ try {
         id: 'hook',
         role: 'hook',
         msg: 0,
-        lines: [{ caption: 'Evidence remains uncertain.' }],
+        lines: [
+          { caption: 'Is the evidence clear?' },
+          { caption: 'An Open-Science agent checks the result.' }
+        ],
         panels: [
-          { type: 'title', text: 'Evidence' },
-          { type: 'animation', script: 'anims/hook.js', size: 'band' }
+          {
+            type: 'title',
+            text: 'Is the **evidence**|clear?',
+            context: { label: 'Session', text: 'Evidence remains uncertain.' },
+            note: 'Checked in Open-Science'
+          },
+          { type: 'animation', script: 'anims/hook.js', use: ['anims/evidence.js'], size: 'band' }
+        ]
+      },
+      {
+        id: 'result',
+        role: 'result',
+        msg: 0,
+        lines: [{ caption: 'The result remains uncertain.' }],
+        panels: [
+          { type: 'animation', script: 'anims/result.js', use: ['anims/evidence.js'] },
+          { type: 'quote', text: 'Evidence remains uncertain.', by: 'Session' }
         ]
       },
       {
@@ -77,7 +95,10 @@ try {
             say: 'AIPOCH Open-Science. The AI research workbench for reproducible science.'
           }
         ],
-        panels: [{ type: 'end_card', at: '1' }]
+        panels: [
+          { type: 'report', rows: [{ state: 'open', title: 'Evidence remains uncertain' }] },
+          { type: 'end_card', at: '1' }
+        ]
       }
     ]
   }
@@ -96,7 +117,8 @@ try {
         clean: null,
         true: null
       })
-    return payload.path ? 'k.ctx.fillRect(0, 0, 20, 20);' : JSON.stringify(spec)
+    if (!payload.path) return JSON.stringify(spec)
+    return payload.shared ? 'function evidence(k) { k.ctx.fillRect(0, 0, 20, 20) }' : 'evidence(k)'
   })
   // Exercise the real packaged generation worker and resource loader with deterministic speech.
   // Native model/download behavior is separately checked by the host and native acceptance run.

@@ -444,7 +444,7 @@ export async function authorResearchFilmSource(options: {
     const parse = (
       raw: string
     ): {
-      profile?: string
+      version?: number
       scenes: {
         id?: string
         panels: VideoSpec['scenes'][number]['panels']
@@ -461,8 +461,9 @@ export async function authorResearchFilmSource(options: {
         ? revised.scenes.find((item) => item.id === scene.id)
         : revised.scenes[i]
       if (!replacement) throw new Error('Return the affected scene with its original id.')
+      // Style 01 keeps the accepted v1 panel types and order, regardless of the author's profile.
       if (
-        original.profile === 'marketing' &&
+        original.version === 1 &&
         (scene.panels.length !== replacement.panels.length ||
           scene.panels.some((p, index) => p.type !== replacement.panels[index]?.type))
       )
@@ -495,10 +496,10 @@ export async function authorResearchFilmSource(options: {
               lines: [{ caption: 'Made with Open-Science.' }],
               panels: [{ type: 'end_card' }]
             })
-        } else if (lastScene.role !== 'outro' || lastScene.panels.at(-1)?.type !== 'end_card')
-          throw new Error('Finish with an outro scene whose final panel is an end_card.')
-        if (author.reviewScript) {
-          if (parsed.scenes[0].role !== undefined) applyExplanationStyle(parsed)
+        } else {
+          if (lastScene.role !== 'outro' || lastScene.panels.at(-1)?.type !== 'end_card')
+            throw new Error('Finish with an outro scene whose final panel is an end_card.')
+          applyExplanationStyle(parsed)
           checkFilmScript(parsed)
         }
         researchVideoAnimationPlan(parsed)
