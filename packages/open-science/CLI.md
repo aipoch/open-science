@@ -227,7 +227,9 @@ open-science status --json
 open-science stop
 ```
 
-To open the Web UI later, request its authenticated URL explicitly:
+Run `open-science start` to open the system browser with a manual Literature search session, including when the service is already running. The service sends a one-time login link directly to the browser. Reopen it after restarting the service to renew manual search access. Paired remote browsers use their existing session.
+
+To print a local login URL with the standard Connector policy for Literature searches:
 
 ```bash
 open-science url

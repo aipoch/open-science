@@ -42,6 +42,8 @@ const toItem = (article: PubmedArticle): LiteratureItemInput | undefined => {
     identifiers.push({ scheme: 'doi', value: article.identifiers.doi, isPrimary: false })
   if (article.identifiers.pmc?.trim())
     identifiers.push({ scheme: 'pmcid', value: article.identifiers.pmc, isPrimary: false })
+  if (article.journal?.issn?.trim())
+    identifiers.push({ scheme: 'issn', value: article.journal.issn, isPrimary: false })
   const parsed = literatureItemInputSchema.safeParse({
     itemType: pubmedPublicationItemType(article.article_types ?? []),
     title: article.title,

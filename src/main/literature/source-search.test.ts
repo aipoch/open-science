@@ -60,7 +60,7 @@ it.each([
       return new Response(`<PubmedArticleSet><PubmedArticle>
       <MedlineCitation><PMID>123</PMID><Article><ArticleTitle>Genome editing</ArticleTitle>
       <Abstract><AbstractText>First paragraph.</AbstractText><AbstractText>Second paragraph.</AbstractText></Abstract>
-      <Journal><Title>Science Journal</Title><ISOAbbreviation>Sci J</ISOAbbreviation><JournalIssue><PubDate>${dateXml}</PubDate><Volume>10</Volume><Issue>2</Issue></JournalIssue></Journal>
+      <Journal><ISSN IssnType="Print">1234-5679</ISSN><Title>Science Journal</Title><ISOAbbreviation>Sci J</ISOAbbreviation><JournalIssue><PubDate>${dateXml}</PubDate><Volume>10</Volume><Issue>2</Issue></JournalIssue></Journal>
       <Pagination><MedlinePgn>12-19</MedlinePgn></Pagination><Language>eng</Language>
       <AuthorList><Author><ForeName>Ada</ForeName><LastName>Lovelace</LastName></Author><Author><CollectiveName>Research Consortium</CollectiveName></Author></AuthorList>
       <PublicationTypeList><PublicationType>Review</PublicationType></PublicationTypeList>
@@ -97,13 +97,20 @@ it.each([
       identifiers: [
         { scheme: 'pmid', value: '123', isPrimary: true },
         { scheme: 'doi', value: '10.1000/editing', isPrimary: false },
-        { scheme: 'pmcid', value: 'PMC456', isPrimary: false }
+        { scheme: 'pmcid', value: 'PMC456', isPrimary: false },
+        { scheme: 'issn', value: '1234-5679', isPrimary: false }
       ],
       creators: [
         { nameMode: 'person', givenName: 'Ada', familyName: 'Lovelace', creatorType: 'author' },
         { nameMode: 'organization', literalName: 'Research Consortium', creatorType: 'author' }
       ]
     })
+    const nbib = await new LiteratureCitationFormatter().parseReferences(
+      'PMID- 123\nTI  - Genome editing\nIS  - 1234-5679 (Print)\n'
+    )
+    expect(nbib.items[0]?.identifiers.filter(({ scheme }) => scheme === 'issn')).toEqual(
+      result.items[0]?.identifiers.filter(({ scheme }) => scheme === 'issn')
+    )
     expect(result.items[0]?.issuedYear).toBe(issuedYear)
     expect(fetchImpl).toHaveBeenCalledTimes(2)
   }
@@ -474,6 +481,24 @@ it.each([
 
 it.each([
   ['desktop user', () => createElectronCallerContext(1), 'manual'],
+  [
+    'paired browser',
+    () =>
+      createWebCallerContext('paired', {
+        location: 'remote',
+        authorities: ['manual-literature-search']
+      }),
+    'manual'
+  ],
+  [
+    'paired browser automation',
+    () =>
+      createWebCallerContext('automation', {
+        authorities: ['manual-literature-search'],
+        actionOrigin: 'automation'
+      }),
+    'connector'
+  ],
   ['Web or CLI/MCP client', () => createWebCallerContext('source-search-web'), 'connector'],
   ['task automation', () => createTaskCallerContext(), 'connector'],
   [

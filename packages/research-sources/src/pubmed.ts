@@ -225,7 +225,9 @@ const articleFromXml = (articleEl: Element): Json => {
   if (ids.doi) identifiers.doi = ids.doi
 
   const art = pathFirst(articleEl, ['MedlineCitation', 'Article'])
+  const issn = text(pathFirst(art, ['Journal', 'ISSN']))
   const journal = {
+    ...(issn ? { issn } : {}),
     title: text(pathFirst(articleEl, ['MedlineCitation', 'Article', 'Journal', 'Title'])),
     iso_abbreviation: text(
       pathFirst(articleEl, ['MedlineCitation', 'Article', 'Journal', 'ISOAbbreviation'])
@@ -451,7 +453,9 @@ const pubmedArticleSchema = z.object({
   identifiers: z.object({ pmid: z.string().regex(/^\d+$/u), doi: optionalText, pmc: optionalText }),
   title: z.string().trim().min(1),
   abstract: optionalText,
-  journal: z.object({ title: optionalText, iso_abbreviation: optionalText }).optional(),
+  journal: z
+    .object({ title: optionalText, iso_abbreviation: optionalText, issn: optionalText })
+    .optional(),
   authors: z
     .array(
       z.object({

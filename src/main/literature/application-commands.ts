@@ -371,9 +371,11 @@ const registerLiteratureApplicationCommands = (
   try {
     scope.registerGroup(literatureApplicationCommandGroup, {
       'literature:search-source': ({ args, callerLease, callerContext }) => {
-        // Web RPC also serves CLI/MCP clients, so only a desktop UI invocation is manual.
         const manual =
-          callerContext.surface === 'electron' && canSatisfyHumanApproval(callerContext)
+          canSatisfyHumanApproval(callerContext) &&
+          (callerContext.surface === 'electron' ||
+            (callerContext.surface === 'web' &&
+              callerContext.authorities.includes('manual-literature-search')))
         return runLookup(callerLease, args[0].requestId, (signal) =>
           owner.searchSource(args[0], signal, manual ? 'manual' : 'connector')
         )
