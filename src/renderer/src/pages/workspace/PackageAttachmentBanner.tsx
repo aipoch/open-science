@@ -174,7 +174,7 @@ export function PackageAttachmentBanner({
     <PackageAttachmentBannerView
       index={group.index}
       expanded={expanded}
-      defaultSizing="fit"
+      layout="workspace-overlay"
       listId={listId}
       listRef={listRef}
       rememberHeightFor={JSON.stringify([projectId, sessionId])}
@@ -207,7 +207,7 @@ type AttachmentFile = PackageAttachmentIndex['files'][number]
 export function PackageAttachmentBannerView({
   index,
   expanded,
-  defaultSizing = 'compact',
+  layout = 'inline',
   listId,
   listRef: externalListRef,
   rememberHeightFor,
@@ -220,7 +220,7 @@ export function PackageAttachmentBannerView({
 }: {
   index?: PackageAttachmentIndex | null
   expanded: boolean
-  defaultSizing?: 'compact' | 'fit'
+  layout?: 'inline' | 'workspace-overlay'
   listId: string
   listRef?: React.RefObject<HTMLDivElement | null>
   rememberHeightFor?: string
@@ -235,6 +235,10 @@ export function PackageAttachmentBannerView({
   const countId = useId()
   const internalListRef = useRef<HTMLDivElement>(null)
   const listRef = externalListRef ?? internalListRef
+  const overlay = layout === 'workspace-overlay'
+  const sectionRef = useRef<HTMLElement>(null)
+  const surfaceRef = useRef<HTMLDivElement>(null)
+  const headingRef = useRef<HTMLHeadingElement>(null)
   const [sizing, setSizing] = useState<ListSizing | undefined>(() => {
     if (rememberHeightFor === undefined) return undefined
     const rememberedHeight = rememberedListHeights.get(rememberHeightFor)
@@ -243,12 +247,44 @@ export function PackageAttachmentBannerView({
   const [listSize, setListSize] = useState({ height: 0, contentHeight: 0, max: 0 })
 
   useLayoutEffect(() => {
+    const section = sectionRef.current
+    const heading = headingRef.current
+    const scroller = section?.parentElement
+    if (!overlay || !section || !heading || !scroller) return
+    // Reserve only the title's space so the transcript stays readable even when collapsed.
+    const measureHeading = (): void => {
+      const height = heading.getBoundingClientRect().bottom - section.getBoundingClientRect().top
+      scroller.style.setProperty('--package-attachment-heading-space', `${height}px`)
+    }
+    const observer =
+      typeof ResizeObserver === 'undefined' ? undefined : new ResizeObserver(measureHeading)
+    observer?.observe(heading)
+    measureHeading()
+    return () => {
+      observer?.disconnect()
+      scroller.style.removeProperty('--package-attachment-heading-space')
+    }
+  }, [overlay])
+
+  useLayoutEffect(() => {
     const list = listRef.current
     if (!list || !expanded) return
+    const section = sectionRef.current
+    const surface = surfaceRef.current
     const measure = (): void => {
       const height = list.clientHeight
-      const contentHeight = list.scrollHeight
-      const max = listHeightLimit(contentHeight)
+      const contentHeight = overlay ? 0 : list.scrollHeight
+      const max =
+        overlay && section && surface
+          ? Math.max(
+              0,
+              Math.round(
+                list.getBoundingClientRect().height +
+                  section.getBoundingClientRect().bottom -
+                  surface.getBoundingClientRect().bottom
+              )
+            )
+          : listHeightLimit(contentHeight)
       setListSize((current) =>
         current.height === height && current.contentHeight === contentHeight && current.max === max
           ? current
@@ -257,14 +293,19 @@ export function PackageAttachmentBannerView({
     }
     const observer = typeof ResizeObserver === 'undefined' ? undefined : new ResizeObserver(measure)
     observer?.observe(list)
-    for (const content of list.children) observer?.observe(content)
+    if (overlay && section && surface) {
+      observer?.observe(section)
+      observer?.observe(surface)
+    } else {
+      for (const content of list.children) observer?.observe(content)
+    }
     window.addEventListener('resize', measure)
     measure()
     return () => {
       observer?.disconnect()
       window.removeEventListener('resize', measure)
     }
-  }, [expanded, index, listRef])
+  }, [expanded, index, listRef, overlay])
 
   useLayoutEffect(() => {
     if (!expanded || !sizing || !listSize.height || rememberHeightFor === undefined) return
@@ -277,22 +318,32 @@ export function PackageAttachmentBannerView({
   const resizeList = (height: number): void => {
     const list = listRef.current
     if (!list) return
-    const contentHeight = list.scrollHeight
-    const max = listHeightLimit(contentHeight)
+    const contentHeight = overlay ? 0 : list.scrollHeight
+    const max = overlay ? listSize.max : listHeightLimit(contentHeight)
     const nextHeight = Math.min(max, Math.max(MIN_LIST_HEIGHT, Math.round(height)))
-    // Reaching the end lets the list grow with newly expanded content.
-    setSizing(nextHeight === max ? 'fit' : { clippedHeight: contentHeight - nextHeight })
+    // Returning to the maximum follows the available space (or content for inline lists).
+    setSizing(
+      nextHeight === max
+        ? 'fit'
+        : overlay
+          ? { height: nextHeight }
+          : { clippedHeight: contentHeight - nextHeight }
+    )
   }
 
   const syncClippedHeight = (): void => {
     const list = listRef.current
-    if (!list || !sizing || sizing === 'fit') return
+    if (overlay || !list || !sizing || sizing === 'fit') return
     const clippedHeight = list.scrollHeight - list.clientHeight
     setSizing(clippedHeight ? { clippedHeight } : 'fit')
   }
 
-  const heightLimit =
-    sizing === 'fit'
+  const fillOverlay = overlay && expanded && (!sizing || sizing === 'fit')
+  const heightLimit = overlay
+    ? sizing && typeof sizing === 'object' && 'height' in sizing
+      ? sizing.height
+      : undefined
+    : sizing === 'fit'
       ? MAX_LIST_HEIGHT
       : sizing && 'clippedHeight' in sizing
         ? Math.min(
@@ -351,11 +402,25 @@ export function PackageAttachmentBannerView({
 
   return (
     <section
+      ref={sectionRef}
       aria-label={title}
-      className={cn('relative z-20 mx-auto w-full max-w-4xl shrink-0 px-4 pt-2', className)}
+      className={cn(
+        'z-20 mx-auto w-full max-w-4xl shrink-0 px-4 pt-2',
+        overlay ? 'pointer-events-none absolute inset-0 flex flex-col' : 'relative',
+        className
+      )}
     >
-      <div className="@container/attachments rounded-xl bg-primary/8 shadow-[0_4px_22px_-14px] shadow-foreground/28 transition-colors hover:bg-primary/12 motion-reduce:transition-none dark:shadow-foreground/17">
-        <h2>
+      <div
+        ref={surfaceRef}
+        className={cn(
+          '@container/attachments rounded-xl shadow-[0_4px_22px_-14px] shadow-foreground/28 transition-colors motion-reduce:transition-none dark:shadow-foreground/17',
+          overlay
+            ? 'pointer-events-auto flex min-h-0 flex-col bg-[color-mix(in_oklab,var(--primary)_8%,var(--bg-10))] hover:bg-[color-mix(in_oklab,var(--primary)_12%,var(--bg-10))]'
+            : 'bg-primary/8 hover:bg-primary/12',
+          fillOverlay && 'grow'
+        )}
+      >
+        <h2 ref={headingRef} className={overlay ? 'shrink-0' : undefined}>
           <button
             type="button"
             className="group flex min-h-10 w-full cursor-pointer items-center gap-2.5 rounded-xl px-3 py-2 text-start text-sm text-text-000 transition-colors hover:bg-primary/8 focus-visible:keyboard-focus focus-visible:-outline-offset-2 motion-reduce:transition-none [@media(pointer:coarse)]:min-h-11"
@@ -398,10 +463,15 @@ export function PackageAttachmentBannerView({
           hidden={!expanded || (!files.length && !resourceCount)}
           ref={listRef}
           style={
-            heightLimit === undefined ? undefined : { maxHeight: `min(${heightLimit}px, 60dvh)` }
+            overlay
+              ? { height: heightLimit }
+              : heightLimit === undefined
+                ? undefined
+                : { maxHeight: `min(${heightLimit}px, 60dvh)` }
           }
           className={cn(
-            defaultSizing === 'fit' ? 'max-h-[min(480px,60dvh)]' : 'max-h-[min(12rem,30dvh)]',
+            overlay ? 'min-h-0' : 'max-h-[min(12rem,30dvh)]',
+            fillOverlay && 'grow',
             'overflow-y-auto overscroll-contain px-2 pb-2'
           )}
         >
@@ -459,8 +529,9 @@ export function PackageAttachmentBannerView({
             })}
           </ul>
         </div>
-        {expanded && listSize.max > MIN_LIST_HEIGHT && (
+        {expanded && (overlay || listSize.max > MIN_LIST_HEIGHT) && (
           <PackageAttachmentResizeHandle
+            className={overlay ? 'shrink-0' : undefined}
             controls={listId}
             min={Math.min(MIN_LIST_HEIGHT, listSize.height)}
             max={listSize.max}

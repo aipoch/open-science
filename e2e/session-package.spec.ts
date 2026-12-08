@@ -1632,6 +1632,33 @@ test('commits supplemental files and Markdown only after confirming the package 
   const toggle = banner.getByRole('button', { name: 'Science package attachments', exact: true })
   const noteFile = banner.getByRole('button', { name: 'introduction.md', exact: true })
   await expect(toggle).toHaveAttribute('aria-expanded', 'true')
+  const surface = banner.locator(':scope > div')
+  const composerDock = page.getByTestId('conversation-composer-dock')
+  const conversation = page.getByRole('region', { name: 'Conversation', exact: true })
+  const gapToDock = async (): Promise<number> => {
+    const panel = (await surface.boundingBox())!
+    return Math.abs((await composerDock.boundingBox())!.y - panel.y - panel.height)
+  }
+  await expect.poll(gapToDock).toBeLessThan(1)
+  const resizeBanner = banner.getByRole('separator', { name: 'Resize attachments panel' })
+  const initialBannerHeight = (await surface.boundingBox())!.height
+  const transcriptPosition = (): Promise<number[]> =>
+    conversation.evaluate((element) => {
+      const { x, y, width, height } = element.getBoundingClientRect()
+      return [x, y, width, height, element.scrollTop]
+    })
+  const beforeDrag = await transcriptPosition()
+  await resizeBanner.hover()
+  const resizeBox = (await resizeBanner.boundingBox())!
+  const resizeX = resizeBox.x + resizeBox.width / 2
+  const resizeY = resizeBox.y + resizeBox.height / 2
+  await page.mouse.down()
+  await page.mouse.move(resizeX, resizeY - 48, { steps: 4 })
+  await expect.poll(transcriptPosition).toEqual(beforeDrag)
+  await page.mouse.up()
+  await expect
+    .poll(async () => Math.abs((await surface.boundingBox())!.height - (initialBannerHeight - 48)))
+    .toBeLessThan(1)
   const list = banner.locator(`[id="${await toggle.getAttribute('aria-controls')}"]`)
   const attachmentDescription = list.getByText(attachmentsWithNote, { exact: true })
   await expect(attachmentDescription).toBeVisible()
@@ -1674,6 +1701,12 @@ test('commits supplemental files and Markdown only after confirming the package 
   await expect(attachmentDescription).toBeHidden()
   await expect(noteFile).toBeHidden()
   await toggle.click()
+  await expect(async () => {
+    await resizeBanner.press('ArrowDown')
+    expect(await gapToDock()).toBeLessThan(1)
+  }).toPass({ timeout: 5000 })
+  await page.setViewportSize({ width: 1200, height: 720 })
+  await expect.poll(gapToDock).toBeLessThan(1)
   await noteFile.click()
   await expect(
     page.locator('#right-panel').getByText('Supplemental methods', { exact: true })
@@ -1682,6 +1715,7 @@ test('commits supplemental files and Markdown only after confirming the package 
   await page.getByRole('button', { name: 'Fork to continue', exact: true }).click()
   await expect(page.getByRole('textbox', { name: 'Ask anything' })).toBeVisible()
   await expect(banner).toHaveCount(0)
+  await expect(conversation).toHaveCount(1)
 })
 
 test('permanently removes a saved attachment as soon as removal is confirmed', async ({ app }) => {
@@ -2003,15 +2037,10 @@ test('waits for native folder enumeration and preserves four logical attachment 
   await expect(categoryPanel.getByRole('button', { name: 'deeper', exact: true })).toHaveCount(0)
   await expect(categoryPanel).toHaveCSS('transition-property', 'grid-template-rows')
   await expect(categoryPanel).toHaveCSS('transition-duration', '0.15s')
-  const listHeight = async (
-    measurement: 'clientHeight' | 'scrollHeight' = 'clientHeight'
-  ): Promise<number> => {
+  const listHeight = async (): Promise<number> => {
     const id = await resize.getAttribute('aria-controls')
-    return banner
-      .locator(`[id="${id}"]`)
-      .evaluate((element, property) => element[property], measurement)
+    return banner.locator(`[id="${id}"]`).evaluate((element) => element.clientHeight)
   }
-  const categoryHeight = await file.locator('../..').evaluate((element) => element.clientHeight)
   const dragListBy = async (distance: number): Promise<void> => {
     await resize.hover()
     const handle = (await resize.boundingBox())!
@@ -2021,24 +2050,22 @@ test('waits for native folder enumeration and preserves four logical attachment 
     await page.mouse.move(x, y + distance, { steps: 4 })
     await page.mouse.up()
   }
-  const initialHeight = await listHeight('scrollHeight')
-  await expect.poll(listHeight).toBe(initialHeight)
+  const initialHeight = await listHeight()
   await dragListBy(-24)
   await expect.poll(listHeight).toBe(initialHeight - 24)
 
   await categoryHeading.click()
   await expect(categoryHeading).toHaveAttribute('aria-expanded', 'false')
   await expect(file).toBeHidden()
-  await expect.poll(listHeight).toBe(initialHeight - categoryHeight - 24)
+  await expect.poll(listHeight).toBe(initialHeight - 24)
   await categoryHeading.press('Space')
   await expect(categoryHeading).toHaveAttribute('aria-expanded', 'true')
   await expect(file).toBeVisible()
   await expect.poll(listHeight).toBe(initialHeight - 24)
 
   await categoryHeading.click()
-  await expect.poll(listHeight).toBe(initialHeight - categoryHeight - 24)
   await dragListBy(48)
-  await expect.poll(listHeight).toBe(initialHeight - categoryHeight)
+  await expect.poll(listHeight).toBe(initialHeight)
   await categoryHeading.press('Space')
   await expect.poll(listHeight).toBe(initialHeight)
   await page.emulateMedia({ reducedMotion: 'reduce' })
@@ -2049,9 +2076,8 @@ test('waits for native folder enumeration and preserves four logical attachment 
   await expect.poll(listHeight).toBe(initialHeight)
 
   await categoryHeading.click()
-  await expect.poll(listHeight).toBe(initialHeight - categoryHeight)
   await dragListBy(-24)
-  const adjustedHeight = initialHeight - categoryHeight - 24
+  const adjustedHeight = initialHeight - 24
   await expect.poll(listHeight).toBe(adjustedHeight)
   const importedSessionId = await page.evaluate(async (projectId) => {
     const groups = await window.api.packageAttachments.list({ projectId })
