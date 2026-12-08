@@ -1,3 +1,4 @@
+import { resolveSessionPackageWebPolicy } from './web-evidence'
 import { createSessionJobHistoryReader } from '../compute/job-repository'
 import { readImportedComputeJobs } from './stored-origin'
 import { operationReplaySource, sceneResearchEvidence } from '../research-video/replay-source'
@@ -853,7 +854,7 @@ it('resolves a copying file name once across progress chunks', async () => {
   expect(new Set(counts).size).toBe(1)
 })
 
-it.each(['native', 'forward'] as const)(
+it.each(['native', 'forward', 'damaged import'] as const)(
   'imports a %s compact package with required duplicate evidence and the same safe selection',
   async (path) => {
     const source = await createProvenanceTestFixture()
@@ -902,10 +903,35 @@ it.each(['native', 'forward'] as const)(
     })
     try {
       let identity = { projectId: 'project-1', sessionId: 'session-1' }
-      if (path === 'forward') {
+      const requiredCopies: string[] = []
+      if (path !== 'native') {
         const complete = join(source.storageRoot, 'full.science')
         await exporter.exportTo(identity, complete)
         identity = await importer.importFrom(complete)
+        if (path === 'damaged import') {
+          const origin = await importer.readOrigin(identity)
+          const retained = join(
+            target.storageRoot,
+            'artifacts',
+            identity.projectId,
+            identity.sessionId,
+            '.session-package',
+            'source'
+          )
+          const object = (checksum: string): string =>
+            join(
+              retained,
+              origin.sourceManifest.inventory.find((entry) => entry.checksum === checksum)!.path
+            )
+          await fsPromises.unlink(object(requiredRow.checksum))
+          await writeFile(object(optionalRow.checksum), Buffer.alloc(Number(optionalRow.sizeBytes)))
+          for (const file of origin.files) {
+            const local = join(target.storageRoot, file.localStorageKey)
+            if (file.sourceChecksum === optionalRow.checksum) await writeFile(local, 'damaged')
+            if (file.sourceChecksum === requiredRow.checksum) requiredCopies.push(local)
+          }
+          await expect(importer.fork(identity)).rejects.toThrow()
+        }
       }
       const archive = join(source.storageRoot, `${path}-compact.science`)
       const choose = async (
@@ -914,9 +940,9 @@ it.each(['native', 'forward'] as const)(
         expect(
           files.find((file) => file.storageKey === requiredRow.contentStorageKey)
         ).toMatchObject({ requiredForEvidence: true })
-        expect(
-          files.find((file) => file.storageKey === optionalRow.contentStorageKey)
-        ).toMatchObject({ requiredForEvidence: false })
+        const optionalFile = files.find((file) => file.storageKey === optionalRow.contentStorageKey)
+        if (path === 'damaged import') expect(optionalFile).toBeUndefined()
+        else expect(optionalFile).toMatchObject({ requiredForEvidence: false })
         return files.filter((file) => !file.requiredForEvidence).map((file) => file.storageKey)
       }
       await (path === 'native' ? exporter : importer).exportTo(identity, archive, {
@@ -930,6 +956,12 @@ it.each(['native', 'forward'] as const)(
       expect(receipt.sourceManifest.inventory.map((entry) => entry.storageKey)).toEqual(
         expect.arrayContaining([requiredRow.contentStorageKey, evidenceKey])
       )
+      if (path === 'damaged import') {
+        for (const copy of requiredCopies) await fsPromises.unlink(copy)
+        await expect(importer.exportTo(identity, archive)).rejects.toThrow(
+          'Required Session package evidence is unavailable.'
+        )
+      }
     } finally {
       await Promise.all([exporter.close(), importer.close()])
     }
@@ -1828,6 +1860,36 @@ it(
       status: 'idle',
       createdAt: 1,
       updatedAt: 2,
+      activities: [
+        {
+          id: 'cancelled-fetch',
+          rawInput: { url: 'https://example.org/study' },
+          kind: 'tool',
+          title: 'Web Fetch',
+          status: 'failed',
+          appOwned: true,
+          toolDisposition: 'cancelled',
+          providerToolName: 'mcp__open_science_web__web_fetch',
+          promptMessageId: 'prompt-1',
+          eventIds: [],
+          sortIndex: 1,
+          createdAt: 1,
+          updatedAt: 2
+        },
+        {
+          id: 'notebook',
+          kind: 'tool',
+          title: 'Notebook',
+          status: 'completed',
+          providerToolName: 'mcp__open_science_notebook__repl_execute',
+          promptMessageId: 'prompt-1',
+          eventIds: [],
+          sortIndex: 2,
+          createdAt: 1,
+          updatedAt: 2,
+          rawOutput: { cursor: 'notebook-plot-position', value: 4 }
+        }
+      ],
       messages: [
         {
           id: 'prompt-1',
@@ -1914,7 +1976,9 @@ it(
     await new SessionPackageService({
       storageRoot: source.storageRoot,
       getClient: async () => source.client
-    }).exportTo({ projectId: 'project-1', sessionId: 'session-1' }, archive)
+    }).exportTo({ projectId: 'project-1', sessionId: 'session-1' }, archive, {
+      resolveWebPolicy: resolveSessionPackageWebPolicy
+    })
     const importer = new SessionPackageService({
       storageRoot: target.storageRoot,
       getClient: async () => target.client
@@ -1973,7 +2037,9 @@ it(
       evidence?.localChecksum
     )
     const forwarded = join(target.storageRoot, 'forwarded.science')
-    await importer.exportTo(imported, forwarded)
+    await importer.exportTo(imported, forwarded, {
+      resolveWebPolicy: resolveSessionPackageWebPolicy
+    })
     const forwardedImport = await importer.importFrom(forwarded)
     const forwardedOrigin = await importer.readOrigin(forwardedImport)
     expect(forwardedOrigin.sourceManifest).toEqual(origin.sourceManifest)
@@ -4168,7 +4234,23 @@ it('exports duplicate Artifact Version bytes as one self-contained object', asyn
   changed[changed.length - 1] ^= 1
   await writeFile(duplicate, changed)
   try {
-    await expect(exporter.exportTo(request, archive)).rejects.toThrow('content metadata mismatch')
+    await exporter.exportTo(request, archive)
+    const recovered = await readPackageArchive(archive, join(source.storageRoot, 'recovered'))
+    expect(recovered.excludedFiles).toEqual([])
+    expect(
+      recovered.inventory.filter((entry) => contentStorageKeys.has(entry.storageKey!))
+    ).toHaveLength(2)
+    expect(await readFile(duplicate)).toEqual(changed)
+    await writeFile(join(source.storageRoot, entries[0].storageKey!), 'unavailable')
+    const partial = join(source.storageRoot, 'partial.science')
+    await exporter.exportTo(request, partial)
+    const remaining = await readPackageArchive(partial, join(source.storageRoot, 'partial'))
+    expect(new Set(remaining.excludedFiles.map((file) => file.storageKey))).toEqual(
+      contentStorageKeys
+    )
+    expect(remaining.inventory.some((entry) => contentStorageKeys.has(entry.storageKey!))).toBe(
+      false
+    )
   } finally {
     await exporter.close()
   }

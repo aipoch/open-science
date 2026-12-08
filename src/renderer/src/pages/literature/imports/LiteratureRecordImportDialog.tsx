@@ -16,6 +16,7 @@ import { Check, Info, LoaderCircle, Upload } from 'lucide-react'
 import { useEffect, useState } from 'react'
 import { useTranslation } from 'react-i18next'
 import { LiteratureErrorNotice } from '../LiteratureErrorNotice'
+import { recordImportWarningLabel } from '../literature-item-display'
 import { LiteratureDuplicatePolicyField } from './LiteratureDuplicatePolicyField'
 import { LiteratureImportDialogFrame } from './LiteratureImportDialogFrame'
 
@@ -534,15 +535,7 @@ export const LiteratureRecordImportDialog = ({
                       {entry.warnings.length > 0 ? (
                         <p className="mt-1 text-xs text-status-warning-foreground dark:text-status-warning-dark-foreground">
                           {entry.warnings
-                            .map((warning) =>
-                              warning === 'uncertain-author-name'
-                                ? t('Check author names. Original text is kept in Extra.')
-                                : warning === 'missing-authors'
-                                  ? t('Missing authors')
-                                  : warning === 'missing-year'
-                                    ? t('Missing year')
-                                    : t('Missing journal or venue')
-                            )
+                            .map((warning) => recordImportWarningLabel(warning, t))
                             .join(' · ')}
                         </p>
                       ) : entry.error ? (

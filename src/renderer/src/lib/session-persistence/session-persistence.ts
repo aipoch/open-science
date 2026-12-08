@@ -1,4 +1,8 @@
-import { workspaceMessageSendAttempt } from '../acp/workspace-send-attempt'
+import { observeSendAttemptWait } from '../../../../shared/send-attempt-diagnostics'
+import {
+  startWorkspaceStoragePhase,
+  workspaceMessageSendAttempt
+} from '../acp/workspace-send-attempt'
 import {
   useDesktopRuntimeRecoveryStore,
   getDesktopRuntimeEpoch,
@@ -1275,6 +1279,55 @@ const sendAttemptSaveOption = (
   return sendAttempt ? { sendAttempt } : {}
 }
 
+// A confirmed Stop can settle one missing IPC acknowledgement, without releasing any
+// unrelated Session writes queued before it or adopting a late reply after the next send.
+const pendingPreparationSaves = new Map<string, Set<(session: PersistedChatSession) => void>>()
+
+export const confirmStoppedPreparation = (
+  preparationId: string,
+  session: PersistedChatSession
+): void => {
+  const key = JSON.stringify([session.projectId, session.id, preparationId])
+  for (const settle of pendingPreparationSaves.get(key) ?? []) settle(session)
+}
+
+const saveSessionWithTrace = (
+  api: Pick<SessionPersistenceApi, 'saveSession'>,
+  session: PersistedChatSession,
+  options?: SaveSessionOptions
+): Promise<PersistedChatSession> => {
+  const save = (): Promise<PersistedChatSession> =>
+    options ? api.saveSession(session, options) : api.saveSession(session)
+  const write = options?.sendAttempt
+    ? observeSendAttemptWait(
+        startWorkspaceStoragePhase(options.sendAttempt, session, 'save-round-trip'),
+        save
+      )
+    : save()
+  const commands = options?.conversationCommands
+  const first = commands?.[0]
+  const id = first?.kind === 'prepare-prompt' ? first.id : first?.preparationId
+  if (
+    !id ||
+    !commands ||
+    options?.conflictRebaseFields?.length ||
+    options?.runtimeWriterToken ||
+    !commands.every((command) =>
+      command.kind === 'prepare-prompt' ? command.id === id : command.preparationId === id
+    )
+  )
+    return write
+  const key = JSON.stringify([session.projectId, session.id, id])
+  const pending = pendingPreparationSaves.get(key) ?? new Set()
+  const confirmed = Promise.withResolvers<PersistedChatSession>()
+  pending.add(confirmed.resolve)
+  pendingPreparationSaves.set(key, pending)
+  return Promise.race([write, confirmed.promise]).finally(() => {
+    pending.delete(confirmed.resolve)
+    if (!pending.size) pendingPreparationSaves.delete(key)
+  })
+}
+
 const withPendingConversationCommands = (
   session: PersistedChatSession,
   options: SaveSessionOptions | undefined
@@ -1529,9 +1582,7 @@ const createOrderedSessionPersistence = (
       acknowledgedRevisions.get(submitted.id) ?? 0
     )
     options = activePreparationSaveOptions(options)
-    const durable = options
-      ? await api.saveSession(submitted, options)
-      : await api.saveSession(submitted)
+    const durable = await saveSessionWithTrace(api, submitted, options)
     assertDesktopRuntimeWrite(epoch, 'after-submit')
     acknowledgeSession(durable)
     acknowledgeSessionConversationCommands(durable)
@@ -1670,6 +1721,11 @@ const createOrderedSessionPersistence = (
     },
     saveSessionWithRecovery: (session, options, recover) => {
       const submittedOptions = withPendingConversationCommands(session, options)
+      const finishQueue = startWorkspaceStoragePhase(
+        submittedOptions?.sendAttempt,
+        session,
+        'renderer-write-queue'
+      )
       const base = acknowledgedSessions.get(session.id)
       const intent = captureSessionWriteIntent(
         base,
@@ -1682,6 +1738,7 @@ const createOrderedSessionPersistence = (
         () => intent,
         () =>
           enqueue(`session:${session.id}`, async () => {
+            finishQueue('completed')
             const submitted = structuredClone(session)
             submitted.revision = Math.max(
               sessionRevision(submitted),
@@ -3200,12 +3257,11 @@ const createStoreSaver = (
                     let durableSession: PersistedChatSession
                     let recoveredRevisionConflict = false
                     try {
-                      durableSession = coalescedOptions
-                        ? await api.saveSession(
-                            persisted,
-                            activePreparationSaveOptions(coalescedOptions)
-                          )
-                        : await api.saveSession(persisted)
+                      durableSession = await saveSessionWithTrace(
+                        api,
+                        persisted,
+                        activePreparationSaveOptions(coalescedOptions)
+                      )
                     } catch (error) {
                       durableSession = await recoverRevisionConflict(
                         error,

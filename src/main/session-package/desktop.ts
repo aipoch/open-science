@@ -4,6 +4,7 @@ import {
   sessionExportBlockerMessage
 } from '../archive/availability-error'
 import { downloadUseCase, UseCaseDownloadError } from './use-case-download'
+import { resolveSessionPackageWebPolicy } from './web-evidence'
 import type { UseCaseSource } from '../../shared/use-cases'
 import { desktopShellInteraction, desktopFileInteraction } from '../desktop-interaction'
 import { ApplicationCommandError } from '../../shared/application-command-contract'
@@ -1086,13 +1087,6 @@ export class SessionPackageDesktop {
               'A historical file reference in this session has no immutable version. Use Export conversation to save the messages.'
             )
           )
-        case 'Session package references a missing immutable Version.':
-        case 'Session or Notebook references missing file evidence.':
-          throw blocked(
-            translate(
-              'This session refers to a file version that is unavailable. Restore the original file version from a backup, or export the conversation to save the messages.'
-            )
-          )
         case 'Wait for the scheduled task to finish before exporting.':
           throw blocked(translate('A scheduled task is running. Export again after it finishes.'))
         case 'Wait for the compute job to finish before exporting.':
@@ -1122,6 +1116,16 @@ export class SessionPackageDesktop {
               'This session exceeds the 10,000-file package limit. Use Export conversation to save a copy of the messages.'
             )
           )
+        case 'Session package references a missing immutable Version.':
+        case 'Session or Notebook references missing file evidence.':
+        case 'Required Session package evidence is unavailable.':
+        case 'Session package content metadata mismatch.':
+        case 'RO-Crate content metadata mismatch.':
+          throw blocked(
+            translate(
+              'This session could not be packaged. Open the session menu and choose Export conversation to save the messages.'
+            )
+          )
         case 'The Session changed during export. Try again.':
         case 'Research film changed during export.':
           message = translate(
@@ -1130,6 +1134,10 @@ export class SessionPackageDesktop {
           break
       }
       const code = (error as NodeJS.ErrnoException | null)?.code
+      if (snapshot?.progress.phase === 'validating' && (code === 'ENOENT' || code === 'ENOTDIR'))
+        message = translate(
+          'A file needed for verification is missing. Restart Open-Science and export again. If it still fails, export diagnostics from the session menu.'
+        )
       if (code === 'ENOSPC' || code === 'EDQUOT')
         message = translate(
           'There is not enough space to write the package. Free up disk space and export again.'
@@ -1339,6 +1347,7 @@ export class SessionPackageDesktop {
               const { webOmissions, fileCount } = await this.options.withDataRootWrite(() =>
                 this.acceptCleanup(() =>
                   this.options.service.exportTo(request, archive, {
+                    resolveWebPolicy: resolveSessionPackageWebPolicy,
                     onArchiveDigest: (digest) => {
                       archivedDigest = digest
                     },

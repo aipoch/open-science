@@ -51,7 +51,7 @@ for (const dark of [false, true]) {
     await page.keyboard.press('Space')
     await expect(page.getByTestId('actions')).toHaveText(Array(7).fill('project').join(','))
     // The decorative card inset is outside any row and must remain inert.
-    const card = (await row.locator('..').boundingBox())!
+    const card = (await page.locator('[data-projects-list-card]').boundingBox())!
     await page.mouse.click(card.x + card.width / 2, card.y + 1)
     await expect(page.getByTestId('actions')).toHaveText(Array(7).fill('project').join(','))
   })

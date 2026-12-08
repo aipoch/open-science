@@ -2024,12 +2024,13 @@ class LiteratureCatalog {
   async importItems(
     inputs: readonly LiteratureItemInput[],
     collectionId?: string,
-    duplicatePolicy: LiteratureDuplicatePolicy = 'reuse'
+    duplicatePolicy: LiteratureDuplicatePolicy = 'reuse',
+    onTrashedMatch?: 'reject'
   ): Promise<LiteratureRecordImportReceipt> {
     const client = await this.getClient()
     return this.commit(
       client,
-      (tx) => this.domain(tx).importItems(inputs, collectionId, duplicatePolicy),
+      (tx) => this.domain(tx).importItems(inputs, collectionId, duplicatePolicy, onTrashedMatch),
       (result) => ({
         itemIds: result.itemIds,
         collectionIds: collectionId ? [collectionId] : undefined

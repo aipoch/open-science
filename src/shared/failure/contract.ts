@@ -1,4 +1,9 @@
-import { providerErrorExcerpt } from '@aipoch/providers/errors'
+import {
+  isProviderRequestId,
+  PROVIDER_ERROR_CODES,
+  providerErrorExcerpt,
+  type ProviderErrorReason
+} from '@aipoch/providers/errors'
 
 export type FailureCategory =
   'configuration' | 'service' | 'environment' | 'input' | 'session' | 'internal'
@@ -46,18 +51,8 @@ export type FailureFacts = Readonly<{
 export type Recognizer = (facts: FailureFacts) => ClassifiedFailure | undefined
 
 /** The built-in harness exposes only these standard codes, never provider-defined identifiers. */
-export const PROVIDER_ERROR_CODES = [
-  'authentication_error',
-  'insufficient_quota',
-  'rate_limit_exceeded',
-  'model_not_found',
-  'endpoint_not_found',
-  'context_length_exceeded',
-  'invalid_request_error',
-  'server_error',
-  'provider_error'
-] as const
-export type ProviderErrorCode = (typeof PROVIDER_ERROR_CODES)[number]
+export { PROVIDER_ERROR_CODES }
+export type ProviderErrorCode = ProviderErrorReason
 export const readProviderErrorCode = (value: unknown): ProviderErrorCode | undefined =>
   typeof value === 'string' && (PROVIDER_ERROR_CODES as readonly string[]).includes(value)
     ? (value as ProviderErrorCode)
@@ -99,10 +94,7 @@ export const readHarnessErrorDiagnostics = (
     ].includes(data.phase)
       ? data.phase
       : undefined
-  const requestId =
-    typeof data.requestId === 'string' && /^[A-Za-z0-9][A-Za-z0-9._:-]{0,127}$/.test(data.requestId)
-      ? data.requestId
-      : undefined
+  const requestId = isProviderRequestId(data.requestId) ? data.requestId : undefined
   return {
     ...(excerpt && excerpt === data.providerExcerpt ? { providerExcerpt: excerpt } : {}),
     ...(code ? { code } : {}),

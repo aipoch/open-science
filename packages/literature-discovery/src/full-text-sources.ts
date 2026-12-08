@@ -47,6 +47,13 @@ export const readFullTextProvider = async (
   return Buffer.concat(chunks).toString('utf8')
 }
 
+// Europe PMC's website answers scripted clients with a browser check; its open-access
+// bulk copy on EBI's HTTPS file service serves the same PDFs without one.
+export const europePmcBulkPdfUrl = (pmcid: string): string => {
+  const batch = String(Math.ceil(Number(pmcid.slice(3)) / 10_000)).padStart(3, '0')
+  return `https://ftp.ebi.ac.uk/pub/databases/pmc/pdf/OA/PMCxxxx${batch}/${pmcid}.zip`
+}
+
 const unpaywallLocation = z.object({
   url_for_pdf: optionalText,
   url_for_landing_page: optionalText,
@@ -135,16 +142,23 @@ export const findPmcPdfs = async (
     }).toString()
     const raw = await readFullTextProvider(url.href, fetcher)
     if (raw === undefined) return { candidates: [], noRecord: true }
+    // The converter returns PMIDs as JSON numbers for some records.
     const result = z
       .object({
-        records: z.array(z.object({ pmcid: optionalText, pmid: optionalText, doi: optionalText }))
+        records: z.array(
+          z.object({
+            pmcid: optionalText,
+            pmid: z.union([z.string(), z.number()]).nullish(),
+            doi: optionalText
+          })
+        )
       })
       .parse(JSON.parse(raw))
     pmcid = result.records
       .find((entry) =>
         matches(identifiers, {
           doi: entry.doi ?? undefined,
-          pmid: entry.pmid ?? undefined,
+          pmid: entry.pmid == null ? undefined : String(entry.pmid),
           pmcid: entry.pmcid ?? undefined
         })
       )

@@ -396,6 +396,11 @@ const policies = {
     'Literature item not found. Refresh search_literature.',
     { action: 'search_literature' }
   ],
+  literature_import_trashed_match: [
+    'agent',
+    'A matching reference is in Trash. Refresh the import preview before retrying.',
+    { action: 'preview_literature_import' }
+  ],
   literature_project_link_failed: [
     'agent',
     'Records were imported but not linked to the Project. Link the returned itemIds without importing again.',

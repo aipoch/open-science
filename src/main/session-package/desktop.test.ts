@@ -324,7 +324,7 @@ it.each([
   {
     name: 'missing version',
     exportMessage:
-      'This session refers to a file version that is unavailable. Restore the original file version from a backup, or export the conversation to save the messages.',
+      'This session could not be packaged. Open the session menu and choose Export conversation to save the messages.',
     versionId: 'missing-version',
     notebookJson: undefined,
     reason: 'Session or Notebook references missing file evidence.'

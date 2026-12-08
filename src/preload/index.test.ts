@@ -441,6 +441,7 @@ describe('preload bridge — public surface inventory', () => {
       'literature.publicationCheck',
       'literature.related',
       'literature.search',
+      'literature.searchSource',
       'literature.sources',
       'literature.studySnapshot',
       'literature.supplementAttachment',

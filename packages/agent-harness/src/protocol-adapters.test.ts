@@ -286,8 +286,104 @@ describe('independent protocol adapter subpaths', () => {
       apiKey: () => 'key',
       fetch
     })
-    await expect(finish(model)).rejects.toMatchObject({ code: 'limit' })
+    await expect(finish(model)).rejects.toMatchObject({
+      code: 'limit',
+      status: 200,
+      diagnostics: { reason: 'content_filtered' }
+    })
   })
+  it.each([
+    [
+      createChatCompletionsModel,
+      { choices: [{ index: 0, delta: {}, finish_reason: 'content_filter' }] }
+    ],
+    [createMessagesModel, { type: 'message_delta', delta: { stop_reason: 'refusal' } }]
+  ] as const)(
+    'retains a native content policy stop without completing the turn',
+    async (create, terminal) => {
+      const model = create({
+        endpoint: 'https://fixture.example/model',
+        model: 'fixture',
+        apiKey: () => 'key',
+        fetch: async () =>
+          response(sse([terminal]), {
+            'content-type': 'text/event-stream',
+            'request-id': 'policy-1'
+          })
+      })
+      await expect(finish(model)).rejects.toMatchObject({
+        status: 200,
+        diagnostics: { reason: 'content_filtered', requestId: 'policy-1' }
+      })
+    }
+  )
+  it.each([createChatCompletionsModel, createResponsesModel, createMessagesModel])(
+    'classifies standard HTTP codes without requiring host policy',
+    async (create) => {
+      const headers = { 'x-request-id': 'standard-error' }
+      const fetch = vi
+        .fn<typeof globalThis.fetch>()
+        .mockResolvedValueOnce(
+          Response.json({ error: { code: 'model_not_found' } }, { status: 400, headers })
+        )
+        .mockResolvedValueOnce(new Response('Model is unavailable', { status: 400, headers }))
+      const model = create({
+        endpoint: 'https://fixture.example/model',
+        model: 'fixture',
+        apiKey: () => 'key',
+        fetch
+      })
+      await expect(finish(model)).rejects.toMatchObject({
+        code: 'http',
+        status: 400,
+        diagnostics: { reason: 'model_not_found', requestId: 'standard-error' }
+      })
+      await expect(finish(model)).rejects.toMatchObject({
+        status: 400,
+        diagnostics: { reason: 'provider_error', requestId: 'standard-error' }
+      })
+    }
+  )
+
+  it.each([createChatCompletionsModel, createResponsesModel, createMessagesModel])(
+    'distinguishes response timeouts from connect timeouts and body interruptions',
+    async (create) => {
+      const network = (code: string): Error =>
+        new TypeError('private gateway details', { cause: Object.assign(new Error(), { code }) })
+      const events = { 'content-type': 'text/event-stream', 'request-id': 'body-1' }
+      const fetch = vi
+        .fn<typeof globalThis.fetch>()
+        .mockRejectedValueOnce(network('UND_ERR_CONNECT_TIMEOUT'))
+        .mockRejectedValueOnce(network('UND_ERR_HEADERS_TIMEOUT'))
+        .mockResolvedValueOnce(
+          new Response(
+            new ReadableStream({
+              start(controller) {
+                controller.error(network('UND_ERR_BODY_TIMEOUT'))
+              }
+            }),
+            { headers: events }
+          )
+        )
+      const model = create({
+        endpoint: 'https://fixture.example/model',
+        model: 'fixture',
+        apiKey: () => 'key',
+        fetch
+      })
+      await expect(finish(model)).rejects.toMatchObject({ code: 'network', status: undefined })
+      await expect(finish(model)).rejects.toMatchObject({
+        code: 'network',
+        status: undefined,
+        diagnostics: { reason: 'request_timeout' }
+      })
+      await expect(finish(model)).rejects.toMatchObject({
+        code: 'network',
+        status: 200,
+        diagnostics: { reason: 'request_timeout', phase: 'stream', requestId: 'body-1' }
+      })
+    }
+  )
   it('drops incomplete Messages tool arguments when output is truncated', async () => {
     const fetch = vi.fn(async () =>
       response(

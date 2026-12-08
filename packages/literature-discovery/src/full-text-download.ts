@@ -18,6 +18,17 @@ export class FullTextRateLimitError extends Error {
 }
 const retryAfterByOrigin = new Map<string, number>()
 
+// Europe PMC article routes and the PDF API it redirects to share the PMCID encoding.
+export const europePmcPdfPmcid = (url: URL): string | undefined => {
+  if (!['europepmc.org', 'www.europepmc.org'].includes(url.hostname)) return undefined
+  const article = /^\/articles\/(PMC\d+)\/?$/u.exec(url.pathname)
+  if (article && url.searchParams.get('pdf') === 'render') return article[1].toUpperCase()
+  const pmcid = url.searchParams.get('pmcid')
+  if (/^\/api\/getPdf\/?$/u.test(url.pathname) && pmcid && /^PMC\d+$/iu.test(pmcid))
+    return pmcid.toUpperCase()
+  return undefined
+}
+
 // Pin public DNS answers, including after redirects. Uniform fake-IP answers delegate
 // resolution and final-address policy to the configured proxy. Never send application
 // cookies or provider credentials to a PDF host.
@@ -41,13 +52,9 @@ export const downloadFullText = async (
     signal.throwIfAborted()
     // Europe PMC's article route can return a browser challenge. Use its current PDF
     // API directly while retaining the reviewed candidate URL and attachment provenance.
-    const europeArticle = /^\/articles\/(PMC\d+)\/?$/u.exec(url.pathname)
-    if (
-      ['europepmc.org', 'www.europepmc.org'].includes(url.hostname) &&
-      europeArticle &&
-      url.searchParams.get('pdf') === 'render'
-    ) {
-      url = new URL(`https://europepmc.org/api/getPdf?pmcid=${europeArticle[1]}`)
+    const europePmcid = europePmcPdfPmcid(url)
+    if (europePmcid) {
+      url = new URL(`https://europepmc.org/api/getPdf?pmcid=${europePmcid}`)
     }
     const retryAt = retryAfterByOrigin.get(url.origin) ?? retryAfterByOrigin.get(origin)
     if (retryAt && retryAt > Date.now()) throw new FullTextRateLimitError(retryAt)

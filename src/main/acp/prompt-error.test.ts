@@ -1,5 +1,6 @@
 import { recordModelHttpDenial } from '../settings/provider-failure-observation'
 import { classifyFailure } from '../../shared/failure/classify'
+import { upstreamHttpErrorBody } from '../../shared/failure/messages'
 import { readPersistedFailure } from '../../shared/session-persistence/turn-outcome'
 import { describe, expect, it } from 'vitest'
 import { RequestError } from '@agentclientprotocol/sdk'
@@ -7,6 +8,7 @@ import { RequestError } from '@agentclientprotocol/sdk'
 import {
   describePromptError,
   collectPromptFailureFacts,
+  isAgentAuthenticationFailure,
   isOpenCodeSessionServiceFailure,
   withAgentAuthenticationRecovery
 } from './prompt-error'
@@ -252,6 +254,22 @@ describe('provider origin', () => {
 })
 
 describe('OpenCode session failure classification', () => {
+  it('preserves the OpenCode 2.4 provider connection failure', () => {
+    const error = RequestError.internalError(
+      { service: 'session', errorName: 'provider.internal' },
+      'Could not connect to the model provider'
+    )
+    const facts = collectPromptFailureFacts(error, { model: 'grok-4.7' })
+
+    expect(isOpenCodeSessionServiceFailure(error)).toBe(false)
+    expect(facts.origin).toBe('provider')
+    expect(classifyFailure(facts)).toMatchObject({
+      category: 'service',
+      reason: 'service/connection-failed',
+      diagnostics: { adapterCode: 'network', model: 'grok-4.7' }
+    })
+  })
+
   it('keeps context overflow on the compaction recovery path', () => {
     expect(
       isOpenCodeSessionServiceFailure(
@@ -310,13 +328,9 @@ describe('ACP authentication recovery boundary', () => {
     ).rejects.toBe(error)
   })
   it.each([
-    agentError('Forbidden', { errorName: 'APIError', statusCode: 403 }),
     agentError('Rate limited', { errorName: 'APIError', statusCode: 429 }),
     agentError('Server failed', { errorName: 'APIError', statusCode: 503 }),
     agentError('Invalid client', { errorName: 'APIError', status: 401, error: 'invalid_client' }),
-    agentError('Forbidden', {
-      codexErrorInfo: { httpConnectionFailed: { httpStatusCode: 403 } }
-    }),
     agentError('Usage limit exceeded', { codexErrorInfo: 'usageLimitExceeded' }),
     agentError('Server overloaded', { codexErrorInfo: 'serverOverloaded' }),
     agentError('Unrelated protocol error', { codexErrorInfo: 'unauthorized' }, -32002),
@@ -448,6 +462,106 @@ const isProviderPromptError = (error: unknown): boolean =>
 
 describe('native framework failure facts', () => {
   it.each([
+    [
+      'OpenCode API',
+      { errorName: 'APIError', statusCode: 403 },
+      'Forbidden',
+      'permission_denied',
+      'configuration/access-denied',
+      'Model access denied'
+    ],
+    [
+      'OpenCode gateway',
+      { service: 'provider' },
+      'Forbidden: private gateway',
+      'permission_denied',
+      'configuration/access-denied',
+      'Model access denied'
+    ],
+    [
+      'Codex HTTP',
+      { codexErrorInfo: { httpConnectionFailed: { httpStatusCode: 403 } } },
+      'private',
+      'permission_denied',
+      'configuration/access-denied',
+      'Model access denied'
+    ],
+    [
+      'Claude HTTP',
+      { errorKind: 'unknown' },
+      'API Error: 408 Request Timeout private',
+      'request_timeout',
+      'service/timeout',
+      'Model response timed out'
+    ],
+    [
+      'Claude response timeout',
+      { errorKind: 'unknown' },
+      'Provider response headers timed out after 300000ms',
+      'request_timeout',
+      'service/timeout',
+      'Model response timed out'
+    ],
+    [
+      'Codex timeout',
+      {
+        codexErrorInfo: 'other',
+        message:
+          'unexpected status 504 Gateway Timeout: Upstream HTTP 504: private, url: http://127.0.0.1:12345/v1/responses'
+      },
+      'private',
+      'request_timeout',
+      'service/timeout',
+      'Model response timed out'
+    ],
+    [
+      'Codex policy',
+      { codexErrorInfo: 'contentPolicyViolation' },
+      'private',
+      'content_filtered',
+      'input/content-filtered',
+      'Content blocked by the model provider'
+    ],
+    [
+      'OpenCode policy',
+      { service: 'provider', statusCode: 403 },
+      '{"error":{"code":"content_policy_violation","message":"private"}}',
+      'content_filtered',
+      'input/content-filtered',
+      'Content blocked by the model provider'
+    ]
+  ] as const)(
+    'classifies %s without retaining provider text',
+    (_agent, data, message, code, reason, title) => {
+      const error = RequestError.internalError(
+        {
+          ...data,
+          responseHeaders: { 'request-id': 'private value', 'x-request-id': 'gateway-1' }
+        },
+        message
+      )
+      const facts = collectPromptFailureFacts(error)
+      const failure = classifyFailure(facts)
+      expect(failure).toMatchObject({ reason, diagnostics: { code } })
+      expect(facts.requestId).toBe('gateway-1')
+      expect(describePromptError(error)).toBe(title)
+      expect(JSON.stringify(failure)).not.toMatch(/private|127\.0\.0\.1/i)
+      expect(isAgentAuthenticationFailure(error)).toBe(false)
+    }
+  )
+
+  it('classifies an OpenCode provider fetch failure while retaining session and tool error ownership', () => {
+    const provider = RequestError.internalError({ service: 'provider' }, 'fetch failed')
+    expect(classifyFailure(collectPromptFailureFacts(provider))).toMatchObject({
+      reason: 'service/connection-failed',
+      diagnostics: { adapterCode: 'network', phase: 'response' }
+    })
+    for (const data of [{ service: 'session' }, { service: 'tool', status: 403 }, {}])
+      expect(
+        collectPromptFailureFacts(RequestError.internalError(data, 'fetch failed')).origin
+      ).not.toBe('provider')
+  })
+  it.each([
     [{ service: 'session', errorName: 'APIError', statusCode: 401 }, 'configuration'],
     [{ service: 'session', errorName: 'APIError', statusCode: 429 }, 'service'],
     [
@@ -495,6 +609,66 @@ describe('compatibility bridge upstream status preservation', () => {
     })
     expect(JSON.stringify(failure)).not.toContain('127.0.0.1')
     expect(describePromptError(error)).not.toContain('127.0.0.1')
+  })
+
+  it.each([
+    [504, 'Gateway Timeout', 'Model response timed out', 'service/timeout'],
+    [
+      502,
+      'Bad Gateway',
+      'API Error: Connection closed mid-response',
+      'service/response-interrupted'
+    ],
+    [503, 'Service Unavailable', 'Upstream HTTP 503: server_error', 'service/unavailable']
+  ] as const)(
+    'recognizes the fixed bridge message after Codex flattens HTTP %i',
+    (status, label, body, reason) => {
+      const message = `unexpected status ${status} ${label}: ${body}, url: http://127.0.0.1:43210/v1/responses`
+      const error = RequestError.internalError({ codexErrorInfo: 'other', message }, message)
+      const failure = classifyFailure(collectPromptFailureFacts(error))
+      expect(failure.reason).toBe(reason)
+      expect(failure.responseMessage).toBeUndefined()
+      expect(describePromptError(error)).not.toContain('127.0.0.1')
+    }
+  )
+
+  const { error: quotaError } = upstreamHttpErrorBody(
+    429,
+    'insufficient_quota',
+    'Too many requests'
+  )
+  const codexMessage = `unexpected status 429 Too Many Requests: ${quotaError.message}, url: http://127.0.0.1:43210/v1/responses`
+  it.each([
+    [
+      'Codex',
+      RequestError.internalError({ message: codexMessage, codexErrorInfo: 'other' }, codexMessage)
+    ],
+    [
+      'Claude Code',
+      RequestError.internalError({ errorKind: 'unknown' }, `API Error: 429 ${quotaError.message}`)
+    ],
+    [
+      'OpenCode',
+      RequestError.internalError({ service: 'session', errorName: 'APIError' }, quotaError.message)
+    ]
+  ] as const)('%s recovers upstream details from a flattened error', (_framework, error) => {
+    expect(classifyFailure(collectPromptFailureFacts(error))).toMatchObject({
+      reason: 'configuration/billing',
+      responseMessage: 'Too many requests',
+      diagnostics: { status: 429, code: 'insufficient_quota' }
+    })
+    const description = describePromptError(error)
+    expect(description).toContain('Too many requests')
+    expect(description).not.toMatch(/127\.0\.0\.1|insufficient_quota/)
+  })
+
+  it('retains content filtering when OpenCode flattens a Forbidden bridge response', () => {
+    const { error: body } = upstreamHttpErrorBody(403, 'content_filtered')
+    const error = agentError(`Internal error: Forbidden: ${body.message}`)
+    expect(classifyFailure(collectPromptFailureFacts(error))).toMatchObject({
+      reason: 'input/content-filtered',
+      diagnostics: { status: 403, code: 'content_filtered' }
+    })
   })
 
   it('does not attribute a local response conversion failure to upstream HTTP', () => {
@@ -630,7 +804,7 @@ describe('compatibility bridge upstream status preservation', () => {
     [400, 'configuration', 'configuration/request-invalid'],
     [401, 'configuration', 'configuration/auth-failed'],
     [402, 'configuration', 'configuration/billing'],
-    [403, 'configuration', 'configuration/auth-failed'],
+    [403, 'configuration', 'configuration/access-denied'],
     [404, 'service', 'service/provider-error'],
     [413, 'input', 'input/context-overflow'],
     [422, 'configuration', 'configuration/request-invalid'],
@@ -650,9 +824,9 @@ describe('compatibility bridge upstream status preservation', () => {
   )
 
   it('attributes a confirmed upstream stack error to the model service', () => {
-    const body = JSON.stringify({
-      error: { type: 'upstream_error', message: 'Maximum call stack size exceeded', status: 400 }
-    })
+    const body = JSON.stringify(
+      upstreamHttpErrorBody(400, 'provider_error', 'Maximum call stack size exceeded')
+    )
     const failure = classifyFailure(
       collectPromptFailureFacts(agentError('Internal error: ' + body, { message: body }))
     )

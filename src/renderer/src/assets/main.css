@@ -991,6 +991,75 @@ html[data-windows-titlebar] .windows-app-content :is(.min-h-svh, .min-h-screen) 
     mask-image: none;
   }
 
+  /* Always-visible subtle thin scrollbar for bounded list cards where overflow needs an immediate cue. */
+  .scrollbar-thin-visible {
+    scrollbar-color: color-mix(in srgb, var(--text-300) 42%, transparent) transparent;
+    scrollbar-width: thin;
+  }
+
+  .scrollbar-thin-visible:hover,
+  .scrollbar-thin-visible:focus-within {
+    scrollbar-color: color-mix(in srgb, var(--text-300) 68%, transparent) transparent;
+  }
+
+  .scrollbar-thin-visible::-webkit-scrollbar {
+    width: 6px;
+    height: 6px;
+  }
+
+  .scrollbar-thin-visible::-webkit-scrollbar-track {
+    background: transparent;
+  }
+
+  .scrollbar-thin-visible::-webkit-scrollbar-thumb {
+    border: 1px solid transparent;
+    border-radius: 9999px;
+    background: color-mix(in srgb, var(--text-300) 42%, transparent);
+    background-clip: padding-box;
+  }
+
+  .scrollbar-thin-visible:hover::-webkit-scrollbar-thumb,
+  .scrollbar-thin-visible:focus-within::-webkit-scrollbar-thumb {
+    background: color-mix(in srgb, var(--text-300) 68%, transparent);
+  }
+
+  /* Distinct top/bottom edge scrims for bounded scrollable cards in both light and dark modes. */
+  .scroll-edge-fade-top {
+    background: linear-gradient(
+      to bottom,
+      rgb(10 10 10 / 0.14) 0%,
+      rgb(10 10 10 / 0.05) 48%,
+      transparent 100%
+    );
+  }
+
+  .scroll-edge-fade-bottom {
+    background: linear-gradient(
+      to top,
+      rgb(10 10 10 / 0.16) 0%,
+      rgb(10 10 10 / 0.06) 48%,
+      transparent 100%
+    );
+  }
+
+  .dark .scroll-edge-fade-top {
+    background: linear-gradient(
+      to bottom,
+      rgb(0 0 0 / 0.56) 0%,
+      rgb(0 0 0 / 0.22) 52%,
+      transparent 100%
+    );
+  }
+
+  .dark .scroll-edge-fade-bottom {
+    background: linear-gradient(
+      to top,
+      rgb(0 0 0 / 0.62) 0%,
+      rgb(0 0 0 / 0.26) 52%,
+      transparent 100%
+    );
+  }
+
   /* Keep scrollbars available without letting idle tracks compete with the content. */
   .scrollbar-auto-hide {
     scrollbar-color: transparent transparent;

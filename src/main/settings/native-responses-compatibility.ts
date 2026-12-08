@@ -919,20 +919,22 @@ export class NativeResponsesCompatibilityProxy {
       // Codex currently advertises built-in tools even when reviewer session metadata disables them.
       // Replace the full declaration set at this boundary so reviewer turns can reach only their
       // scope-bounded reviewer MCP, matching the Chat bridge's fail-closed contract.
-      const scopedBody =
-        reviewerScoped || toolLessScoped || hostMessageScoped || hostMessageBoundaryActive
-          ? {
-              ...body,
-              tools: namespaceToolDeclarations(
-                reviewerScoped
-                  ? (target.reviewerScope?.namespacedTools ?? [])
-                  : hostMessageScoped
-                    ? hostMessageTools
-                    : []
-              ),
-              tool_choice: 'auto'
-            }
-          : body
+      let scopedBody = body
+      if (reviewerScoped || toolLessScoped || hostMessageScoped || hostMessageBoundaryActive) {
+        scopedBody = {
+          ...body,
+          tools: namespaceToolDeclarations(
+            reviewerScoped
+              ? (target.reviewerScope?.namespacedTools ?? [])
+              : hostMessageScoped
+                ? hostMessageTools
+                : []
+          ),
+          tool_choice: 'auto'
+        }
+        // The xAI sanitizer would merge these declarations back into the scoped tool list.
+        delete scopedBody.additional_tools
+      }
       const routedBody = target.model ? { ...scopedBody, model: target.model } : scopedBody
       const aliases = prepareNativeResponsesRequest(routedBody, target.vendorId)
       const flattenedRequest = aliases.request
