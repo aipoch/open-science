@@ -547,6 +547,7 @@
       "paths": [
         "e2e/opencode-first-turn-stop.spec.ts",
         "e2e/opencode-classification-close.spec.ts",
+        "e2e/opencode-desktop-tools.spec.ts",
         "e2e/session-storage-recovery.spec.ts",
         "e2e/session-checkpoint-lock-diagnostics.spec.ts",
         "e2e/session-send-diagnostics.spec.ts",
