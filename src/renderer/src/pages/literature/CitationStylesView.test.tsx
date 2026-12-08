@@ -5,6 +5,8 @@ import { useState } from 'react'
 import { afterEach, expect, it, vi } from 'vitest'
 import type { LiteratureCitationStyleView } from '@aipoch/literature-citations/contracts'
 import { CitationStylesView } from './CitationStylesView'
+import type { TeamLiteratureSummary } from '../../../../shared/team-literature'
+import type { TeamLiteratureController } from './team/useTeamLiterature'
 
 const { render } = createLiteratureTestRenderer({
   get api() {
@@ -337,6 +339,102 @@ it('CS-04 prevents an import snapshot from restoring a deleted style', async () 
     expect(citationStyles).toHaveBeenCalledWith({ kind: 'delete', styleId: styleA.id })
     expect(screen.queryByRole('button', { name: 'Preview: Style A' })).toBeNull()
     expect(screen.getByRole('button', { name: 'Preview: Style B' })).not.toBeNull()
+  } finally {
+    window.api = previousApi
+  }
+})
+
+const teamStyleId = `team:${'a'.repeat(64)}`
+const teamSummary: TeamLiteratureSummary = {
+  quota_bytes: 1024,
+  used_bytes: 0,
+  max_attachment_bytes: 1024,
+  active_item_count: 0,
+  trash_item_count: 0,
+  collections: [],
+  journal_datasets: [],
+  citation_styles: [
+    {
+      id: 'remote-style-1',
+      style_id: 'team-apa',
+      title: 'Team APA',
+      summary: '',
+      rights: '',
+      sha256: 'a'.repeat(64),
+      size_bytes: 1,
+      created_at: '2024-01-01T00:00:00.000Z',
+      updated_at: '2024-01-01T00:00:00.000Z'
+    }
+  ]
+}
+
+const teamController = (
+  execute: TeamLiteratureController['execute'],
+  isTeamAdmin: boolean
+): TeamLiteratureController => ({
+  team: undefined,
+  connectionKey: 'team:connection',
+  isAuthenticated: true,
+  isTeamAdmin,
+  orgName: 'Helix Lab',
+  currentUserId: 'user-1',
+  summary: teamSummary,
+  summaryLoading: false,
+  summaryError: undefined,
+  status: 'synced',
+  syncedResources: undefined,
+  refreshSummary: vi.fn(async () => teamSummary),
+  execute,
+  errorMessage: (code) => String(code)
+})
+
+it('keeps team citation styles read-only for members and deletable for admins', async () => {
+  const previousApi = window.api
+  const citationStyles = vi.fn(async () => ({ styles: [] }))
+  window.api = { literature: { citationStyles } } as unknown as Window['api']
+  const execute = vi.fn(async () => ({ ok: true as const, data: {} }))
+  try {
+    const { rerender } = render(
+      <CitationStylesView
+        styles={[
+          { id: 'apa', title: 'APA', source: 'built-in' },
+          { id: teamStyleId, title: 'Team APA', source: 'team' },
+          { id: 'custom:one', title: 'Custom APA', source: 'custom' }
+        ]}
+        team={teamController(execute as unknown as TeamLiteratureController['execute'], false)}
+        onBack={vi.fn()}
+        onStylesChange={vi.fn()}
+      />
+    )
+    expect(await screen.findByText('Team styles')).not.toBeNull()
+    expect(screen.getByText('Shared by your team')).not.toBeNull()
+    expect(screen.queryByRole('button', { name: 'Import team style' })).toBeNull()
+    expect(screen.queryByRole('button', { name: 'Delete Team APA' })).toBeNull()
+
+    rerender(
+      <CitationStylesView
+        styles={[
+          { id: 'apa', title: 'APA', source: 'built-in' },
+          { id: teamStyleId, title: 'Team APA', source: 'team' },
+          { id: 'custom:one', title: 'Custom APA', source: 'custom' }
+        ]}
+        team={teamController(execute as unknown as TeamLiteratureController['execute'], true)}
+        onBack={vi.fn()}
+        onStylesChange={vi.fn()}
+      />
+    )
+    expect(screen.getByRole('button', { name: 'Import team style' })).not.toBeNull()
+    fireEvent.click(await screen.findByRole('button', { name: 'Delete Team APA' }))
+    const confirm = await screen.findByRole('alertdialog', {
+      name: 'Delete team citation style?'
+    })
+    fireEvent.click(within(confirm).getByRole('button', { name: 'Delete' }))
+    await waitFor(() =>
+      expect(execute).toHaveBeenCalledWith({
+        action: 'deleteCitationStyle',
+        remoteStyleId: 'remote-style-1'
+      })
+    )
   } finally {
     window.api = previousApi
   }

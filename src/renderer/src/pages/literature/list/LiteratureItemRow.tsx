@@ -3,6 +3,7 @@ import { useLiteratureHost } from '../renderer-host'
 import {
   BookOpenText,
   ChevronDown,
+  CloudUpload,
   MoreHorizontal,
   Paperclip,
   Pencil,
@@ -74,6 +75,7 @@ export type LiteratureRowActions = {
     state: 'active' | 'deleted'
   ) => Promise<void>
   requestPermanentDeletion: (ids: string[]) => void
+  shareToTeam?: (itemIds: string[]) => void
 }
 
 function LiteratureRowNumber({ itemId }: { itemId: string }): React.JSX.Element {
@@ -432,6 +434,18 @@ export const LiteratureItemRow = memo(function LiteratureItemRow({
               ) : null}
               {!trash ? (
                 <>
+                  {actions.current.shareToTeam ? (
+                    <>
+                      <DropdownMenuSeparator />
+                      <DropdownMenuItem
+                        disabled={isBatching}
+                        onSelect={() => actions.current.shareToTeam?.([entry.id])}
+                      >
+                        <CloudUpload className="mr-2 size-4" aria-hidden="true" />
+                        {t('Share to team library')}
+                      </DropdownMenuItem>
+                    </>
+                  ) : null}
                   <DropdownMenuSeparator />
                   <DropdownMenuItem
                     disabled={isBatching}

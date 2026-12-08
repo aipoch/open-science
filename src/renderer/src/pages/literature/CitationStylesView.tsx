@@ -11,7 +11,9 @@ import {
   parseApplicationCommandError
 } from '../../../../shared/application-command-contract'
 
+import { Badge } from '@/components/ui/badge'
 import { Button } from '@/components/ui/button'
+import { ConfirmActionDialog } from '@/components/ui/confirm-action-dialog'
 import { Popover, PopoverAnchor, PopoverPanel } from '@/components/ui/popover'
 import { ExternalTextLink } from '@/components/ExternalTextLink'
 import { cn } from '@/lib/utils'
@@ -19,12 +21,15 @@ import {
   LITERATURE_CSL_MAX_BYTES,
   type LiteratureCitationStyleView
 } from '@aipoch/literature-citations/contracts'
+import type { TeamLiteratureController } from './team/useTeamLiterature'
+import type { TeamLiteratureCitationStyle } from '../../../../shared/team-literature'
 
 type CitationStylesViewProps = Readonly<{
   styles?: LiteratureCitationStyleView[]
   onBack: () => void
   onStylesChange: (styles: LiteratureCitationStyleView[]) => void
   embedded?: boolean
+  team?: TeamLiteratureController
 }>
 
 type CitationStylePreview = NonNullable<LiteratureCitationStyleView['preview']>
@@ -36,16 +41,24 @@ const CitationStylesView = ({
   styles,
   onBack,
   onStylesChange,
-  embedded = false
+  embedded = false,
+  team
 }: CitationStylesViewProps): React.JSX.Element => {
   const { api: hostApi } = useLiteratureHost()
 
   const { t } = useTranslation()
   const inputRef = useRef<HTMLInputElement>(null)
+  const teamInputRef = useRef<HTMLInputElement>(null)
   const [loading, setLoading] = useState(styles === undefined)
+  const [teamImporting, setTeamImporting] = useState(false)
+  const [teamError, setTeamError] = useState<string>()
+  const [teamConflictContent, setTeamConflictContent] = useState<string>()
+  const [teamStylePendingDelete, setTeamStylePendingDelete] =
+    useState<LiteratureCitationStyleView>()
+  const [deletingTeamStyle, setDeletingTeamStyle] = useState(false)
   const [importing, setImporting] = useState(false)
   const [deletingId, setDeletingId] = useState<string>()
-  const mutating = importing || deletingId !== undefined
+  const mutating = importing || deletingId !== undefined || teamImporting || deletingTeamStyle
   const [previewStates, setPreviewStates] = useState<Record<string, CitationStylePreviewState>>({})
   const [error, setError] = useState<
     | ApplicationCommandError
@@ -233,6 +246,70 @@ const CitationStylesView = ({
     }
   }
 
+  const reloadLocalStyles = async (): Promise<void> => {
+    const result = await hostApi.literature.citationStyles({ kind: 'list' })
+    onStylesChange(result.styles)
+  }
+
+  const importTeamStyle = async (content: string, replace = false): Promise<void> => {
+    if (!team?.isAuthenticated) {
+      setTeamError(t('Sign in to a team to import a team citation style.'))
+      return
+    }
+    setTeamImporting(true)
+    setTeamError(undefined)
+    const result = await team.execute({
+      action: 'publishCitationStyle',
+      content,
+      ...(replace ? { replace: true } : {})
+    })
+    setTeamImporting(false)
+    if (!result.ok) {
+      if (result.error === 'STYLE_ID_CONFLICT' && !replace) {
+        setTeamConflictContent(content)
+        return
+      }
+      setTeamError(team.errorMessage(result.error))
+      return
+    }
+    setTeamConflictContent(undefined)
+    await team.execute({ action: 'syncTeamResources' })
+    await reloadLocalStyles()
+    void team.refreshSummary()
+  }
+
+  const remoteStyleFor = (
+    style: LiteratureCitationStyleView
+  ): TeamLiteratureCitationStyle | undefined =>
+    style.id.startsWith('team:')
+      ? team?.summary?.citation_styles.find((entry) => `team:${entry.sha256}` === style.id)
+      : undefined
+
+  const deleteTeamStyle = async (): Promise<void> => {
+    if (!team?.isAuthenticated || !teamStylePendingDelete || deletingTeamStyle) return
+    const remote = remoteStyleFor(teamStylePendingDelete)
+    if (!remote) {
+      setTeamError(t('This team citation style is not available to delete.'))
+      setTeamStylePendingDelete(undefined)
+      return
+    }
+    setDeletingTeamStyle(true)
+    setTeamError(undefined)
+    const result = await team.execute({
+      action: 'deleteCitationStyle',
+      remoteStyleId: remote.id
+    })
+    setDeletingTeamStyle(false)
+    setTeamStylePendingDelete(undefined)
+    if (!result.ok) {
+      setTeamError(team.errorMessage(result.error))
+      return
+    }
+    await team.execute({ action: 'syncTeamResources' })
+    await reloadLocalStyles()
+    void team.refreshSummary()
+  }
+
   const errorMessage = (): string => {
     const code = error instanceof ApplicationCommandError ? error.code : error
     switch (code) {
@@ -274,6 +351,7 @@ const CitationStylesView = ({
   }
 
   const builtIn = styles?.filter(({ source }) => source === 'built-in') ?? []
+  const teamStyles = styles?.filter(({ source }) => source === 'team') ?? []
   const imported = styles?.filter(({ source }) => source === 'custom') ?? []
 
   const renderStyle = (style: LiteratureCitationStyleView): React.JSX.Element => {
@@ -341,7 +419,9 @@ const CitationStylesView = ({
                 <p className="mt-0.5 truncate text-xs text-muted-foreground">
                   {style.source === 'built-in'
                     ? t('Included with Open-Science')
-                    : t('Imported CSL')}
+                    : style.source === 'team'
+                      ? t('Shared by your team')
+                      : t('Imported CSL')}
                   {style.rights ? ` · ${style.rights}` : ''}
                 </p>
               </div>
@@ -457,6 +537,18 @@ const CitationStylesView = ({
               )}
             </span>
           </Button>
+        ) : style.source === 'team' && team?.isTeamAdmin && remoteStyleFor(style) ? (
+          <Button
+            type="button"
+            variant="ghost"
+            size="icon-sm"
+            disabled={mutating}
+            aria-label={t('Delete {{style}}', { style: style.title })}
+            title={t('Delete')}
+            onClick={() => setTeamStylePendingDelete(style)}
+          >
+            <Trash2 className="size-4" aria-hidden="true" />
+          </Button>
         ) : null}
       </li>
     )
@@ -531,6 +623,9 @@ const CitationStylesView = ({
             description={errorMessage()}
           />
         ) : null}
+        {teamError ? (
+          <ErrorNotice inline role="alert" tone="amber" className="mt-5" description={teamError} />
+        ) : null}
 
         {loading && styles === undefined ? (
           <div role="status" className="mt-8 flex items-center gap-2 text-sm text-muted-foreground">
@@ -553,6 +648,91 @@ const CitationStylesView = ({
                 {builtIn.map(renderStyle)}
               </ul>
             </section>
+
+            {team && (team.isAuthenticated || teamStyles.length > 0) ? (
+              <section aria-labelledby="team-citation-styles">
+                <div className="mb-2 flex items-baseline justify-between gap-3 px-1">
+                  <h3
+                    id="team-citation-styles"
+                    className="flex items-center gap-2 text-sm font-semibold"
+                  >
+                    {t('Team styles')}
+                    {teamStyles.length > 0 ? (
+                      <span className="text-xs font-normal tabular-nums text-muted-foreground">
+                        {teamStyles.length}
+                      </span>
+                    ) : null}
+                  </h3>
+                  {team.isTeamAdmin ? (
+                    <div className="flex items-center gap-2">
+                      <input
+                        ref={teamInputRef}
+                        type="file"
+                        disabled={mutating}
+                        accept=".csl,application/xml,text/xml"
+                        className="sr-only"
+                        aria-label={t('Import team style')}
+                        onChange={(event) => {
+                          const file = event.currentTarget.files?.[0]
+                          event.currentTarget.value = ''
+                          if (!file) return
+                          if (!file.name.toLowerCase().endsWith('.csl')) {
+                            setTeamError(t('Choose a .csl file.'))
+                            return
+                          }
+                          if (file.size > LITERATURE_CSL_MAX_BYTES) {
+                            setTeamError(t('The CSL file must be 1 MB or smaller.'))
+                            return
+                          }
+                          void file.text().then((content) => importTeamStyle(content))
+                        }}
+                      />
+                      <Button
+                        type="button"
+                        variant="outline"
+                        size="sm"
+                        disabled={mutating}
+                        aria-busy={teamImporting}
+                        onClick={() => teamInputRef.current?.click()}
+                      >
+                        {teamImporting ? (
+                          <LoaderCircle
+                            className="size-4 animate-spin motion-reduce:animate-none"
+                            aria-hidden="true"
+                          />
+                        ) : (
+                          <Upload className="size-4" aria-hidden="true" />
+                        )}
+                        {teamImporting ? t('Importing…') : t('Import team style')}
+                      </Button>
+                    </div>
+                  ) : null}
+                </div>
+                {teamStyles.length > 0 ? (
+                  <ul className="divide-y divide-border-300/80 overflow-hidden rounded-xl border border-border-300/80 bg-bg-000">
+                    {teamStyles.map(renderStyle)}
+                  </ul>
+                ) : (
+                  <div className="flex min-h-28 items-center gap-3 rounded-xl border border-dashed border-border-300/80 px-5 py-4">
+                    <FileText
+                      className="size-5 shrink-0 text-muted-foreground"
+                      aria-hidden="true"
+                    />
+                    <div>
+                      <p className="flex items-center gap-2 text-sm font-medium">
+                        {t('No team citation styles')}
+                        <Badge variant="outline">{t('Team')}</Badge>
+                      </p>
+                      <p className="mt-1 text-sm text-muted-foreground">
+                        {team.isTeamAdmin
+                          ? t('Import a CSL style to share it with everyone in your team.')
+                          : t('A team administrator can share citation styles with the team.')}
+                      </p>
+                    </div>
+                  </div>
+                )}
+              </section>
+            ) : null}
 
             <section aria-labelledby="imported-citation-styles">
               <div className="mb-2 flex items-baseline justify-between gap-3 px-1">
@@ -582,6 +762,39 @@ const CitationStylesView = ({
           </div>
         )}
       </div>
+      <ConfirmActionDialog
+        open={teamConflictContent !== undefined}
+        title={t('Replace team citation style?')}
+        description={t(
+          'A team citation style with this ID already exists. Replacing it updates the style for everyone.'
+        )}
+        cancelLabel={t('Cancel')}
+        confirmLabel={t('Replace style')}
+        loadingLabel={t('Replacing…')}
+        loading={teamImporting}
+        onCancel={() => {
+          if (!teamImporting) setTeamConflictContent(undefined)
+        }}
+        onConfirm={() => {
+          if (teamConflictContent) void importTeamStyle(teamConflictContent, true)
+        }}
+      />
+      <ConfirmActionDialog
+        open={teamStylePendingDelete !== undefined}
+        title={t('Delete team citation style?')}
+        description={t(
+          'This citation style is removed from the team library for everyone. This cannot be undone.'
+        )}
+        cancelLabel={t('Cancel')}
+        confirmLabel={t('Delete')}
+        loadingLabel={t('Deleting…')}
+        destructive
+        loading={deletingTeamStyle}
+        onCancel={() => {
+          if (!deletingTeamStyle) setTeamStylePendingDelete(undefined)
+        }}
+        onConfirm={() => void deleteTeamStyle()}
+      />
     </>
   )
 }

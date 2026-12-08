@@ -19,6 +19,8 @@ import { creatorLabel } from '../literature-item-display'
 import { LiteratureCitationStatus, type CitationStatusModel } from './LiteratureCitationStatus'
 import type { CitationGraphNode, CitationMetadata } from './citation-graph'
 import type { CitationGraphController } from './useCitationGraphController'
+import { TeamLibraryBadge } from '../team/TeamLibraryBadge'
+import { teamMatchForIdentifiers, useTeamIdentifierLookup } from '../team/useTeamIdentifierLookup'
 
 export type CitationInspectorModel = Pick<
   CitationGraphController,
@@ -130,6 +132,9 @@ export function LiteratureCitationInspector({
   const [listOpen, setListOpen] = useState(true)
   const [listDirection, setListDirection] = useState<'references' | 'citations'>('references')
   const direction = model.filter === 'all' ? listDirection : model.filter
+  const teamMatches = useTeamIdentifierLookup(
+    (graph?.nodes ?? []).flatMap((node) => node.record.item.identifiers ?? [])
+  )
   const listScroll = useRef({ references: 0, citations: 0 })
   const pane = useRef<HTMLElement>(null)
   const outer = useRef<HTMLDivElement>(null)
@@ -271,6 +276,14 @@ export function LiteratureCitationInspector({
             ) : null}
           </span>
         </Row>
+        {(() => {
+          const match = teamMatchForIdentifiers(teamMatches, node.record.item.identifiers ?? [])
+          return match ? (
+            <div className="px-2">
+              <TeamLibraryBadge match={match} />
+            </div>
+          ) : null
+        })()}
         {!selecting && selectedNode?.id === node.id ? (
           <div className="px-2 pb-1.5 pl-5">
             <div className="flex items-center gap-1">

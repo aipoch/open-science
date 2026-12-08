@@ -16,6 +16,8 @@ import type { LiteratureItemInput } from '@aipoch/literature-library/item'
 import { useLiteratureHost } from '../renderer-host'
 import { LiteratureTable, LiteratureTextTooltip } from '../LiteratureTable'
 import { LiteratureImportDialogFrame } from './LiteratureImportDialogFrame'
+import { TeamLibraryBadge } from '../team/TeamLibraryBadge'
+import { teamMatchForIdentifiers, useTeamIdentifierLookup } from '../team/useTeamIdentifierLookup'
 
 export function LiteratureLinkImportDialog({
   onClose,
@@ -36,6 +38,7 @@ export function LiteratureLinkImportDialog({
   const [error, setError] = useState<string>()
   const [results, setResults] = useState<{ input: string; item?: LiteratureItemInput }[]>([])
   const canReview = !busy && results.some((row) => row.item)
+  const teamMatches = useTeamIdentifierLookup(results.flatMap((row) => row.item?.identifiers ?? []))
   const isArxiv = input
     .split(/\r?\n/u)
     .some((line) => parseLiteratureLink(line)?.startsWith('arxiv:'))
@@ -238,6 +241,16 @@ export function LiteratureLinkImportDialog({
                         {row.item?.title ?? t('Lookup failed')}
                       </span>
                     </LiteratureTextTooltip>
+                    {row.item
+                      ? (() => {
+                          const match = teamMatchForIdentifiers(teamMatches, row.item.identifiers)
+                          return match ? (
+                            <div className="mt-1">
+                              <TeamLibraryBadge match={match} />
+                            </div>
+                          ) : null
+                        })()
+                      : null}
                   </td>
                 </tr>
               ))}
