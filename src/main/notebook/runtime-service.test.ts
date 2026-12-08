@@ -19290,6 +19290,7 @@ describe('executeShell folder access approval', () => {
     const grantedBg = await service.getBackgroundRun({
       projectId: 'default-project',
       sessionId: 'folder-approval-bg',
+      workspaceCwd: root,
       runId: grantedReceipt.runId
     })
     expect(grantedBg.run.text.stderr).toContain(
@@ -19310,6 +19311,7 @@ describe('executeShell folder access approval', () => {
     const deniedBg = await service.getBackgroundRun({
       projectId: 'default-project',
       sessionId: 'folder-approval-bg',
+      workspaceCwd: root,
       runId: deniedReceipt.runId
     })
     expect(deniedBg.run.text.stderr).toContain(
