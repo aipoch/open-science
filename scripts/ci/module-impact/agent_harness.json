@@ -17,7 +17,6 @@
     "packages/agent-harness/src/index.ts",
     "packages/agent-harness/src/index.test.ts",
     "packages/agent-harness/src/compaction.ts",
-    "packages/agent-harness/src/compaction-summary.ts",
     "packages/agent-harness/src/compaction.test.ts",
     "packages/agent-harness/tsc.cjs",
     "packages/agent-harness/tsconfig.dev.json",

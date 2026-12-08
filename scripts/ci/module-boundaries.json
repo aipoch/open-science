@@ -819,7 +819,6 @@
         "packages/agent-harness/package.json",
         "packages/agent-harness/src/index.ts",
         "packages/agent-harness/src/compaction.ts",
-        "packages/agent-harness/src/compaction-summary.ts",
         "packages/agent-harness/tsc.cjs",
         "packages/agent-harness/tsconfig.dev.json",
         "packages/agent-harness/tsconfig.json",
