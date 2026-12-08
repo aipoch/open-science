@@ -69,7 +69,15 @@ it('exports the repository-standard English agent package guide', async () => {
   const end = repositoryReadme.indexOf('#### Agent import workflow', start)
   expect(start).toBeGreaterThanOrEqual(0)
   expect(end).toBeGreaterThan(start)
-  const expected = repositoryReadme.slice(start, end).trimEnd() + '\n'
+  const repositoryGuideUrl = 'https://github.com/aipoch/open-science/blob/main/README.md'
+  const expected =
+    repositoryReadme
+      .slice(start, end)
+      .trimEnd()
+      .replace(
+        /\]\(([^)\s]+)\)/g,
+        (_, target: string) => `](${new URL(target, repositoryGuideUrl)})`
+      ) + '\n'
   const readme = await readFile(join(directory, 'README.md'))
   const metadata = await readMetadata(directory)
   const readmeEntry = manifest.inventory.find((entry) => entry.path === 'README.md')
