@@ -75,7 +75,7 @@ function setup(
   const caller = (
     surface: 'electron' | 'web' = 'electron',
     authority: Partial<
-      Pick<CallerContext, 'principalKind' | 'actionOrigin' | 'isAuthorizationCurrent'>
+      Pick<CallerContext, 'location' | 'principalKind' | 'actionOrigin' | 'isAuthorizationCurrent'>
     > = {}
   ): ReturnType<ApplicationCallerLeaseRegistry['acquire']> & {
     clientId: string
@@ -211,26 +211,37 @@ describe('shared reproducibility command ownership', () => {
     value.router.dispose()
   })
 
-  it('does not grant browser callers desktop checks or export dialogs', async () => {
+  it('allows local browser reproducibility and browser exports while keeping remote callers blocked', async () => {
     const value = setup()
     const caller = value.caller('web')
+    await value.router.dispatcher.invoke(
+      dataContentApplicationCommands.reproducibilityStart,
+      caller.invocation
+    )
+    expect(value.owner.start).toHaveBeenCalledOnce()
+    expect(value.report).not.toHaveBeenCalled()
+    await value.router.dispatcher.invoke(
+      dataContentApplicationCommands.reproducibilityGetCheck,
+      caller.invocation
+    )
+    expect(value.owner.getCheck).toHaveBeenCalledWith(request, value.owner.start.mock.calls[0][1])
+    const remote = value.caller('web', { location: 'remote' })
     await expect(
       value.router.dispatcher.invoke(
         dataContentApplicationCommands.reproducibilityStart,
-        caller.invocation
+        remote.invocation
       )
-    ).rejects.toThrow('desktop app')
-    await expect(
-      value.router.dispatcher.invoke(
-        dataContentApplicationCommands.reproducibilityExportEnvironmentLock,
-        {
-          ...caller.invocation,
-          args: [{ ...request, lockChecksum: 'a'.repeat(64) }]
-        }
-      )
-    ).rejects.toThrow('desktop app')
-    expect(value.owner.start).not.toHaveBeenCalled()
-    expect(value.dependencies.exportEnvironmentLock).not.toHaveBeenCalled()
+    ).rejects.toThrow('on the local app')
+    const exportRequest = { ...request, lockChecksum: 'a'.repeat(64) }
+    await value.router.dispatcher.invoke(
+      dataContentApplicationCommands.reproducibilityExportEnvironmentLock,
+      { ...caller.invocation, args: [exportRequest] }
+    )
+    expect(value.dependencies.exportEnvironmentLock).toHaveBeenCalledExactlyOnceWith(
+      caller.clientId,
+      exportRequest,
+      { browserDownload: true }
+    )
     value.router.dispose()
     value.leases.dispose()
   })
@@ -248,7 +259,8 @@ describe('shared reproducibility command ownership', () => {
     )
     expect(value.dependencies.exportEnvironmentLock).toHaveBeenCalledExactlyOnceWith(
       caller.clientId,
-      input
+      input,
+      { browserDownload: false }
     )
     value.router.dispose()
     value.leases.dispose()

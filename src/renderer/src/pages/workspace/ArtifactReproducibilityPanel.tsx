@@ -8,6 +8,7 @@ import {
   EnvironmentRestoreHint,
   ReproducibilityLogViewport
 } from './ReproducibilityProgress'
+import { saveBrowserExport } from '@/lib/save-browser-export'
 import type { LucideIcon } from 'lucide-react'
 import {
   AlertCircle,
@@ -49,7 +50,7 @@ import {
 import { ReproducibilityStartPreview } from './ReproducibilityStartPreview'
 import { previewNodeStart } from './artifact-reproducibility-start'
 import { DEFAULT_OUTPUT_COMPARISON_POLICY } from '@aipoch/reproducibility/comparison'
-import { Popover, PopoverContent, PopoverTrigger } from '@/components/ui/popover'
+import { Popover, PopoverPanel, PopoverTrigger } from '@/components/ui/popover'
 import { Tooltip, TooltipContent, TooltipProvider, TooltipTrigger } from '@/components/ui/tooltip'
 import { cn } from '@/lib/utils'
 import type {
@@ -990,7 +991,8 @@ export const ArtifactReproducibilityPanel = ({
     artifactVersion &&
     window.api?.artifacts.startReproducibilityCheck &&
     window.api.artifacts.cancelReproducibilityCheck &&
-    window.api.artifacts.onReproducibilityCheckChanged
+    (window.api.artifacts.onReproducibilityCheckChanged ||
+      window.api.artifacts.getReproducibilityCheck)
   )
   const exportApiAvailable = Boolean(
     artifactVersion && artifactName && window.api?.artifacts.exportReproducibilityReceipt
@@ -1076,11 +1078,14 @@ export const ArtifactReproducibilityPanel = ({
     setExportError(undefined)
     setExportingReceiptChecksum(receipt.receiptChecksum)
     try {
-      await window.api.artifacts.exportReproducibilityReceipt({
+      const result = await window.api.artifacts.exportReproducibilityReceipt({
         ...artifactVersion,
         receiptChecksum: receipt.receiptChecksum,
         suggestedName: artifactName
       })
+      if (!(await saveBrowserExport(result)).saved) {
+        setExportError(t('Verification record could not be exported.'))
+      }
     } catch {
       setExportError(t('Verification record could not be exported.'))
     } finally {
@@ -1155,11 +1160,11 @@ export const ArtifactReproducibilityPanel = ({
     }
   }
   useEffect(() => {
-    if (!artifactVersion || !window.api?.artifacts.onReproducibilityCheckChanged) return
+    if (!artifactVersion || !window.api?.artifacts) return
     let active = true
     let receivedEvent = false
     // Subscribe before reading the snapshot: progress may advance while IPC is in flight.
-    const unsubscribe = window.api.artifacts.onReproducibilityCheckChanged((state) => {
+    const unsubscribe = window.api.artifacts.onReproducibilityCheckChanged?.((state) => {
       if (
         !active ||
         state.request.projectId !== artifactVersion.projectId ||
@@ -1184,11 +1189,44 @@ export const ArtifactReproducibilityPanel = ({
     }
     return () => {
       active = false
-      unsubscribe()
+      unsubscribe?.()
     }
     // The key resets the subscription's identity guard without making the object reference an API.
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [artifactVersionKey])
+  // The Web event stream is shared by documents. Read progress through the calling
+  // document's own lease, and only while a check is running.
+  useEffect(() => {
+    const read = window.api?.artifacts?.getReproducibilityCheck
+    if (
+      !read ||
+      window.api.artifacts.onReproducibilityCheckChanged ||
+      !artifactVersion ||
+      checkState?.status !== 'running'
+    )
+      return
+    let active = true
+    let timer: ReturnType<typeof setTimeout>
+    const poll = async (): Promise<void> => {
+      try {
+        const state = await read(artifactVersion)
+        if (!active) return
+        if (state) applyCheckState(state)
+        else setCheckState(undefined)
+      } catch {
+        // Transient transport errors are retried while the view is mounted.
+      } finally {
+        if (active) timer = setTimeout(poll, 1000)
+      }
+    }
+    timer = setTimeout(poll, 1000)
+    return () => {
+      active = false
+      clearTimeout(timer)
+    }
+    // The request and its owner stay fixed for this attempt.
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [artifactVersionKey, checkState?.attemptId, checkState?.status])
   useEffect(() => {
     if (!artifactVersion || !window.api?.artifacts.listReproducibilityReceipts) return
     let active = true
@@ -2374,7 +2412,8 @@ export const ArtifactReproducibilityPanel = ({
                       {t('View details')}
                     </Button>
                   </PopoverTrigger>
-                  <PopoverContent
+                  <PopoverPanel
+                    layout="custom"
                     data-capture-issue-details
                     aria-label={t('Areas needing attention')}
                     side="top"
@@ -2409,7 +2448,7 @@ export const ArtifactReproducibilityPanel = ({
                         </li>
                       ))}
                     </ul>
-                  </PopoverContent>
+                  </PopoverPanel>
                 </Popover>
               ) : null}
             </div>

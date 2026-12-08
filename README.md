@@ -51,17 +51,17 @@
   <a href="./docs/es/README.md"><img alt="Español README" src="https://img.shields.io/badge/Español-d9d9d9"></a>
 </p>
 
-### 💡 AIPOCH Open-Science v1.4.1 updates
+### 💡 AIPOCH Open-Science v1.4.2 updates
 
-_December 2, 2026_
+_December 4, 2026_
 
-- **Research films in 3D**: Turn a finished conversation branch into a narrated 3D scene video, with a new authoring skill that prepares the exhibit assets.
-- **Research films in the browser**: Generate and export session films from the local web app, and play them back in a paired browser through an isolated viewer.
-- **A workbench for every session**: A new Artifacts tab lists what a session produced, grouped by turn, with grid or list layout and a download-all action.
-- **Quick tasks you can preview**: Research quick tasks now carry templated prompts — hover to preview them, fill in the placeholders, and edit the wording before sending.
-- **See and stop your Notebooks**: Local Notebook resources are grouped by project and session with open and stop controls, and a closed session resumes with one click.
+- **Correct the agent mid-run**: **Send now** delivers a follow-up to the built-in Agent while a turn is still running, so a correction lands before the turn goes any further.
+- **Retry a failed turn without a new branch**: Retrying the latest failed turn continues the original conversation and message, keeping the earlier output, the failure diagnostics, and the draft that had not been sent.
+- **A team skill marketplace**: Browse, preview, install, and update the skills your team publishes, and share a local skill back to your team.
+- **Team points in the call history**: When a model is served by a Team server, the points each call — and each turn — used are shown in the message footer and in the context window dialog.
+- **Lab is now Team**: The team feature is renamed across navigation, model pickers, and settings; existing servers, cases, and skills keep working.
 
-[View the full v1.4.1 release notes](https://github.com/aipoch/open-science/releases/tag/v1.4.1)
+[View the full v1.4.2 release notes](https://github.com/aipoch/open-science/releases/tag/v1.4.2)
 
 <a id="share-your-research"></a>
 
@@ -318,6 +318,7 @@ AIPOCH evaluated Open-Science on research tasks ranging from literature search t
 | Write a cited answer                  | ScholarQA-CS2, 100 validation questions   | **0.9289/1** composite quality score. Official test references use different questions. |
 | Carry out a workflow                  | ASI-Bench, local runs with the same model | **59.46** on B4 (Codex 55.45) and **56.11** on B2 (Codex 56.09).                        |
 | Reproduce ML/NLP experiments          | AstaBench SUPER-Expert test, 45 tasks     | **46.30%** output_match/mean in a local run with DeepSeek Flash/Max.                    |
+| Repair scientific software            | SWE-bench Science, 119 tasks              | **52.10%** passed (62/119) in a local run with GPT-6 Astra.                             |
 | Execute scientific workflows          | TB-Science 0.1 (70 tasks)                 | **69.05%** (145/210 local runs; GPT-6 Astra/max); no official rank or public run logs.  |
 | Reproduce published results           | CORE-Bench-Hard                           | **36/37** tasks correct (97.30%, including retests).                                    |
 | Analyze biomedical data               | BiomniBench-DA, Public 50                 | **79.05** mean judge score (81.04 and 77.06, weighted equally).                         |
@@ -327,9 +328,9 @@ AIPOCH evaluated Open-Science on research tasks ranging from literature search t
 <details>
 <summary>Evaluation scope and reports</summary>
 
-These local runs used different metrics, models, and task sets from August to November 2026. The scores describe those runs. They were not rerun for this release.
+These local runs used different metrics, models, and task sets from August to December 2026. The scores describe those runs. They were not rerun for this release.
 
-[Evaluation overview](https://aipoch.com/benchmark/open-science) · [CORE-Bench-Hard report](https://aipoch.com/blog/aipoch-open-science-core-bench-hard) · [BiomniBench-DA report](https://aipoch.com/blog/open-science-biomnibench-da) · [TB-Science 0.1 local result](https://aipoch.com/blog/aipoch-open-science-terminal-bench-science-local-result) · [SUPER-Expert local result](https://aipoch.com/blog/aipoch-open-science-astabench-super-expert-local-result) · [ArxivDIGESTables-Clean · report](https://aipoch.com/blog/aipoch-open-science-arxivdigestables-clean)
+[Evaluation overview](https://aipoch.com/benchmark/open-science) · [CORE-Bench-Hard report](https://aipoch.com/blog/aipoch-open-science-core-bench-hard) · [BiomniBench-DA report](https://aipoch.com/blog/open-science-biomnibench-da) · [TB-Science 0.1 local result](https://aipoch.com/blog/aipoch-open-science-terminal-bench-science-local-result) · [SUPER-Expert local result](https://aipoch.com/blog/aipoch-open-science-astabench-super-expert-local-result) · [SWE-bench Science local result](https://aipoch.com/blog/aipoch-open-science-swe-bench-science-local-result) · [ArxivDIGESTables-Clean · report](https://aipoch.com/blog/aipoch-open-science-arxivdigestables-clean)
 
 </details>
 

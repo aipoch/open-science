@@ -589,7 +589,11 @@ export class AgentBackendResolver {
                 }
               }
             : {}),
-          providerTransportLease: { setTarget: () => false, release: lease.release }
+          providerTransportLease: {
+            setTarget: () => false,
+            beginTeamTurn: lease.beginTeamTurn,
+            release: lease.release
+          }
         }
       } catch (error) {
         await lease.release()

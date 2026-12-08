@@ -91,7 +91,7 @@ export type ComposerSendSnapshot = {
 export type MessageQueuePhase = 'queued' | 'interrupting' | 'sending' | 'error'
 
 export type MessageQueueError = {
-  kind: 'branch' | 'send' | 'edit' | 'cancel'
+  kind: 'branch' | 'send' | 'edit' | 'cancel' | 'delivery-unconfirmed'
   detail?: string
 }
 

@@ -11,3 +11,9 @@ export class ManagedFileVersionError extends Error {
     super(message, options)
   }
 }
+
+export class UnsupportedLegacyArtifactIdError extends ManagedFileVersionError {
+  constructor() {
+    super('INVALID_REQUEST', 'Invalid legacy artifact id.')
+  }
+}

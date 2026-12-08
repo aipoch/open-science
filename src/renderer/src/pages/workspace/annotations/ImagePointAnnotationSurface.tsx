@@ -2,7 +2,7 @@ import { useEffect, useLayoutEffect, useMemo, useRef, useState } from 'react'
 import { useTranslation } from 'react-i18next'
 
 import { Button } from '@/components/ui/button'
-import { Popover, PopoverAnchor, PopoverContent } from '@/components/ui/popover'
+import { Popover, PopoverAnchor, PopoverPanel } from '@/components/ui/popover'
 import { Textarea } from '@/components/ui/textarea'
 import type { PreviewFileItem } from '@/stores/preview-workbench-contract'
 import type { Annotation, ImagePointAnnotation } from '../../../../../shared/annotation-contract'
@@ -331,14 +331,16 @@ const ImagePointAnnotationSurface = ({
               {displayNumber}
             </span>
           </PopoverAnchor>
-          <PopoverContent
+          <PopoverPanel
+            aria-label={t('Image point {{number}}', { number: displayNumber })}
             align="start"
             side="bottom"
             collisionPadding={8}
             // Preview dialogs and the expanded workbench surface sit at z-[60]/z-[61]. Radix
             // portals this editor to document.body, so it needs the shared floating-layer tier or
             // only the pending point remains visible in full-screen previews.
-            className="z-[70] w-80 space-y-3 border border-border bg-popover p-3 text-popover-foreground"
+            className="z-[70] w-80"
+            bodyClassName="space-y-3 p-3"
             onOpenAutoFocus={(event) => {
               if (pendingMode === 'preview') return
               // Textarea autoFocus owns the useful first focus target.
@@ -347,6 +349,59 @@ const ImagePointAnnotationSurface = ({
                 document.querySelector<HTMLTextAreaElement>('[data-image-annotation-note]')?.focus()
               )
             }}
+            footer={
+              <>
+                {pendingMode === 'preview' && pendingIsDraft && pending.annotationId && onRemove ? (
+                  <Button
+                    type="button"
+                    variant="ghost"
+                    size="xs"
+                    onClick={() => {
+                      if (!pending.annotationId) return
+                      onRemove(pending.annotationId)
+                      clearPending()
+                    }}
+                  >
+                    {t('Delete')}
+                  </Button>
+                ) : null}
+                {pendingMode === 'preview' ? (
+                  pendingIsDraft ? (
+                    <Button type="button" size="xs" onClick={() => setPendingMode('edit')}>
+                      {t('Edit')}
+                    </Button>
+                  ) : (
+                    <Button type="button" size="xs" onClick={clearPending}>
+                      {t('Close')}
+                    </Button>
+                  )
+                ) : (
+                  <>
+                    <Button
+                      type="button"
+                      variant="ghost"
+                      size="xs"
+                      onClick={() => {
+                        if (pending.annotationId) {
+                          setNote(
+                            visibleAnnotations.find(
+                              ({ annotation }) => annotation.id === pending.annotationId
+                            )?.annotation.note ?? ''
+                          )
+                          setPendingMode('preview')
+                          setNoteRequired(false)
+                        } else clearPending()
+                      }}
+                    >
+                      {t('Cancel')}
+                    </Button>
+                    <Button type="button" size="xs" onClick={addPending}>
+                      {pending.annotationId ? t('Save') : t('Annotate')}
+                    </Button>
+                  </>
+                )}
+              </>
+            }
           >
             <div className="text-xs font-semibold">
               {t('Image point {{number}}', { number: displayNumber })}
@@ -382,58 +437,7 @@ const ImagePointAnnotationSurface = ({
                 ) : null}
               </>
             )}
-            <div className="flex justify-end gap-2">
-              {pendingMode === 'preview' && pendingIsDraft && pending.annotationId && onRemove ? (
-                <Button
-                  type="button"
-                  variant="ghost"
-                  size="sm"
-                  onClick={() => {
-                    if (!pending.annotationId) return
-                    onRemove(pending.annotationId)
-                    clearPending()
-                  }}
-                >
-                  {t('Delete')}
-                </Button>
-              ) : null}
-              {pendingMode === 'preview' ? (
-                pendingIsDraft ? (
-                  <Button type="button" size="sm" onClick={() => setPendingMode('edit')}>
-                    {t('Edit')}
-                  </Button>
-                ) : (
-                  <Button type="button" size="sm" onClick={clearPending}>
-                    {t('Close')}
-                  </Button>
-                )
-              ) : (
-                <>
-                  <Button
-                    type="button"
-                    variant="ghost"
-                    size="sm"
-                    onClick={() => {
-                      if (pending.annotationId) {
-                        setNote(
-                          visibleAnnotations.find(
-                            ({ annotation }) => annotation.id === pending.annotationId
-                          )?.annotation.note ?? ''
-                        )
-                        setPendingMode('preview')
-                        setNoteRequired(false)
-                      } else clearPending()
-                    }}
-                  >
-                    {t('Cancel')}
-                  </Button>
-                  <Button type="button" size="sm" onClick={addPending}>
-                    {pending.annotationId ? t('Save') : t('Annotate')}
-                  </Button>
-                </>
-              )}
-            </div>
-          </PopoverContent>
+          </PopoverPanel>
         </Popover>
       ) : null}
     </div>

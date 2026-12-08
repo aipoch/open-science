@@ -21,6 +21,11 @@ import {
   listAllSessionArtifacts,
   SessionArtifactIndexIncompleteError
 } from './session-artifact-download-data'
+import {
+  downloadArtifactsIndividually,
+  isLocalWebArtifactDownload
+} from './browser-artifact-download'
+import { chooseDownloadDirectory } from '../../../web/download-destination'
 
 type DownloadSessionArtifactsDialogProps = {
   session: ChatSession | undefined
@@ -144,10 +149,48 @@ const DownloadSessionArtifactsDialog = ({
 
   const downloadSelected = async (): Promise<void> => {
     if (!session || selectedArtifacts.length === 0 || isDownloading) return
-    const operationId = transfer.begin(selectedArtifacts.length)
+    const { operationId, browserSignal } = transfer.begin(
+      selectedArtifacts.length,
+      isLocalWebArtifactDownload()
+    )
     setIsDownloading(true)
     setDownloadError(undefined)
     try {
+      if (browserSignal) {
+        const directory = await chooseDownloadDirectory()
+        if (directory === null) {
+          setSelectedIds(new Set(selectedArtifacts.map((artifact) => artifact.id)))
+          return
+        }
+        const result = await downloadArtifactsIndividually(
+          selectedArtifacts,
+          browserSignal,
+          transfer.report,
+          directory
+        )
+        if (result.cancelled) {
+          setSelectedIds(new Set(result.failedIds))
+          setDownloadError({
+            kind: 'raw',
+            message: t(
+              'Download cancelled. Completed files were kept; remaining files stay selected.'
+            )
+          })
+          return
+        }
+        if (result.failedIds.length) {
+          setSelectedIds(new Set(result.failedIds))
+          setDownloadError({
+            kind: 'partial',
+            downloaded: result.completedIds.length,
+            total: selectedArtifacts.length,
+            failed: result.failedIds.length
+          })
+          return
+        }
+        onClose()
+        return
+      }
       const result = await window.api.saveSessionArtifacts({
         operationId,
         projectId: session.projectId,
@@ -378,7 +421,9 @@ const DownloadSessionArtifactsDialog = ({
                 className={dialogCancelButtonClassName}
                 disabled={
                   isDownloading &&
-                  (transfer.cancelPending || typeof window.api.cancelArtifactSave !== 'function')
+                  (transfer.cancelPending ||
+                    (!isLocalWebArtifactDownload() &&
+                      typeof window.api.cancelArtifactSave !== 'function'))
                 }
                 onClick={() => {
                   if (isDownloading) void transfer.cancel()

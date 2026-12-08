@@ -18,7 +18,6 @@ const promptA = 'Retry the slow save in A'
 const promptB = 'Send independently in B'
 const attachment = 'timeout-notes.txt'
 const markers = [seedA, seedB, promptA, promptB]
-const editor = (page: Page): Locator => page.getByRole('textbox', { name: 'Ask anything' })
 const thinking = (page: Page): Locator => page.getByTestId('open-science-thinking-indicator')
 const transcript = (page: Page): Locator =>
   page.getByRole('region', { name: 'Conversation', exact: true })
@@ -41,14 +40,19 @@ type StorageProbe = {
   appendIds: string[]
   messageId?: string
   cleanups: number
-  timeout?: RendererFailureReport['sessionWrite']
   sendTrace: SendAttemptEvent[]
 }
 
-for (const phase of ['earlier-save', 'prepare-prompt', 'append-user'] as const) {
-  test(`recovers a slow ${phase} acknowledgement across projects without submitting twice`, async ({
+for (const [phase, stop] of [
+  ['earlier-save', undefined],
+  ['prepare-prompt', undefined],
+  ['append-user', undefined],
+  ['append-user', 'after commit'],
+  ['prepare-prompt', 'before commit']
+] as const) {
+  test(`recovers a slow ${phase} acknowledgement${stop ? ` with Stop ${stop}` : ''} across projects without submitting twice`, async ({
     app
-  }) => {
+  }, testInfo) => {
     const requests: string[] = []
     const server = createServer(async (request, response) => {
       const chunks: Buffer[] = []
@@ -123,7 +127,7 @@ for (const phase of ['earlier-save', 'prepare-prompt', 'append-user'] as const) 
 
       const electron = (app as unknown as { application: ElectronApplication }).application
       await electron.evaluate(
-        ({ ipcMain }, { sessionId, phase }) => {
+        ({ ipcMain }, { sessionId, phase, stop }) => {
           const handlers = (
             ipcMain as unknown as {
               _invokeHandlers: Map<
@@ -152,9 +156,6 @@ for (const phase of ['earlier-save', 'prepare-prompt', 'append-user'] as const) 
           }
           Object.assign(globalThis, { sendStorageFixture: { state, release: gate.resolve } })
           ipcMain.on('diagnostics:renderer-failure', (_, report: RendererFailureReport) => {
-            const storage = report.sessionWrite
-            if (storage?.sessionId === sessionId && storage.recovery?.event === 'send-timeout')
-              state.timeout = storage
             const send = report.sendAttempt
             if (send?.sessionId === sessionId) state.sendTrace.push(send)
           })
@@ -181,20 +182,30 @@ for (const phase of ['earlier-save', 'prepare-prompt', 'append-user'] as const) 
               if (command.kind === 'append-user' && command.message)
                 state.appendIds.push(command.message.id)
             }
+            const matches = commands.some((command) => command.kind === phase)
+            if (stop === 'before commit' && matches && !state.held) {
+              state.held = true
+              await gate.promise
+              try {
+                return await original(event, request, options)
+              } finally {
+                state.released = true
+              }
+            }
             const result = await original(event, request, options)
             if (commands.some((command) => command.kind === 'rollback-prompt')) state.cleanups += 1
             // Delay the database acknowledgement so the message can be durable while the sender still awaits confirmation.
             if (
               !state.held &&
               request.id === sessionId &&
-              (commands.some((command) => command.kind === phase) ||
+              (matches ||
                 (phase === 'earlier-save' && options?.conflictRebaseFields?.includes('pinned')))
             )
               await delayAcknowledgement()
             return result
           })
         },
-        { sessionId: a, phase }
+        { sessionId: a, phase, stop }
       )
       releaseWrite = () =>
         electron.evaluate(() => {
@@ -251,81 +262,58 @@ for (const phase of ['earlier-save', 'prepare-prompt', 'append-user'] as const) 
       expect((await probe()).released).toBe(false)
       expect(requests.filter((marker) => marker === promptA)).toHaveLength(0)
 
-      if (phase === 'append-user') {
-        // Conversation A times out while the user is still viewing conversation B.
-        await expect.poll(async () => (await probe()).timeout?.recovery?.event).toBe('send-timeout')
-        await expect(reply(page, promptB)).toBeVisible()
-      }
-
-      await openProjectSession(page, projectA, a)
-      await expect(page.getByRole('heading', { name: 'Message not sent' })).toBeVisible()
-      await expect(
-        page.getByText(
-          'Your draft is in the message box below. Wait until Send again is available.'
-        )
-      ).toBeVisible()
-      await expect(thinking(page)).toHaveCount(0)
-      await expect(editor(page)).toContainText(promptA)
-      await expect(page.getByText(attachment, { exact: true })).toBeVisible()
-      const retry = page.getByRole('button', { name: 'Send again', exact: true })
-      await expect(retry).toBeDisabled()
-      await page.getByRole('button', { name: 'Send message', exact: true }).click()
-      await expect(editor(page)).toContainText(promptA)
-      expect(requests.filter((marker) => marker === promptA)).toHaveLength(0)
-
-      await releaseWrite()
-      await expect
-        .poll(async () => await probe())
-        .toMatchObject({
-          released: true,
-          cleanups: phase === 'earlier-save' ? 0 : 1
-        })
-      await expect(page.getByText('Review your draft below, then select Send again.')).toBeVisible()
-      await expect(retry).toBeEnabled()
-      await retry.click()
-      await expect(reply(page, promptA)).toBeVisible()
-      const { messageId, appendIds, timeout, sendTrace } = await probe()
-      expect([...new Set(appendIds)]).toEqual([messageId])
       const operation =
         phase === 'earlier-save'
           ? 'flush-before-send'
           : phase === 'append-user'
             ? 'flush-before-dispatch'
             : phase
-      expect(timeout).toMatchObject({
-        sessionId: a,
-        projectId: expect.any(String),
-        recovery: {
-          promptMessageId: messageId,
-          elapsedMs: expect.any(Number),
-          operation
+      await expect
+        .poll(
+          async () =>
+            (await probe()).sendTrace.some(
+              (event) => event.phase === operation && event.result === 'slow'
+            ),
+          { timeout: 30_000 }
+        )
+        .toBe(true)
+      await openProjectSession(page, projectA, a)
+      await expect(page.getByTestId('composer-running-control-slot')).toBeVisible()
+      await expect(page.getByRole('heading', { name: 'Message not sent' })).toHaveCount(0)
+      expect(requests.filter((marker) => marker === promptA)).toHaveLength(0)
+      if (stop) {
+        await page.getByRole('button', { name: 'Cancel run' }).click()
+        await expect(page.getByRole('textbox', { name: 'Ask anything' })).toHaveText(promptA)
+        await expect.poll(async () => (await probe()).cleanups).toBeGreaterThan(0)
+        expect((await probe()).released).toBe(false)
+        await page.getByRole('button', { name: 'Send message', exact: true }).click()
+        await expect(reply(page, promptA)).toBeVisible()
+        expect((await probe()).released).toBe(false)
+        if (stop === 'after commit') {
+          await page.screenshot({ path: testInfo.outputPath('resent-before-original-ack.png') })
         }
-      })
-      const expired = sendTrace.find(
-        (event) => event.phase === operation && event.result === 'timed-out'
-      )
-      expect(expired).toMatchObject({ promptMessageId: messageId, timeoutMs: 15_000 })
-      expect(sendTrace).toEqual(
-        expect.arrayContaining([
-          expect.objectContaining({
-            sendAttemptId: expired!.sendAttemptId,
-            phase: operation,
-            result: 'late-result'
-          }),
-          expect.objectContaining({
-            sendAttemptId: expired!.sendAttemptId,
-            phase: 'composer-feedback',
-            detail: 'error-reported'
-          })
+        await releaseWrite()
+        await expect.poll(async () => (await probe()).released).toBe(true)
+        expect(await persisted()).toEqual([
+          { id: expect.any(String), outcome: 'completed', attachments: [attachment] }
         ])
+        expect(requests.filter((marker) => marker === promptA)).toHaveLength(1)
+        return
+      }
+      await releaseWrite()
+      await expect(reply(page, promptA)).toBeVisible()
+      const { messageId, appendIds, sendTrace, cleanups } = await probe()
+      expect(cleanups).toBe(0)
+      expect([...new Set(appendIds)]).toEqual([messageId])
+      const slow = sendTrace.find((event) => event.phase === operation && event.result === 'slow')
+      expect(slow).toMatchObject({ promptMessageId: messageId })
+      expect(sendTrace).toContainEqual(
+        expect.objectContaining({
+          sendAttemptId: slow!.sendAttemptId,
+          phase: operation,
+          result: 'completed'
+        })
       )
-      const retryStart = sendTrace.find(
-        (event) =>
-          event.phase === 'send' &&
-          event.result === 'started' &&
-          event.sendAttemptId !== expired!.sendAttemptId
-      )
-      expect(retryStart).toMatchObject({ promptMessageId: messageId })
       await expect
         .poll(persisted)
         .toEqual([{ id: messageId, outcome: 'completed', attachments: [attachment] }])
@@ -338,7 +326,7 @@ for (const phase of ['earlier-save', 'prepare-prompt', 'append-user'] as const) 
   })
 }
 
-test('restores the first conversation draft while its seed acknowledgement is delayed', async ({
+test('keeps the first send in progress until its seed acknowledgement arrives', async ({
   app
 }, testInfo) => {
   await app.completeOnboarding()
@@ -355,6 +343,10 @@ test('restores the first conversation draft while its seed acknowledgement is de
     const save = handlers.get(channel)!
     const gate = Promise.withResolvers<void>()
     Reflect.set(globalThis, 'releaseFirstSessionSave', gate.resolve)
+    ipcMain.on('diagnostics:renderer-failure', (_, report: RendererFailureReport) => {
+      if (report.sendAttempt?.phase === 'save-session' && report.sendAttempt.result === 'slow')
+        Reflect.set(globalThis, 'observedSlowSeed', true)
+    })
     handlers.set(channel, async (...args) => {
       if ((args[1] as { projectId: string }).projectId !== id) return save(...args)
       handlers.set(channel, save)
@@ -371,21 +363,15 @@ test('restores the first conversation draft while its seed acknowledgement is de
   try {
     await submitPromptViaUi(page, text)
     await page.evaluate(() => window.api.locale.setPreference({ preference: 'zh-Hans' }))
-    const resend = page.getByRole('button', { name: '重新发送', exact: true })
-    await expect(page.getByRole('heading', { name: '消息未发送', exact: true })).toBeVisible({
-      timeout: 30_000
-    })
-    await expect(
-      page.getByText('草稿还在下方输入框里。请稍等，直到可以点击“重新发送”。')
-    ).toBeVisible()
-    await expect(page.getByRole('textbox').filter({ hasText: text })).toBeVisible()
-    await expect(resend).toBeDisabled()
+    await expect
+      .poll(() => electron.evaluate(() => Boolean(Reflect.get(globalThis, 'observedSlowSeed'))), {
+        timeout: 30_000
+      })
+      .toBe(true)
+    await expect(page.getByTestId('composer-running-control-slot')).toBeVisible()
+    await expect(page.getByRole('heading', { name: '消息未发送' })).toHaveCount(0)
     await page.screenshot({ path: testInfo.outputPath('first-send-waiting.png') })
     await release()
-    await expect(page.getByText('确认下方草稿的内容后，点击“重新发送”。')).toBeVisible()
-    await expect(resend).toBeEnabled()
-    await page.screenshot({ path: testInfo.outputPath('first-send-ready.png') })
-    await resend.click()
     await page.evaluate(() => window.api.locale.setPreference({ preference: 'en' }))
     await expect(
       transcript(page).getByText('Deterministic reply: Summarize the deterministic fixture.', {

@@ -415,7 +415,10 @@ describe('DefaultRuntimeProvisioner.provisionPython', () => {
 
     await provisioner.provisionPython(() => undefined)
 
-    expect(order).toEqual(['fetch', 'clean', 'create'])
+    // The second cleanup reclaims directories orphaned by the committed create, still journaled.
+    expect(order).toEqual(['fetch', 'clean', 'create', 'clean'])
+    expect(await journal.pending()).toEqual([])
+    expect(readOperationChild(root, operationId)).toBeUndefined()
   })
 
   it('materializes python, stamps the marker, and emits monotonic progress ending at 1', async () => {
@@ -532,7 +535,7 @@ describe('DefaultRuntimeProvisioner.provisionPython', () => {
     expect(argvs[0]).toContain(lockPath)
   })
 
-  it('seeds verified pack tarballs into the selected Windows cache before offline create', async () => {
+  it('combines verified relocation and pack archives in the selected Windows cache before offline create', async () => {
     const root = makeRoot()
     const packDir = join(root, 'packs', '1', 'win-64', 'python-3.12')
     const lockPath = join(packDir, 'python-3.12.lock')
@@ -546,6 +549,14 @@ describe('DefaultRuntimeProvisioner.provisionPython', () => {
       )
       writeFileSync(join(packDir, packageFile), 'a')
       await validateAndSeedPack(root, packDir, lockPath)
+      rmSync(join(packDir, packageFile))
+      writeFileSync(join(packDir, 'second.conda'), 'b')
+      writeFileSync(join(pkgsCache(root), 'second.conda'), 'corrupt')
+      writeFileSync(
+        lockPath,
+        'https://host/win-64/second.conda#92eb5ffee6ae2fec3ad71c777531578f\n',
+        { flag: 'a' }
+      )
       return {
         lockPath,
         pathBudget: { maxCacheRelativePath: 1, maxEnvRelativePath: 1 },
@@ -561,6 +572,7 @@ describe('DefaultRuntimeProvisioner.provisionPython', () => {
     ) => {
       expect(argv).toContain('--offline')
       expect(cache?.path).toBe(selectedCache)
+      expect(readFileSync(join(selectedCache, 'second.conda'), 'utf8')).toBe('b')
       if (!existsSync(join(selectedCache, packageFile))) {
         throw new Error(
           `critical libmamba Download error (28) Timeout was reached ` +
@@ -1903,6 +1915,8 @@ describe('DefaultRuntimeProvisioner.createNamedEnvironment', () => {
     if (phase === 'unconfirmed') {
       expect(existsSync(bin)).toBe(true)
       expect(existsSync(importedEnvironmentLockMarkerPath(prefix))).toBe(false)
+      // A worker that may still run keeps the lock files it was started with.
+      expect(existsSync(join(root, 'imported-locks', `${checksum}.txt`))).toBe(true)
       expect(
         await RuntimeOperationJournal.forPath(operationJournalPath(root)).pending()
       ).toHaveLength(1)
@@ -1914,6 +1928,9 @@ describe('DefaultRuntimeProvisioner.createNamedEnvironment', () => {
     }
     expect(existsSync(prefix)).toBe(false)
     expect(await RuntimeOperationJournal.forPath(operationJournalPath(root)).pending()).toEqual([])
+    // A failed import leaves no unreachable lock material behind.
+    expect(existsSync(join(root, 'imported-locks', `${checksum}.txt`))).toBe(false)
+    expect(existsSync(join(root, 'imported-locks', checksum))).toBe(false)
     await expect(
       provisioner.createNamedEnvironmentFromLock(name, language, lock, checksum)
     ).resolves.toMatchObject({ reused: false })
@@ -2064,7 +2081,161 @@ describe('DefaultRuntimeProvisioner.createNamedEnvironment', () => {
 
     await new DefaultRuntimeProvisioner(deps).createNamedEnvironment('analysis', 'python')
 
-    expect(order).toEqual(['clean', 'create'])
+    expect(order).toEqual(['clean', 'create', 'clean'])
+  })
+
+  it('runs post-mutation cleanup under the committed, non-pending journal record', async () => {
+    const root = makeRoot()
+    const journal = RuntimeOperationJournal.forPath(operationJournalPath(root))
+    const records: RuntimeOperationRecord[] = []
+    const { deps } = makeNamedEnvDeps(root, {
+      maintainCache: async (_cache, onBeforeSpawn, onChild) => {
+        onBeforeSpawn()
+        onChild(process.pid)
+        await vi.waitFor(async () => {
+          expect((await journal.pending())[0]).toMatchObject({ childPid: process.pid })
+        })
+        records.push(...(await journal.pending()))
+      }
+    })
+
+    await new DefaultRuntimeProvisioner(deps).createNamedEnvironment('analysis', 'python')
+
+    expect(records).toHaveLength(2)
+    expect(records[1]).not.toHaveProperty('archivePublicationPending')
+    expect(records[1]).toMatchObject({ targetPath: envPrefix(root, 'analysis') })
+    expect(await journal.pending()).toEqual([])
+  })
+
+  it('skips post-mutation cleanup for a Windows archive-cache transaction', async () => {
+    const root = makeRoot()
+    let cleanups = 0
+    const release = vi.fn().mockResolvedValue(true)
+    const { deps } = makeNamedEnvDeps(root, {
+      retainWorkingCache: vi.fn(() => release),
+      captureExplicitLock: async () =>
+        `@EXPLICIT\nhttps://repo.example.test/python-1.tar.bz2#${'0'.repeat(32)}\n`,
+      maintainCache: async () => void (cleanups += 1)
+    })
+
+    await new DefaultRuntimeProvisioner(deps).createNamedEnvironment('analysis', 'python')
+
+    // The disposable working cache is deleted on release, and a publication record must never
+    // name a live cleanup child, so only the pre-mutation cleanup runs.
+    expect(cleanups).toBe(1)
+    expect(release).toHaveBeenCalledWith(expect.objectContaining({ retainForRecovery: false }))
+    expect(await RuntimeOperationJournal.forPath(operationJournalPath(root)).pending()).toEqual([])
+  })
+
+  it('keeps a committed create when post-mutation cleanup fails or is cancelled', async () => {
+    const root = makeRoot()
+    const controller = new AbortController()
+    let cleanups = 0
+    const { deps } = makeNamedEnvDeps(root, {
+      maintainCache: async () => {
+        cleanups += 1
+        if (cleanups === 2) throw new Error('clean exited 1')
+      }
+    })
+    const provisioner = new DefaultRuntimeProvisioner(deps)
+
+    await expect(provisioner.createNamedEnvironment('analysis', 'python')).resolves.toMatchObject({
+      ready: true
+    })
+    expect(cleanups).toBe(2)
+    expect(existsSync(pythonBin(envPrefix(root, 'analysis')))).toBe(true)
+
+    const cancelling = new DefaultRuntimeProvisioner({
+      ...deps,
+      maintainCache: async (_cache, _before, _child, signal) => {
+        cleanups += 1
+        if (cleanups === 4) {
+          controller.abort(new Error('cancelled during cleanup'))
+          expect(signal?.aborted).toBe(true)
+          throw signal?.reason
+        }
+      }
+    })
+    await expect(
+      cancelling.createNamedEnvironment('second', 'python', [], undefined, controller.signal)
+    ).rejects.toThrow('cancelled during cleanup')
+    // Cancellation observed after the commit leaves the verified environment in place.
+    expect(cleanups).toBe(4)
+    expect(existsSync(pythonBin(envPrefix(root, 'second')))).toBe(true)
+  })
+
+  it('retains recovery evidence when the post-mutation cleanup child cannot be confirmed stopped', async () => {
+    const root = makeRoot()
+    let cleanups = 0
+    const blockPrefix = vi.fn()
+    const { deps } = makeNamedEnvDeps(root, {
+      blockPrefix,
+      maintainCache: async (_cache, onBeforeSpawn, onChild) => {
+        cleanups += 1
+        if (cleanups < 2) return
+        onBeforeSpawn()
+        onChild(process.pid)
+        throw new Error(`${CHILD_UNCONFIRMED}: cleanup worker`)
+      }
+    })
+
+    await expect(
+      new DefaultRuntimeProvisioner(deps).createNamedEnvironment('analysis', 'python')
+    ).rejects.toThrow(CHILD_UNCONFIRMED)
+
+    const prefix = envPrefix(root, 'analysis')
+    expect(blockPrefix).toHaveBeenCalledWith(prefix)
+    expect(existsSync(pythonBin(prefix))).toBe(true)
+    const [record] = await RuntimeOperationJournal.forPath(operationJournalPath(root)).pending()
+    expect(record).toMatchObject({ targetPath: prefix })
+    expect(record).not.toHaveProperty('archivePublicationPending')
+    expect(readOperationChild(root, record.operationId)).toMatchObject({ spawning: true })
+  })
+
+  it('removes the partial prefix of a failed named create', async () => {
+    const root = makeRoot()
+    const prefix = envPrefix(root, 'analysis')
+    const { deps } = makeNamedEnvDeps(root, {
+      runArgv: async () => {
+        mkdirSync(join(prefix, 'conda-meta'), { recursive: true })
+        throw new Error('solver failed')
+      }
+    })
+
+    await expect(
+      new DefaultRuntimeProvisioner(deps).createNamedEnvironment('analysis', 'python')
+    ).rejects.toThrow('solver failed')
+
+    expect(existsSync(prefix)).toBe(false)
+    expect(await RuntimeOperationJournal.forPath(operationJournalPath(root)).pending()).toEqual([])
+  })
+
+  it('keeps a prefix that existed before a failed named create or whose worker is unconfirmed', async () => {
+    const root = makeRoot()
+    const existing = envPrefix(root, 'existing')
+    mkdirSync(join(existing, 'conda-meta'), { recursive: true })
+    mkdirSync(dirname(pythonBin(existing)), { recursive: true })
+    writeFileSync(pythonBin(existing), 'x')
+    const unconfirmed = envPrefix(root, 'unconfirmed')
+    const { deps } = makeNamedEnvDeps(root, {
+      runArgv: async (argv) => {
+        const prefix = argv[argv.indexOf('--prefix') + 1]
+        if (prefix === existing) throw new Error('prefix already exists')
+        mkdirSync(join(prefix, 'conda-meta'), { recursive: true })
+        throw new Error(`${CHILD_UNCONFIRMED}: create worker`)
+      }
+    })
+    const provisioner = new DefaultRuntimeProvisioner(deps)
+
+    await expect(provisioner.createNamedEnvironment('existing', 'python')).rejects.toThrow(
+      'prefix already exists'
+    )
+    await expect(provisioner.createNamedEnvironment('unconfirmed', 'python')).rejects.toThrow(
+      CHILD_UNCONFIRMED
+    )
+
+    expect(existsSync(pythonBin(existing))).toBe(true)
+    expect(existsSync(join(unconfirmed, 'conda-meta'))).toBe(true)
   })
 
   it('does not start a named create when the cleanup worker cannot be confirmed stopped', async () => {
@@ -2540,9 +2711,102 @@ describe('DefaultRuntimeProvisioner.removeEnvironment', () => {
     const listEnvironments = vi.spyOn(provisioner, 'listEnvironments')
     const result = provisioner.removeEnvironment('my-analysis')
 
-    expect(result).toBeUndefined()
-    expect(listEnvironments).not.toHaveBeenCalled()
+    // The prefix is gone synchronously; the promise covers only best-effort cache cleanup.
     expect(existsSync(namedPrefix)).toBe(false)
+    await expect(result).resolves.toBeUndefined()
+    expect(listEnvironments).not.toHaveBeenCalled()
+  })
+
+  it('cleans orphaned packages after removal under a journal record and the cache locks', async () => {
+    const root = makeRoot()
+    const namedPrefix = envPrefix(root, 'my-analysis')
+    mkdirSync(join(pythonBin(namedPrefix), '..'), { recursive: true })
+    writeFileSync(pythonBin(namedPrefix), 'x')
+    const journal = RuntimeOperationJournal.forPath(operationJournalPath(root))
+    let observed: RuntimeOperationRecord | undefined
+    const maintainCache = vi.fn<NonNullable<ProvisionerDeps['maintainCache']>>(
+      async (cache, onBeforeSpawn, onChild) => {
+        expect(existsSync(namedPrefix)).toBe(false)
+        expect(cache.path).toBe(pkgsCache(root))
+        onBeforeSpawn()
+        onChild(process.pid)
+        await vi.waitFor(async () => {
+          const [record] = await journal.pending()
+          expect(record).toMatchObject({ childPid: process.pid })
+          observed = record
+        })
+      }
+    )
+    const provisioner = new DefaultRuntimeProvisioner(makeDeps(root, { maintainCache }))
+    let releaseExclusive!: () => void
+    const exclusive = withExclusiveCacheLock(
+      micromambaCacheLockKey(pkgsCache(root)),
+      () => new Promise<void>((resolve) => (releaseExclusive = resolve))
+    )
+
+    const removing = provisioner.removeEnvironment('my-analysis')
+    await new Promise((resolve) => setTimeout(resolve, 20))
+    expect(maintainCache).not.toHaveBeenCalled()
+    releaseExclusive()
+    await exclusive
+    await removing
+
+    expect(maintainCache).toHaveBeenCalledOnce()
+    expect(observed).toMatchObject({
+      kind: 'materialize',
+      runtimeId: 'my-analysis',
+      targetPath: namedPrefix,
+      phase: 'remove-cache-maintenance'
+    })
+    expect(await journal.pending()).toEqual([])
+    expect(readOperationChild(root, observed!.operationId)).toBeUndefined()
+  })
+
+  it('never fails a removal because cache cleanup fails', async () => {
+    const root = makeRoot()
+    const namedPrefix = envPrefix(root, 'my-analysis')
+    mkdirSync(namedPrefix, { recursive: true })
+    const blockPrefix = vi.fn()
+    const provisioner = new DefaultRuntimeProvisioner(
+      makeDeps(root, {
+        blockPrefix,
+        maintainCache: async (_cache, onBeforeSpawn) => {
+          onBeforeSpawn()
+          throw new Error(`${CHILD_UNCONFIRMED}: cleanup worker`)
+        }
+      })
+    )
+
+    await expect(provisioner.removeEnvironment('my-analysis')).resolves.toBeUndefined()
+    expect(existsSync(namedPrefix)).toBe(false)
+    // An unconfirmed cleanup child stays supervised: its record and prefix block are retained.
+    expect(blockPrefix).toHaveBeenCalledWith(namedPrefix)
+    expect(await RuntimeOperationJournal.forPath(operationJournalPath(root)).pending()).toEqual([
+      expect.objectContaining({ phase: 'remove-cache-maintenance' })
+    ])
+
+    const failing = new DefaultRuntimeProvisioner(
+      makeDeps(makeRoot(), {
+        maintainCache: async () => {
+          throw new Error('clean exited 1')
+        }
+      })
+    )
+    await expect(failing.removeEnvironment('other')).resolves.toBeUndefined()
+  })
+
+  it('skips post-removal cleanup for disposable Windows working caches', async () => {
+    const root = makeRoot()
+    const maintainCache = vi.fn(async () => undefined)
+    const retainWorkingCache = vi.fn()
+    const provisioner = new DefaultRuntimeProvisioner(
+      makeDeps(root, { maintainCache, retainWorkingCache })
+    )
+
+    await provisioner.removeEnvironment('my-analysis')
+
+    expect(maintainCache).not.toHaveBeenCalled()
+    expect(retainWorkingCache).not.toHaveBeenCalled()
   })
 
   it('removes the durable lock material owned by an imported environment', () => {

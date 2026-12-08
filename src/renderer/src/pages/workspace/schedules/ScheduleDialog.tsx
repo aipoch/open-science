@@ -4,7 +4,7 @@ import { useEffect, useId, useLayoutEffect, useRef, useState } from 'react'
 import { useTranslation } from 'react-i18next'
 import { Textarea } from '@/components/ui/textarea'
 import { Input } from '@/components/ui/input'
-import { Popover, PopoverContent, PopoverTrigger } from '@/components/ui/popover'
+import { Popover, PopoverPanel, PopoverTrigger } from '@/components/ui/popover'
 import { RadioGroup } from 'radix-ui'
 import {
   Select,
@@ -349,14 +349,15 @@ function ScheduleTimeInput({
             <Clock3 className="size-3.5" />
           </Button>
         </PopoverTrigger>
-        <PopoverContent
+        <PopoverPanel
+          layout="custom"
           container={portalContainer}
           align="end"
-          className="flex max-h-[var(--radix-popover-content-available-height)] w-40 flex-col overflow-hidden rounded-xl p-2"
+          className="flex max-h-[var(--radix-popover-content-available-height)] w-40 flex-col overflow-hidden p-2"
           aria-label={t('Choose time')}
         >
           <ScheduleTimePickerColumns hour={hour} minute={minute} onValueChange={onValueChange} />
-        </PopoverContent>
+        </PopoverPanel>
       </Popover>
     </div>
   )
@@ -1195,7 +1196,9 @@ function ScheduleEditor({
                                   />
                                 </Button>
                               </PopoverTrigger>
-                              <PopoverContent
+                              <PopoverPanel
+                                layout="custom"
+                                aria-label={t('Target conversation')}
                                 container={dialogContent}
                                 align="start"
                                 className="flex max-h-[var(--radix-popover-content-available-height)] w-[var(--radix-popover-trigger-width)] flex-col overflow-hidden p-1"
@@ -1208,7 +1211,7 @@ function ScheduleEditor({
                                     setConversationPickerOpen(false)
                                   }}
                                 />
-                              </PopoverContent>
+                              </PopoverPanel>
                             </Popover>
                             {action === 'run_script' && (
                               <p className="text-xs text-muted-foreground">

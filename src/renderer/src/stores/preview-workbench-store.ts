@@ -2,6 +2,7 @@ import type {
   PreviewPanelState,
   PreviewFileItem,
   PreviewToolItem,
+  ComputeResourceTarget,
   PreviewItem,
   PendingPdfContextSelection,
   PendingPdfContext,
@@ -98,6 +99,10 @@ type PreviewWorkbenchStoreData = PreviewSlice & {
   // link affordances for any other staged upload (e.g. a preview tab whose attachment was removed
   // from the draft) must refuse instead of creating a selection nothing can honor.
   draftStagedUploadIds: string[]
+  // Staged upload ids owned by an in-flight send. Finalization creates the managed file after agent
+  // preparation, so a preview opened from the draft or its optimistic message must wait for this
+  // set to clear instead of reporting the file as missing.
+  publishingUploadIds: string[]
   // Ephemeral viewport state. Only captureSend copies the active value into a durable Message.
   pdfReadingPositionByBindingId: Record<string, PdfReadingPosition>
   // An empty array explicitly requests native order for the next message; absent means unconfigured.
@@ -121,6 +126,8 @@ type PreviewWorkbenchStore = PreviewWorkbenchStoreData & {
   setPendingPdfContext: (projectId: string, selection: PendingPdfContext | undefined) => void
   clearPendingPdfContext: (projectId: string, selection: PendingPdfContextSelection) => void
   setDraftStagedUploadIds: (ids: string[]) => void
+  markUploadsPublishing: (ids: readonly string[]) => void
+  settleUploadsPublishing: (ids: readonly string[]) => void
   setPdfReadingPosition: (bindingId: string, position: PdfReadingPosition) => void
   clearPdfReadingPosition: (bindingId: string) => void
   setPdfProseRegions: (bindingId: string, regions: readonly PdfProseRegion[]) => void
@@ -132,7 +139,8 @@ type PreviewWorkbenchStore = PreviewWorkbenchStoreData & {
     itemId: string,
     patch: PreviewFileViewState
   ) => void
-  upsertAndActivateItem: (item: PreviewItem) => void
+  upsertAndActivateItem: (item: PreviewItem, onActivated?: () => void) => void
+  consumeComputeResourceRequest: (request: ComputeResourceTarget) => void
   activateItem: (itemId: string) => void
   removeItem: (itemId: string) => boolean
   removeOtherItems: (keepItemId: string) => boolean
@@ -156,6 +164,7 @@ export const createInitialPreviewWorkbenchState = (): PreviewWorkbenchStoreData 
   byProject: {},
   pendingPdfContextByProject: {},
   draftStagedUploadIds: [],
+  publishingUploadIds: [],
   pdfReadingPositionByBindingId: {},
   pdfProseRegionsByBindingId: {},
   pdfProseRegionsScope: undefined,
@@ -418,12 +427,15 @@ export const createProjectSchedulePreviewItem = (): PreviewToolItem => ({
   toolKind: 'schedule',
   title: 'Schedule'
 })
-const createProjectComputePreviewItem = (): PreviewToolItem => ({
+const createProjectComputePreviewItem = (target?: ComputeResourceTarget): PreviewToolItem => ({
   id: PROJECT_COMPUTE_PREVIEW_ID,
   sessionId: '__project_compute__',
   type: 'tool',
   toolKind: 'compute',
-  title: 'Compute'
+  title: 'Compute',
+  ...(target && {
+    computeResourceRequest: { projectId: target.projectId, sessionId: target.sessionId }
+  })
 })
 
 // Builds a stable preview tab for the Session reviewer panel scoped to one session. The id is
@@ -718,6 +730,28 @@ export const usePreviewWorkbenchStore = create<PreviewWorkbenchStore>((set, get)
     })
   },
 
+  markUploadsPublishing: (ids) => {
+    if (ids.length === 0) return
+    set((state) => {
+      const next = new Set(state.publishingUploadIds)
+      for (const id of ids) next.add(id)
+      return next.size === state.publishingUploadIds.length
+        ? state
+        : { publishingUploadIds: [...next] }
+    })
+  },
+
+  settleUploadsPublishing: (ids) => {
+    if (ids.length === 0) return
+    set((state) => {
+      const settled = new Set(ids)
+      const publishingUploadIds = state.publishingUploadIds.filter((id) => !settled.has(id))
+      return publishingUploadIds.length === state.publishingUploadIds.length
+        ? state
+        : { publishingUploadIds }
+    })
+  },
+
   setPdfReadingPosition: (bindingId, position) => {
     set((state) => {
       const current = state.pdfReadingPositionByBindingId[bindingId]
@@ -783,16 +817,18 @@ export const usePreviewWorkbenchStore = create<PreviewWorkbenchStore>((set, get)
   },
 
   // Opens the panel and activates the item for first-time preview requests.
-  upsertAndActivateItem: (item) => {
+  upsertAndActivateItem: (item, onActivated) => {
     const activeItem = redirectPlanArtifactFileItem(item)
     const current = get()
-    const upsertAndActivate = (): void =>
+    const upsertAndActivate = (): void => {
       set((state) => ({
         ...upsertPreviewItem(state, activeItem),
         activeItemId: activeItem.id,
         panelState: 'open',
         openRequestVersion: state.openRequestVersion + 1
       }))
+      onActivated?.()
+    }
     if (
       changesActiveFileSelection(current, activeItem) ||
       (current.activeItemId !== undefined && current.activeItemId !== activeItem.id)
@@ -801,6 +837,23 @@ export const usePreviewWorkbenchStore = create<PreviewWorkbenchStore>((set, get)
       return
     }
     upsertAndActivate()
+  },
+
+  consumeComputeResourceRequest: (request) => {
+    set((state) => {
+      const index = state.items.findIndex(
+        (item) =>
+          item.type === 'tool' &&
+          item.id === PROJECT_COMPUTE_PREVIEW_ID &&
+          item.computeResourceRequest === request
+      )
+      if (index < 0) return state
+      return {
+        items: state.items.map((item, itemIndex) =>
+          itemIndex === index ? { ...item, computeResourceRequest: undefined } : item
+        )
+      }
+    })
   },
 
   // Moves focus only to an item that is still present in the preview list.

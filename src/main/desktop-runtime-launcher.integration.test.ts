@@ -78,7 +78,7 @@ process.once('SIGTERM',()=>server.close());
 `
 describe('ordinary Node desktop launcher', () => {
   it.each(['desktop', 'cli'])(
-    'admits launch-log readers, rejects foreign occupants, and releases the installation on shutdown (%s)',
+    'admits launch-log readers, checks foreign occupants, and releases the installation on shutdown (%s)',
     async (surface) => {
       const root = await realpath(await mkdtemp(join(tmpdir(), 'update-launch-ownership-')))
       roots.push(root)
@@ -226,6 +226,51 @@ server.listen(`
         await expectAvailable(runtime)
         expect((await startOrAttachDesktopBackend(options)).startedProcess).toBeUndefined()
         await expectAvailable(runtime)
+        if (process.platform === 'darwin' && surface === 'desktop') {
+          const otherRoot = join(root, 'other profile')
+          await mkdir(otherRoot)
+          const other = await startOrAttachDesktopBackend({
+            ...options,
+            configRoot: otherRoot,
+            profilePath: otherRoot
+          })
+          expect(other.startedProcess).toBeDefined()
+          const otherOwner = JSON.parse(
+            await readFile(join(otherRoot, 'runtime-owner.json'), 'utf8')
+          )
+          const otherBirth = processBirthIdentity(otherOwner.pid)
+          expect(otherBirth).toBeTruthy()
+          try {
+            await expect(
+              inspectInstallationAvailability({ ...location, runtime })
+            ).rejects.toMatchObject({
+              reason: 'installation-busy',
+              recovery: {
+                detail: 'other-runtime',
+                blockingProcesses: expect.arrayContaining([
+                  expect.objectContaining({ pid: otherOwner.pid })
+                ])
+              }
+            })
+            const response = await fetch(`http://127.0.0.1:${otherOwner.port}/api/bootstrap`, {
+              headers: { authorization: 'Bearer ' + 'x'.repeat(43) }
+            })
+            expect(await response.json()).toMatchObject({
+              pid: otherOwner.pid,
+              generation: otherOwner.generation
+            })
+            expect(processBirthIdentity(otherOwner.pid)).toBe(otherBirth)
+            expect(backendProcess!.exitCode).toBeNull()
+          } finally {
+            const child = other.startedProcess!
+            if (child.exitCode === null && child.signalCode === null) {
+              const exited = once(child, 'exit')
+              child.kill('SIGTERM')
+              await exited
+            }
+          }
+          await expectAvailable(runtime)
+        }
         const foreign = childProcess.spawn(
           command,
           ['-e', "process.stdout.write('ready');process.stdin.resume()"],
@@ -234,17 +279,23 @@ server.listen(`
         const foreignExit = once(foreign, 'exit')
         await once(foreign.stdout!, 'data')
         try {
-          await expect(
-            inspectInstallationAvailability({ ...location, runtime })
-          ).rejects.toMatchObject({
-            reason: 'installation-busy',
-            recovery: {
-              detail: 'foreign-process',
-              blockingProcesses: expect.arrayContaining([
-                expect.objectContaining({ pid: foreign.pid })
-              ])
-            }
-          })
+          if (process.platform === 'darwin') {
+            expect(await inspectInstallationProcessesAsync(installationRoot)).toContain(foreign.pid)
+            await expectAvailable(runtime)
+            expect(foreign.exitCode).toBeNull()
+          } else {
+            await expect(
+              inspectInstallationAvailability({ ...location, runtime })
+            ).rejects.toMatchObject({
+              reason: 'installation-busy',
+              recovery: {
+                detail: 'foreign-process',
+                blockingProcesses: expect.arrayContaining([
+                  expect.objectContaining({ pid: foreign.pid })
+                ])
+              }
+            })
+          }
         } finally {
           foreign.stdin!.end()
           await foreignExit
@@ -306,16 +357,22 @@ server.listen(`
         expect(processBirthIdentity(reader!.pid!)).toBe(readerBirth)
         advanceInstallationUpdate(location, record.operationId, 'stopped', true, true)
         try {
-          await expect(
-            advanceInstallationUpdateAsync(location, record.operationId, 'handoff')
-          ).rejects.toMatchObject({
-            reason: 'installation-busy',
-            recovery: {
-              blockingProcesses: expect.arrayContaining([
-                expect.objectContaining({ pid: reader!.pid })
-              ])
-            }
-          })
+          const handoff = advanceInstallationUpdateAsync(location, record.operationId, 'handoff')
+          if (process.platform === 'darwin') {
+            await expect(handoff).rejects.toMatchObject({
+              reason: 'installation-busy',
+              message: 'Services still hold this installation.'
+            })
+          } else {
+            await expect(handoff).rejects.toMatchObject({
+              reason: 'installation-busy',
+              recovery: {
+                blockingProcesses: expect.arrayContaining([
+                  expect.objectContaining({ pid: reader!.pid })
+                ])
+              }
+            })
+          }
         } finally {
           await writeFile(join(root, 'release-reader'), '')
           await waitForHelpers()

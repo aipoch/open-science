@@ -53,25 +53,25 @@
 
 > 本文件是英文 `README.md` 的翻譯。若內容有差異，請以[英文原文](../../README.md)為準。
 
-### 💡 AIPOCH Open-Science v1.4.1 更新
+### 💡 AIPOCH Open-Science v1.4.2 更新
 
-_2026 年 12 月 2 日_
+_2026 年 12 月 4 日_
 
-- **3D 研究影片**：把完成的對話分支變成帶旁白的 3D 場景影片，並新增一個用於準備展品素材的創作技能。
-- **瀏覽器中的研究影片**：在本機網頁應用中產生並匯出工作階段影片，並可在配對瀏覽器中透過隔離的播放器播放。
-- **每個工作階段都有工作台**：新的「產物」分頁依輪次列出工作階段產生的內容，支援方格或清單檢視，並可一次下載全部。
-- **可預覽的快捷任務**：研究快捷任務現在帶有樣板化提示——懸停即可預覽，填入預留位置，並在送出前調整措辭。
-- **檢視並停止你的 Notebook**：本機 Notebook 資源依專案與工作階段分組，提供開啟與停止控制，已關閉的工作階段可一鍵恢復。
+- **在執行中修正智能體**：使用「立即傳送」可在回合仍在執行時把後續訊息送達內建智能體，讓修正趕在回合繼續之前落地。
+- **重試失敗回合而不新增分支**：重試最近一次失敗的回合會繼續原本的對話與訊息，保留此前的輸出、失敗診斷以及尚未送出的草稿。
+- **團隊技能市集**：瀏覽、預覽、安裝和更新你所在團隊發布的技能，也可以把本機技能分享回你的團隊。
+- **呼叫紀錄中的團隊點數**：當模型由團隊伺服器提供時，訊息頁尾和上下文視窗對話框會顯示每次呼叫以及整個回合耗用的團隊點數。
+- **Lab 更名為團隊**：團隊功能在導覽、模型選擇器和設定中統一更名；既有的伺服器個案和技能繼續可用。
 
-[查看 v1.4.1 完整版本說明](https://github.com/aipoch/open-science/releases/tag/v1.4.1)
+[查看 v1.4.2 完整版本說明](https://github.com/aipoch/open-science/releases/tag/v1.4.2)
 
 <a id="share-your-research"></a>
 
 ## 一份可分享的研究紀錄，一部可觀看的研究影片
 
-用[`.science` 包](https://aipoch.com/docs/guides/research-packages/)交接研究結果。選擇要分享的對話分支、檔案版本、Notebook 紀錄與驗證證據。接收者可將包匯入自己的專案，開啟唯讀紀錄，檢視圖表所用的輸入。驗證紀錄反映傳送方做過的檢查。在桌面版建立分支即可取得可編輯的副本。
+用[`.science` 包](https://aipoch.com/docs/guides/research-packages/)交接研究結果。選擇要分享的對話分支、檔案版本、Notebook 紀錄與驗證證據。接收者可將包匯入自己的專案，開啟唯讀紀錄，檢視圖表所用的輸入。驗證紀錄反映傳送方做過的檢查。在桌面版選擇「建立副本以繼續」即可取得可編輯的副本。
 
-用[研究影片](https://aipoch.com/docs/guides/research-films/)展示同一項工作。在桌面版對已完成的對話分支選擇「產生研究影片」。設定的模型根據工作階段紀錄撰寫展示內容，影片配有英文旁白。預覽後可下載 HTML 播放器或匯出 MP4。如果所選分支已產生影片，`.science` 包也可攜帶其播放器。
+用[研究影片](https://aipoch.com/docs/guides/research-films/)展示同一項工作。在桌面版對已完成的對話分支選擇「產生研究短片」。設定的模型根據工作階段紀錄撰寫展示內容，影片配有英文旁白。預覽後可下載 HTML 播放器或匯出 MP4。如果所選分支已產生影片，`.science` 包也可攜帶其播放器。
 
 ## 🚀 快速開始
 
@@ -167,6 +167,7 @@ AIPOCH 對 AIPOCH Open-Science 進行了評測，任務涵蓋尋找論文、回�
 | 綜合附引用的答案 | ScholarQA-CS2                          | 使用 deepseek-v4-flash，在 ScholarQA-CS2 的 100 道驗證題上獲得 **0.9289/1 的綜合品質分數**。官方測試參考結果使用不同的題目。                |
 | 執行研究流程     | ASI-Bench                              | 在使用相同模型的本機 ASI-Bench 測試中，Open-Science 的 B4 得分為 **59.46**，Codex 為 **55.45**。B2 得分幾乎相同（**56.11** 與 **56.09**）。 |
 | 重現 ML/NLP 實驗 | AstaBench SUPER-Expert                 | 使用 DeepSeek Flash/Max 在 45 題本機測試中取得 **46.30%** output_match/mean。                                                               |
+| 修復科研軟體     | SWE-bench Science，119 道任務          | 使用 GPT-6 Astra 的本機測試通過 **62/119** 道任務（**52.10%**）。                                                                           |
 | 執行科研工作流程 | TB-Science 0.1                         | 70 道任務，GPT-6 Astra/max：210 次本機執行中 **145 次通過**（**69.05%**）；非官方排行榜名次，逐次紀錄未公開。                               |
 | 分析生物醫學資料 | BiomniBench-DA                         | 在 BiomniBench-DA Public 50 上，兩個評審模型的評分分別為 **81.04** 和 **77.06**，等權平均為 **79.05**。                                     |
 | 重現已發表的結果 | CORE-Bench-Hard                        | CORE-Bench-Hard — 本機評測答對 37 項測試任務中的 36 項（97.30%），最終統計包含複測。                                                        |
@@ -176,9 +177,9 @@ AIPOCH 對 AIPOCH Open-Science 進行了評測，任務涵蓋尋找論文、回�
 <details>
 <summary>評測範圍與報告</summary>
 
-**評測範圍：** 報告涵蓋 2026 年 8 月至 11 月、使用所列模型與資料劃分進行的本機或內部測試，並未針對目前版本重新執行。參考成績是歷史快照，並非即時排名。不同基準系列的分數不能直接比較，數值差距不代表統計顯著性。
+**評測範圍：** 報告涵蓋 2026 年 8 月至 12 月、使用所列模型與資料劃分進行的本機或內部測試，並未針對目前版本重新執行。參考成績是歷史快照，並非即時排名。不同基準系列的分數不能直接比較，數值差距不代表統計顯著性。
 
-評測詳情見 [AstaBench 與 ASI-Bench 報告](https://aipoch.com/benchmark/open-science)、[BiomniBench-DA 報告](https://aipoch.com/blog/open-science-biomnibench-da)及 [TB-Science 0.1 本機測試報告](https://aipoch.com/blog/aipoch-open-science-terminal-bench-science-local-result)。另見 [SUPER-Expert 本機測試報告](https://aipoch.com/blog/aipoch-open-science-astabench-super-expert-local-result)。
+評測詳情見 [AstaBench 與 ASI-Bench 報告](https://aipoch.com/benchmark/open-science)、[BiomniBench-DA 報告](https://aipoch.com/blog/open-science-biomnibench-da)及 [TB-Science 0.1 本機測試報告](https://aipoch.com/blog/aipoch-open-science-terminal-bench-science-local-result)。另見 [SUPER-Expert 本機測試報告](https://aipoch.com/blog/aipoch-open-science-astabench-super-expert-local-result)。 另見 [SWE-bench Science 本機測試報告](https://aipoch.com/blog/aipoch-open-science-swe-bench-science-local-result)。
 
 [CORE-Bench-Hard · 重現性評測報告](https://aipoch.com/blog/aipoch-open-science-core-bench-hard)
 
@@ -241,7 +242,7 @@ AIPOCH Open-Science 將專案資料、設定、產物版本及溯源證據儲存
 <details>
 <summary>如何在遠端 HPC 叢集執行工作？</summary>
 
-答：**Remote Compute (SSH)** 一律保持啟用，無須在 Settings 中手動啟用。先在 **Settings → Connections → Compute** 中註冊 SSH 運算主機並讓目前會話可用，然後透過自然語言或 `/remote-compute-ssh` 使用遠端運算。你需要可連線的 SSH 主機、有效驗證、所需目錄的存取權，以及工作所需的軟體、相依項目和運算資源。Direct SSH 不要求排程器；Slurm 模式需要可用的 Slurm 環境及工作提交權限。「一律保持啟用」僅指此 Skill，不代表所有已註冊主機隨時可用。
+答：**Remote Compute (SSH)** 一律保持啟用，無須在 Settings 中手動啟用。先在 **Settings → Connections → Compute** 中註冊 SSH 運算主機並讓目前會話可用，然後透過自然語言或 `/remote-compute-ssh` 使用遠端運算。你需要可連線的 SSH 主機、有效驗證、所需目錄的存取權，以及工作所需的軟體、相依項目和運算資源。Direct SSH 不要求排程器；Slurm 模式需要可用的 Slurm 環境及工作提交權限。「一律啟用」僅指此 Skill，不代表所有已註冊主機隨時可用。
 
 自行連接的 Kubernetes、Hugging Face Jobs、Modal 和 Ray 目標也受支援。每次外部提交前須核准目標、指令、資源及輸出；復原記錄可在重新啟動後繼續收集結果，已發布結果可從 Compute Preview 開啟。需自行準備帳戶、軟體、資源與權限，雲端任務可能產生費用。
 

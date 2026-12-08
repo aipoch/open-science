@@ -1,4 +1,7 @@
 // @vitest-environment jsdom
+import { strFromU8, unzipSync } from 'fflate'
+import { WEB_CALLER_LOCATION_ATTRIBUTE } from '../../../../shared/web-caller-location'
+import { WEB_EVENT_SURFACE_ATTRIBUTE } from '../../../../shared/web-event-connection'
 import { act } from 'react'
 import { createRoot, type Root } from 'react-dom/client'
 import { fireEvent } from '@testing-library/react'
@@ -836,6 +839,37 @@ describe('SpecialistsPanel', () => {
     expect(exportContributionTemplate).toHaveBeenCalledOnce()
     expect(document.body.querySelector('[role="dialog"]')).toBeNull()
     expect(document.body.textContent).not.toContain('Download the fixed starter ZIP')
+  })
+
+  it('downloads a local Web contribution template with the host version and portable instructions', async () => {
+    document.documentElement.setAttribute(WEB_EVENT_SURFACE_ATTRIBUTE, 'true')
+    document.documentElement.setAttribute(WEB_CALLER_LOCATION_ATTRIBUTE, 'local')
+    const saveBlobFile = vi.fn().mockResolvedValue({ saved: true })
+    Object.assign(window.api, {
+      update: { getAppInfo: async () => ({ version: '1.4.1' }) },
+      saveBlobFile
+    })
+    try {
+      await act(async () =>
+        root.render(<SpecialistsPanel view={{ kind: 'import' }} onNavigate={vi.fn()} />)
+      )
+      const button = Array.from(document.body.querySelectorAll('button')).find((item) =>
+        item.textContent?.includes('Download template')
+      )
+      await act(async () => button?.click())
+      await vi.waitFor(() => expect(saveBlobFile).toHaveBeenCalledOnce())
+      const zip = unzipSync(new Uint8Array(saveBlobFile.mock.calls[0][0].data))
+      expect(JSON.parse(strFromU8(zip['manifest.json']))).toMatchObject({
+        exported_with_app_version: '1.4.1',
+        schema_version: 1
+      })
+      expect(JSON.parse(strFromU8(zip['specialist.json'])).name).toBe('')
+      expect(zip['README.txt'].byteLength).toBeGreaterThan(0)
+    } finally {
+      document.documentElement.removeAttribute(WEB_EVENT_SURFACE_ATTRIBUTE)
+      document.documentElement.removeAttribute(WEB_CALLER_LOCATION_ATTRIBUTE)
+      vi.unstubAllGlobals()
+    }
   })
 
   it('quietly restores the Import ZIP entry when the native save dialog is cancelled', async () => {

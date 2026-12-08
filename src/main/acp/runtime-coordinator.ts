@@ -1100,12 +1100,14 @@ class AcpRuntimeCoordinator {
             this.sessionResumeOperations.get(request.sessionId)?.invalidated
           )
             throw new Error('ACP session resume was superseded.')
-          return this.performSessionResume(
-            request,
-            undefined,
-            admissionCurrent,
-            verifyAttachment,
-            remainingSkillReloads - 1
+          return traceMainSendWait('retry-resume-after-skills-refresh', () =>
+            this.performSessionResume(
+              request,
+              undefined,
+              admissionCurrent,
+              verifyAttachment,
+              remainingSkillReloads - 1
+            )
           )
         }
       } else if (this.pendingSessionAdoptions.get(request.sessionId) === pendingAdoption) {
@@ -2220,14 +2222,19 @@ class AcpRuntimeCoordinator {
 
   async steerFollowUp(request: AcpSteerFollowUpRequest): Promise<AcpSteerFollowUpResult> {
     this.assertPromptAdmissionOpen()
+    const owner = this.findRuntimeForSession(request.sessionId)
+    const capturedTurn = owner?.captureBuiltInSteeringTurn(request.sessionId)
     await this.waitForInitialization()
     this.assertPromptAdmissionOpen()
     await this.promptAdmissionGuard?.(request.sessionId)
     this.assertPromptAdmissionOpen()
     const dispatch = (): Promise<AcpSteerFollowUpResult> => {
       const runtime = this.runtimeForSession(request.sessionId)
+      if (capturedTurn && (runtime !== owner || !capturedTurn()))
+        return Promise.resolve({ injected: false, reason: 'no-live-turn' })
       const isCurrent = (): boolean => {
         if (this.findRuntimeForSession(request.sessionId) !== runtime) return false
+        if (capturedTurn && !capturedTurn()) return false
         const expected = request.agentTarget
         if (!expected) return true
         const actual = this.runtimeTargets.get(runtime)

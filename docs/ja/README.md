@@ -53,17 +53,17 @@
 
 > このドキュメントは英語版 `README.md` の翻訳です。内容に相違がある場合は、[英語版](../../README.md)が優先されます。
 
-### 💡 AIPOCH Open-Science v1.4.1 の更新
+### 💡 AIPOCH Open-Science v1.4.2 の更新
 
-_2026 年 12 月 2 日_
+_2026 年 12 月 4 日_
 
-- **3D の研究フィルム**：完了した会話のブランチをナレーション付きの 3D シーン動画に変換し、展示用のアセットを準備する新しいスキルが加わりました。
-- **ブラウザで研究フィルム**：ローカル Web アプリからセッションフィルムを生成して書き出し、ペアリングしたブラウザの隔離されたビューアーで再生できます。
-- **すべてのセッションにワークベンチ**：新しいアーティファクトタブがセッションで生成されたものをターン別にまとめ、グリッド表示とリスト表示の切り替え、まとめてダウンロードに対応します。
-- **プレビューできるクイックタスク**：研究のクイックタスクにテンプレート付きプロンプトが加わり、ホバーで内容を確認して、プレースホルダーを入力し、送信前に文言を編集できます。
-- **Notebook を確認して停止**：ローカルの Notebook リソースはプロジェクトとセッションごとにまとまり、開始と停止の操作を提供します。終了したセッションはワンクリックで再開できます。
+- **実行中にエージェントを正す**：「今すぐ送信」で、ターンがまだ実行中のまま組み込みのエージェントへ訂正を届けられるようになり、ターンが進む前に反映されます。
+- **新しい分岐を作らず失敗したターンを再試行**：最後に失敗したターンを再試行すると、元の会話と元のメッセージが続き、これまでの出力、失敗の診断、そしてまだ送っていなかった下書きが残ります。
+- **チームのスキルマーケットプレイス**：チームが公開するスキルを閲覧・プレビュー・インストール・更新でき、ローカルのスキルはチームへ共有できます。
+- **呼び出し履歴のチームポイント**：モデルがチームサーバーを介して提供される場合、各呼び出しとターン全体で使用したポイントがメッセージのフッターとコンテキストウィンドウのダイアログに表示されます。
+- **Lab は Team に**：チーム機能はナビゲーション、モデルピッカー、設定全体で名称が変わります。既存のサーバー、ケース、スキルはそのまま使えます。
 
-[v1.4.1 のリリースノート全文](https://github.com/aipoch/open-science/releases/tag/v1.4.1)
+[v1.4.2 のリリースノート全文](https://github.com/aipoch/open-science/releases/tag/v1.4.2)
 
 <a id="share-your-research"></a>
 
@@ -167,6 +167,7 @@ AIPOCH は AIPOCH Open-Science を、論文の検索から内容に関する質�
 | 引用付きの回答をまとめる   | ScholarQA-CS2                         | ScholarQA-CS2 の検証用 100 問で、deepseek-v4-flash を使用し **総合品質スコア 0.9289/1** を記録しました。公式テストの参考結果は異なる問題を使用しています。       |
 | 研究ワークフローを実行する | ASI-Bench                             | 同じモデルを使ったローカルの ASI-Bench 評価で、B4 は Open-Science が **59.46**、Codex が **55.45** でした。B2 はほぼ同じスコアでした（**56.11** と **56.09**）。 |
 | ML・NLP の実験を再現する   | AstaBench SUPER-Expert                | DeepSeek Flash/Max を使った 45 タスクのローカル評価で output_match/mean **46.30%**。                                                                             |
+| 科学ソフトウェアを修正する | SWE-bench Science、119 タスク         | GPT-6 Astra を用いたローカル評価で **119 タスク中 62 タスク**に合格（**52.10%**）。                                                                              |
 | 科学研究のタスクを実行する | TB-Science 0.1                        | 70 タスク、GPT-6 Astra/max：ローカル実行 210 回中 **145 回合格**（**69.05%**）。公式順位ではなく、各実行の記録は未公開です。                                     |
 | 生物医学データを分析する   | BiomniBench-DA                        | BiomniBench-DA Public 50 で、2 つの評価モデルのスコアは **81.04** と **77.06**、等重み平均は **79.05** でした。                                                  |
 | 公表された結果の再現       | CORE-Bench-Hard                       | CORE-Bench-Hard — ローカル評価ではテスト37件中36件に正答（97.30%）。最終集計には再試行を含みます。                                                               |
@@ -176,9 +177,9 @@ AIPOCH は AIPOCH Open-Science を、論文の検索から内容に関する質�
 <details>
 <summary>評価範囲とレポート</summary>
 
-**評価範囲：** 報告は、記載されたモデルとデータ分割による 2026 年 8 月から 11 月のローカル・内部実行を対象とし、現行リリース用に再実行したものではありません。参考スコアは過去のスナップショットであり、リアルタイムの順位ではありません。異なるベンチマーク系列のスコアは直接比較できず、数値の差は統計的有意性を示しません。
+**評価範囲：** 報告は、記載されたモデルとデータ分割による 2026 年 8 月から 12 月のローカル・内部実行を対象とし、現行リリース用に再実行したものではありません。参考スコアは過去のスナップショットであり、リアルタイムの順位ではありません。異なるベンチマーク系列のスコアは直接比較できず、数値の差は統計的有意性を示しません。
 
-詳細は [AstaBench と ASI-Bench のレポート](https://aipoch.com/benchmark/open-science)、[BiomniBench-DA のレポート](https://aipoch.com/blog/open-science-biomnibench-da)、[TB-Science 0.1 のローカル結果](https://aipoch.com/blog/aipoch-open-science-terminal-bench-science-local-result)をご覧ください。 [SUPER-Expert のローカル結果](https://aipoch.com/blog/aipoch-open-science-astabench-super-expert-local-result)も参照してください。
+詳細は [AstaBench と ASI-Bench のレポート](https://aipoch.com/benchmark/open-science)、[BiomniBench-DA のレポート](https://aipoch.com/blog/open-science-biomnibench-da)、[TB-Science 0.1 のローカル結果](https://aipoch.com/blog/aipoch-open-science-terminal-bench-science-local-result)をご覧ください。 [SUPER-Expert のローカル結果](https://aipoch.com/blog/aipoch-open-science-astabench-super-expert-local-result)も参照してください。 [SWE-bench Science のローカル結果](https://aipoch.com/blog/aipoch-open-science-swe-bench-science-local-result)も参照してください。
 
 [CORE-Bench-Hard · 再現性評価レポート](https://aipoch.com/blog/aipoch-open-science-core-bench-hard)
 

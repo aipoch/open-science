@@ -428,12 +428,7 @@ it('forwards desktop diagnostics and session package caller identities', async (
     [() => e.exportSessionDiagnostics(call as never), f.diagnostics.export, [call.args[0]]],
     [() => e.cancelSessionDiagnostics(call as never), f.diagnostics.cancel, [call.args[0]]],
     [() => e.sessionPackageOperation(call as never), f.desktop.respond, [call.args[0]]],
-    [() => e.forkSession(call as never), f.desktop.fork, [call.args[0], 'lifecycle']],
-    [
-      () => e.exportConversationFromInvokingWindow(call as never),
-      f.input.sessionPackageSurfaces.conversationExportService.exportConversation,
-      [call.args[0], 'client']
-    ]
+    [() => e.forkSession(call as never), f.desktop.fork, [call.args[0], 'lifecycle']]
   ] as const
   for (const [invoke, owner, args] of cases) {
     owner.mockResolvedValue('result')
@@ -441,6 +436,25 @@ it('forwards desktop diagnostics and session package caller identities', async (
     expect(owner).toHaveBeenCalledExactlyOnceWith(...args)
   }
 })
+
+it.each([
+  ['web', true],
+  ['electron', false]
+] as const)(
+  'selects the conversation export destination from the %s caller',
+  async (surface, browserDownload) => {
+    const f = fixture()
+    const request = { projectId: 'project', browserDownload: !browserDownload }
+    await f
+      .compose()
+      .dataContent.electron.exportConversationFromInvokingWindow(
+        invocation(surface, [request]) as never
+      )
+    expect(
+      f.input.sessionPackageSurfaces.conversationExportService.exportConversation
+    ).toHaveBeenCalledExactlyOnceWith({ ...request, browserDownload }, 'client')
+  }
+)
 
 it('stages Web exports only when the caller supplied no destination', async () => {
   const f = fixture()

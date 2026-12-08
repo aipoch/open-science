@@ -545,6 +545,144 @@ describe('NotebookInputRegistry', () => {
     expect(registry.getTurnInputs(request)).toEqual([])
   })
 
+  describe('discarding a refused preparation', () => {
+    const groupsContent = 'group\nA\n'
+    const groupsRequest = {
+      projectId: 'project-1',
+      appSessionId: 'active-session',
+      promptMessageId: 'prompt-1',
+      uploads: [
+        {
+          id: 'upload-1',
+          versionId: 'upload-version-1',
+          versionNumber: 1,
+          sessionId: 'source-session-1',
+          name: 'groups.csv',
+          originalName: 'groups.csv',
+          path: '/untrusted-renderer-path',
+          size: 8
+        }
+      ],
+      references: []
+    }
+    const setupGroups = async (): Promise<{ registry: NotebookInputRegistry; path: string }> => {
+      const registry = await setup()
+      await createUpload({
+        projectId: 'project-1',
+        sessionId: 'source-session-1',
+        uploadFileId: 'upload-1',
+        versionId: 'upload-version-1',
+        filename: 'groups.csv',
+        content: groupsContent
+      })
+      return {
+        registry,
+        path: join(
+          getNotebookDataRoot(storageRoot!, 'project-1', 'active-session'),
+          'inputs',
+          'groups-dbdc13461d5e.csv'
+        )
+      }
+    }
+
+    it('removes the working copy it created, is idempotent, and rejects a later commit', async () => {
+      const { registry, path } = await setupGroups()
+      const prepared = await registry.prepareTurn(groupsRequest)
+      await expect(readFile(path, 'utf8')).resolves.toBe(groupsContent)
+      const first = prepared.discard()
+      expect(prepared.discard()).toBe(first)
+      await expect(first).resolves.toBeUndefined()
+      await expect(stat(path)).rejects.toMatchObject({ code: 'ENOENT' })
+      await expect(prepared.discard()).resolves.toBeUndefined()
+      expect(() => prepared.commit()).toThrow('discarded')
+      expect(registry.getTurnInputs(groupsRequest)).toEqual([])
+      // A later preparation recreates the copy instead of trusting a stale path.
+      const retry = await registry.prepareTurn(groupsRequest)
+      await expect(readFile(path, 'utf8')).resolves.toBe(groupsContent)
+      retry.commit()
+      expect(registry.getTurnInputs(groupsRequest)).toHaveLength(1)
+    })
+
+    it('keeps a working copy that already existed before the preparation', async () => {
+      const { registry, path } = await setupGroups()
+      await registry.registerTurn({ ...groupsRequest, materializeOnly: true })
+      const prepared = await registry.prepareTurn({ ...groupsRequest, promptMessageId: 'prompt-2' })
+      await prepared.discard()
+      await expect(readFile(path, 'utf8')).resolves.toBe(groupsContent)
+
+      // A separate registry (for example after restart) only reuses the existing file.
+      const restarted = new NotebookInputRegistry({
+        storageRoot: storageRoot!,
+        inputAuthority: new ImmutableInputAuthority({
+          storageRoot: storageRoot!,
+          managedFileVersions: new ManagedFileVersionService({
+            storageRoot: storageRoot!,
+            getClient: () => Promise.resolve(client!)
+          })
+        })
+      })
+      await (await restarted.prepareTurn(groupsRequest)).discard()
+      await expect(readFile(path, 'utf8')).resolves.toBe(groupsContent)
+    })
+
+    it('keeps a working copy referenced by a committed turn', async () => {
+      const { registry, path } = await setupGroups()
+      const creator = await registry.prepareTurn(groupsRequest)
+      const accepted = await registry.prepareTurn({ ...groupsRequest, promptMessageId: 'prompt-2' })
+      accepted.commit()
+      await creator.discard()
+      await expect(readFile(path, 'utf8')).resolves.toBe(groupsContent)
+      await expect(accepted.discard()).resolves.toBeUndefined()
+      await expect(readFile(path, 'utf8')).resolves.toBe(groupsContent)
+      expect(
+        registry.getTurnInputs({ ...groupsRequest, promptMessageId: 'prompt-2' })
+      ).toHaveLength(1)
+    })
+
+    it('keeps a working copy still held by another pending preparation', async () => {
+      const { registry, path } = await setupGroups()
+      const creator = await registry.prepareTurn(groupsRequest)
+      const other = await registry.prepareTurn({ ...groupsRequest, promptMessageId: 'prompt-2' })
+      await creator.discard()
+      await expect(readFile(path, 'utf8')).resolves.toBe(groupsContent)
+      other.commit()
+      expect(
+        registry.getTurnInputs({ ...groupsRequest, promptMessageId: 'prompt-2' })
+      ).toHaveLength(1)
+    })
+
+    it('keeps the working copy for a preparation that starts while a discard runs', async () => {
+      const { registry, path } = await setupGroups()
+      const refused = await registry.prepareTurn(groupsRequest)
+      const discarding = refused.discard()
+      const next = registry.prepareTurn({ ...groupsRequest, promptMessageId: 'prompt-2' })
+      const [, prepared] = await Promise.all([discarding, next])
+      await expect(readFile(path, 'utf8')).resolves.toBe(groupsContent)
+      prepared.commit()
+      expect(
+        registry.getTurnInputs({ ...groupsRequest, promptMessageId: 'prompt-2' })
+      ).toHaveLength(1)
+    })
+
+    it('does not discard a committed preparation', async () => {
+      const { registry, path } = await setupGroups()
+      const prepared = await registry.prepareTurn(groupsRequest)
+      prepared.commit()
+      await prepared.discard()
+      await expect(readFile(path, 'utf8')).resolves.toBe(groupsContent)
+      expect(registry.getTurnInputs(groupsRequest)).toHaveLength(1)
+    })
+
+    it('leaves a working copy whose bytes changed after preparation', async () => {
+      const { registry, path } = await setupGroups()
+      const prepared = await registry.prepareTurn(groupsRequest)
+      await chmod(path, 0o644)
+      await writeFile(path, 'group\nB\n')
+      await expect(prepared.discard()).resolves.toBeUndefined()
+      await expect(readFile(path, 'utf8')).resolves.toBe('group\nB\n')
+    })
+  })
+
   it('rejects a prepared registration after its Session was cleared', async () => {
     const registry = await setup()
     const request = {

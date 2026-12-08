@@ -4,6 +4,7 @@ import {
   startSendAttemptPhase,
   type SendAttemptDetail,
   type SendAttemptFields,
+  type SendAttemptEvent,
   type SendAttemptIdentity,
   type SendAttemptMode,
   type SendAttemptPhase
@@ -17,6 +18,38 @@ export const workspaceMessageSendAttempt = (
 ): SendAttemptIdentity | undefined => {
   const owner = sending.get(sessionId)
   return owner?.promptMessageId === promptMessageId ? owner : undefined
+}
+
+function reportSendPhase(event: SendAttemptEvent): void {
+  try {
+    window.api.diagnostics?.reportRendererFailure({
+      source: 'handled-error',
+      surface: 'workspace',
+      errorCategory: 'unknown',
+      sendAttempt: event
+    })
+  } catch {
+    // A missing diagnostics bridge must not affect an in-flight write.
+  }
+}
+
+export function startWorkspaceStoragePhase(
+  identity: SendAttemptIdentity | undefined,
+  session: { id: string; projectId: string },
+  phase: SendAttemptPhase
+): ReturnType<typeof startSendAttemptPhase> {
+  return identity
+    ? startSendAttemptPhase(
+        (fields) =>
+          reportSendPhase({
+            ...identity,
+            projectId: session.projectId,
+            sessionId: session.id,
+            ...fields
+          }),
+        phase
+      )
+    : () => undefined
 }
 
 export function createWorkspaceSendAttempt(
@@ -48,22 +81,13 @@ export function createWorkspaceSendAttempt(
   const owned = new Set<string>()
   const record = (fields: SendAttemptFields): void => {
     if (!identity) return
-    try {
-      window.api.diagnostics?.reportRendererFailure({
-        source: 'handled-error',
-        surface: 'workspace',
-        errorCategory: 'unknown',
-        sendAttempt: {
-          ...identity,
-          mode,
-          ...(isSendDiagnosticId(sessionId) ? { sessionId } : {}),
-          ...(isSendDiagnosticId(projectId) ? { projectId } : {}),
-          ...fields
-        }
-      })
-    } catch {
-      // Continue sending if the diagnostics bridge is unavailable.
-    }
+    reportSendPhase({
+      ...identity,
+      mode,
+      ...(isSendDiagnosticId(sessionId) ? { sessionId } : {}),
+      ...(isSendDiagnosticId(projectId) ? { projectId } : {}),
+      ...fields
+    })
   }
   const bind = (id: string, project?: string): void => {
     sessionId = id

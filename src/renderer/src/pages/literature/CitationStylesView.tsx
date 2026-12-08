@@ -12,7 +12,7 @@ import {
 } from '../../../../shared/application-command-contract'
 
 import { Button } from '@/components/ui/button'
-import { Popover, PopoverAnchor, PopoverContent } from '@/components/ui/popover'
+import { Popover, PopoverAnchor, PopoverPanel } from '@/components/ui/popover'
 import { ExternalTextLink } from '@/components/ExternalTextLink'
 import { cn } from '@/lib/utils'
 import {
@@ -347,7 +347,8 @@ const CitationStylesView = ({
               </div>
             </button>
           </PopoverAnchor>
-          <PopoverContent
+          <PopoverPanel
+            layout="custom"
             ref={previewContentRef}
             data-skip-entry-animation={skipEntryAnimation}
             aria-label={`${t('Preview')}: ${style.title}`}
@@ -428,7 +429,7 @@ const CitationStylesView = ({
                 {t('Retry')}
               </Button>
             ) : null}
-          </PopoverContent>
+          </PopoverPanel>
         </Popover>
         <span className="flex shrink-0 items-center gap-1.5 text-xs text-muted-foreground">
           <Eye className="size-3.5" aria-hidden="true" />

@@ -186,6 +186,163 @@ test('bookmark padding reveals its source; edit and delete remain separate', asy
   )
 })
 
+const openLongBookmarkList = async (page: Page, failure: string): Promise<Locator> => {
+  await page.goto(`/row-hit-targets.html?surface=bookmarks&bookmarkFailure=${failure}`)
+  await page.getByRole('button', { name: 'Bookmarks (15)' }).click()
+  const panel = page.getByRole('dialog', { name: 'Bookmarks', exact: true })
+  await expect(panel.getByRole('listitem')).toHaveCount(15)
+  await expect(panel.getByRole('listitem').last()).not.toBeInViewport()
+  return panel
+}
+
+test('keeps a failed bookmark save and both edit actions visible while the list scrolls', async ({
+  page
+}) => {
+  const panel = await openLongBookmarkList(page, 'save')
+  await panel.getByRole('button', { name: 'Edit bookmark note' }).first().click()
+  const note = panel.getByRole('textbox', { name: 'Bookmark note' })
+  const save = panel.getByRole('button', { name: 'Save', exact: true })
+  const cancel = panel.getByRole('button', { name: 'Cancel', exact: true })
+  await note.fill('Keep my unsaved changes')
+  await save.focus()
+  await page.keyboard.press('Enter')
+  const alert = panel.getByRole('alert')
+  await expect(alert).toHaveText('Bookmark note could not be saved. Try again.')
+  await expect(alert).toBeInViewport({ ratio: 1 })
+  await expect(save).toBeFocused()
+  await expect(note).toHaveValue('Keep my unsaved changes')
+
+  await panel.getByRole('listitem').last().scrollIntoViewIfNeeded()
+  await expect(note).not.toBeInViewport()
+  await expect(alert).toBeInViewport({ ratio: 1 })
+  await expect(cancel).toBeInViewport({ ratio: 1 })
+  await expect(save).toBeInViewport({ ratio: 1 })
+  await expect(save).toBeEnabled()
+})
+
+for (const { failure, action, message } of [
+  {
+    failure: 'delete',
+    action: 'Delete bookmark',
+    message: 'Bookmark could not be deleted. Try again.'
+  },
+  {
+    failure: 'reveal',
+    action: 'Show bookmark source',
+    message: 'The exact bookmark location could not be found.'
+  }
+]) {
+  test(`keeps a bookmark ${failure} failure visible outside the list`, async ({ page }) => {
+    const panel = await openLongBookmarkList(page, failure)
+    const alert = panel.getByRole('alert')
+    await panel.getByRole('button', { name: action }).first().click()
+    await expect(alert).toHaveText(message)
+    await expect(alert).toBeInViewport({ ratio: 1 })
+    await panel.getByRole('listitem').last().scrollIntoViewIfNeeded()
+    await expect(alert).toBeInViewport({ ratio: 1 })
+  })
+}
+
+test('tabs between the active bookmark note and its edit actions in both directions', async ({
+  page
+}) => {
+  const panel = await openLongBookmarkList(page, 'save')
+  const firstRow = panel.getByRole('listitem').first()
+  const reveal = firstRow.getByRole('button', { name: 'Show bookmark source' })
+  const edit = firstRow.getByRole('button', { name: 'Edit bookmark note' })
+  const remove = firstRow.getByRole('button', { name: 'Delete bookmark' })
+  await edit.focus()
+  await page.keyboard.press('Enter')
+  const note = panel.getByRole('textbox', { name: 'Bookmark note' })
+  const cancel = panel.getByRole('button', { name: 'Cancel', exact: true })
+  const save = panel.getByRole('button', { name: 'Save', exact: true })
+  await expect(note).toBeFocused()
+  await note.fill('')
+  await page.keyboard.type('First line')
+  await page.keyboard.press('Enter')
+  await page.keyboard.type('Second line')
+  await expect(note).toHaveValue('First line\nSecond line')
+  const composingTabWasHandled = await note.evaluate(
+    (element) =>
+      !element.dispatchEvent(
+        new KeyboardEvent('keydown', {
+          key: 'Tab',
+          bubbles: true,
+          cancelable: true,
+          isComposing: true
+        })
+      )
+  )
+  expect(composingTabWasHandled).toBe(false)
+  await expect(note).toBeFocused()
+  for (const [key, target] of [
+    ['Tab', cancel],
+    ['Tab', save],
+    ['Shift+Tab', cancel],
+    ['Shift+Tab', note],
+    ['Shift+Tab', remove],
+    ['Shift+Tab', edit],
+    ['Shift+Tab', reveal],
+    ['Tab', edit],
+    ['Tab', remove],
+    ['Tab', note]
+  ] as const) {
+    await page.keyboard.press(key)
+    await expect(target).toBeFocused()
+  }
+})
+
+test('keeps every bookmark reachable in the tab loop when editing a middle or last row', async ({
+  page
+}) => {
+  const panel = await openLongBookmarkList(page, 'save')
+  const rows = panel.getByRole('listitem')
+  const note = panel.getByRole('textbox', { name: 'Bookmark note' })
+  const cancel = panel.getByRole('button', { name: 'Cancel', exact: true })
+  const save = panel.getByRole('button', { name: 'Save', exact: true })
+  const first = rows.first().getByRole('button', { name: /A useful result/ })
+  const nextRow = rows.nth(8)
+  const next = nextRow.getByRole('button', { name: /A useful result/ })
+  const revealNext = nextRow.getByRole('button', { name: 'Show bookmark source' })
+  const lastRow = rows.last()
+  const last = lastRow.getByRole('button', { name: 'Delete bookmark' })
+
+  await rows.nth(7).getByRole('button', { name: 'Edit bookmark note' }).click()
+  await expect(note).toBeFocused()
+  for (const [key, target] of [
+    ['Tab', cancel],
+    ['Tab', save],
+    ['Tab', next],
+    ['Tab', revealNext],
+    ['Shift+Tab', next],
+    ['Shift+Tab', save],
+    ['Shift+Tab', cancel],
+    ['Shift+Tab', note]
+  ] as const) {
+    await page.keyboard.press(key)
+    await expect(target).toBeFocused()
+  }
+
+  await last.focus()
+  await page.keyboard.press('Tab')
+  await expect(first).toBeFocused()
+  await page.keyboard.press('Shift+Tab')
+  await expect(last).toBeFocused()
+  await lastRow.getByRole('button', { name: 'Edit bookmark note' }).click()
+  await expect(note).toBeFocused()
+  for (const [key, target] of [
+    ['Tab', cancel],
+    ['Tab', save],
+    ['Tab', first],
+    ['Shift+Tab', save],
+    ['Shift+Tab', cancel],
+    ['Shift+Tab', note]
+  ] as const) {
+    await page.keyboard.press(key)
+    await expect(target).toBeFocused()
+  }
+})
+
 test('PDF outline edges and indentation navigate; collapse only changes expansion', async ({
   page
 }) => {

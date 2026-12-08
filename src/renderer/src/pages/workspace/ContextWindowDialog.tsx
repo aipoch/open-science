@@ -51,6 +51,7 @@ import {
   type ContextWindowTrendPoint
 } from './context-window-trend'
 import { resolveSessionProviderId } from './error-report'
+import { TeamPointsRow } from './TeamPointsRow'
 
 type ContextWindowDialogProps = {
   open: boolean
@@ -1025,6 +1026,16 @@ const ContextCallDetails = ({ point }: { point: ContextWindowCallPoint }): React
         </div>
 
         <div className="min-w-0 space-y-1 text-[11px] leading-4 text-muted-foreground">
+          {point.call.teamUsageRecordRef ? (
+            <TeamPointsRow reference={point.call.teamUsageRecordRef} />
+          ) : point.teamTurnBilling ? (
+            <TeamPointsRow
+              wholeTurn
+              reference={
+                point.teamTurnBilling.incomplete ? undefined : point.teamTurnBilling.recordRefs
+              }
+            />
+          ) : null}
           <div className="tabular-nums">
             {cacheReadPercent === undefined
               ? '—'

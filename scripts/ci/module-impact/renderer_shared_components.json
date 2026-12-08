@@ -11,6 +11,7 @@
     "src/renderer/src/components/FileDropOverlay.tsx",
     "src/renderer/src/components/GitHubStarBadge.render.test.tsx",
     "src/renderer/src/components/GitHubStarBadge.tsx",
+    "src/renderer/src/components/HostPathButton.tsx",
     "src/renderer/src/components/OpenScienceLogoLoader.test.tsx",
     "src/renderer/src/components/OpenScienceLogoLoader.tsx",
     "src/renderer/src/components/OpenScienceThinkingIndicator.tsx",
@@ -34,7 +35,8 @@
     "src/renderer/src/components/use-manual-update.ts",
     "src/renderer/src/components/local-ocr-control.tsx",
     "src/renderer/src/components/local-ocr-control.test.tsx",
-    "src/renderer/src/components/language-icons.tsx"
+    "src/renderer/src/components/language-icons.tsx",
+    "src/renderer/src/pages/workspace/TeamPointsRow.tsx"
   ],
   "interfacePaths": [
     "src/renderer/src/components/ActionToast.tsx",
@@ -44,6 +46,7 @@
     "src/renderer/src/components/FieldHelp.tsx",
     "src/renderer/src/components/FileDropOverlay.tsx",
     "src/renderer/src/components/GitHubStarBadge.tsx",
+    "src/renderer/src/components/HostPathButton.tsx",
     "src/renderer/src/components/LegacyDataMoveDialog.tsx",
     "src/renderer/src/components/OpenScienceLogoLoader.tsx",
     "src/renderer/src/components/OpenScienceThinkingIndicator.tsx",
@@ -60,7 +63,8 @@
     "src/renderer/src/components/ManualUpdate.tsx",
     "src/renderer/src/components/use-manual-update.ts",
     "src/renderer/src/components/local-ocr-control.tsx",
-    "src/renderer/src/components/language-icons.tsx"
+    "src/renderer/src/components/language-icons.tsx",
+    "src/renderer/src/pages/workspace/TeamPointsRow.tsx"
   ],
   "consumerModules": [],
   "testFiles": {

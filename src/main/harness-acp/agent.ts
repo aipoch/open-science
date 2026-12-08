@@ -5,7 +5,13 @@ import {
   providerErrorExcerpt
 } from '@aipoch/providers/errors'
 import { SCHEDULE_TURN_META } from '../../shared/session-schedules'
+import {
+  isTeamUsageRecordRef,
+  TEAM_USAGE_RECORD_HEADER,
+  TEAM_USAGE_SESSION_HEADER
+} from '../../shared/team'
 import * as acp from '@agentclientprotocol/sdk'
+import { AsyncLocalStorage } from 'node:async_hooks'
 import { createHash, randomUUID } from 'node:crypto'
 import { mkdir, readFile, writeFile, rename } from 'node:fs/promises'
 import { isAbsolute, join, resolve } from 'node:path'
@@ -30,12 +36,17 @@ import {
 import { createResponsesModel, ResponsesError } from '@aipoch/agent-harness/responses'
 import { createMessagesModel, MessagesError } from '@aipoch/agent-harness/messages'
 import {
+  ACP_STEERING_METHOD,
+  STEERING_IDLE_BEHAVIOR,
   HARNESS_AUTH_METHOD,
   HARNESS_CHECKPOINT_LOCK_META,
   HARNESS_CHECKPOINT_LOCK_METHOD,
   HARNESS_CONTEXT_BUDGET,
   HARNESS_EPHEMERAL_SESSION,
   HARNESS_INSTRUCTIONS,
+  HARNESS_STEERING_TURN,
+  HARNESS_STEERING_RECEIPT,
+  HARNESS_STEERING_UNCONFIRMED,
   HARNESS_TOOL_LESS,
   HARNESS_TRACE_ENABLED,
   HARNESS_TRACE_READINESS_METHOD,
@@ -45,6 +56,7 @@ import {
   harnessConfigSchema,
   type HarnessConfig
 } from './config'
+import { openContextOwnerIndex } from './context-owner-index'
 import { connectHarnessMcp } from './mcp'
 import type { HarnessSessionTracing, HarnessTracing } from './tracing'
 import { classifyFailure } from '../../shared/failure/classify'
@@ -246,8 +258,11 @@ type Entry = {
   model: string
   contextBudget: Pick<HarnessConfig, 'protocol' | 'contextWindow'> & { inputBudget: number }
   cancelWebTools(): void
+  hasPendingPermission(): boolean
+  notifySteeringReceipt(messageId: string): void
   setScheduleTurn(ref: string | undefined): void
   session: AgentSession
+  teamUsageRecordRefs?: Map<string, string>
   tracing?: HarnessSessionTracing
   /** True once per provider context-overflow rejection observed since the last call. */
   takeOverflow(): boolean
@@ -256,9 +271,19 @@ type Entry = {
   flush(): Promise<void>
   reconcile(): Promise<void>
   active: boolean
+  steeringTurn?: string
   cancelled: boolean
 }
 const modes = { currentModeId: 'default', availableModes: [{ id: 'default', name: 'Ask' }] }
+const steeringParams = z.strictObject({
+  sessionId: z.string().min(1),
+  prompt: z.array(z.object({ type: z.literal('text'), text: z.string() })).min(1),
+  _meta: z.strictObject({
+    steering: z.strictObject({ idleBehavior: z.literal(STEERING_IDLE_BEHAVIOR) }),
+    [HARNESS_STEERING_TURN]: z.string().min(1),
+    [HARNESS_STEERING_RECEIPT]: z.string().min(1).max(128).optional()
+  })
+})
 
 // Bounded read of a rejected response body; only its overflow classification leaves this process.
 // The cloned stream is cancelled at the byte limit, on timeout, or when the request is aborted.
@@ -319,11 +344,15 @@ export function createHarnessAcpAgent(
   const entries = new Map<string, Entry>()
   const opening = new Set<string>()
   const pending = new Set<Promise<unknown>>()
-  const checkpointLockTraces = new Map<string, { operationId: string; context: acp.AgentContext }>()
+  const checkpointLockTrace = new AsyncLocalStorage<{
+    operationId: string
+    context: acp.AgentContext
+  }>()
   const store = createJournalAgentStore({
     directory: join(directory, 'checkpoints'),
     onLockWait: ({ sessionId, ...event }) => {
-      const trace = checkpointLockTraces.get(sessionId)
+      void sessionId
+      const trace = checkpointLockTrace.getStore()
       if (!trace) return undefined
       return trace.context.notify(HARNESS_CHECKPOINT_LOCK_METHOD, {
         operationId: trace.operationId,
@@ -389,13 +418,6 @@ export function createHarnessAcpAgent(
       return closing
     }
     try {
-      if (resume) {
-        const operation = harnessCheckpointLockOperationSchema.safeParse(
-          params._meta?.[HARNESS_CHECKPOINT_LOCK_META]
-        )
-        if (operation.success)
-          checkpointLockTraces.set(id, { operationId: operation.data, context })
-      }
       const ephemeral = params._meta?.[HARNESS_EPHEMERAL_SESSION] === true
       const bindingFile = join(directory, `${id}.json`)
       const rawOwner = params._meta?.[HARNESS_OWNER]
@@ -431,6 +453,9 @@ export function createHarnessAcpAgent(
           await rename(temporary, bindingFile)
         }
       }
+      const ownerIndex = binding.owner
+        ? await openContextOwnerIndex(directory, binding.owner, store)
+        : undefined
       const instructions = params._meta?.[HARNESS_INSTRUCTIONS] ?? ''
       if (typeof instructions !== 'string') throw new Error('Invalid host instructions')
       const toolLess = params._meta?.[HARNESS_TOOL_LESS] === true
@@ -573,6 +598,8 @@ export function createHarnessAcpAgent(
         }
       }
       const target = config
+      const teamUsageRecordRefs = target.teamUsage ? new Map<string, string>() : undefined
+      const teamRequestIds = target.teamUsage ? new WeakMap<AbortSignal, string>() : undefined
       const sessionTracing = owner
         ? tracing?.session(id, {
             model: target.model,
@@ -605,8 +632,16 @@ export function createHarnessAcpAgent(
           const headers = new Headers(init?.headers)
           headers.set('user-agent', 'open-science-agent/0.1.0')
           if (target.sessionHeader) headers.set(target.sessionHeader, id)
+          if (target.teamUsage) headers.set(TEAM_USAGE_SESSION_HEADER, id)
           sessionTracing?.captureModelRequest(init?.body)
           let response = await fetch(url, { ...init, headers })
+          if (response.ok && init?.signal && teamRequestIds) {
+            const requestId = teamRequestIds.get(init.signal)
+            const usageRef = response.headers.get(TEAM_USAGE_RECORD_HEADER)
+            if (requestId && isTeamUsageRecordRef(usageRef)) {
+              teamUsageRecordRefs?.set(requestId, usageRef)
+            }
+          }
           if (
             !response.ok &&
             response.headers.get('x-open-science-provider-failure') === 'connection'
@@ -647,6 +682,12 @@ export function createHarnessAcpAgent(
       const sessionModel: AgentModel = {
         ...model,
         stream(request, signal) {
+          if (teamRequestIds) {
+            // The protocol adapters pass this per-call signal to fetch. A turn may reuse its
+            // original signal for several calls, so key the response against a fresh signal.
+            signal = AbortSignal.any([signal])
+            teamRequestIds.set(signal, request.requestId)
+          }
           if (request.useProviderOutputDefault) return tracedModel.stream(request, signal)
           const available = target.contextWindow - meter.measure(request)
           return tracedModel.stream(
@@ -658,6 +699,8 @@ export function createHarnessAcpAgent(
       session = await openAgentSession({
         sessionId: id,
         store: ephemeral ? createMemoryAgentStore() : store,
+        loadDeferredTools: ownerIndex ? () => ownerIndex.deferredTools(id) : undefined,
+        recoverDeferredTool: mcp.recoverTool,
         model: sessionModel,
         tools: sessionTracing ? mcp.tools.map(sessionTracing.wrapTool) : mcp.tools,
         // Original results are already authorized evidence in this exact session; no external access.
@@ -697,6 +740,8 @@ export function createHarnessAcpAgent(
         if (checkpoint.run?.status === 'running') await session.recover(checkpoint.run.id)
       }
       signal.throwIfAborted()
+      await ownerIndex?.register(id)
+      signal.throwIfAborted()
       entries.set(id, {
         model: target.model,
         contextBudget: {
@@ -705,8 +750,17 @@ export function createHarnessAcpAgent(
           inputBudget
         },
         session,
+        teamUsageRecordRefs,
         tracing: sessionTracing,
         setScheduleTurn: mcp.setScheduleTurn,
+        hasPendingPermission: mcp.hasPendingPermission,
+        notifySteeringReceipt: (messageId) =>
+          notify({
+            sessionUpdate: 'user_message_chunk',
+            messageId,
+            content: { type: 'text', text: '' },
+            _meta: { [HARNESS_STEERING_RECEIPT]: true }
+          }),
         takeOverflow: () => {
           const observed = overflow
           overflow = false
@@ -743,7 +797,6 @@ export function createHarnessAcpAgent(
       }
       throw error
     } finally {
-      checkpointLockTraces.delete(id)
       opening.delete(id)
     }
   }
@@ -752,6 +805,7 @@ export function createHarnessAcpAgent(
     .onRequest(acp.methods.agent.initialize, () => ({
       protocolVersion: acp.PROTOCOL_VERSION,
       agentInfo: { name: 'open-science-agent', version: '0.1.0' },
+      _meta: { steering: { supported: true } },
       authMethods: [{ id: HARNESS_AUTH_METHOD, name: 'Open-Science Agent' }],
       agentCapabilities: {
         loadSession: false,
@@ -784,12 +838,24 @@ export function createHarnessAcpAgent(
     .onRequest(acp.methods.agent.session.resume, (context) =>
       track(
         (async () => {
-          await open(
-            context.params.sessionId,
-            { ...context.params, mcpServers: context.params.mcpServers ?? [] },
-            context.client,
-            true
+          const resume = (): Promise<void> =>
+            open(
+              context.params.sessionId,
+              { ...context.params, mcpServers: context.params.mcpServers ?? [] },
+              context.client,
+              true
+            )
+          const operation = harnessCheckpointLockOperationSchema.safeParse(
+            context.params._meta?.[HARNESS_CHECKPOINT_LOCK_META]
           )
+          // The resume may read several predecessor journals for the same application Session.
+          // Correlate all their lock waits to this operation, including concurrent resumes.
+          await (operation.success
+            ? checkpointLockTrace.run(
+                { operationId: operation.data, context: context.client },
+                resume
+              )
+            : resume())
           return modelState()
         })()
       )
@@ -804,6 +870,36 @@ export function createHarnessAcpAgent(
       if (context.params.configId !== 'model' || context.params.value !== config?.model)
         throw new Error('Model changes require a new host connection')
       return { configOptions: modelState().configOptions }
+    })
+    .onRequest(ACP_STEERING_METHOD, steeringParams, async (context) => {
+      const { sessionId, prompt, _meta } = context.params
+      const entry = entries.get(sessionId)
+      const isCurrent = (): boolean =>
+        Boolean(
+          entry?.active &&
+          !entry.cancelled &&
+          !entry.hasPendingPermission() &&
+          !disposed &&
+          !context.signal.aborted &&
+          entry.steeringTurn === _meta[HARNESS_STEERING_TURN]
+        )
+      if (entry && isCurrent() && prompt.some(({ text }) => text.trim())) {
+        const messageId = _meta[HARNESS_STEERING_RECEIPT]
+        const delivery = await entry.session.steerCurrentRun(prompt, {
+          isCurrent,
+          // Queue the receipt on the same ACP notification lane, before the model's visible delta.
+          ...(messageId ? { onDelivered: () => entry.notifySteeringReceipt(messageId) } : {})
+        })
+        if (delivery === 'delivered') {
+          if (messageId) await entry.flush()
+          return { outcome: 'injected' }
+        }
+        if (delivery === 'unconfirmed') return { outcome: HARNESS_STEERING_UNCONFIRMED }
+      }
+      return {
+        outcome: 'promptRequired',
+        reason: entry?.hasPendingPermission() ? 'pendingPermission' : 'noRunningTurn'
+      }
     })
     .onRequest(acp.methods.agent.session.prompt, (context) =>
       track(
@@ -844,8 +940,11 @@ export function createHarnessAcpAgent(
           })
           if (references.length > 1) throw new Error('Ambiguous Schedule turn context')
           entry.setScheduleTurn(references[0])
+          entry.teamUsageRecordRefs?.clear()
           entry.active = true
           entry.cancelled = false
+          const steeringTurn = context.params.prompt[0]?._meta?.[HARNESS_STEERING_TURN]
+          entry.steeringTurn = typeof steeringTurn === 'string' ? steeringTurn : undefined
           const finishTrace =
             context.params.prompt[0]?._meta?.[HARNESS_TRACE_ENABLED] === true
               ? entry.tracing?.startTurn(context.params.prompt)
@@ -863,7 +962,10 @@ export function createHarnessAcpAgent(
                 )
             }
             const before = await entry.session.inspect()
-            assertKnown(before)
+            // Receipt reconciliation above is authoritative when available. Otherwise defer only
+            // the uncertain effects, retaining a durable replay guard while allowing other work.
+            for (const pending of before.pending)
+              if (pending.status === 'unknown') await entry.session.defer(pending.invocationId)
             entry.takeOverflow()
             entry.takeOutputTruncation()
             // A provider context overflow already lowered the meter's estimate. Continue the same turn
@@ -872,6 +974,7 @@ export function createHarnessAcpAgent(
               .prompt(blocks)
               .catch(async (error: unknown) => {
                 if (entry.cancelled || !entry.takeOverflow()) throw error
+                entry.steeringTurn = undefined
                 const checkpoint = await entry.session.inspect()
                 if (checkpoint.pending.length) throw error
                 return entry.session.continue()
@@ -936,11 +1039,15 @@ export function createHarnessAcpAgent(
             return {
               stopReason,
               _meta: {
-                'open-science-agent/requests': requests.map(({ id, status, usage }) => ({
-                  id,
-                  status,
-                  ...(usage ? { usage } : {})
-                })),
+                'open-science-agent/requests': requests.map(({ id, status, usage }) => {
+                  const teamUsageRecordRef = entry.teamUsageRecordRefs?.get(id)
+                  return {
+                    id,
+                    status,
+                    ...(usage ? { usage } : {}),
+                    ...(teamUsageRecordRef ? { teamUsageRecordRef } : {})
+                  }
+                }),
                 // A budget stop with no request receipt means the input was too large to dispatch.
                 // Send only the session's route and token limits to the host logger.
                 ...(!entry.cancelled &&
@@ -950,6 +1057,8 @@ export function createHarnessAcpAgent(
             }
           } finally {
             entry.setScheduleTurn(undefined)
+            entry.teamUsageRecordRefs?.clear()
+            entry.steeringTurn = undefined
             entry.active = false
             finishTrace?.(entry.cancelled ? 'cancelled' : traceOutcome, traceRequestCount)
           }

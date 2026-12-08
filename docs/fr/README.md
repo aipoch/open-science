@@ -53,17 +53,17 @@
 
 > Ce document est une traduction de `README.md` en anglais. En cas de divergence, la [version anglaise](../../README.md) fait foi.
 
-### 💡 AIPOCH Open-Science v1.4.1 — Nouveautés
+### 💡 AIPOCH Open-Science v1.4.2 — Nouveautés
 
-_2 décembre 2026_
+_4 décembre 2026_
 
-- **Des films de recherche en 3D** : Transformez une branche de conversation terminée en vidéo de scène 3D narrée, avec une nouvelle compétence de création qui prépare les ressources de l'exposition.
-- **Des films de recherche dans le navigateur** : Générez et exportez des films de session depuis l'application Web locale, puis lisez-les dans un navigateur appairé via une visionneuse isolée.
-- **Un atelier pour chaque session** : Un nouvel onglet Artefacts recense ce qu'une session a produit, regroupé par tour, en vue grille ou liste, avec un téléchargement groupé.
-- **Des tâches rapides prévisualisables** : Les tâches rapides de recherche disposent désormais d'invites modèles — survolez pour les prévisualiser, remplissez les champs et ajustez la formulation avant l'envoi.
-- **Surveillez et arrêtez vos Notebooks** : Les ressources Notebook locales sont regroupées par projet et par session, avec des commandes d'ouverture et d'arrêt, et une session fermée reprend en un clic.
+- **Corriger l'Agent pendant son exécution** : « Envoyer maintenant » transmet un suivi à l'Agent intégré alors qu'un tour est encore en cours, si bien qu'une correction arrive avant la poursuite du tour.
+- **Réessayer un tour échoué sans nouvelle branche** : réessayer le dernier tour en échec poursuit la conversation et le message d'origine, en conservant les sorties précédentes, le diagnostic de l'échec et le brouillon non envoyé.
+- **Une place de marché de compétences du team** : parcourez, prévisualisez, installez et mettez à jour les compétences publiées par votre team, et partagez une compétence locale en retour.
+- **Les points de l'équipe dans l'historique des appels** : lorsqu'un modèle est servi par un serveur Team, les points consommés par chaque appel — et par le tour entier — s'affichent au pied du message et dans la boîte de dialogue de la fenêtre de contexte.
+- **Lab devient Team** : la fonctionnalité d'équipe est renommée dans la navigation, les sélecteurs de modèles et les paramètres ; les serveurs, cas et compétences existants continuent de fonctionner.
 
-[Notes complètes v1.4.1](https://github.com/aipoch/open-science/releases/tag/v1.4.1)
+[Notes complètes v1.4.2](https://github.com/aipoch/open-science/releases/tag/v1.4.2)
 
 <a id="share-your-research"></a>
 
@@ -167,6 +167,7 @@ AIPOCH a évalué AIPOCH Open-Science sur des tâches allant de la recherche d�
 | Produire une synthèse avec citations        | ScholarQA-CS2                              | Sur 100 questions de validation de ScholarQA-CS2, Open-Science a obtenu un **score composite de qualité de 0.9289/1** avec deepseek-v4-flash. Les références du test officiel utilisent d’autres questions. |
 | Exécuter des workflows de recherche         | ASI-Bench                                  | Lors d’essais locaux ASI-Bench avec le même modèle, Open-Science a obtenu **59.46** en B4 et Codex **55.45**. Les scores B2 étaient presque identiques (**56.11** et **56.09**).                            |
 | Reproduire des expériences ML/NLP           | AstaBench SUPER-Expert                     | **46.30%** sur output_match/mean lors d’un essai local de 45 tâches avec DeepSeek Flash/Max.                                                                                                                |
+| Corriger des logiciels scientifiques        | SWE-bench Science, 119 tâches              | **62 tâches réussies sur 119** (**52.10%**) lors d’un essai local avec GPT-6 Astra.                                                                                                                         |
 | Exécuter des tâches scientifiques           | TB-Science 0.1                             | Sur 70 tâches, **145/210** essais locaux réussis (**69.05%**) avec GPT-6 Astra/max. Ni rang officiel ni relevés individuels publics.                                                                        |
 | Analyser des données biomédicales           | BiomniBench-DA                             | Sur BiomniBench-DA Public 50, deux modèles juges ont attribué **81.04** et **77.06** aux résultats. Leur moyenne à poids égaux était de **79.05**.                                                          |
 | Reproduire des résultats publiés            | CORE-Bench-Hard                            | CORE-Bench-Hard — 36 tâches de test sur 37 réussies en local (97,30 %), nouveaux essais compris.                                                                                                            |
@@ -176,9 +177,9 @@ AIPOCH a évalué AIPOCH Open-Science sur des tâches allant de la recherche d�
 <details>
 <summary>Périmètre et rapports d’évaluation</summary>
 
-**Périmètre de l’évaluation :** ces rapports couvrent des essais locaux ou internes d’août à novembre 2026, avec les modèles et partitions indiqués ; ils n’ont pas été réexécutés pour la version actuelle. Les références sont des instantanés historiques, pas des classements en direct. Les scores de familles de benchmarks différentes ne sont pas directement comparables, et les écarts numériques ne prouvent pas une significativité statistique.
+**Périmètre de l’évaluation :** ces rapports couvrent des essais locaux ou internes d’août à décembre 2026, avec les modèles et partitions indiqués ; ils n’ont pas été réexécutés pour la version actuelle. Les références sont des instantanés historiques, pas des classements en direct. Les scores de familles de benchmarks différentes ne sont pas directement comparables, et les écarts numériques ne prouvent pas une significativité statistique.
 
-Consultez le [rapport AstaBench et ASI-Bench](https://aipoch.com/benchmark/open-science) et le [rapport BiomniBench-DA](https://aipoch.com/blog/open-science-biomnibench-da) pour les détails. Voir aussi le [résultat local TB-Science 0.1](https://aipoch.com/blog/aipoch-open-science-terminal-bench-science-local-result). Voir aussi le [résultat local SUPER-Expert](https://aipoch.com/blog/aipoch-open-science-astabench-super-expert-local-result).
+Consultez le [rapport AstaBench et ASI-Bench](https://aipoch.com/benchmark/open-science) et le [rapport BiomniBench-DA](https://aipoch.com/blog/open-science-biomnibench-da) pour les détails. Voir aussi le [résultat local TB-Science 0.1](https://aipoch.com/blog/aipoch-open-science-terminal-bench-science-local-result). Voir aussi le [résultat local SUPER-Expert](https://aipoch.com/blog/aipoch-open-science-astabench-super-expert-local-result). Voir aussi le [résultat local SWE-bench Science](https://aipoch.com/blog/aipoch-open-science-swe-bench-science-local-result).
 
 [CORE-Bench-Hard · Rapport de reproductibilité](https://aipoch.com/blog/aipoch-open-science-core-bench-hard)
 

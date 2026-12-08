@@ -6,6 +6,8 @@ import { ErrorNotice } from '@/components/error-notice'
 import { Badge } from '@/components/ui/badge'
 import { Button } from '@/components/ui/button'
 import { Input } from '@/components/ui/input'
+import { isDesktopRenderer } from '@/lib/interface-scale'
+import { teamSettingsAvailable } from '@/lib/session-package-capabilities'
 import { formatTeamModelMultiplier } from '@/lib/team-model-pricing'
 import { useSettingsStore } from '@/stores/settings-store'
 import type { TeamConnectionState, TeamErrorCode } from '../../../../shared/team'
@@ -65,10 +67,6 @@ export function TeamPanel(): React.JSX.Element {
   const signInButton = useRef<HTMLButtonElement>(null)
   const restoreSignInFocus = useRef(false)
 
-  useEffect(() => {
-    signingInRef.current = team?.state === 'signingIn'
-  }, [team?.state])
-
   // Background restore may publish the saved address after this panel mounted. Sync it while the
   // user has not edited the draft; never overwrite a draft the user is typing.
   useEffect(() => {
@@ -97,9 +95,6 @@ export function TeamPanel(): React.JSX.Element {
       signInButton.current?.focus()
     }
   }, [busy, canSignIn])
-  const isWeb =
-    typeof document !== 'undefined' &&
-    document.documentElement.hasAttribute('data-open-science-web-events')
 
   const save = async (): Promise<void> => {
     if (busyAction !== null) return
@@ -225,12 +220,12 @@ export function TeamPanel(): React.JSX.Element {
   return (
     <div className="space-y-5 p-5">
       <SettingsSection data-settings-anchor="team.connection" title={t('Connection')}>
-        {isWeb ? (
+        {!teamSettingsAvailable() ? (
           <ErrorNotice
             inline
             level="error"
             role="alert"
-            description={t('team is not available in the browser version.')}
+            description={t('Open team settings on the computer running Open-Science.')}
           />
         ) : (
           <div className="space-y-4">
@@ -284,7 +279,9 @@ export function TeamPanel(): React.JSX.Element {
                     {authorizationUrl ? (
                       <Button asChild size="sm" variant="outline">
                         <a href={authorizationUrl} target="_blank" rel="noreferrer">
-                          {t('Open the sign-in page again')}
+                          {isDesktopRenderer()
+                            ? t('Open the sign-in page again')
+                            : t('Open the sign-in page')}
                           <ExternalLink aria-hidden="true" />
                         </a>
                       </Button>

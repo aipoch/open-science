@@ -402,7 +402,8 @@ export const validatePackageDirectory = async (
   onProgress?: (progress: PackageProgress) => void,
   omittedStorageKeys: ReadonlySet<string> = new Set(),
   extractedDigests?: ReadonlyMap<string, string>,
-  files?: VerifiedArchive['files']
+  files?: VerifiedArchive['files'],
+  unavailableObjects?: Set<string>
 ): Promise<SessionPackageManifest> => {
   const rawManifest: unknown = JSON.parse(
     await readFileWithinLimit(join(directory, 'manifest.json'), MAX_MANIFEST_BYTES)
@@ -459,14 +460,28 @@ export const validatePackageDirectory = async (
     // never omit content, and a shared object still needs verification for its other aliases.
     if (entry.storageKey && omittedStorageKeys.has(entry.storageKey)) continue
     const file = join(directory, entry.path)
-    await assertPackageSourcePath(directory, entry.path)
-    const details = await lstat(file, { bigint: true })
+    // Only forwarding a previously verified import may defer a missing or damaged object.
+    // Metadata, links, special files, and incoming archives always use strict validation.
+    const recoverable = unavailableObjects && entry.storageKey && entry.path.startsWith('objects/')
+    let details
+    try {
+      await assertPackageSourcePath(directory, entry.path)
+      details = await lstat(file, { bigint: true })
+    } catch (error) {
+      if (!recoverable || (error as NodeJS.ErrnoException).code !== 'ENOENT') throw error
+      unavailableObjects.add(entry.path)
+      continue
+    }
     if (
       !details.isFile() ||
       details.size !== BigInt(entry.sizeBytes) ||
       (extractedDigests?.get(entry.path) ??
         (await verifyContent(file, entry.sizeBytes, signal)).checksum) !== entry.checksum
     ) {
+      if (recoverable && details.isFile() && details.size <= BigInt(PACKAGE_MAX_FILE_BYTES)) {
+        unavailableObjects.add(entry.path)
+        continue
+      }
       // The inspection worker already preserves this archive classification across processes.
       throw Object.assign(new Error('Session package content checksum or size mismatch.'), {
         tarCode: 'TAR_BAD_ARCHIVE'

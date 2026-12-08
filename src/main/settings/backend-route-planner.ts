@@ -470,7 +470,7 @@ class BackendRoutePlanner {
       })
     }
     const model = active.effectiveModel ?? active.provider.model
-    return active.provider.type === 'custom' && model
+    return (active.provider.type === 'custom' || isTeamProvider(active.provider.type)) && model
       ? Object.freeze({
           kind: 'codex-native-responses',
           targets: this.plannedTargets(candidates, frameworkId, effortIntent),

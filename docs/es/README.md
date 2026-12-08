@@ -53,17 +53,17 @@
 
 > Este documento es una traducción del `README.md` en inglés. En caso de discrepancia, prevalece la [versión en inglés](../../README.md).
 
-### 💡 AIPOCH Open-Science v1.4.1 — Novedades
+### 💡 AIPOCH Open-Science v1.4.2 — Novedades
 
-_2 de diciembre de 2026_
+_4 de diciembre de 2026_
 
-- **Vídeos de investigación en 3D**: Convierta una rama de conversación completada en un vídeo de escena 3D narrado, con una nueva habilidad de creación que prepara los recursos de la exposición.
-- **Vídeos de investigación en el navegador**: Genere y exporte vídeos de sesión desde la aplicación web local y reprodúzcalas en un navegador emparejado mediante un visor aislado.
-- **Un taller para cada sesión**: Una nueva pestaña de artefactos enumera lo que produjo una sesión, agrupado por turno, en vista de cuadrícula o de lista, con una descarga de todo.
-- **Tareas rápidas con vista previa**: Las tareas rápidas de investigación llevan ahora plantillas de prompt: apunte con el cursor para verlas, rellene los marcadores y ajuste el texto antes de enviarlo.
-- **Vea y detenga sus Notebooks**: Los recursos locales de Notebook se agrupan por proyecto y sesión, ofrecen controles de apertura y parada, y una sesión cerrada se reanuda con un clic.
+- **Corrija al agente mientras trabaja**: «Enviar ahora» entrega una aclaración al agente integrado mientras un turno sigue en curso, de modo que la corrección llega antes de que el turno continúe.
+- **Reintente un turno fallido sin crear una rama nueva**: reintentar el último turno fallido continúa la conversación y el mensaje originales, conservando las salidas anteriores, el diagnóstico del fallo y el borrador que no se había enviado.
+- **Un mercado de habilidades del team**: explore, previsualice, instale y actualice las habilidades que publica su team, y comparta una habilidad local con su team.
+- **Puntos del equipo en el historial de llamadas**: cuando un modelo lo sirve un servidor de Team, los puntos que consumió cada llamada —y el turno completo— se muestran al pie del mensaje y en el diálogo de la ventana de contexto.
+- **Lab ahora es Team**: la funcionalidad de team cambia de nombre en la navegación, los selectores de modelos y los ajustes; los servidores, los casos y las habilidades existentes siguen funcionando.
 
-[Notas completas v1.4.1](https://github.com/aipoch/open-science/releases/tag/v1.4.1)
+[Notas completas v1.4.2](https://github.com/aipoch/open-science/releases/tag/v1.4.2)
 
 <a id="share-your-research"></a>
 
@@ -167,6 +167,7 @@ AIPOCH evaluó AIPOCH Open-Science en tareas que abarcan encontrar un artículo,
 | Elaborar una síntesis con citas      | ScholarQA-CS2                                | En 100 preguntas de validación de ScholarQA-CS2, Open-Science obtuvo una **puntuación compuesta de calidad de 0.9289/1** con deepseek-v4-flash. Las referencias de la prueba oficial usan otras preguntas. |
 | Ejecutar flujos de investigación     | ASI-Bench                                    | En ejecuciones locales de ASI-Bench con el mismo modelo, Open-Science obtuvo **59.46** en B4 y Codex **55.45**. En B2 las puntuaciones fueron casi idénticas (**56.11** y **56.09**).                      |
 | Reproducir experimentos de ML/PLN    | AstaBench SUPER-Expert                       | **46.30%** en output_match/mean en una prueba local de 45 tareas con DeepSeek Flash/Max.                                                                                                                   |
+| Corregir software científico         | SWE-bench Science, 119 tareas                | **62 de 119** tareas resueltas (**52.10%**) en una evaluación local con GPT-6 Astra.                                                                                                                       |
 | Ejecutar tareas científicas          | TB-Science 0.1                               | En 70 tareas, **145 de 210** ejecuciones locales superadas (**69.05%**) con GPT-6 Astra/max. No es una posición oficial; no hay registros individuales públicos.                                           |
 | Analizar datos biomédicos            | BiomniBench-DA                               | En BiomniBench-DA Public 50, dos modelos jueces puntuaron los resultados con **81.04** y **77.06**. Su media con igual ponderación fue **79.05**.                                                          |
 | Reproducir resultados publicados     | CORE-Bench-Hard                              | CORE-Bench-Hard — 36 de 37 tareas de prueba correctas (97,30 %) en la evaluación local. El recuento incluye repeticiones.                                                                                  |
@@ -176,9 +177,9 @@ AIPOCH evaluó AIPOCH Open-Science en tareas que abarcan encontrar un artículo,
 <details>
 <summary>Alcance de la evaluación e informes</summary>
 
-**Alcance de la evaluación:** estos informes cubren ejecuciones locales o internas de agosto a noviembre de 2026 con los modelos y particiones indicados; no se repitieron para la versión actual. Las referencias son instantáneas históricas, no clasificaciones en tiempo real. Las puntuaciones de distintas familias de benchmarks no son directamente comparables y las diferencias numéricas no establecen significación estadística.
+**Alcance de la evaluación:** estos informes cubren ejecuciones locales o internas de agosto a diciembre de 2026 con los modelos y particiones indicados; no se repitieron para la versión actual. Las referencias son instantáneas históricas, no clasificaciones en tiempo real. Las puntuaciones de distintas familias de benchmarks no son directamente comparables y las diferencias numéricas no establecen significación estadística.
 
-Consulte el [informe de AstaBench y ASI-Bench](https://aipoch.com/benchmark/open-science) y el [informe de BiomniBench-DA](https://aipoch.com/blog/open-science-biomnibench-da) para conocer los detalles. Véase también el [resultado local de TB-Science 0.1](https://aipoch.com/blog/aipoch-open-science-terminal-bench-science-local-result). Véase también el [resultado local de SUPER-Expert](https://aipoch.com/blog/aipoch-open-science-astabench-super-expert-local-result).
+Consulte el [informe de AstaBench y ASI-Bench](https://aipoch.com/benchmark/open-science) y el [informe de BiomniBench-DA](https://aipoch.com/blog/open-science-biomnibench-da) para conocer los detalles. Véase también el [resultado local de TB-Science 0.1](https://aipoch.com/blog/aipoch-open-science-terminal-bench-science-local-result). Véase también el [resultado local de SUPER-Expert](https://aipoch.com/blog/aipoch-open-science-astabench-super-expert-local-result). Véase también el [resultado local de SWE-bench Science](https://aipoch.com/blog/aipoch-open-science-swe-bench-science-local-result).
 
 [CORE-Bench-Hard · Informe de reproducibilidad](https://aipoch.com/blog/aipoch-open-science-core-bench-hard)
 
@@ -241,7 +242,7 @@ R: El paso actual no cumple la condición requerida. Corrija cualquier fila del 
 <details>
 <summary>¿Cómo ejecuto trabajos en un clúster HPC remoto?</summary>
 
-R: **Computación remota (SSH)** permanece siempre habilitada y no necesita activarse en Configuración. Registre un host de cálculo SSH en **Configuración → Conexiones → Cálculo**, hágalo disponible para la sesión actual y utilice lenguaje natural o `/remote-compute-ssh`. Se necesita un host SSH accesible, autenticación válida, permisos sobre los directorios necesarios y el software, las dependencias y los recursos de cálculo que requiera la tarea. Direct SSH no requiere planificador; el modo Slurm exige un entorno Slurm operativo y permiso para enviar trabajos. “Siempre habilitada” se refiere a la habilidad, no a la disponibilidad permanente de cada host registrado.
+R: **Computación remota (SSH)** permanece siempre habilitada y no necesita activarse en Configuración. Registre un host de cálculo SSH en **Configuración → Conexiones → Cálculo**, hágalo disponible para la sesión actual y utilice lenguaje natural o `/remote-compute-ssh`. Se necesita un host SSH accesible, autenticación válida, permisos sobre los directorios necesarios y el software, las dependencias y los recursos de cálculo que requiera la tarea. Direct SSH no requiere planificador; el modo Slurm exige un entorno Slurm operativo y permiso para enviar trabajos. “Siempre habilitado” se refiere a la habilidad, no a la disponibilidad permanente de cada host registrado.
 
 También puede usar Kubernetes, Hugging Face Jobs, Modal y Ray en destinos conectados por usted. Antes de cada envío externo, apruebe el destino, el comando, los recursos y las salidas. Los registros de recuperación permiten retomar la recogida de resultados tras un reinicio; los resultados publicados se abren en Compute Preview. Debe proporcionar las cuentas, el software, los recursos y los permisos; los trabajos en la nube pueden generar cargos.
 

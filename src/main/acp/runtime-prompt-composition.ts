@@ -44,6 +44,10 @@ type AcpRuntimePromptHost = Readonly<{
   plan: AcpPromptTurnPlanWorkflow
   reload: AcpRuntimePromptReloadHost
   onPromptEnded?: (sessionId: string, turnToken: string) => void
+  acceptBuiltInSteeringReceipt?: (
+    sessionId: string,
+    notification: acp.SessionNotification
+  ) => boolean
   onProviderPromptAccepted?: (sessionId: string) => void
   artifactPublicationPrompt?: (
     sessionId: string,
@@ -504,8 +508,10 @@ const composeAcpRuntimePromptOwners = (
           }
         : {}),
       sideChatRelays: options.sideChatRelays,
-      routeNotification: (notification, sessionId) =>
-        session.sessionUpdateProjector.route(notification, { appSessionId: sessionId }),
+      routeNotification: (notification, sessionId) => {
+        if (host.acceptBuiltInSteeringReceipt?.(sessionId, notification)) return
+        session.sessionUpdateProjector.route(notification, { appSessionId: sessionId })
+      },
       artifactPublicationPrompt: host.artifactPublicationPrompt,
       diagnosticContext,
       pushUserMessage: ({ sessionId, promptMessageId, text, attribution }) =>

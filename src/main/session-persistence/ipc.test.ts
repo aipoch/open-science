@@ -738,10 +738,11 @@ describe('session persistence IPC handlers', () => {
         }
       ]
     })
-    // Only a prepare-prompt save hands Main the caller lease its receipt must follow.
+    // Preparation retains the operation lifetime and the stable document identity for Stop.
     expect(saveSession).toHaveBeenCalledWith(session, expect.anything(), {
       taskRunCommit: false,
-      callerSignal: expect.any(AbortSignal)
+      callerSignal: expect.any(AbortSignal),
+      callerDocument: expect.any(Object)
     })
 
     saveSession.mockClear()

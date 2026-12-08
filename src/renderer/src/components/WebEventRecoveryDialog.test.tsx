@@ -34,6 +34,21 @@ afterEach(() => {
 })
 
 describe('WebEventRecoveryDialog', () => {
+  it('leaves first-run setup operable until the stream has been live once', async () => {
+    await act(async () =>
+      root.render(<WebEventRecoveryDialog deferInitialConnection active phase="connecting" />)
+    )
+    expect(document.body.querySelector('[role="dialog"], [role="alertdialog"]')).toBeNull()
+    await act(async () =>
+      root.render(<WebEventRecoveryDialog deferInitialConnection active phase="live" />)
+    )
+    expect(document.body.querySelector('[role="dialog"], [role="alertdialog"]')).toBeNull()
+    await act(async () =>
+      root.render(<WebEventRecoveryDialog deferInitialConnection active phase="reconnecting" />)
+    )
+    expect(document.body.querySelector('[role="dialog"], [role="alertdialog"]')).not.toBeNull()
+  })
+
   it('exposes a copyable fallback and blocks reload until the copy is saved when quota is exhausted', async () => {
     configureComposerDraftStorage('scope')
     vi.spyOn(Object.getPrototypeOf(sessionStorage), 'setItem').mockImplementation(() => {

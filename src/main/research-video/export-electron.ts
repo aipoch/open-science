@@ -9,8 +9,9 @@ import {
   type FilmVisualResult
 } from '@aipoch/research-film/contracts'
 import type { VideoEncoderPaths } from '@aipoch/research-film/export'
-import { BrowserWindow, nativeImage, screen, session } from 'electron'
-import { readFile, writeFile, rm, mkdtemp, link, rename } from 'node:fs/promises'
+import { app, BrowserWindow, nativeImage, screen, session } from 'electron'
+import { createRequire } from 'node:module'
+import { readFile, writeFile, rm, link, rename } from 'node:fs/promises'
 import { dirname, join, relative } from 'node:path'
 import { randomUUID } from 'node:crypto'
 import {
@@ -22,6 +23,7 @@ import {
 import { verifySceneOpeningBrand } from '@aipoch/research-film/opening-brand-review'
 import { scenePlayerPolicy } from '../managed-preview-policy'
 import { waitForFilmStep } from './wait'
+import { OS_TEMPORARY_PREFIXES, createOwnedTemporaryDirectory } from '../owned-temporary-directory'
 import { createLogger, diagnosticErrorFields } from '@aipoch/diagnostics/node'
 
 const log = createLogger('research-video')
@@ -284,7 +286,11 @@ export async function checkResearchVideoHtml(
             result.frames[0]!.time,
             { width: stage.W, height: stage.H },
             (script) => inspect(() => window.webContents.executeJavaScript(script)),
-            (box) => inspect(async () => (await window.webContents.capturePage(box)).toPNG())
+            (box) => inspect(async () => (await window.webContents.capturePage(box)).toPNG()),
+            // The packaged native decoder lives with the staged backend dependencies.
+            app.isPackaged
+              ? createRequire(join(process.resourcesPath, 'backend', 'package.json'))('sharp')
+              : undefined
           )
         }
         const frames: FilmVisualResult['frames'] = []
@@ -382,7 +388,10 @@ export async function renderResearchVideoMp4(
         // The backend can remove its staging directory as soon as native RPC is cancelled.
         // Give the encoder its own audio, output, and any executables staged by that request.
         const staging = dirname(request.htmlPath)
-        const owned = (directory = await mkdtemp(join(dirname(staging), 'film-encode-')))
+        const owned = (directory = await createOwnedTemporaryDirectory(
+          dirname(staging),
+          OS_TEMPORARY_PREFIXES.filmEncode
+        ))
         const moveTool = async (source: string, name: string): Promise<string> => {
           if (relative(staging, dirname(source)) !== '') return source
           const path = join(owned, name)

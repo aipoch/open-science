@@ -42,6 +42,7 @@ import type { ReactZoomPanPinchRef } from 'react-zoom-pan-pinch'
 import { unwrapProvenanceRead } from '../../../../../shared/provenance-read-result'
 import { Button } from '@/components/ui/button'
 import { ConfirmActionDialog } from '@/components/ui/confirm-action-dialog'
+import { PopoverPanelFooter, popoverPanelSurfaceClassName } from '@/components/ui/popover'
 import { Textarea } from '@/components/ui/textarea'
 import { Tooltip, TooltipContent, TooltipProvider, TooltipTrigger } from '@/components/ui/tooltip'
 import { ErrorNotice } from '@/components/error-notice'
@@ -941,24 +942,9 @@ function ActiveImageEditor({
       <TooltipContent>{t('Image history')}</TooltipContent>
     </Tooltip>
   ) : null
-  const composerContent = composerTarget !== null && (
-    <div
-      className={
-        composerTarget
-          ? 'max-h-[min(65vh,36rem)] overflow-y-auto rounded-2xl border border-border-200 bg-bg-000 shadow-sm'
-          : undefined
-      }
-    >
-      {composerTarget ? (
-        <div className="flex items-center gap-2 border-b border-border-300/40 px-3 py-2">
-          <Pencil className="size-4 shrink-0 text-primary" />
-          <span className="min-w-0 flex-1 truncate text-sm font-medium">{t('Edit image')}</span>
-          <Button type="button" size="sm" variant="ghost" onClick={onClose}>
-            {t('Back to conversation')}
-          </Button>
-        </div>
-      ) : null}
-      <div className="space-y-2 p-3 empty:hidden">
+  const composerContent = (
+    <>
+      <div className="min-h-0 space-y-2 overflow-y-auto p-3 empty:hidden">
         {(unavailableHistoryVersion !== undefined &&
           unavailableHistoryVersion === sourceVersionId) ||
         scopedTasks.some((entry) => entry.error?.code === 'SOURCE_UNAVAILABLE') ? (
@@ -1131,107 +1117,13 @@ function ActiveImageEditor({
                 }
               }}
             />
-            <div className="flex h-9 min-w-0 shrink-0 items-center justify-end gap-1 pt-1">
-              {busy && draft.submission ? (
-                <div className="flex min-w-0 flex-1 items-center justify-between gap-2">
-                  <div className="pointer-events-auto flex min-w-0 items-center gap-2 rounded-lg border border-border-300/60 bg-bg-000 h-8 pl-3 pr-1 text-sm text-text-100 shadow-sm">
-                    <LoaderCircle
-                      aria-hidden
-                      className="size-3.5 shrink-0 animate-spin motion-reduce:animate-none"
-                    />
-                    <span
-                      role="status"
-                      data-testid="image-task-status"
-                      className="min-w-0 truncate"
-                    >
-                      {loadingResult
-                        ? t('Loading image…')
-                        : draft.submission.stopping
-                          ? t('Cancelling…')
-                          : task?.state === 'running'
-                            ? t('Processing')
-                            : draft.submission.preparing
-                              ? t('Preparing…')
-                              : t('Queued')}
-                    </span>
-                    <span className="shrink-0 text-text-200">
-                      <Elapsed start={draft.submission.startedAt} />
-                    </span>
-                    <Button
-                      type="button"
-                      size="sm"
-                      variant="ghost"
-                      aria-label={t('Stop image editing')}
-                      disabled={draft.submission.stopping || loadingResult}
-                      onClick={() => void cancel()}
-                    >
-                      {t('Cancel')}
-                    </Button>
-                  </div>
-                </div>
-              ) : (
-                <>
-                  <div className="mr-auto min-w-0">
-                    <ImageEditParameters
-                      settings={settings}
-                      settingsError={owner.settingsError}
-                      model={draft.model}
-                      options={draft.options}
-                      invalidOption={invalidOutput?.option}
-                      disabled={locked}
-                      onModel={(model, options) => {
-                        update({ model, options, optionsInherited: true })
-                        setLocalError(undefined)
-                      }}
-                      onOptions={(options) => {
-                        update({ options, optionsInherited: false })
-                        setLocalError(undefined)
-                      }}
-                    />
-                  </div>
-                  <TooltipProvider>
-                    <Tooltip>
-                      <TooltipTrigger asChild>
-                        <span
-                          tabIndex={sendUnavailable ? 0 : undefined}
-                          className="inline-flex shrink-0"
-                        >
-                          <Button
-                            type="button"
-                            size="sm"
-                            aria-label={t('Send image edit')}
-                            disabled={
-                              Boolean(sendUnavailable) ||
-                              image.status !== 'ready' ||
-                              !image.width ||
-                              !image.height ||
-                              sourceLimitExceeded ||
-                              locked ||
-                              (!draft.prompt.trim() && !draft.regions.length) ||
-                              draft.regions.some(({ instruction }) => !instruction.trim())
-                            }
-                            onClick={() => void submit()}
-                          >
-                            <ArrowUp className="size-4" />
-                            {t('Generate new version')}
-                          </Button>
-                        </span>
-                      </TooltipTrigger>
-                      <TooltipContent className="z-[80]">
-                        {sendUnavailable ||
-                          (draft.regions.length
-                            ? t('Marked regions guide the model. Other parts may also change.')
-                            : t('Send image edit'))}
-                      </TooltipContent>
-                    </Tooltip>
-                  </TooltipProvider>
-                </>
-              )}
-            </div>
           </div>
-        ) : (
-          <div className="flex flex-wrap items-center justify-center gap-3 py-1">
-            <span className="text-sm text-text-200">
+        ) : null}
+      </div>
+      <PopoverPanelFooter className="min-w-0 flex-nowrap items-center">
+        {!composerOpen ? (
+          <>
+            <span className="mr-auto min-w-0 truncate px-2 text-xs text-text-200">
               {displayed.versionNumber
                 ? t('Version {{number}}', { number: displayed.versionNumber })
                 : displayed.name}
@@ -1239,18 +1131,124 @@ function ActiveImageEditor({
             <Button
               ref={continueButton}
               type="button"
-              size="sm"
+              size="xs"
+              className="min-w-0 max-w-[65%]"
               onClick={() => update({ composerCollapsed: false })}
             >
-              <Sparkles className="size-3.5" />
-              {t('Continue editing')}
+              <Sparkles className="size-3" />
+              <span className="truncate">{t('Continue editing')}</span>
+            </Button>
+          </>
+        ) : busy && draft.submission ? (
+          <>
+            <div className="mr-auto flex min-w-0 items-center gap-2 px-2 text-xs text-text-100">
+              <LoaderCircle
+                aria-hidden
+                className="size-3.5 shrink-0 animate-spin motion-reduce:animate-none"
+              />
+              <span role="status" data-testid="image-task-status" className="min-w-0 truncate">
+                {loadingResult
+                  ? t('Loading image…')
+                  : draft.submission.stopping
+                    ? t('Cancelling…')
+                    : task?.state === 'running'
+                      ? t('Processing')
+                      : draft.submission.preparing
+                        ? t('Preparing…')
+                        : t('Queued')}
+              </span>
+              <span className="shrink-0 text-text-200">
+                <Elapsed start={draft.submission.startedAt} />
+              </span>
+            </div>
+            <Button
+              type="button"
+              size="xs"
+              variant="ghost"
+              aria-label={t('Stop image editing')}
+              disabled={draft.submission.stopping || loadingResult}
+              onClick={() => void cancel()}
+            >
+              {t('Cancel')}
+            </Button>
+          </>
+        ) : (
+          <>
+            <div className="mr-auto min-w-0">
+              <ImageEditParameters
+                settings={settings}
+                settingsError={owner.settingsError}
+                model={draft.model}
+                options={draft.options}
+                invalidOption={invalidOutput?.option}
+                disabled={locked}
+                onModel={(model, options) => {
+                  update({ model, options, optionsInherited: true })
+                  setLocalError(undefined)
+                }}
+                onOptions={(options) => {
+                  update({ options, optionsInherited: false })
+                  setLocalError(undefined)
+                }}
+              />
+            </div>
+            <TooltipProvider>
+              <Tooltip>
+                <TooltipTrigger asChild>
+                  <span
+                    tabIndex={sendUnavailable ? 0 : undefined}
+                    className="inline-flex min-w-0 max-w-[65%]"
+                  >
+                    <Button
+                      type="button"
+                      size="xs"
+                      className="min-w-0 max-w-full"
+                      aria-label={t('Send image edit')}
+                      disabled={
+                        Boolean(sendUnavailable) ||
+                        image.status !== 'ready' ||
+                        !image.width ||
+                        !image.height ||
+                        sourceLimitExceeded ||
+                        locked ||
+                        (!draft.prompt.trim() && !draft.regions.length) ||
+                        draft.regions.some(({ instruction }) => !instruction.trim())
+                      }
+                      onClick={() => void submit()}
+                    >
+                      <ArrowUp className="size-3" />
+                      <span className="truncate">{t('Generate new version')}</span>
+                    </Button>
+                  </span>
+                </TooltipTrigger>
+                <TooltipContent className="z-[80]">
+                  {sendUnavailable ||
+                    (draft.regions.length
+                      ? t('Marked regions guide the model. Other parts may also change.')
+                      : t('Send image edit'))}
+                </TooltipContent>
+              </Tooltip>
+            </TooltipProvider>
+          </>
+        )}
+      </PopoverPanelFooter>
+    </>
+  )
+  const composerPortal = composerTarget
+    ? createPortal(
+        <div className={`${popoverPanelSurfaceClassName} flex max-h-[min(65vh,36rem)] flex-col`}>
+          <div className="flex shrink-0 items-center gap-2 border-b border-border-300/40 px-3 py-2">
+            <Pencil className="size-4 shrink-0 text-primary" />
+            <span className="min-w-0 flex-1 truncate text-sm font-medium">{t('Edit image')}</span>
+            <Button type="button" size="sm" variant="ghost" onClick={onClose}>
+              {t('Back to conversation')}
             </Button>
           </div>
-        )}
-      </div>
-    </div>
-  )
-  const composerPortal = composerTarget ? createPortal(composerContent, composerTarget) : null
+          {composerContent}
+        </div>,
+        composerTarget
+      )
+    : null
   if (historyOpen && draft.owner.branchId) {
     return (
       <div
@@ -1569,55 +1567,62 @@ function ActiveImageEditor({
                   regions={canvasRegions}
                   popupBoundary={canvasViewport ?? undefined}
                   instructionEditor={
-                    selectedRegion && !locked ? (
-                      <>
-                        <Textarea
-                          ref={regionInput}
-                          aria-label={t('Region instruction')}
-                          placeholder={t('Change this region…')}
-                          value={selectedRegion.instruction}
-                          maxLength={4000}
-                          className="max-h-28 min-h-0 resize-none overflow-y-auto rounded-none border-0 bg-transparent py-1 text-sm leading-5 shadow-none focus-visible:ring-0 dark:bg-transparent"
-                          rows={1}
-                          onChange={(event) =>
-                            update({
-                              regionDraft: { ...selectedRegion, instruction: event.target.value }
-                            })
-                          }
-                          onKeyDown={(event) => {
-                            if (
-                              event.key === 'Enter' &&
-                              !event.shiftKey &&
-                              !event.nativeEvent.isComposing
-                            ) {
-                              event.preventDefault()
-                              confirmRegion()
-                            }
-                          }}
-                        />
-                        <div className="flex justify-end gap-1 px-2.5">
-                          <Button
-                            type="button"
-                            variant="ghost"
-                            size="icon-xs"
-                            aria-label={t('Cancel')}
-                            onClick={closeRegion}
-                          >
-                            <X className="size-3.5" />
-                          </Button>
-                          <Button
-                            type="button"
-                            variant="ghost"
-                            size="icon-xs"
-                            aria-label={t('Done')}
-                            disabled={!selectedRegion.instruction.trim()}
-                            onClick={confirmRegion}
-                          >
-                            <Check className="size-3.5" />
-                          </Button>
-                        </div>
-                      </>
-                    ) : undefined
+                    selectedRegion && !locked
+                      ? {
+                          content: (
+                            <Textarea
+                              ref={regionInput}
+                              aria-label={t('Region instruction')}
+                              placeholder={t('Change this region…')}
+                              value={selectedRegion.instruction}
+                              maxLength={4000}
+                              className="max-h-28 min-h-0 resize-none overflow-y-auto rounded-none border-0 bg-transparent py-1 text-sm leading-5 shadow-none focus-visible:ring-0 dark:bg-transparent"
+                              rows={1}
+                              onChange={(event) =>
+                                update({
+                                  regionDraft: {
+                                    ...selectedRegion,
+                                    instruction: event.target.value
+                                  }
+                                })
+                              }
+                              onKeyDown={(event) => {
+                                if (
+                                  event.key === 'Enter' &&
+                                  !event.shiftKey &&
+                                  !event.nativeEvent.isComposing
+                                ) {
+                                  event.preventDefault()
+                                  confirmRegion()
+                                }
+                              }}
+                            />
+                          ),
+                          footer: (
+                            <>
+                              <Button
+                                type="button"
+                                variant="ghost"
+                                size="icon-xs"
+                                aria-label={t('Cancel')}
+                                onClick={closeRegion}
+                              >
+                                <X className="size-3.5" />
+                              </Button>
+                              <Button
+                                type="button"
+                                variant="ghost"
+                                size="icon-xs"
+                                aria-label={t('Done')}
+                                disabled={!selectedRegion.instruction.trim()}
+                                onClick={confirmRegion}
+                              >
+                                <Check className="size-3.5" />
+                              </Button>
+                            </>
+                          )
+                        }
+                      : undefined
                   }
                   onCloseInstruction={closeRegion}
                   tool={draft.tool}
@@ -1643,12 +1648,15 @@ function ActiveImageEditor({
         ) : null}
       </div>
       <div
-        className="image-edit-dock z-20 mx-auto mb-3 max-h-[55%] w-[calc(100%-1.5rem)] max-w-2xl shrink-0 overflow-y-auto rounded-2xl border border-border-300/60 bg-bg-000 shadow-lg"
+        className={`${popoverPanelSurfaceClassName} image-edit-dock z-20 mx-auto mb-3 flex max-h-[55%] w-[calc(100%-1.5rem)] max-w-2xl shrink-0 flex-col`}
         data-testid="image-edit-composer"
         data-collapsed={composerTarget !== undefined || !composerOpen}
       >
         <TooltipProvider>
-          <div data-testid="image-recent-results" className="flex items-center gap-2 px-3 py-2">
+          <div
+            data-testid="image-recent-results"
+            className="flex shrink-0 items-center gap-2 px-3 py-2"
+          >
             <span className="sr-only" aria-live="polite">
               {displayed.versionNumber
                 ? t('Version {{number}}', { number: displayed.versionNumber })

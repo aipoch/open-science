@@ -40,7 +40,7 @@ import {
 } from '@/stores/settings-store'
 import { ClaudeIsolatedSignInModal } from '../settings/ClaudeIsolatedSignInModal'
 import { ProviderForm, type CodexAuthMode } from '../settings/ProviderForm'
-import { isDesktopRenderer } from '@/lib/interface-scale'
+import { localSettingsCommandsAvailable } from '@/lib/session-package-capabilities'
 import {
   codeBuddyAccounts,
   WORKBUDDY_PROFILE_MESSAGE,
@@ -247,7 +247,11 @@ const ProviderStep = ({
   const agentFrameworkId = useSettingsStore((state) => state.agentFrameworkId)
   const frameworkEndpoints = useSettingsStore(selectFrameworkApiEndpoints)
   const providers = useSettingsStore((state) => state.providers)
-  const availability = providerKindAvailability(agentFrameworkId, providers, isDesktopRenderer())
+  const availability = providerKindAvailability(
+    agentFrameworkId,
+    providers,
+    localSettingsCommandsAvailable('codeBuddyAccount')
+  )
   const currentKindKey = selectedKindKey(formValue)
   const pickedKind = picker?.kind && PROVIDER_KINDS.find((kind) => kind.key === picker.kind)
   const showPicker =

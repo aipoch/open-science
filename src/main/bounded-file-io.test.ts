@@ -1,7 +1,18 @@
-import { mkdtemp, open, readFile, rename, rm, stat, writeFile } from 'node:fs/promises'
+import { createHash } from 'node:crypto'
+import {
+  chmod,
+  mkdir,
+  mkdtemp,
+  open,
+  readFile,
+  rename,
+  rm,
+  stat,
+  writeFile
+} from 'node:fs/promises'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
-import { afterEach, describe, expect, it } from 'vitest'
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 
 import {
   copyFileWithinBudget,
@@ -193,5 +204,149 @@ describe('bounded file IO', () => {
     await expect(readVerifiedFilePage(source, 4, 3, verified.observation)).rejects.toThrow(
       /changed since verification/u
     )
+  })
+})
+
+describe('clone-first file copy', () => {
+  const sha256 = (bytes: Buffer | string): string =>
+    createHash('sha256').update(bytes).digest('hex')
+
+  beforeEach(() => {
+    // The clone path is disabled on Windows, where libuv cannot clone; force it on so every
+    // platform exercises it. copyFile(EXCL | FICLONE) still performs a real copy there.
+    vi.spyOn(process, 'platform', 'get').mockReturnValue('linux')
+  })
+
+  afterEach(() => {
+    vi.restoreAllMocks()
+  })
+
+  const fixture = async (content: Buffer | string): Promise<{ source: string; target: string }> => {
+    root = await mkdtemp(join(tmpdir(), 'bounded-file-clone-'))
+    const source = join(root, 'source')
+    await writeFile(source, content)
+    return { source, target: join(root, 'target') }
+  }
+
+  it('returns the size and checksum of the bytes written to the target', async () => {
+    const content = Buffer.alloc(200 * 1024, 7)
+    const { source, target } = await fixture(content)
+    const progress: number[] = []
+
+    const digest = await copyFileWithinBudget(source, target, content.byteLength, undefined, (n) =>
+      progress.push(n)
+    )
+
+    const written = await readFile(target)
+    expect(written).toEqual(content)
+    expect(digest).toEqual({ sizeBytes: written.byteLength, checksum: sha256(written) })
+    expect(progress.at(-1)).toBe(content.byteLength)
+  })
+
+  it('gives the target a freshly created file mode instead of the source mode', async () => {
+    const { source, target } = await fixture('read-only source')
+    await chmod(source, 0o444)
+
+    await copyFileWithinBudget(source, target, 64)
+
+    expect((await stat(target)).mode & 0o200).toBe(0o200)
+    if (process.platform !== 'win32' && typeof process.umask === 'function') {
+      expect((await stat(target)).mode & 0o777).toBe(0o666 & ~process.umask())
+    }
+  })
+
+  it('rejects an over-budget source before creating the target', async () => {
+    const { source, target } = await fixture('0123456789')
+
+    await expect(copyFileWithinBudget(source, target, 5)).rejects.toBeInstanceOf(
+      ResourceBudgetExceededError
+    )
+    await expect(readFile(target)).rejects.toMatchObject({ code: 'ENOENT' })
+  })
+
+  it('never replaces a pre-existing target', async () => {
+    const { source, target } = await fixture('replacement')
+    await writeFile(target, 'existing')
+
+    await expect(copyFileWithinBudget(source, target, 32)).rejects.toMatchObject({ code: 'EEXIST' })
+    await expect(readFile(target, 'utf8')).resolves.toBe('existing')
+  })
+
+  it('attributes target-side failures to the target path like the stream copy', async () => {
+    const { source, target } = await fixture('replacement')
+    await writeFile(target, 'existing')
+    const blocked = join(root!, 'not-a-directory')
+    await writeFile(blocked, 'file')
+
+    await expect(copyFileWithinBudget(source, target, 32)).rejects.toMatchObject({
+      code: 'EEXIST',
+      path: target
+    })
+    const nested = join(blocked, 'target')
+    await expect(copyFileWithinBudget(source, nested, 32)).rejects.toMatchObject({ path: nested })
+    await expect(readFile(blocked, 'utf8')).resolves.toBe('file')
+  })
+
+  it('keeps a pre-existing target when the source disappears before the copy', async () => {
+    const { source, target } = await fixture('replacement')
+    await writeFile(target, 'existing')
+    await rm(source)
+
+    await expect(copyFileWithinBudget(source, target, 32)).rejects.toMatchObject({ code: 'ENOENT' })
+    await expect(readFile(target, 'utf8')).resolves.toBe('existing')
+  })
+
+  it('does not create a target when the caller has already aborted', async () => {
+    const { source, target } = await fixture('0123456789')
+    const controller = new AbortController()
+    controller.abort()
+
+    await expect(copyFileWithinBudget(source, target, 10, controller.signal)).rejects.toMatchObject(
+      { name: 'AbortError' }
+    )
+    await expect(readFile(target)).rejects.toMatchObject({ code: 'ENOENT' })
+  })
+
+  it('removes the copied target when the caller aborts while it is being verified', async () => {
+    const { source, target } = await fixture(Buffer.alloc(512 * 1024, 1))
+    const controller = new AbortController()
+
+    await expect(
+      copyFileWithinBudget(source, target, 512 * 1024, controller.signal, () => controller.abort())
+    ).rejects.toMatchObject({ name: 'AbortError' })
+    await expect(readFile(target)).rejects.toMatchObject({ code: 'ENOENT' })
+  })
+
+  it('removes the copied target when a progress observer fails', async () => {
+    const { source, target } = await fixture('0123456789')
+
+    await expect(
+      copyFileWithinBudget(source, target, 10, undefined, () => {
+        throw new Error('observer failed')
+      })
+    ).rejects.toThrow('observer failed')
+    await expect(readFile(target)).rejects.toMatchObject({ code: 'ENOENT' })
+  })
+
+  it('streams when the caller observes source chunks', async () => {
+    const { source, target } = await fixture('chunked bytes')
+    const chunks: Buffer[] = []
+
+    const digest = await copyFileWithinBudget(source, target, 64, undefined, undefined, (chunk) =>
+      chunks.push(chunk)
+    )
+
+    expect(Buffer.concat(chunks).toString('utf8')).toBe('chunked bytes')
+    expect(digest).toEqual({ sizeBytes: 13, checksum: sha256('chunked bytes') })
+  })
+
+  it('streams a non-regular source and removes the target when it cannot be read', async () => {
+    root = await mkdtemp(join(tmpdir(), 'bounded-file-clone-'))
+    const source = join(root, 'directory')
+    const target = join(root, 'target')
+    await mkdir(source)
+
+    await expect(copyFileWithinBudget(source, target, 64)).rejects.toBeTruthy()
+    await expect(readFile(target)).rejects.toMatchObject({ code: 'ENOENT' })
   })
 })

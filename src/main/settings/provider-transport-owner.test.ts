@@ -3,9 +3,16 @@ import type { AddressInfo } from 'node:net'
 import { ResponsesToChatCompletionsBridge } from './responses-to-chat-completions-bridge'
 import { describe, expect, it, vi } from 'vitest'
 import { bufferChatCompletionsToolNames } from '@aipoch/providers/protocol'
+import type { ModelProtocol } from '@aipoch/providers'
+import { SETTINGS_FILE_VERSION } from '../../shared/settings-runtime'
+import { TEAM_USAGE_SESSION_HEADER } from '../../shared/team'
 
 import type { ProviderRuntimeTarget } from './provider-accounts'
-import type { BackendRoutePlan, BackendTransportPlan } from './backend-route-planner'
+import {
+  BackendRoutePlanner,
+  type BackendRoutePlan,
+  type BackendTransportPlan
+} from './backend-route-planner'
 import {
   ProviderTransportOwner,
   type ProviderTransportOwnerOptions
@@ -16,6 +23,8 @@ import {
 } from './protocol-forwarding-bridge'
 import { MessagesBridge, type MessagesBridgeTarget } from './messages-bridge'
 import { createXaiOAuthProviderBridge } from './xai-oauth-provider-bridge'
+import { NativeResponsesCompatibilityProxy } from './native-responses-compatibility'
+import { teamUsageDeploymentKey } from './team-turn-receipts'
 import {
   ChatCompletionsCompatibilityBridge,
   type ChatCompletionsCompatibilityTarget
@@ -143,6 +152,147 @@ const makePlan = (transport: BackendTransportPlan): BackendRoutePlan => ({
   sessionEffort: 'high',
   providerModelCatalog: [],
   transport
+})
+
+describe('Team transport receipts', () => {
+  it.each([
+    ['pi', 'chat-completions', 'x-session-id', false],
+    ['pi', 'responses', 'x-session-id', false],
+    ['pi', 'messages', 'x-session-id', false],
+    ['claude-code', 'messages', 'x-claude-code-session-id', false],
+    ['codebuddy', 'chat-completions', undefined, false],
+    ['codex', 'responses', 'thread-id', false],
+    ['codex', 'responses', 'session-id', true],
+    ['opencode', 'chat-completions', TEAM_USAGE_SESSION_HEADER, false]
+  ] as const)(
+    '%s collects scoped Team receipts on %s (%s, compatibility: %s)',
+    async (frameworkId, wire, header, needsNativeResponsesCompatibility) => {
+      const deployment = 'https://team.example.test'
+      const baseUrl = `${deployment}/v1`
+      const apiEndpoints: ModelProtocol[] = [wire]
+      const target: ProviderRuntimeTarget = {
+        ...makeTarget(),
+        providerId: 'builtin-lab',
+        providerType: 'lab',
+        effectiveModel: 'team:research-default',
+        apiEndpoints,
+        needsChatResponsesToChatCompletionsBridge: false,
+        needsNativeResponsesCompatibility,
+        provider: {
+          type: 'lab',
+          baseUrl,
+          chatCompletionsBaseUrl: baseUrl,
+          teamServerUrl: deployment,
+          model: 'team:research-default',
+          apiEndpoints
+        }
+      }
+      const plan = new BackendRoutePlanner({
+        providers: {
+          resolveRuntimeTarget: () => target,
+          resolveRuntimeModelCatalog: () => [target]
+        }
+      }).planBackend({
+        settings: { version: SETTINGS_FILE_VERSION, providers: [] },
+        frameworkId,
+        target,
+        effortIntent: 'default',
+        conversationSkillImportEnabled: false
+      })
+      let requestCount = 0
+      const getId = (index: number): string => `req_${String(index).padStart(16, '0')}`
+      const upstream: typeof fetch = async (_url, init) => {
+        expect(new Headers(init?.headers).get('authorization')).toBe('Bearer team-access')
+        const body = JSON.parse(String(init?.body))
+        expect(body.model).toBe('research-default')
+        const selected = JSON.stringify({ skill_names: ['synthesis'] })
+        const payload =
+          body.stream === false
+            ? wire === 'responses'
+              ? { output: [{ type: 'function_call', name: 'select_skills', arguments: selected }] }
+              : { choices: [{ message: { content: selected } }] }
+            : { ok: true }
+        return Response.json(payload, { headers: { 'x-request-id': getId(++requestCount) } })
+      }
+      const owner = new ProviderTransportOwner({
+        getTeamAccessToken: async () => 'team-access',
+        createProtocolForwardingBridge: (targets, id, options) =>
+          new ProtocolForwardingBridge(targets, id, upstream, options),
+        createResponsesToChatCompletionsBridge: (target, options) =>
+          new ResponsesToChatCompletionsBridge(target, fetch, options),
+        createNativeResponsesProxy: (entry) =>
+          new NativeResponsesCompatibilityProxy(entry, upstream)
+      })
+      const generation = await owner.acquire({ activeTarget: target, plan })
+      try {
+        const selectSkills =
+          generation.responsesConnection?.lease.selectSkills ??
+          generation.providerTransportLease?.selectSkills
+        if (frameworkId === 'codebuddy' || needsNativeResponsesCompatibility) {
+          const observeUsage = vi.fn()
+          const skill = {
+            name: 'synthesis',
+            path: '/skills/synthesis/SKILL.md',
+            description: 'Summarize a group of sources'
+          }
+          await expect(
+            selectSkills?.(
+              'Compare the results of these experiments',
+              [skill],
+              undefined,
+              observeUsage
+            )
+          ).resolves.toEqual([{ name: skill.name, path: skill.path }])
+          expect(observeUsage).toHaveBeenCalledExactlyOnceWith({
+            teamBilling: { recordRefs: [`${teamUsageDeploymentKey(deployment)}:${getId(1)}`] }
+          })
+        }
+        const base =
+          generation.responsesConnection?.baseUrl ??
+          generation.provider?.baseUrl ??
+          generation.providerConfiguration!.baseUrl
+        const token =
+          generation.responsesConnection?.token ??
+          generation.provider?.key ??
+          generation.providerConfiguration!.headers['x-api-key']
+        const route = wire === 'chat-completions' ? 'chat/completions' : wire
+        const url = `${base.replace(/\/v1\/?$|\/$/u, '')}/v1/${route}`
+        const begin = (generation.providerTransportLease ?? generation.messagesBridgeLease)!
+          .beginTeamTurn!
+        const send = async (sessionId?: string): Promise<void> => {
+          const response = await fetch(url, {
+            method: 'POST',
+            headers: {
+              authorization: `Bearer ${token}`,
+              'content-type': 'application/json',
+              ...(header && sessionId ? { [header]: sessionId } : {})
+            },
+            body: JSON.stringify({
+              model: 'decoy',
+              ...(wire === 'responses' ? { input: 'probe' } : { messages: [] })
+            })
+          })
+          expect(await response.json()).toEqual({ ok: true })
+        }
+        await send('session-a') // Outside the active prompt.
+        const stop = begin('session-a')
+        if (header) {
+          const stopOther = begin('session-b')
+          await send('unknown-session')
+          await send('session-b')
+          expect(stopOther()).toEqual({
+            recordRefs: [`${teamUsageDeploymentKey(deployment)}:${getId(requestCount)}`]
+          })
+        }
+        await send('session-a')
+        expect(stop()).toEqual({
+          recordRefs: [`${teamUsageDeploymentKey(deployment)}:${getId(requestCount)}`]
+        })
+      } finally {
+        await generation.release()
+      }
+    }
+  )
 })
 
 describe('ProviderTransportOwner harness leases', () => {
@@ -1006,7 +1156,7 @@ describe('ProviderTransportOwner generations', () => {
         baseUrl: 'http://127.0.0.1:44000/v1',
         model: 'team:research-default'
       }),
-      { skillSelectorFailureMode: 'throw' }
+      { skillSelectorFailureMode: 'throw', skillSelectorTeamReceiptFromLoopback: true }
     )
     await generation.release()
   })

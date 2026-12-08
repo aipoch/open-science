@@ -9,16 +9,7 @@ import { Zip, ZipDeflate } from 'fflate'
 
 import { ipcMainHandle } from './ipc-handler-registry'
 import { constants } from 'node:fs'
-import {
-  copyFile,
-  mkdtemp,
-  open,
-  readFile,
-  stat,
-  rm,
-  writeFile,
-  type FileHandle
-} from 'node:fs/promises'
+import { copyFile, open, readFile, stat, rm, writeFile, type FileHandle } from 'node:fs/promises'
 import { tmpdir } from 'node:os'
 import { basename, extname, join } from 'node:path'
 import { pipeline } from 'node:stream/promises'
@@ -40,6 +31,7 @@ import type {
 import { englishNativeTranslator, type NativeTranslator } from './locale/main-process-messages'
 import { toErrorMessage } from './error-message'
 import { publishUserFile } from './user-file-publisher'
+import { OS_TEMPORARY_PREFIXES, createOwnedTemporaryDirectory } from './owned-temporary-directory'
 
 type RegisterFileSaveHandlersOptions = {
   resolveManagedFilePath?: (
@@ -961,7 +953,7 @@ export const createFileSaveCommands = (
           limits: options.projectArtifactExportLimits ?? PROJECT_ARTIFACT_EXPORT_LIMITS,
           createTemporaryRoot:
             options.createProjectArtifactTemporaryRoot ??
-            (() => mkdtemp(join(tmpdir(), 'open-science-project-export-')))
+            (() => createOwnedTemporaryDirectory(tmpdir(), OS_TEMPORARY_PREFIXES.projectExport))
         })
         return {
           saved: true,

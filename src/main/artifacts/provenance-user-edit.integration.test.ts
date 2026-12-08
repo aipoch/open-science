@@ -185,7 +185,7 @@ it.each(['local', 'casefold', 'inline', 'multiple-edits'] as const)(
     expect(await readFile(sourcePath, 'utf8')).toBe(original)
     const catalog = await new ProjectFilesQueryOwner(
       async () => fixture.client,
-      () => true
+      () => ({ isIndexComplete: true })
     ).listFiles({ projectId: 'project-1', collection: { kind: 'all' }, limit: 10 })
     expect(catalog.items).toHaveLength(1)
     expect(catalog.items[0].sourceVersionId).toBe(expectedHead)
@@ -446,7 +446,7 @@ it('repairs a suppressed Markdown head on default open without rewriting immutab
   })
   const catalog = await new ProjectFilesQueryOwner(
     async () => fixture.client,
-    () => true
+    () => ({ isIndexComplete: true })
   ).listFiles({ projectId: identity.projectId, collection: { kind: 'all' }, limit: 10 })
   expect(catalog.items[0].sourceVersionId).toBe(suppressed.version.versionId)
   const restored = await service.saveTextEdit({

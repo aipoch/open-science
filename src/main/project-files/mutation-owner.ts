@@ -1,12 +1,12 @@
 import { randomUUID } from 'node:crypto'
+import { UnsupportedLegacyArtifactIdError } from '../managed-file-versions/error'
 
 import type { PersistedChatSession } from '../../shared/session-persistence'
-import type { ProjectFileSource } from '../../shared/project-files'
+import type { ProjectFileSource, ProjectFilesIndexStatus } from '../../shared/project-files'
 import { PENDING_UPLOAD_SESSION_ID } from '../../shared/uploads'
 import { createLogger } from '@aipoch/diagnostics/node'
 import {
   buildProjectCollisionFilters,
-  describeError,
   extractSessionFiles,
   type LegacyArtifactVersionAdopter,
   type LegacyUploadVersionUpgrader,
@@ -46,7 +46,7 @@ class ProjectFilesReconciliationError extends AggregateError {
 // Owns every Project Files projection mutation and its completeness state. The public repository
 // delegates here while retaining the stable caller interface and the query orchestration for FI2.
 class ProjectFilesMutationOwner {
-  private readonly incompleteSessions = new Map<string, string>()
+  private readonly incompleteSessions = new Map<string, ProjectFilesIndexStatus>()
   private readonly incompleteProjects = new Set<string>()
   private isReconciliationIncomplete = false
 
@@ -318,13 +318,20 @@ class ProjectFilesMutationOwner {
 
       const key = sessionKey(session.projectId, session.id)
       if (hasIncompleteFiles) {
-        this.incompleteSessions.set(key, extraction.errors.join('; '))
+        this.incompleteSessions.set(key, {
+          isIndexComplete: false,
+          ...(extraction.errors.every((error) => error instanceof UnsupportedLegacyArtifactIdError)
+            ? { onlyUnsupportedLegacyArtifacts: true }
+            : {})
+        })
       } else {
         this.incompleteSessions.delete(key)
       }
       return changedSources
     } catch (error) {
-      this.incompleteSessions.set(sessionKey(session.projectId, session.id), describeError(error))
+      this.incompleteSessions.set(sessionKey(session.projectId, session.id), {
+        isIndexComplete: false
+      })
       throw error
     }
   }
@@ -644,11 +651,21 @@ class ProjectFilesMutationOwner {
     else this.isReconciliationIncomplete = true
   }
 
-  isIndexComplete(projectId: string, sessionId?: string): boolean {
-    if (this.isReconciliationIncomplete || this.incompleteProjects.has(projectId)) return false
+  getIndexStatus(projectId: string, sessionId?: string): ProjectFilesIndexStatus {
+    if (this.isReconciliationIncomplete || this.incompleteProjects.has(projectId))
+      return { isIndexComplete: false }
     if (sessionId !== undefined)
-      return !this.incompleteSessions.has(sessionKey(projectId, sessionId))
-    return ![...this.incompleteSessions.keys()].some((key) => key.startsWith(`${projectId}:`))
+      return (
+        this.incompleteSessions.get(sessionKey(projectId, sessionId)) ?? { isIndexComplete: true }
+      )
+
+    let projectStatus: ProjectFilesIndexStatus = { isIndexComplete: true }
+    for (const [key, status] of this.incompleteSessions) {
+      if (!key.startsWith(`${projectId}:`)) continue
+      if (!status.onlyUnsupportedLegacyArtifacts) return status
+      projectStatus = status
+    }
+    return projectStatus
   }
 }
 

@@ -318,6 +318,7 @@ describe('workspace Agent Runtime hook contract', () => {
       actionError: 'runtime warning',
       actionErrorCode: 'MODEL_HTTP_DESTINATION_NOT_ALLOWED',
       isConnecting: true,
+      retryMessage: expect.any(Function),
       pendingPermissions: snapshot.pendingPermissions,
       permissionProfiles: snapshot.permissionProfiles,
       permissionGrants: snapshot.permissionGrants,

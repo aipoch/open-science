@@ -85,7 +85,7 @@ import {
   Popover,
   PopoverAnchor,
   PopoverClose,
-  PopoverContent,
+  PopoverPanel,
   PopoverTrigger
 } from '@/components/ui/popover'
 import { Textarea } from '@/components/ui/textarea'
@@ -930,7 +930,7 @@ const PdfInteractionControls = ({
               }}
               sideOffset={8}
               collisionPadding={8}
-              className="pdf-tool-options annotation-popover z-[110] w-fit max-w-[calc(100vw-1rem)] space-y-3 rounded-lg border border-border bg-popover p-2.5 text-popover-foreground shadow-menu"
+              className="pdf-tool-options annotation-popover z-[110] w-fit max-w-[calc(100vw-1rem)] space-y-3 p-2.5"
             >
               <PdfTextMarkControls
                 value={textMarkStyle}
@@ -1940,7 +1940,7 @@ const PdfEvidenceLayer = ({
                 }}
               />
             </PopoverAnchor>
-            <PopoverContent
+            <PopoverPanel
               data-pdf-region-bookmark-editor="true"
               aria-label={t('Area annotation')}
               align="end"
@@ -1952,7 +1952,32 @@ const PdfEvidenceLayer = ({
                   event.stopPropagation()
                 }
               }}
-              className="annotation-popover z-[110] w-80 max-w-[calc(100vw-1.5rem)] max-h-[var(--radix-popover-content-available-height)] space-y-2 overflow-y-auto border border-border bg-popover p-3 text-popover-foreground shadow-dialog"
+              className="annotation-popover z-[110] w-80 max-w-[calc(100vw-1.5rem)] max-h-[var(--radix-popover-content-available-height)]"
+              bodyClassName="space-y-2 p-3"
+              footer={
+                <>
+                  <Button
+                    type="button"
+                    variant="ghost"
+                    size="xs"
+                    disabled={regionDraft.saving}
+                    onClick={() => {
+                      setRegionDraft(undefined)
+                      onSelected()
+                    }}
+                  >
+                    {t('Cancel')}
+                  </Button>
+                  <Button
+                    type="button"
+                    size="xs"
+                    disabled={regionDraft.saving || !bookmarkSource || !pdfAnnotations.available}
+                    onClick={() => void saveRegionDraft()}
+                  >
+                    {t('Save annotation')}
+                  </Button>
+                </>
+              }
             >
               <div className="flex items-center gap-2 text-sm font-medium">
                 <SquareDashedMousePointer className="size-4" aria-hidden="true" />
@@ -2004,29 +2029,7 @@ const PdfEvidenceLayer = ({
                   {regionDraft.error}
                 </p>
               ) : null}
-              <div className="flex items-center justify-end gap-1">
-                <Button
-                  type="button"
-                  variant="ghost"
-                  size="sm"
-                  disabled={regionDraft.saving}
-                  onClick={() => {
-                    setRegionDraft(undefined)
-                    onSelected()
-                  }}
-                >
-                  {t('Cancel')}
-                </Button>
-                <Button
-                  type="button"
-                  size="sm"
-                  disabled={regionDraft.saving || !bookmarkSource || !pdfAnnotations.available}
-                  onClick={() => void saveRegionDraft()}
-                >
-                  {t('Save annotation')}
-                </Button>
-              </div>
-            </PopoverContent>
+            </PopoverPanel>
           </Popover>
         ) : null}
       </div>
@@ -4728,10 +4731,12 @@ const PdfReaderContent = ({
             </Tooltip>
           </TooltipProvider>
         </PdfTranslationActionHint>
-        <PopoverContent
+        <PopoverPanel
+          layout="custom"
+          aria-label={t('Reading view')}
           side="top"
           align="end"
-          className="z-[120] grid w-max min-w-44 max-w-[calc(100vw-1rem)] border border-border bg-popover p-2 text-popover-foreground shadow-menu"
+          className="z-[120] grid w-max min-w-44 max-w-[calc(100vw-1rem)] p-2"
           onEscapeKeyDown={(event) => event.stopPropagation()}
         >
           <p className="px-2 py-1.5 text-xs font-medium text-muted-foreground">
@@ -4797,7 +4802,7 @@ const PdfReaderContent = ({
               </Button>
             </div>
           ) : null}
-        </PopoverContent>
+        </PopoverPanel>
       </Popover>
     ) : null
 

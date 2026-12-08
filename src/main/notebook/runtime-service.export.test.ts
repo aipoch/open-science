@@ -144,6 +144,39 @@ describe('NotebookRuntimeService exportIpynb', () => {
     expect(result).toEqual({ saved: true, filePath: '/downloads/session-12345678-python.ipynb' })
   })
 
+  it('returns the notebook content to the authorized browser caller', async () => {
+    const repository = {
+      findExisting: vi.fn().mockResolvedValue(document)
+    } as unknown as NotebookRunRepository
+    const saveIpynb = vi.fn()
+    const service = new NotebookRuntimeService({
+      memoryPolicy: healthyNotebookMemoryPolicy(),
+      configRoot: '/config',
+      dataRoot: '/storage',
+      projectId: 'default-project',
+      repository,
+      saveIpynb
+    })
+
+    const result = await service.exportIpynb({
+      sessionId: '12345678-abcd',
+      workspaceCwd: '/workspace',
+      kernel: 'python',
+      browserDownload: true
+    })
+
+    expect(result).toMatchObject({
+      saved: true,
+      download: true,
+      file: { name: 'session-12345678-python.ipynb' }
+    })
+    expect(JSON.parse(result.saved && result.download ? result.file.data : '')).toMatchObject({
+      nbformat: 4,
+      cells: [{ source: ['print("hello")'] }]
+    })
+    expect(saveIpynb).not.toHaveBeenCalled()
+  })
+
   it('rejects an unknown session before opening the save dialog', async () => {
     const repository = {
       findExisting: vi.fn().mockResolvedValue(null)

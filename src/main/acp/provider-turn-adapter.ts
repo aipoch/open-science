@@ -25,6 +25,7 @@ export type AcpProviderTurnFinalizationInput = Readonly<{
 export type AcpProviderModelCallUsage = Readonly<
   AcpModelStepTokenUsage & {
     sourceInvocationId?: string
+    teamUsageRecordRef?: string
     contextUsedTokens?: number
     contextWindowSize?: number
   }
