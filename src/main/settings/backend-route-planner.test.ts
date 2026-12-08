@@ -324,7 +324,8 @@ describe('BackendRoutePlanner route matrix', () => {
   it.each([
     ['claude-code', false, 'claude-anthropic'],
     ['opencode', false, 'opencode-openai'],
-    ['codex', true, 'codex-responses-compatibility']
+    ['codex', true, 'codex-responses-compatibility'],
+    ['pi', false, 'pi']
   ] as const)(
     'routes xAI OAuth through the app-owned %s transport without a stored API key',
     (frameworkId, needsNativeResponsesCompatibility, kind) => {
@@ -358,6 +359,15 @@ describe('BackendRoutePlanner route matrix', () => {
 
       expect(plan.transport.kind).toBe(kind)
       expect(JSON.stringify(plan.transport)).not.toContain('plain-provider-key')
+      if (plan.transport.kind === 'pi') {
+        expect(plan.transport.targets).toEqual([
+          expect.objectContaining({
+            id: plan.transport.initialTargetId,
+            oauth: 'xai',
+            wire: 'responses'
+          })
+        ])
+      }
     }
   )
 

@@ -1,4 +1,8 @@
-import { fetchProviderRequest, readBoundedResponseText } from '@aipoch/providers/transport'
+import {
+  fetchProviderRequest,
+  readBoundedResponseText,
+  ResponseBodyLimitError
+} from '@aipoch/providers/transport'
 import { isCurrentInFlight } from '../../shared/in-flight-promise'
 import type { XaiOAuthDeviceAuthorization } from '../../shared/settings'
 import { netFetchStandard } from '../network-fetch'
@@ -111,7 +115,7 @@ async function withOAuthDeadline<T>(
   const signal = parent ? AbortSignal.any([parent, controller.signal]) : controller.signal
   signal.throwIfAborted()
   const timer = setTimeout(
-    () => controller.abort(new Error('xAI OAuth request timed out.')),
+    () => controller.abort(new DOMException('xAI OAuth request timed out.', 'TimeoutError')),
     timeoutMs
   )
   timer.unref?.()
@@ -403,6 +407,12 @@ export class XaiOAuthController implements XaiOAuthControllerPort {
           await response.body?.cancel()
           throw new Error('xAI OAuth redirects are not supported.')
         }
+        if (response.status === 408 || response.status >= 500) {
+          void response.body?.cancel().catch(() => undefined)
+          throw Object.assign(new Error('The xAI OAuth service returned an HTTP error.'), {
+            status: response.status
+          })
+        }
         let body: unknown
         try {
           body = JSON.parse(
@@ -414,9 +424,11 @@ export class XaiOAuthController implements XaiOAuthControllerPort {
               signal
             )
           )
-        } catch {
+        } catch (error) {
           signal.throwIfAborted()
-          throw new Error('xAI returned an invalid OAuth response.')
+          if (error instanceof SyntaxError || error instanceof ResponseBodyLimitError)
+            throw new Error('xAI returned an invalid OAuth response.')
+          throw error
         }
         signal.throwIfAborted()
         if (!body || typeof body !== 'object' || Array.isArray(body))

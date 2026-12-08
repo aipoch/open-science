@@ -25,6 +25,20 @@ export const recognizeProvider: Recognizer = ({
   providerExcerpt,
   text = ''
 }) => {
+  if (origin === 'provider') {
+    if (status === 403 && code !== 'content_filtered')
+      return { category: 'configuration', reason: 'configuration/access-denied', diagnostics: {} }
+    if (status === 408 || status === 504 || status === 524)
+      return { category: 'service', reason: 'service/timeout', diagnostics: {} }
+    if (status === undefined || (status < 500 && ![401, 402, 413, 429].includes(status))) {
+      if (code === 'permission_denied')
+        return { category: 'configuration', reason: 'configuration/access-denied', diagnostics: {} }
+      if (code === 'request_timeout')
+        return { category: 'service', reason: 'service/timeout', diagnostics: {} }
+      if (code === 'content_filtered')
+        return { category: 'input', reason: 'input/content-filtered', diagnostics: {} }
+    }
+  }
   if (
     origin === 'provider' &&
     (status === undefined || status === 200 || status === 400 || status === 422) &&
@@ -47,7 +61,7 @@ export const recognizeProvider: Recognizer = ({
     if (status === 402)
       return { category: 'configuration', reason: 'configuration/billing', diagnostics: {} }
     const reason =
-      status === 401 || status === 403
+      status === 401
         ? 'configuration/auth-failed'
         : status === 429
           ? code === 'insufficient_quota'
@@ -93,7 +107,7 @@ export const recognizeProvider: Recognizer = ({
   const billingCode = BILLING.test(structuredCode)
   // Explicit transport status takes precedence; structured quota errors in 429 indicate account configuration.
   if (status === 413) return undefined
-  if (status === 401 || status === 403)
+  if (status === 401)
     return { category: 'configuration', reason: 'configuration/auth-failed', diagnostics: {} }
   if (status === 402)
     return { category: 'configuration', reason: 'configuration/billing', diagnostics: {} }

@@ -22,6 +22,7 @@ import {
   type ProtocolForwardingBridgeTarget
 } from './protocol-forwarding-bridge'
 import { MessagesBridge, type MessagesBridgeTarget } from './messages-bridge'
+import { createXaiOAuthProviderBridge } from './xai-oauth-provider-bridge'
 import { NativeResponsesCompatibilityProxy } from './native-responses-compatibility'
 import { teamUsageDeploymentKey } from './team-turn-receipts'
 import {
@@ -1490,6 +1491,95 @@ describe('ProviderTransportOwner generations', () => {
     ).rejects.toBe(startError)
 
     expect(proxy.close).toHaveBeenCalledTimes(1)
+  })
+
+  it('sanitizes Pi native xAI requests while preserving encrypted reasoning and SSE', async () => {
+    const reasoning = { type: 'reasoning', id: 'rs_1', encrypted_content: 'fixture-ciphertext' }
+    const toolResult = {
+      type: 'function_call_output',
+      call_id: 'call_read',
+      output: 'Fixture data'
+    }
+    const search = { type: 'web_search', filters: { allowed_domains: ['example.test'] } }
+    const event = {
+      type: 'response.completed',
+      response: { id: 'resp_1', status: 'completed', output: [reasoning] }
+    }
+    const frames = `event: ${event.type}\ndata: ${JSON.stringify(event)}\n\n`
+    const upstream = vi.fn<typeof fetch>(
+      async () =>
+        new Response(frames, {
+          headers: { 'content-type': 'text/event-stream', 'request-id': 'xai-pi-fixture' }
+        })
+    )
+    const owner = new ProviderTransportOwner({
+      getXaiOAuthAccessToken: async () => 'xai-fixture',
+      createXaiOAuthProviderBridge: (targets, id, wire, getToken, options) =>
+        createXaiOAuthProviderBridge(targets, id, wire, getToken, {
+          token: typeof options === 'object' ? options.token : undefined,
+          fetchImpl: upstream
+        })
+    })
+    const target = makeTarget()
+    target.providerId = 'builtin-xai-subscription'
+    target.providerType = 'xai-subscription'
+    target.effectiveModel = 'grok-4.7'
+    target.provider = {
+      ...target.provider,
+      type: 'xai-subscription',
+      model: 'grok-4.7',
+      key: undefined
+    }
+    const generation = await owner.acquire({
+      activeTarget: target,
+      plan: {
+        ...makePlan({ kind: 'direct' }),
+        transport: {
+          kind: 'pi',
+          initialTargetId: 'xai',
+          targets: [{ id: 'xai', target, wire: 'responses', oauth: 'xai' }]
+        }
+      }
+    })
+    try {
+      const { provider, piModelBridge } = generation
+      if (!provider?.baseUrl || !piModelBridge) throw new Error('expected a Pi model bridge')
+      expect(provider.apiEndpoints).toEqual(['responses'])
+      expect(generation.providerModelCatalog?.[0]?.provider.apiEndpoints).toEqual(['responses'])
+      const body = {
+        model: 'client-alias',
+        stream: true,
+        store: false,
+        include: ['reasoning.encrypted_content'],
+        safety_identifier: 'caller-fixture',
+        additional_tools: [{ ...search, external_web_access: true, search_context_size: 'low' }],
+        input: [{ ...reasoning, content: null }, toolResult]
+      }
+      const response = await fetch(provider.baseUrl + '/v1/responses', {
+        method: 'POST',
+        headers: {
+          authorization: 'Bearer ' + piModelBridge.token,
+          'content-type': 'application/json'
+        },
+        body: JSON.stringify(body)
+      })
+      expect(response.status).toBe(200)
+      expect(response.headers.get('request-id')).toBe('xai-pi-fixture')
+      expect(await response.text()).toBe(frames)
+      const [url, init] = upstream.mock.calls[0]
+      expect(url).toBe('https://api.x.ai/v1/responses')
+      expect(new Headers(init?.headers).get('authorization')).toBe('Bearer xai-fixture')
+      expect(JSON.parse(String(init?.body))).toEqual({
+        model: 'grok-4.7',
+        stream: true,
+        store: false,
+        include: body.include,
+        tools: [search],
+        input: [reasoning, toolResult]
+      })
+    } finally {
+      await generation.release()
+    }
   })
 
   it('passes live HTTP authorization to Pi messages and protocol bridges', async () => {
