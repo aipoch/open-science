@@ -418,6 +418,20 @@ describe('terminateDaemon', () => {
 })
 
 describe('headless startup', () => {
+  it('keeps the requested Profile when backend discovery fails', async () => {
+    const profile = join(tmpdir(), 'missing-backend-profile')
+    const deps = {
+      ...makeDeps({ findServiceState: vi.fn().mockResolvedValue(undefined) }),
+      locateBackend: vi.fn().mockRejectedValue(new Error('Private backend discovery detail'))
+    }
+    await expect(startCommand({ configRoot: profile, open: false }, deps)).rejects.toMatchObject({
+      code: 'service_start_blocked',
+      configRoot: profile,
+      next: [expect.objectContaining({ argv: expect.arrayContaining(['--profile', profile]) })],
+      message: expect.not.stringContaining('Private backend discovery detail')
+    })
+  })
+
   it('pins the reader bootstrap at launch and ignores executable paths in control messages', async () => {
     const root = await mkdtemp(join(tmpdir(), 'launch-log-bootstrap-'))
     const entry = join(root, 'out/backend/index.cjs')
@@ -638,12 +652,14 @@ describe('headless startup', () => {
     expect(findServiceState).toHaveBeenCalledTimes(2)
   })
 
-  it('reports the actual Node startup error without Chromium workaround advice', () => {
+  it('reports the Node process exit and keeps raw startup details in the local log', () => {
     const message = formatStartupFailure(
       { kind: 'exit', code: 1, signal: null },
       'OS vault is locked'
     )
-    expect(message).toContain('OS vault is locked')
+    expect(message).toContain('exit code 1')
+    expect(message).toContain('Inspect the local startup log for details.')
+    expect(message).not.toContain('OS vault is locked')
     expect(message).not.toContain('--no-sandbox')
   })
 })

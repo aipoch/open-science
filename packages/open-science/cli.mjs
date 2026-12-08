@@ -1357,7 +1357,12 @@ export const startCommand = async (options, deps = DEFAULT_DEPS) => {
     throw new CliUsageError(
       '--app-path is no longer used for Node startup. Install the standalone backend package.'
     )
-  const backend = options.restartStartup?.backend ?? (await (deps.locateBackend ?? locateBackend)())
+  let backend
+  try {
+    backend = options.restartStartup?.backend ?? (await (deps.locateBackend ?? locateBackend)())
+  } catch (error) {
+    throw attachLaunchFailure(error, { configRoot: options.configRoot })
+  }
   let configRoot
   try {
     configRoot = resolveConfigRoot({
