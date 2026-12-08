@@ -219,15 +219,18 @@ describe('Auto operation completeness against real tool registrations', () => {
         // Input guidance names Upload and Artifact Versions. Schema and dispatch are unchanged.
         // Reviewed: main-process connection activation can replace the prepared execution intent
         // for its dispatch. The registered tools, RPC methods and Auto dispositions are unchanged.
+        // Reviewed: Notebook publication guidance changes only prompt and Shell description text.
         'notebook/mcp-server.ts':
-          'c83221e08a2c38a3f4bdfa10b3bacbb900481cc24ee1fab6b691e7e2e69c5558',
+          'f505a0e50034dcaf96e8b48138920345f7617f91657af97e9ef5f16ae3224086',
 
         // Reviewed: explicit decisions take precedence over legacy approval and still reach
         // the existing Plan authorization checks. Decisions mixed with Plan content are rejected.
         'session-plan/plan-mcp-server.ts':
           'b855d00999c97ace5f7b319bc973232a15542f133f25a48afe95bb65eaef2c66',
         // Reviewed: import errors carry codes and next steps; the schema and preview handoff are unchanged.
-        'skills/mcp-server.ts': '75e23698e0b11be9919ae224e1516ba82241aa703a20ae29c50448c35ce1d8da',
+        // Reviewed: import routing and field descriptions guide the model. The handler validates
+        // inputs and hands off to the application preview for confirmation.
+        'skills/mcp-server.ts': '1b8cc47c054b99a74957f551b10d6a364a0931c2fb0e817c8fdebeffc75bfcb0',
         // Reviewed: strict shared inputs enter the host-owned route. Search sends queries to
         // anonymous Exa and returns one bounded evidence envelope. Required filters are preserved.
         // Receipt hooks observe revocation and return the authoritative cancellation result.

@@ -3201,9 +3201,12 @@ it('injects Schedule identity outside model arguments and fences a cancelled per
   let approved = false
   const model = await modelServer((body, response) => {
     expect(JSON.stringify(body.messages)).not.toContain('schedule-turn-')
-    const tool = body.tools!.find((t) => t.function.name.endsWith('__create_schedule'))!
-    expect(JSON.stringify(tool)).not.toContain('"turnRef"')
-    expect(JSON.stringify(tool)).not.toContain('"requestId"')
+    const tools = body.tools!.filter((tool) =>
+      tool.function.name.startsWith('mcp__open_science_schedule__')
+    )
+    expect(tools).toHaveLength(5)
+    expect(JSON.stringify(tools)).not.toMatch(/turnRef|requestId/)
+    const tool = tools.find((t) => t.function.name.endsWith('__create_schedule'))!
     if (body.messages.at(-1)?.role === 'user')
       finish(response, '', tool.function.name, {
         name: 'Review',

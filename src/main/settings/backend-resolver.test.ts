@@ -1998,12 +1998,21 @@ describe('AgentBackendResolver bridge predicates', () => {
 
     expect(instructions).toContain(join('/storage', 'skills', 'personal'))
     expect(instructions).toContain(join('/storage', 'skills', 'imported'))
+    expect(instructions).toContain('When the user explicitly asks you to author a new Skill')
     expect(instructions).toContain('<name>/SKILL.md')
     expect(instructions).toContain('discovered automatically')
     expect(instructions).toContain('do not download, unpack, or copy an external Skill there')
-    expect(instructions).toContain('request_skill_import')
-    expect(instructions).toContain('when it is available')
-    expect(instructions).toContain('Never unpack or copy a Skill into a Skill directory yourself')
+    const routing = instructions?.match(
+      /<open_science_skill_import_instructions>([\s\S]*?)<\/open_science_skill_import_instructions>/
+    )?.[1]
+    expect(routing).toContain(
+      testCase.frameworkId === 'opencode'
+        ? 'open_science_skills_request_skill_import'
+        : 'request_skill_import'
+    )
+    expect(instructions).toMatch(
+      /If the user explicitly asks to import or install an external Skill and the Open-Science import tool is unavailable,.*Settings > Skills/
+    )
     expect(instructions).not.toContain('Do not use names beginning with')
     expect(instructions).not.toContain('copy over bundled Skill names or ids')
     expect(instructions).not.toContain('reuse another user Skill id')

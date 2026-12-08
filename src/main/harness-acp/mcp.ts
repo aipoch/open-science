@@ -218,13 +218,6 @@ export async function connectHarnessMcp(input: {
             })
           return {
             parameters,
-            ...(schedule
-              ? {
-                  description:
-                    definition.description +
-                    ' This host supplies turnRef and requestId automatically; do not include them.'
-                }
-              : {}),
             validate(value) {
               const result = validate(value)
               if (!result.valid) {

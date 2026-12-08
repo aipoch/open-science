@@ -8,8 +8,7 @@ const wakeReminder = (scheduleId: string): string =>
   `This wake belongs to schedule ${scheduleId}. Report the result normally. One-time tasks complete automatically after a successful run; recurring tasks keep their schedule. Do not call close to mark this run complete. Use manage_current_schedule only to change the next run time or intentionally cancel future runs; close records the task as cancelled and does not stop this running turn.`
 
 it('injects only the private turn ref for other frameworks and the wake reminder', () => {
-  // open-science-agent carries the turn identity through trusted tool context and its Schedule tool
-  // description already says the host supplies it, so a normal turn adds no text.
+  // open-science-agent carries the turn identity through trusted tool context.
   expect(scheduleTurnPromptText({ frameworkId: 'open-science-agent', turnRef: 'turn-1' })).toBe('')
 
   // Other frameworks receive the private turn ref and the stable creation key inline.
