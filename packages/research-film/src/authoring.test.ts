@@ -106,6 +106,55 @@ it('repairs the faulty drawing, reuses good units, and checks the rebuilt HTML b
   }
 })
 it.each([
+  {
+    issue: { textLayout: true, cardOverflow: true as const, message: 'Label outside the card' },
+    expected: 'Text still extends outside a film card'
+  },
+  {
+    issue: { renderFailure: true, opaqueOutline: true as const, message: 'Border hides artwork' },
+    expected: 'Border hides artwork'
+  }
+])(
+  'blocks publication after three unsuccessful repairs for $expected',
+  async ({ issue, expected }) => {
+    const directory = await mkdtemp(join(tmpdir(), 'film-visual-repair-'))
+    const reviewPlayer = vi.fn(async () => [
+      {
+        scene: 'hook',
+        script: 'anims/hook.js',
+        ...issue
+      }
+    ])
+    try {
+      await expect(
+        generateResearchFilm({
+          source,
+          directory,
+          author: {
+            writeScreenplay: async () => JSON.stringify(spec),
+            writeAnimation: async () => '// animation'
+          },
+          generate: async () => ({
+            playerPath: 'player.html',
+            sourcePath: 'sources.zip',
+            duration: 4,
+            preparationMs: 1
+          }),
+          reviewPlayer,
+          signal: new AbortController().signal,
+          modelDirectory: 'model',
+          engineDirectory: 'engine',
+          modelRevision: 'v'
+        })
+      ).rejects.toThrow(expected)
+      expect(reviewPlayer).toHaveBeenCalledTimes(4)
+    } finally {
+      await rm(directory, { recursive: true, force: true })
+    }
+  }
+)
+
+it.each([
   { text: [5, 2, 2, 4], failures: [0, 0, 0, 0], invalidRevision: false },
   { text: [0, 3, 3, 0], failures: [1, 0, 0, 1], invalidRevision: false },
   { text: [0, 2, 0, 0], failures: [1, 0, 1, 0], invalidRevision: true }
@@ -221,10 +270,12 @@ it('repairs only the reported layout and preserves the narration and existing dr
     replacement.scenes[0].lines[0].caption = 'Unrequested new narration.'
     replacement.scenes[0].panels[0].text = 'Readable title'
     replacement.scenes[1].lines[0].caption = 'Unrequested change in a good scene.'
+    const missingPanel = structuredClone(replacement)
+    missingPanel.scenes[0].panels.pop()
     const writeScreenplay = vi
       .fn()
-      .mockResolvedValueOnce(JSON.stringify(spec))
-      .mockResolvedValueOnce('{')
+      .mockResolvedValueOnce(JSON.stringify({ ...spec, profile: 'marketing' }))
+      .mockResolvedValueOnce(JSON.stringify(missingPanel))
       .mockResolvedValueOnce(JSON.stringify(replacement))
     const writeAnimation = vi.fn(async () => '// original drawing')
     const reviewPlayer = vi
@@ -250,6 +301,7 @@ it('repairs only the reported layout and preserves the narration and existing dr
     const repaired = JSON.parse(await readFile(join(directory, 'video.json'), 'utf8'))
     expect(repaired.scenes[0].lines).toEqual(spec.scenes[0].lines)
     expect(repaired.scenes[0].panels[0].text).toBe('Readable title')
+    expect(writeScreenplay.mock.calls[2][2].error).toContain('Keep the original panel types')
     expect(repaired.scenes[1]).toEqual(spec.scenes[1])
     expect(writeAnimation).toHaveBeenCalledOnce()
     expect(reviewPlayer).toHaveBeenCalledTimes(2)
@@ -264,11 +316,38 @@ it.each([0, undefined])('finishes a valid screenplay with advisory score %s', as
     const screenplay = {
       ...spec,
       scenes: [
-        spec.scenes[0],
+        {
+          ...spec.scenes[0],
+          lines: [
+            { caption: 'Is the evidence clear?' },
+            { caption: 'An Open-Science agent compares the evidence.' }
+          ],
+          panels: [
+            {
+              type: 'title',
+              text: 'Is the **evidence**|clear?',
+              context: { label: 'Evidence', text: 'Two observations' },
+              note: 'An Open-Science agent compares them'
+            },
+            { type: 'animation', script: 'anims/hook.js', use: ['anims/shared.js'] }
+          ]
+        },
+        {
+          ...spec.scenes[0],
+          id: 'result',
+          role: 'result',
+          panels: [
+            { type: 'animation', script: 'anims/result.js', use: ['anims/shared.js'] },
+            { type: 'quote', text: 'Evidence remains uncertain.', by: 'Session' }
+          ]
+        },
         {
           ...spec.scenes[1],
           lines: [{ caption: 'The evidence remains uncertain.' }, FILM_CLOSING_LINE],
-          panels: [{ type: 'end_card', at: '1' }]
+          panels: [
+            { type: 'report', rows: [{ state: 'open', title: 'Evidence remains uncertain' }] },
+            { type: 'end_card', at: '1' }
+          ]
         }
       ]
     }
@@ -293,6 +372,25 @@ it.each([0, undefined])('finishes a valid screenplay with advisory score %s', as
       directory,
       author: { writeScreenplay, reviewScript, writeAnimation: async () => '// drawing' },
       signal: new AbortController().signal
+    })
+    expect(result.spec).toMatchObject({
+      profile: 'marketing',
+      scenes: [
+        {
+          layout: 'stack',
+          panels: [
+            { type: 'title', note_at: '1' },
+            { size: 'band', box: 'plain' }
+          ]
+        },
+        { layout: 'side', panels: [{ size: 'square', box: 'card' }, { type: 'quote' }] },
+        {
+          panels: [
+            { type: 'report', until: '1-0.1' },
+            { type: 'end_card', at: '1' }
+          ]
+        }
+      ]
     })
     expect(result.scriptScore).toBe(score)
     expect(writeScreenplay).toHaveBeenCalledOnce()

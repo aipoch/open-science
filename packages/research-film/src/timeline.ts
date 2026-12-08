@@ -120,12 +120,20 @@ function alignWords(
   if (measured) {
     if (measured.words.length !== words.length)
       throw new Error('Caption alignment word count mismatch')
-    let previous = 0
+    let previousEnd = 0
     return measured.words.map(([a, b], index) => {
-      if (![a, b].every(Number.isFinite) || a < previous || b < a || b > duration + 0.001) {
+      // The skill may align two caption tokens to the same spoken number or phrase.
+      const shared = index > 0 && a === measured.words[index - 1][0] && b === previousEnd
+      if (
+        ![a, b].every(Number.isFinite) ||
+        a < 0 ||
+        (a < previousEnd && !shared) ||
+        b < a ||
+        b > duration + 0.001
+      ) {
         throw new Error('Caption alignment is non-monotonic or outside narration')
       }
-      previous = b
+      previousEnd = b
       return [words[index], start + a, start + b]
     })
   }
