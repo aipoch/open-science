@@ -115,9 +115,10 @@ const WorkspaceSidebarContainer = ({
   )
   const otherProjects = useProjectStore(
     useShallow((state) =>
-      state.projects.filter(
-        (project) => project.id !== projectId && project.archivedAt === undefined
-      )
+      state.projects
+        .filter((project) => project.id !== projectId && project.archivedAt === undefined)
+        // Keep familiar positions when activity changes the store's most-recently-updated order.
+        .sort((left, right) => right.createdAt - left.createdAt || left.id.localeCompare(right.id))
     )
   )
   const openProject = useNavigationStore((state) => state.openProject)

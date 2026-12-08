@@ -368,14 +368,22 @@ describe('WorkspaceSidebarContainer Session previews', () => {
 })
 
 describe('WorkspaceSidebarContainer Project switching', () => {
-  it('passes only other active projects in store order and opens one without a mobile close callback', async () => {
+  it('keeps other active projects in creation order across activity and reloads', async () => {
     useProjectStore.setState({
       ...createInitialProjectState(),
       projects: [
-        createProject({ id: 'project-new', name: 'Newer', description: 'Newest active project' }),
+        createProject({ id: 'project-old', name: 'Older', createdAt: 1, updatedAt: 10 }),
         createProject({ id: 'project-1', name: 'Current', updatedAt: 3 }),
         createProject({ id: 'project-archived', name: 'Archived', archivedAt: 4, updatedAt: 2 }),
-        createProject({ id: 'project-old', name: 'Older', description: 'Older active project' })
+        createProject({
+          id: 'project-new',
+          name: 'Newer',
+          description: 'Newest active project',
+          createdAt: 3,
+          updatedAt: 3
+        }),
+        createProject({ id: 'project-tie-b', createdAt: 2 }),
+        createProject({ id: 'project-tie-a', createdAt: 2 })
       ],
       isLoaded: true
     })
@@ -399,9 +407,45 @@ describe('WorkspaceSidebarContainer Project switching', () => {
       )
       expect(projectButtons.map((button) => button.dataset.projectId)).toEqual([
         'project-new',
+        'project-tie-a',
+        'project-tie-b',
         'project-old'
       ])
       expect(projectButtons[0]?.textContent).toBe('NewerNewest active project')
+      const displayedIds = (): (string | undefined)[] =>
+        Array.from(container.querySelectorAll<HTMLElement>('[data-project-id]')).map(
+          (element) => element.dataset.projectId
+        )
+      const expectedOrder = displayedIds()
+      const originalProjects = useProjectStore.getState().projects
+      expect(originalProjects[0]?.id).toBe('project-old')
+
+      await act(async () => {
+        useProjectStore
+          .getState()
+          .upsertProject(
+            createProject({ id: 'project-tie-b', name: 'Renamed', createdAt: 2, updatedAt: 100 })
+          )
+      })
+      expect(displayedIds()).toEqual(expectedOrder)
+      expect(container.querySelector('[data-project-id="project-tie-b"]')?.textContent).toBe(
+        'Renamed'
+      )
+
+      window.api = {
+        projects: {
+          list: vi.fn().mockResolvedValue([...useProjectStore.getState().projects].reverse())
+        }
+      } as unknown as Window['api']
+      await act(async () => useProjectStore.getState().loadProjects())
+      expect(displayedIds()).toEqual(expectedOrder)
+
+      await act(async () => {
+        useProjectStore
+          .getState()
+          .upsertProject(createProject({ id: 'project-newest', createdAt: 4, updatedAt: 4 }))
+      })
+      expect(displayedIds()).toEqual(['project-newest', ...expectedOrder])
 
       await act(async () => projectButtons[0]?.click())
 
