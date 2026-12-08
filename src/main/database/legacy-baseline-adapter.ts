@@ -93,6 +93,7 @@ type TargetTable = {
   unsupportedDefinitions: readonly string[]
 }
 type TargetIndex = {
+  definition: string | null
   name: string
   tableName: string
   columns: readonly string[]
@@ -327,6 +328,11 @@ const createTargetTables = (statements: readonly string[]): ReadonlyMap<string, 
     })
   )
 
+// The catalog may omit IF NOT EXISTS or quote the owner differently after a table rename.
+// The column clauses (including ordering and collation) and partial-index predicate follow it.
+const indexDefinition = (sql: string): string | null =>
+  normalizeSqlFragment(sql.slice(sql.indexOf('(')).replace(/;\s*$/, ''))
+
 const createTargetIndexes = (statements: readonly string[]): ReadonlyMap<string, TargetIndex> =>
   new Map(
     statements.flatMap((statement) => {
@@ -335,6 +341,7 @@ const createTargetIndexes = (statements: readonly string[]): ReadonlyMap<string,
       )
       if (!match) return []
       const index: TargetIndex = {
+        definition: indexDefinition(statement),
         name: match[2]!,
         tableName: match[3]!,
         columns: readQuotedIdentifiers(match[4]!),
@@ -715,7 +722,7 @@ const verifyRuntimeSchemaTarget = async (
   )
   const actualTableSql = new Map<string, string | null>()
   const actualTriggerNames: string[] = []
-  const actualIndexNames: string[] = []
+  const actualIndexSql = new Map<string, string | null>()
   for (const row of schemaObjects) {
     if (
       row.type === 'table' &&
@@ -726,7 +733,7 @@ const verifyRuntimeSchemaTarget = async (
     } else if (row.type === 'trigger') {
       actualTriggerNames.push(row.name)
     } else if (row.type === 'index' && !row.name.startsWith('sqlite_autoindex_')) {
-      actualIndexNames.push(row.name)
+      actualIndexSql.set(row.name, row.sql)
     }
   }
   const expectedTables = new Set([...target.tableNames, ...(extensions.tableNames ?? [])])
@@ -1096,11 +1103,24 @@ const verifyRuntimeSchemaTarget = async (
           }
         )
       }
+      if (
+        exact &&
+        indexDefinition(actualIndexSql.get(expected.name) ?? '') !== expected.definition
+      ) {
+        throw new DatabaseValidationError(
+          `Database verification found an incompatible index definition for ${expected.name}.`,
+          {
+            kind: 'index-definition-mismatch',
+            table: expected.tableName,
+            constraint: expected.name
+          }
+        )
+      }
     }
   }
   if (exact) {
     const expectedIndexes = new Set([...target.indexes.keys(), ...(extensions.indexNames ?? [])])
-    const unexpectedIndexes = actualIndexNames.filter(
+    const unexpectedIndexes = [...actualIndexSql.keys()].filter(
       (indexName) => !expectedIndexes.has(indexName)
     )
     if (unexpectedIndexes.length > 0) {

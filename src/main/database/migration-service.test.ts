@@ -1,4 +1,4 @@
-import { access, copyFile, mkdir, mkdtemp, readdir, rm, writeFile } from 'node:fs/promises'
+import { access, copyFile, mkdir, mkdtemp, readdir, rename, rm, writeFile } from 'node:fs/promises'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { createDatabaseAtReleasedManifest } from '../../../test/fixtures/application-database'
@@ -2109,8 +2109,8 @@ describe('application database migrations', () => {
 
     await expect(migrateApplicationDatabase(client)).resolves.toEqual({
       adoptedLegacy: false,
-      applied: MIGRATION_MANIFEST.slice(computePasswordAuthIndex).map(({ id }) => id),
-      from: '0009_vision_evidence',
+      applied: MIGRATION_MANIFEST.slice(computePasswordAuthIndex - 1).map(({ id }) => id),
+      from: '0008_database_json_constraints',
       to: '0060_image_models'
     })
     await expect(
@@ -3378,6 +3378,7 @@ describe('application database migrations', () => {
     await expect(
       migrateApplicationDatabase(client, {
         databasePath,
+        verificationMode: 'fast',
         onBackupRetired: (event) => retired.push(event)
       })
     ).resolves.toMatchObject({ applied: [] })
@@ -4067,6 +4068,66 @@ describe('application database migrations', () => {
       await disconnectProjectDbClient()
       await legacySeed.$disconnect().catch(() => undefined)
       await rm(legacyRoot, { force: true, recursive: true })
+    }
+  })
+
+  it('retries the final migration until its data audit succeeds', async () => {
+    storageRoot = await mkdtemp(join(tmpdir(), 'open-science-final-audit-retry-'))
+    client = createProjectDbClient(storageRoot)
+    await createDatabaseAtReleasedManifest(client, manifestBefore('0060_image_models'))
+    await client.$executeRaw`INSERT INTO FileOriginSession (projectId, sessionId, updatedAt)
+      VALUES ('p', 's', CURRENT_TIMESTAMP)`
+    await client.$executeRaw`INSERT INTO UploadFile
+      (id, projectId, sessionId, filename, originalFilename, updatedAt)
+      VALUES ('u', 'p', 's', 'f', 'f', CURRENT_TIMESTAMP)`
+    await client.$executeRaw`INSERT INTO UploadVersion
+      (id, uploadFileId, versionNumber, state, contentStorageKey, filename, originalFilename,
+       sizeBytes, checksum, updatedAt)
+      VALUES ('v', 'u', 1, 'staging', 'key', 'f', 'f', 1, 'checksum', CURRENT_TIMESTAMP)`
+    await client.$executeRaw`UPDATE UploadFile SET currentVersionId = 'v' WHERE id = 'u'`
+
+    try {
+      for (let attempt = 0; attempt < 2; attempt++) {
+        await expect(getProjectDbClient(storageRoot)).rejects.toMatchObject({
+          code: 'database_validation_failed',
+          cause: { message: expect.stringContaining('upload-head') }
+        })
+        expect(
+          await client.$queryRaw`SELECT id FROM _open_science_migrations ORDER BY id DESC LIMIT 1`
+        ).toEqual([{ id: '0059_session_history' }])
+      }
+      // An operator repairing data must preserve the old snapshot separately so the new
+      // pre-migration backup can match the repaired database.
+      const snapshot = join(storageRoot, 'open-science.db.before-0060_image_models.backup')
+      await rename(snapshot, snapshot + '.before-repair')
+      await client.$executeRaw`UPDATE UploadVersion SET state = 'ready' WHERE id = 'v'`
+      await getProjectDbClient(storageRoot)
+      expect(
+        await client.$queryRaw`SELECT id FROM _open_science_migrations WHERE id = '0060_image_models'`
+      ).toHaveLength(1)
+    } finally {
+      await disconnectProjectDbClient()
+    }
+  })
+
+  it('rejects a partial unique index with the wrong predicate on full and fast opens', async () => {
+    storageRoot = await mkdtemp(join(tmpdir(), 'open-science-partial-index-drift-'))
+    client = createProjectDbClient(storageRoot)
+    await migrateApplicationDatabase(client)
+    await client.$executeRawUnsafe('DROP INDEX "MemoryEntry_global_contentKey_key"')
+    await client.$executeRawUnsafe(
+      'CREATE UNIQUE INDEX "MemoryEntry_global_contentKey_key" ON "MemoryEntry"("contentKey") WHERE "projectId" IS NOT NULL'
+    )
+    for (const verificationMode of ['full', 'fast'] as const) {
+      await expect(migrateApplicationDatabase(client, { verificationMode })).rejects.toMatchObject({
+        code: 'database_validation_failed',
+        cause: {
+          data: {
+            kind: 'index-definition-mismatch',
+            constraint: 'MemoryEntry_global_contentKey_key'
+          }
+        }
+      })
     }
   })
 

@@ -1998,6 +1998,7 @@ const applyBaselineMigration = async (
   deferPreviewStateForeignKeyViolations: boolean,
   allowedSuffixChecks: AllowedSuffixCheckConstraints,
   canAdoptCurrentSchema: boolean,
+  recordMigration: typeof insertLedgerRow,
   legacySchemaExtensions: Parameters<typeof prepareRuntimeSchemaBaseline>[1] = {}
 ): Promise<void> => {
   let prepared: Awaited<ReturnType<typeof prepareRuntimeSchemaBaseline>>
@@ -2036,7 +2037,7 @@ const applyBaselineMigration = async (
         if (prepared.verificationTarget === 'baseline') {
           await runMigrationVerifiers(transactionClient, migration.verifiers, allowedSuffixChecks)
         }
-        await insertLedgerRow(transactionClient, migration)
+        await recordMigration(transactionClient, migration)
       },
       { timeout: MIGRATION_TRANSACTION_TIMEOUT_MS }
     )
@@ -2070,6 +2071,7 @@ const applyBaselineMigration = async (
 const applyManifestMigration = async (
   client: PrismaClient,
   migration: MigrationManifestEntry,
+  recordMigration: typeof insertLedgerRow,
   options: {
     repairVisionEvidenceReference?: boolean
     repairLiteratureManifestReference?: boolean
@@ -2314,7 +2316,7 @@ const applyManifestMigration = async (
         } catch (error) {
           throw classifyDatabaseFailure(error, 'validation', migration.id)
         }
-        await insertLedgerRow(transactionClient, migration)
+        await recordMigration(transactionClient, migration)
       },
       { timeout: MIGRATION_TRANSACTION_TIMEOUT_MS }
     )
@@ -2391,27 +2393,34 @@ const migrateApplicationDatabaseWithManifest = async (
   const from = ledger.at(-1)?.id ?? null
   const latest = manifest.at(-1)!
   const verificationMode = options.verificationMode ?? 'full'
-  const complete = async (result: SchemaMigrationResult): Promise<SchemaMigrationResult> => {
-    const runFastStartupChecks =
-      verificationMode === 'fast' && result.applied.length === 0 && !result.adoptedLegacy
+  const verifyDatabase = async (
+    db: PrismaClient,
+    mode: DatabaseVerificationMode
+  ): Promise<void> => {
     try {
-      await verifyCurrentApplicationSchema(client, {
-        verifyIntegrity: !runFastStartupChecks,
-        verifyForeignKeyData: !runFastStartupChecks
+      await verifyCurrentApplicationSchema(db, {
+        verifyIntegrity: mode === 'full',
+        verifyForeignKeyData: mode === 'full'
       })
-      if (!runFastStartupChecks && adoptsManagedFileVersionFoundation) {
-        await verifyManagedFileVersionDomain(client, { skipForeignKeyCheck: true })
+      if (mode === 'full' && adoptsManagedFileVersionFoundation) {
+        await verifyManagedFileVersionDomain(db, { skipForeignKeyCheck: true })
       }
     } catch (error) {
       throw classifyDatabaseFailure(error, 'validation', latest.id)
     }
+  }
+  const recordMigration: typeof insertLedgerRow = async (transaction, migration) => {
+    // A current ledger permits fast reopen. Commit its final row only with a successful full audit.
+    if (migration === latest) await verifyDatabase(transaction, 'full')
+    await insertLedgerRow(transaction, migration)
+  }
+  const complete = async (result: SchemaMigrationResult): Promise<SchemaMigrationResult> => {
+    if (result.applied.length === 0) await verifyDatabase(client, verificationMode)
     await reportDatabaseCompatibility(client, options)
-    if (!runFastStartupChecks) {
-      await retireDatabaseMigrationBackups(client, manifest, options, {
-        throughMigrationId: latest.id,
-        includeDeleteAfterSuccess: true
-      })
-    }
+    await retireDatabaseMigrationBackups(client, manifest, options, {
+      throughMigrationId: latest.id,
+      includeDeleteAfterSuccess: true
+    })
     try {
       options.onCompleted?.(result)
     } catch {
@@ -2517,7 +2526,7 @@ const migrateApplicationDatabaseWithManifest = async (
     // failure there rolls back both the schema work and the legacy ledger row.
     options.onProgress?.({ phase: 'migrating', migrationId: next.id })
     await ensureBackupBeforeMigration(next)
-    await applyManifestMigration(client, next, {
+    await applyManifestMigration(client, next, recordMigration, {
       replaceLegacyLedgerRow: { id: row.id, checksum: legacyChecksum }
     })
     applied.push(next.id)
@@ -2648,6 +2657,7 @@ const migrateApplicationDatabaseWithManifest = async (
       repairsPreviewStateForeignKeyViolations,
       allowedSuffixChecks,
       adoptsManagedFileVersionFoundation,
+      recordMigration,
       {
         // The frozen Literature foundation verifies this released index before its replacement.
         ...(adoptsLiteratureFoundation
@@ -2683,7 +2693,7 @@ const migrateApplicationDatabaseWithManifest = async (
   for (const migration of manifest.slice(nextIndex)) {
     options.onProgress?.({ phase: 'migrating', migrationId: migration.id })
     await ensureBackupBeforeMigration(migration)
-    await applyManifestMigration(client, migration, {
+    await applyManifestMigration(client, migration, recordMigration, {
       repairVisionEvidenceReference:
         migration.id === managedFileVersionFoundationMigration.id &&
         migration.checksum === MANAGED_FILE_VERSION_FOUNDATION_CHECKSUM,
