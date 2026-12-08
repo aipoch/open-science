@@ -1,7 +1,15 @@
 import { OpenCodeDesktopTools } from './opencode-desktop-tools'
 import { desktopEndpointEnv, desktopTokenEnv } from '../agent-framework/opencode-desktop-plugin'
+import {
+  notebookRouteEndpointEnv,
+  notebookRouteTokenEnv,
+  buildOpenCodeNotebookPlugin
+} from '../agent-framework/opencode-notebook-plugin'
 import { pathToFileURL } from 'node:url'
 import type { ResolvedAgentBackend } from '../agent-framework'
+import { dirname, join } from 'node:path'
+import { mkdir, writeFile } from 'node:fs/promises'
+import { REPL_EXECUTE_DOC } from '../notebook/mcp-server'
 import { OpenCodeNotebookRoute } from './opencode-notebook-route'
 import { createWebMcpServer, type WebMcpHandler } from '../web/mcp-server'
 import {
@@ -140,22 +148,37 @@ class AgentMcpHttpHost {
     if (!backend.opencodeDesktopPlugin || !backend.opencodeUsageApi) return backend
     const { endpoint } = await this.ensureStarted()
     this.desktopTools?.close()
+    const notebookRoute = await this.createOpenCodeNotebookRoute()
     const routes = new OpenCodeDesktopTools(
       endpoint + '/opencode/desktop',
       'Bearer ' + this.token,
       backend.opencodeUsageApi
     )
     this.desktopTools = routes
+    const notebookPlugin = join(dirname(backend.opencodeDesktopPlugin), 'notebook.mjs')
+    const notebookPluginContent = buildOpenCodeNotebookPlugin(REPL_EXECUTE_DOC)
+    await mkdir(dirname(notebookPlugin), { recursive: true })
+    await writeFile(notebookPlugin, notebookPluginContent, 'utf8')
     const config = JSON.parse(backend.env.OPENCODE_CONFIG_CONTENT)
     return {
       ...backend,
+      opencodeConfigFiles: [
+        ...(backend.opencodeConfigFiles ?? []).filter((file) => file.path !== notebookPlugin),
+        { path: notebookPlugin, content: notebookPluginContent }
+      ],
       env: {
         ...backend.env,
         [desktopEndpointEnv]: routes.endpoint,
         [desktopTokenEnv]: routes.token,
+        [notebookRouteEndpointEnv]: notebookRoute.connection.endpoint,
+        [notebookRouteTokenEnv]: notebookRoute.connection.token,
         OPENCODE_CONFIG_CONTENT: JSON.stringify({
           ...config,
-          plugin: [...(config.plugin ?? []), pathToFileURL(backend.opencodeDesktopPlugin).href]
+          plugin: [
+            ...(config.plugin ?? []),
+            pathToFileURL(backend.opencodeDesktopPlugin).href,
+            pathToFileURL(notebookPlugin).href
+          ]
         })
       }
     }

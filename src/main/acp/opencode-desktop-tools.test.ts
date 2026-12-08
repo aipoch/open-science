@@ -1,7 +1,10 @@
 /* eslint-disable @typescript-eslint/explicit-function-return-type */
 import { createHash } from 'node:crypto'
+import { mkdtemp, rm } from 'node:fs/promises'
 import { createServer } from 'node:http'
 import type { AddressInfo } from 'node:net'
+import { join } from 'node:path'
+import { tmpdir } from 'node:os'
 import { Client } from '@modelcontextprotocol/sdk/client/index.js'
 import { StreamableHTTPClientTransport } from '@modelcontextprotocol/sdk/client/streamableHttp.js'
 import { expect, it, vi } from 'vitest'
@@ -10,10 +13,15 @@ import {
   desktopTicketField,
   OpenCodeCatalogMismatch
 } from '../agent-framework/opencode-desktop-plugin'
+import {
+  notebookRouteEndpointEnv,
+  notebookRouteTokenEnv
+} from '../agent-framework/opencode-notebook-plugin'
 import { AgentMcpHttpHost } from './mcp-http-host'
 
 it('registers one shared catalog per directory and forwards admitted calls to their own Session', async () => {
   const host = new AgentMcpHttpHost()
+  const pluginRoot = await mkdtemp(join(tmpdir(), 'open-science-desktop-tools-'))
   const registrations: string[] = []
   const api = createServer((req, res) => {
     registrations.push(req.url!)
@@ -24,16 +32,23 @@ it('registers one shared catalog per directory and forwards admitted calls to th
   await new Promise<void>((ok) => api.listen(0, '127.0.0.1', ok))
   const client = new Client({ name: 'fixture', version: '1' })
   try {
-    await host.enableDesktopTools({
+    const enabled = await host.enableDesktopTools({
       framework: createOpencodeFramework(),
       executablePath: 'fixture',
       env: { OPENCODE_CONFIG_CONTENT: '{}' },
-      opencodeDesktopPlugin: __filename,
+      opencodeDesktopPlugin: join(pluginRoot, 'desktop.mjs'),
+      opencodeConfigFiles: [],
       opencodeUsageApi: {
         baseUrl: 'http://127.0.0.1:' + (api.address() as AddressInfo).port,
         authorization: 'Basic fixture'
       }
     })
+    expect(host.openCodeNotebookRoute).toBeDefined()
+    expect(enabled.env[notebookRouteEndpointEnv]).toContain('/opencode/notebook')
+    expect(enabled.env[notebookRouteTokenEnv]).toBe(host.openCodeNotebookRoute?.connection.token)
+    expect(enabled.opencodeConfigFiles).toEqual(
+      expect.arrayContaining([expect.objectContaining({ path: expect.stringMatching(/notebook\.mjs$/) })])
+    )
     const gateway = host.desktopTools!
     const { token } = await host.ensureStarted()
     const handlers = ['A', 'B'].map((label) =>
@@ -100,5 +115,6 @@ it('registers one shared catalog per directory and forwards admitted calls to th
     await host.close()
     api.closeAllConnections()
     await new Promise<void>((ok) => api.close(() => ok()))
+    await rm(pluginRoot, { recursive: true, force: true })
   }
 })
