@@ -2301,6 +2301,112 @@ it('shares one pooled OpenCode runtime for Attempts with the same Specialist Ski
   }
 })
 
+it('shares compatible built-in Agent Attempts only inside their own delegate batch', async () => {
+  const frameworkId = 'open-science-agent'
+  const admitted: ResolvedAgentBackend = {
+    framework: getAgentFramework(frameworkId),
+    executablePath: join(tmpdir(), 'internal-agent.cjs'),
+    env: {}
+  }
+  const dataRoot = await mkdtemp(join(tmpdir(), 'delegated-harness-batches-'))
+  const finish = Promise.withResolvers<void>()
+  const hosts: string[][] = []
+  const spy = vi.spyOn(runtimeComposition, 'createAcpRuntime').mockImplementation(() => {
+    const sessions: string[] = []
+    hosts.push(sessions)
+    return {
+      createSession: async (_: unknown, delegate: { notebook: { token: string } }) => {
+        sessions.push(delegate.notebook.token)
+        return { sessionId: delegate.notebook.token }
+      },
+      sendAppContinuation: async () => {
+        await finish.promise
+        return { stopReason: 'end_turn' }
+      },
+      setPermissionProfile: async () => undefined,
+      deleteSession: async () => undefined,
+      shutdownForQuit: async () => ({ reaped: true })
+    } as never
+  })
+  const frameworks = createProductionDelegatedFrameworkRuntime({
+    capacity: 4,
+    dataRoot,
+    shareDelegateRuntimes: true,
+    runtime: { settingsService: {} } as never,
+    notebookRpcServer: () =>
+      ({
+        issueDelegatedNotebookConnection: async ({ attemptId }: { attemptId: string }) => ({
+          endpoint: 'http://127.0.0.1:1',
+          token: attemptId,
+          release: () => undefined,
+          revoke: async () => undefined
+        })
+      }) as never,
+    readSession: async () => delegatedSession(frameworkId)
+  })
+  try {
+    const { execution } = await frameworks.forSession(session(frameworkId))
+    const { slotIds } = await execution.reserve(4)
+    const inputs = [
+      { attemptId: 'first', batch: 'a', backend: admitted },
+      { attemptId: 'sibling', batch: 'a', backend: admitted },
+      { attemptId: 'other-batch', batch: 'b', backend: admitted },
+      {
+        attemptId: 'other-config',
+        batch: 'a',
+        backend: { ...admitted, env: { MODEL_ROUTE: 'other' } }
+      }
+    ]
+    const attempts = inputs.map(({ attemptId, batch, backend }, index) =>
+      execution.run(
+        {
+          session: { projectId: 'project-1', sessionId: 'session-open-science-agent' },
+          frameId: 'child-frame',
+          attemptId,
+          runtimeSegmentId: attemptId,
+          executionModel: {
+            frameworkId,
+            providerId: 'provider',
+            backendId: 'harness:provider',
+            modelRoute: frameworkId,
+            model: 'admitted-model',
+            reasoningEffort: 'default'
+          },
+          executionBackend: backend,
+          delegateBatchId: batch,
+          task: 'Investigate',
+          inputs: [],
+          workspaceCwd: join(dataRoot, attemptId),
+          continuation: false
+        },
+        slotIds[index]
+      )
+    )
+    await expect.poll(() => hosts.flat().length, { timeout: 10000 }).toBe(4)
+    expect(hosts.map((sessions) => sessions.sort()).sort()).toEqual([
+      ['first', 'sibling'],
+      ['other-batch'],
+      ['other-config']
+    ])
+    finish.resolve()
+    for (const attempt of attempts)
+      await expect(attempt.completion).resolves.toMatchObject({ status: 'completed' })
+    const homes = join(
+      dataRoot,
+      'delegation',
+      'project-1',
+      'session-open-science-agent',
+      'shared-runtimes'
+    )
+    await expect.poll(() => readdir(homes)).toEqual([])
+  } finally {
+    finish.resolve()
+    await frameworks.shutdown()
+    spy.mockRestore()
+    await rm(dataRoot, { recursive: true, force: true })
+  }
+})
+
 it('shares one pooled Codex runtime between Attempts with the same launch configuration', async () => {
   const dataRoot = await mkdtemp(join(tmpdir(), 'delegated-codex-shared-'))
   const admitted = backend('codex')
