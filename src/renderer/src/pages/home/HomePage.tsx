@@ -1089,8 +1089,10 @@ const HomePage = ({
                         </Button>
                       </div>
                     ) : (
-                      // Show 5 full rows plus a subtle faded peek of the 6th when overflowing, paired
-                      // with an always-visible thin scrollbar so users immediately see the list scrolls.
+                      // Match the full 5-item Recent sessions card height (5 * 3.625rem rows + 0.75rem
+                      // card padding = 18.875rem / 302px). Project rows stay 54px on both fine-pointer
+                      // (28px action + 2*13px padding) and coarse-pointer (44px action + 2*5px padding)
+                      // so 5 rows fit cleanly and 6+ rows reveal ~5.5 rows.
                       <div
                         data-projects-list-card
                         className="group/projects-card relative overflow-hidden rounded-2xl bg-bg-000 shadow-card"
@@ -1099,7 +1101,7 @@ const HomePage = ({
                           ref={handleProjectsListRef}
                           data-projects-list
                           onScroll={(event) => updateProjectsScrollCue(event.currentTarget)}
-                          className="scrollbar-thin-visible max-h-[268px] overflow-y-auto p-1.5"
+                          className="scrollbar-thin-visible max-h-[18.875rem] overflow-y-auto p-1.5"
                         >
                           <div ref={setProjectsListContentEl} data-projects-list-content>
                             {projectSummaries.map(
@@ -1112,7 +1114,10 @@ const HomePage = ({
                               }) => (
                                 <div
                                   key={project.id}
-                                  className={cn(rowClassName, 'relative')}
+                                  className={cn(
+                                    rowClassName,
+                                    'relative py-[13px] [@media(pointer:coarse)]:py-[5px]'
+                                  )}
                                   title={project.description || project.name}
                                 >
                                   <button

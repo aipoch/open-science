@@ -837,7 +837,7 @@ describe('HomePage activity overview', () => {
     ])
   })
 
-  it('bounds the Projects list to five rows with visible scroll cues and non-wrapping timestamps', async () => {
+  it('bounds the Projects list to the 5-item Recent sessions height with visible scroll cues and non-wrapping timestamps', async () => {
     const observedElements = new Set<Element>()
     const resizeCallbacks = new Set<() => void>()
     const OriginalResizeObserver = globalThis.ResizeObserver
@@ -885,10 +885,13 @@ describe('HomePage activity overview', () => {
       expect(projectsListContent).not.toBeNull()
       expect(observedElements.has(projectsList!)).toBe(true)
       expect(observedElements.has(projectsListContent!)).toBe(true)
-      expect(projectsList?.classList.contains('max-h-[268px]')).toBe(true)
+      expect(projectsList?.classList.contains('max-h-[18.875rem]')).toBe(true)
       expect(projectsList?.classList.contains('overflow-y-auto')).toBe(true)
       expect(projectsList?.classList.contains('scrollbar-thin-visible')).toBe(true)
       expect(projectsList?.querySelectorAll('[aria-label^="Open actions for "]')).toHaveLength(20)
+      const firstProjectRow = projectsListContent?.firstElementChild
+      expect(firstProjectRow?.classList.contains('py-[13px]')).toBe(true)
+      expect(firstProjectRow?.classList.contains('[@media(pointer:coarse)]:py-[5px]')).toBe(true)
 
       // Relative time labels must not wrap in narrow widths (e.g. CJK "1 分钟前").
       const firstRowTime = projectsList?.querySelector<HTMLElement>(
@@ -898,7 +901,7 @@ describe('HomePage activity overview', () => {
       expect(firstRowTime?.classList.contains('w-8')).toBe(false)
 
       // Simulate overflow geometry and scrolling to verify top/bottom fade cues.
-      Object.defineProperty(projectsList!, 'clientHeight', { configurable: true, value: 268 })
+      Object.defineProperty(projectsList!, 'clientHeight', { configurable: true, value: 302 })
       Object.defineProperty(projectsList!, 'scrollHeight', {
         configurable: true,
         writable: true,
@@ -941,7 +944,7 @@ describe('HomePage activity overview', () => {
       expect(bottomFade?.getAttribute('data-visible')).toBe('true')
 
       await act(async () => {
-        projectsList!.scrollTop = 704
+        projectsList!.scrollTop = 670
         projectsList!.dispatchEvent(new Event('scroll'))
       })
       expect(topFade?.getAttribute('data-visible')).toBe('true')
