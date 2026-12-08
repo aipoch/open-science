@@ -224,13 +224,37 @@ const findPackageTextMatch = (
         /^[[{][ \t\r\n]*$/.test(rest))
     )
   }
+  const helpLineStart = /(?:^|[\r\n])[ \t]{0,64}(?:-[a-z\d],?[ \t]+)?$/i
+  // A session string can itself contain a serialized notebook document. Only
+  // interpret the second layer of escapes inside one of that document's strings.
+  const nestedHelpLine = (index: number): boolean => {
+    const prefix = beforeText + text.slice(0, index)
+    const literal = /(?<!\\)"[ \t]*[[{](?:[^"\\]|\\.)*$/.exec(prefix)
+    if (!literal) return false
+    try {
+      const nested: string = JSON.parse(literal[0] + '"')
+      let atLineStart = false
+      new PackageJsonSyntax().write(nested, (start, end, closed, pendingEscape) => {
+        if (closed || pendingEscape) return
+        const decoded: string = JSON.parse('"' + nested.slice(start, end) + '"')
+        atLineStart = helpLineStart.test(decoded)
+      })
+      return atLineStart
+    } catch {
+      return false
+    }
+  }
   // Recognize an option declaration by its position, angle-bracket metavar and
   // description column. Both assignment and flag scans can see the same row.
   const isHelpOption = (index: number): boolean => {
     if (index < 0 || !text.startsWith('--', index)) return false
     const prefix = (beforeText + text.slice(Math.max(0, index - 128), index)).slice(-128)
-    const preceding = jsonMetadata ? prefix.replace(/\\+[rn]/g, '\n') : prefix
-    if (!/(?:^|[\r\n])[ \t]{0,64}(?:-[a-z\d],?[ \t]+)?$/i.test(preceding)) return false
+    const preceding = jsonMetadata ? prefix.replace(/(?<=[^\\])(?:\\\\)*\\[rn]/g, '\n') : prefix
+    if (
+      !helpLineStart.test(preceding) &&
+      !(jsonMetadata && /\\\\[rn]/.test(prefix) && nestedHelpLine(index))
+    )
+      return false
     const declaration = /^--[\w.-]+(?:=|[ \t]+)/.exec(text.slice(index))
     if (!declaration) return false
     const start = index + declaration[0].length
