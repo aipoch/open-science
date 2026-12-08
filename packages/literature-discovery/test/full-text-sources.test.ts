@@ -128,6 +128,35 @@ describe('additional full-text sources', () => {
       expect(fetcher.mock.calls.every(([url]) => !String(url).includes('api_key='))).toBe(true)
     }
   )
+  it('accepts the numeric PMID that the PMC ID converter returns', async () => {
+    const fetcher = vi.fn(async (input: RequestInfo | URL) => {
+      const url = new URL(String(input))
+      if (url.hostname === 'pmc.ncbi.nlm.nih.gov')
+        return Response.json({
+          records: [{ doi: '10.1000/example', pmcid: 'PMC12345', pmid: 32939066 }]
+        })
+      if (url.searchParams.has('list-type'))
+        return new Response(
+          '<ListBucketResult><IsTruncated>false</IsTruncated><CommonPrefixes><Prefix>PMC12345.1/</Prefix></CommonPrefixes></ListBucketResult>'
+        )
+      return Response.json({
+        pmcid: 'PMC12345',
+        version: 1,
+        pmid: 32939066,
+        doi: '10.1000/example',
+        pdf_url: 's3://pmc-oa-opendata/PMC12345.1/paper.pdf'
+      })
+    })
+    await expect(findPmcPdfs({ doi: '10.1000/example' }, fetcher)).resolves.toMatchObject({
+      noRecord: false,
+      candidates: [
+        {
+          provider: 'pmc',
+          url: 'https://pmc-oa-opendata.s3.amazonaws.com/PMC12345.1/paper.pdf'
+        }
+      ]
+    })
+  })
   it.each([
     null,
     's3://other-bucket/PMC12345.1/paper.pdf',
