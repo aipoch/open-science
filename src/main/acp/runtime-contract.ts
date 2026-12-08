@@ -435,7 +435,13 @@ export type AcpRuntimeNotebookOptions = {
     promptMessageId: string
     uploads: UploadedAttachment[]
     references: FileReference[]
-  }) => Promise<{ inputs: readonly NotebookPromptInput[]; commit: () => void }>
+  }) => Promise<{
+    inputs: readonly NotebookPromptInput[]
+    commit: () => void
+    // Removes working copies created only for this preparation. Best-effort; call it whenever the
+    // prepared turn is refused or abandoned so its files do not wait for Session deletion.
+    discard?: () => void | Promise<void>
+  }>
   registerTurnInputs?: (request: {
     projectId: string
     appSessionId: string

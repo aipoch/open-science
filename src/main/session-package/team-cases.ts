@@ -23,6 +23,7 @@ import {
   type TeamCasesPage
 } from '../../shared/team-cases'
 import { PACKAGE_MAX_BYTES } from '../../shared/session-package'
+import { OS_TEMPORARY_PREFIXES } from '../owned-temporary-directory'
 import type { UploadTeamCaseInput } from '../settings/team-api'
 import { assertPackageCapacity, PackageCapacityError } from './capacity'
 import { createPackageTemporaryDirectory } from './cleanup'
@@ -551,7 +552,7 @@ export class TeamCaseService {
 
     const stage = await createPackageTemporaryDirectory(
       this.options.tempRootDir ?? tmpdir(),
-      'open-science-team-case-'
+      OS_TEMPORARY_PREFIXES.teamCase
     )
     const release = (): Promise<void> => stage.release().catch(() => undefined)
     try {

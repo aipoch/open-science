@@ -233,6 +233,7 @@ class EnvironmentPackageMutationOwner<
           )
           let installResult: InstallResult | undefined
           let deferredQuarantineError: Error | undefined
+          let deferredCacheMaintenance: (() => Promise<void>) | undefined
           let installerChildUnconfirmed = false
           const installerStartedAt = Date.now()
           let installerDurationMs = 0
@@ -277,6 +278,9 @@ class EnvironmentPackageMutationOwner<
                     childStartToken: undefined
                   })
                   removeOperationChildSync(runtimeRoot, operationId)
+                },
+                deferCacheMaintenance: (maintain) => {
+                  deferredCacheMaintenance = maintain
                 },
                 onCondaArchiveAuthorizations: (authorizations, workingRoot, evidenceComplete) => {
                   if (!archiveCacheTransaction) return
@@ -446,6 +450,13 @@ class EnvironmentPackageMutationOwner<
             archivePublications: publications.length > 0 ? publications : undefined
           })
           publicationIntentPersisted = true
+          // Reclaim extracted packages orphaned by the committed transaction only after its publication
+          // state is durable, so a crash during cleanup cannot leave a pending-publication ambiguity.
+          // The cleanup child stays supervised by this journal record; only an unconfirmed stop fails.
+          // Windows archive-cache transactions skip it: they extract only into the operation-scoped
+          // working cache that the lease release deletes, and a record carrying archive publications
+          // must never name a live child.
+          if (!archiveCacheTransaction) await deferredCacheMaintenance?.()
           return installResult
         },
         signal

@@ -103,7 +103,7 @@ beforeEach(async (): Promise<void> => {
     order.push('service:import')
     expect(await readFile(path, 'utf8')).toBe('package')
     expect(signal).toBeInstanceOf(AbortSignal)
-    expect(confirm).toBeUndefined()
+    await confirm?.(preview, signal!)
     return identity
   })
   getProject.mockResolvedValue(project)
@@ -220,6 +220,7 @@ describe('Session package desktop composition baseline', () => {
         : { projectId: identity.projectId }
       const origin: string | undefined = projectCreated ? undefined : 'renderer-client'
       const pending = desktop.import(undefined, origin, target)
+      desktop.respond({ action: 'confirm-import', operationId: await selection() })
       await expect(pending).resolves.toEqual(identity)
       if (projectCreated) expect(archive.reserveProjectImport).not.toHaveBeenCalled()
       else {
@@ -254,6 +255,7 @@ describe('Session package desktop composition baseline', () => {
     getProject.mockResolvedValue(null)
     loadSession.mockResolvedValue(undefined)
     const pending = desktop.import(undefined, undefined, { projectName: 'New project' })
+    desktop.respond({ action: 'confirm-import', operationId: await selection() })
     await expect(pending).resolves.toEqual(identity)
     expect(getProject).toHaveBeenCalledExactlyOnceWith(identity.projectId)
     expect(loadSession).toHaveBeenCalledExactlyOnceWith(identity.projectId, identity.sessionId)
@@ -268,6 +270,7 @@ describe('Session package desktop composition baseline', () => {
       if (channel === 'session:created') throw new Error('Notification unavailable')
     })
     const pending = desktop.import(undefined, 'client', { projectId: identity.projectId })
+    desktop.respond({ action: 'confirm-import', operationId: await selection() })
     await expect(pending).resolves.toEqual(identity)
     expect(publish).toHaveBeenCalledWith('session:created', { session, originClientId: 'client' })
     expect(releaseImport).toHaveBeenCalledOnce()

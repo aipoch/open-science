@@ -1,6 +1,5 @@
 import type { FilmFileAccess } from '../research-video/stored-presentation'
 import type { ImageTask, ImageTaskScope } from '../../shared/image-task'
-import { resolveReviewedWebPolicy } from '../session-package/web-evidence'
 import { createLiteraturePackageSource } from '../literature/package-source'
 import { desktopInteraction } from '../desktop-interaction'
 import { join } from 'node:path'
@@ -196,7 +195,6 @@ export async function composeSessionPackages({
       filmFileAccess,
       readImageTasks,
       webEvidence: {
-        resolvePolicy: resolveReviewedWebPolicy,
         loadSnapshot: async (session, snapshotId, activity) => {
           const branchId = activity.messageBranchId
           if (session.conversationGraph && !branchId) return undefined
@@ -371,7 +369,7 @@ export function composeSessionPackageSurfaces({
   })
   const browserPackageImport = new BrowserPackageImport({
     root: join(resolveConfigRoot(), 'browser-package-imports'),
-    receive: (path, consumed) => sessionPackageDesktop.enqueueFile(path, consumed),
+    receive: (path, consumed) => sessionPackageDesktop.enqueueFile(path, consumed, true),
     onChanged: (transfers) => sessionPackageDesktop.operations.setBrowserTransfers(transfers),
     cancelReceived: (path) => sessionPackageDesktop.cancelReceivedFile(path)
   })

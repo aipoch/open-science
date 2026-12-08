@@ -837,6 +837,154 @@ describe('HomePage activity overview', () => {
     ])
   })
 
+  it('bounds the Projects list to the 5-item Recent sessions height with visible scroll cues and non-wrapping timestamps', async () => {
+    const observedElements = new Set<Element>()
+    const resizeCallbacks = new Set<() => void>()
+    const OriginalResizeObserver = globalThis.ResizeObserver
+    globalThis.ResizeObserver = class {
+      private callback: () => void
+      constructor(callback: ResizeObserverCallback) {
+        this.callback = () => callback([], this as unknown as ResizeObserver)
+        resizeCallbacks.add(this.callback)
+      }
+      observe(target: Element): void {
+        observedElements.add(target)
+      }
+      unobserve(target: Element): void {
+        observedElements.delete(target)
+      }
+      disconnect(): void {
+        resizeCallbacks.delete(this.callback)
+      }
+    } as typeof ResizeObserver
+
+    try {
+      const projects: Project[] = Array.from({ length: 20 }, (_, index) => ({
+        ...project,
+        id: `project-${index + 1}`,
+        name: `Project ${index + 1}`,
+        updatedAt: 1_000 + index
+      }))
+      useProjectStore.setState({
+        ...createInitialProjectState(),
+        projects,
+        isLoaded: true
+      })
+
+      await act(async () =>
+        root.render(
+          <HomePage canDeleteProjects hasCompleteSessionCatalog onOpenGlobalSearch={vi.fn()} />
+        )
+      )
+
+      const projectsList = container.querySelector<HTMLElement>('[data-projects-list]')
+      const projectsListContent = container.querySelector<HTMLElement>(
+        '[data-projects-list-content]'
+      )
+      expect(projectsList).not.toBeNull()
+      expect(projectsListContent).not.toBeNull()
+      expect(observedElements.has(projectsList!)).toBe(true)
+      expect(observedElements.has(projectsListContent!)).toBe(true)
+      expect(projectsList?.classList.contains('max-h-[18.875rem]')).toBe(true)
+      expect(projectsList?.classList.contains('overflow-y-auto')).toBe(true)
+      expect(projectsList?.classList.contains('scrollbar-thin-visible')).toBe(true)
+      expect(projectsList?.querySelectorAll('[aria-label^="Open actions for "]')).toHaveLength(20)
+      const firstProjectRow = projectsListContent?.firstElementChild
+      expect(firstProjectRow?.classList.contains('py-[13px]')).toBe(true)
+      expect(firstProjectRow?.classList.contains('[@media(pointer:coarse)]:py-[5px]')).toBe(true)
+
+      // Relative time labels must not wrap in narrow widths (e.g. CJK "1 分钟前").
+      const firstRowTime = projectsList?.querySelector<HTMLElement>(
+        'span.whitespace-nowrap.min-w-8'
+      )
+      expect(firstRowTime).not.toBeNull()
+      expect(firstRowTime?.classList.contains('w-8')).toBe(false)
+
+      // Simulate overflow geometry and scrolling to verify top/bottom fade cues.
+      Object.defineProperty(projectsList!, 'clientHeight', { configurable: true, value: 302 })
+      Object.defineProperty(projectsList!, 'scrollHeight', {
+        configurable: true,
+        writable: true,
+        value: 972
+      })
+      Object.defineProperty(projectsList!, 'scrollTop', {
+        configurable: true,
+        writable: true,
+        value: 0
+      })
+
+      const projectsCard = container.querySelector<HTMLElement>('[data-projects-list-card]')
+      const topFade = container.querySelector<HTMLElement>('[data-projects-scroll-fade="top"]')
+      const bottomFade = container.querySelector<HTMLElement>(
+        '[data-projects-scroll-fade="bottom"]'
+      )
+      expect(projectsCard?.classList.contains('group/projects-card')).toBe(true)
+      expect(topFade?.classList.contains('transition-opacity')).toBe(true)
+      expect(bottomFade?.classList.contains('transition-opacity')).toBe(true)
+      expect(
+        topFade?.classList.contains('group-has-[:focus-visible]/projects-card:opacity-0')
+      ).toBe(true)
+      expect(
+        bottomFade?.classList.contains('group-has-[:focus-visible]/projects-card:opacity-0')
+      ).toBe(true)
+
+      await act(async () => {
+        projectsList!.dispatchEvent(new Event('scroll'))
+      })
+      expect(bottomFade?.getAttribute('data-visible')).toBe('true')
+      expect(bottomFade?.classList.contains('opacity-100')).toBe(true)
+      expect(topFade?.getAttribute('data-visible')).toBe('false')
+      expect(topFade?.classList.contains('opacity-0')).toBe(true)
+
+      await act(async () => {
+        projectsList!.scrollTop = 120
+        projectsList!.dispatchEvent(new Event('scroll'))
+      })
+      expect(topFade?.getAttribute('data-visible')).toBe('true')
+      expect(bottomFade?.getAttribute('data-visible')).toBe('true')
+
+      await act(async () => {
+        projectsList!.scrollTop = 670
+        projectsList!.dispatchEvent(new Event('scroll'))
+      })
+      expect(topFade?.getAttribute('data-visible')).toBe('true')
+      expect(bottomFade?.getAttribute('data-visible')).toBe('false')
+
+      // If row content grows while the user is at the old bottom (e.g. labels or wrapping change),
+      // the content wrapper's ResizeObserver recomputes and re-reveals the bottom fade.
+      await act(async () => {
+        Object.defineProperty(projectsList!, 'scrollHeight', {
+          configurable: true,
+          writable: true,
+          value: 1020
+        })
+        for (const callback of resizeCallbacks) callback()
+      })
+      expect(bottomFade?.getAttribute('data-visible')).toBe('true')
+
+      // A transient loadError unmounts the list while preserving the same project count;
+      // remounting after recovery must reset stale scroll cues instead of keeping topFade visible.
+      await act(async () => {
+        useProjectStore.setState({ loadError: 'Failed to refresh projects' })
+      })
+      expect(container.querySelector('[data-projects-list]')).toBeNull()
+
+      await act(async () => {
+        useProjectStore.setState({ loadError: undefined })
+      })
+      const remountedTopFade = container.querySelector<HTMLElement>(
+        '[data-projects-scroll-fade="top"]'
+      )
+      const remountedBottomFade = container.querySelector<HTMLElement>(
+        '[data-projects-scroll-fade="bottom"]'
+      )
+      expect(remountedTopFade?.getAttribute('data-visible')).toBe('false')
+      expect(remountedBottomFade?.getAttribute('data-visible')).toBe('false')
+    } finally {
+      globalThis.ResizeObserver = OriginalResizeObserver
+    }
+  })
+
   it('shows complete artifact counts only while the entire Recent sessions list is empty', async () => {
     getProjectFilesOverview.mockResolvedValue({
       totalCount: 114,

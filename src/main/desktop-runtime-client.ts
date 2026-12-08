@@ -1,3 +1,4 @@
+import { withSendAttempt, writeSendAttempt } from './send-attempt-diagnostics'
 import { QuitScopeChangedError } from './lifecycle-shutdown'
 import { terminateVerifiedService } from './verified-service-stop'
 import {
@@ -982,6 +983,10 @@ export async function connectDesktopRuntime(options: {
         document = {
           controller,
           client: createRuntimePayloadClient({
+            onSavePayload: (identity, byteLength) =>
+              withSendAttempt(identity, identity, () =>
+                writeSendAttempt({ phase: 'save-payload', result: 'completed', byteLength })
+              ),
             invoke,
             encode: stringifyRpcJson,
             decode: parseRpcJson,

@@ -1,8 +1,14 @@
 import type { PersistedArtifactExecutionSnapshot } from './test-support'
-import { reproductionEvidence } from './test-support'
+import { fileIO, reproductionEvidence } from './test-support'
 import { access, mkdir, mkdtemp, readFile, rm, symlink, writeFile } from 'node:fs/promises'
 import { tmpdir } from 'node:os'
-import { dirname, join } from 'node:path'
+import { basename, dirname, join } from 'node:path'
+import { spawn } from 'node:child_process'
+import {
+  REPRODUCTION_ATTEMPT_MARKER,
+  REPRODUCTION_ATTEMPT_PREFIX,
+  reproductionAttemptPrefix
+} from './attempt-ownership'
 
 import { describe, expect, it, vi } from 'vitest'
 vi.mock('node:fs/promises', async (importOriginal) => {
@@ -18,7 +24,7 @@ import type { NotebookReproductionRuntime } from './ports'
 import { reproductionRecipes } from './test-support'
 
 import { executeArtifactReproducibility } from './test-support'
-import { type ArtifactReproducibilityExecutionEvent } from './index'
+import { createReproductionExecutor, type ArtifactReproducibilityExecutionEvent } from './index'
 import { canonicalJson, sha256, type CanonicalJson } from './canonical'
 import { createMicromambaExecutor, environmentChildCleanup } from '@aipoch/environment'
 import { once } from 'node:events'
@@ -923,6 +929,58 @@ describe('Artifact reproducibility execution', () => {
     proofAvailable = true
     await expect(retainedCleanup!()).resolves.toEqual({ reaped: true })
     expect(runtime.shutdown).toHaveBeenCalledTimes(3)
+    await expect(access(attemptRoot)).rejects.toMatchObject({ code: 'ENOENT' })
+    await rm(storageRoot, { recursive: true, force: true })
+  })
+
+  it('names default attempts by owner and reclaims attempts left by a crashed owner', async () => {
+    const storageRoot = await mkdtemp(join(tmpdir(), 'reproduction-storage-'))
+    const { execution } = await fixture(storageRoot)
+    const exited = spawn(process.execPath, ['-e', 'process.exit(0)'])
+    // After close the OS has released the process, so its pid no longer names a live owner.
+    await once(exited, 'close')
+    const abandoned = join(
+      tmpdir(),
+      `${REPRODUCTION_ATTEMPT_PREFIX}${exited.pid}-${Date.now().toString(36)}`
+    )
+    await mkdir(join(abandoned, 'environments', 'env'), { recursive: true })
+    await writeFile(join(abandoned, 'environments', 'env', 'payload.bin'), 'restored package')
+    await writeFile(
+      join(abandoned, REPRODUCTION_ATTEMPT_MARKER),
+      JSON.stringify({
+        version: 1,
+        token: 't',
+        pid: exited.pid,
+        instanceId: 'crashed',
+        createdAt: 1
+      })
+    )
+    let attemptRoot = ''
+    let marker: Record<string, unknown> = {}
+    // A fresh owner sweeps once, before its first default attempt.
+    const executeWithFreshOwner = createReproductionExecutor({
+      fileIO,
+      recipes: reproductionRecipes
+    })
+
+    await expect(
+      executeWithFreshOwner(
+        { execution, frontierId: 'original-inputs', evidence: reproductionEvidence(storageRoot) },
+        {
+          createRuntime: async (input) => {
+            attemptRoot = input.attemptRoot
+            marker = JSON.parse(
+              await readFile(join(input.attemptRoot, REPRODUCTION_ATTEMPT_MARKER), 'utf8')
+            )
+            throw new Error('restore failed')
+          }
+        }
+      )
+    ).rejects.toThrow('restore failed')
+
+    await expect(access(abandoned)).rejects.toMatchObject({ code: 'ENOENT' })
+    expect(basename(attemptRoot).startsWith(reproductionAttemptPrefix())).toBe(true)
+    expect(marker).toMatchObject({ version: 1, pid: process.pid })
     await expect(access(attemptRoot)).rejects.toMatchObject({ code: 'ENOENT' })
     await rm(storageRoot, { recursive: true, force: true })
   })

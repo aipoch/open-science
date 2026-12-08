@@ -552,6 +552,7 @@ export const WEB_INVOKE_CHANNELS = {
   'storage.acceptMissingDataRoot': 'storage:accept-missing-data-root',
   'storage.ackDataRootHandoffFlush': 'storage:ack-data-root-handoff-flush',
   'storage.cancelMigrate': 'storage:cancel-migrate',
+  'storage.clearNotebookCache': 'storage:clear-notebook-cache',
   'storage.commitAndRelaunch': 'storage:commit-and-relaunch',
   'storage.detectActive': 'storage:detect-active',
   'storage.discardMigratedCopy': 'storage:discard-migrated-copy',

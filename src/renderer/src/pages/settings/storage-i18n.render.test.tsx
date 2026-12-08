@@ -36,7 +36,8 @@ const USAGE = {
     { key: 'runtime', bytes: 10_000_000 },
     { key: 'workspaces', bytes: 5_600_000 }
   ],
-  totalBytes: 35_600_000
+  totalBytes: 35_600_000,
+  migratableBytes: 25_600_000
 }
 
 beforeEach(() => {
@@ -188,7 +189,7 @@ describe('StoragePanel copy', () => {
     act(() => proceed?.click())
     await flush()
 
-    // 25.6 MB = everything except runtime/, which is rebuilt rather than moved.
+    // 25.6 MB is main's move estimate; runtime/ envs are rebuilt rather than moved.
     expect(container.textContent).toContain('Your existing data (~25.6 MB) will be moved')
     expect([...container.querySelectorAll('strong')].length).toBeGreaterThan(0)
     expect(container.textContent).toContain('Python/R environments are rebuilt')

@@ -3,7 +3,7 @@ import { createHash } from 'node:crypto'
 import { EventEmitter, getEventListeners, once } from 'node:events'
 import { mkdir, mkdtemp, readFile, readdir, rm, writeFile } from 'node:fs/promises'
 import { tmpdir } from 'node:os'
-import { join } from 'node:path'
+import { basename, join } from 'node:path'
 import type { Worker } from 'node:worker_threads'
 import { describe, expect, it, vi } from 'vitest'
 import { unzipSync } from 'fflate'
@@ -83,6 +83,26 @@ describe('research video worker ownership', () => {
       await rm(root, { recursive: true, force: true })
     }
   })
+})
+
+it('tags generation scratch with the host PID so a later host can reap a crashed run', async () => {
+  const root = await mkdtemp(join(tmpdir(), 'film-scratch-owner-'))
+  const worker = stubWorker()
+  let scratch: string | undefined
+  const generate = createResearchVideoGenerator({
+    temporaryRoot: root,
+    createWorker: (options) => {
+      scratch = (options.workerData as { temporaryDirectory: string }).temporaryDirectory
+      queueMicrotask(() => worker.emit('error', new Error('stop after allocation')))
+      return worker as unknown as Worker
+    }
+  })
+  try {
+    await expect(generate(input(root), new AbortController().signal)).rejects.toThrow()
+    expect(basename(scratch!)).toMatch(new RegExp(`^research-video-${process.pid}-[A-Za-z0-9]{6}$`))
+  } finally {
+    await rm(root, { recursive: true, force: true })
+  }
 })
 
 it('times out a build worker that stops sending progress', async () => {

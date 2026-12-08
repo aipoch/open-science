@@ -5,6 +5,7 @@ import { createMainPromptSideChatRelay } from '../side-chat/main-prompt-relay'
 import {
   AcpNativeFollowUpWorkflow,
   finalizeNativeFollowUpPreparedContent,
+  type NativeFollowUpPreparedContent,
   type NativeFollowUpUserMessage
 } from './native-follow-up-workflow'
 import { ACP_STEERING_METHOD, CODEBUDDY_STEER_METHOD } from './native-follow-up'
@@ -252,10 +253,11 @@ describe('AcpNativeFollowUpWorkflow', () => {
     const turn = new AbortController()
     const close = vi.fn()
     const commit = vi.fn()
-    let finish!: (value: { inputs: []; commit: () => void }) => void
+    const discard = vi.fn(async () => undefined)
+    let finish!: (value: { inputs: []; commit: () => void; discard: () => Promise<void> }) => void
     const prepareTurnInputs = vi.fn(
       () =>
-        new Promise<{ inputs: []; commit: () => void }>((resolve) => {
+        new Promise<{ inputs: []; commit: () => void; discard: () => Promise<void> }>((resolve) => {
           finish = resolve
         })
     )
@@ -278,8 +280,9 @@ describe('AcpNativeFollowUpWorkflow', () => {
     await vi.waitFor(() => expect(prepareTurnInputs).toHaveBeenCalledOnce())
     turn.abort()
     await expect(pending).resolves.toEqual({ injected: false, reason: 'no-live-turn' })
-    finish({ inputs: [], commit })
-    await Promise.resolve()
+    expect(discard).not.toHaveBeenCalled()
+    finish({ inputs: [], commit, discard })
+    await vi.waitFor(() => expect(discard).toHaveBeenCalledOnce())
     expect(commit).not.toHaveBeenCalled()
     expect(close).toHaveBeenCalledOnce()
     expect(request).not.toHaveBeenCalled()
@@ -932,7 +935,8 @@ describe('AcpNativeFollowUpWorkflow', () => {
     const commit = vi.fn(() => {
       expect(accepted).toBe(true)
     })
-    const prepareTurnInputs = vi.fn(async () => ({ inputs: [] as [], commit }))
+    const discard = vi.fn()
+    const prepareTurnInputs = vi.fn(async () => ({ inputs: [] as [], commit, discard }))
     const { workflow } = createWorkflow({
       prepareTurnInputs,
       request: async () => {
@@ -955,6 +959,7 @@ describe('AcpNativeFollowUpWorkflow', () => {
     ).resolves.toMatchObject({ injected: true })
     expect(prepareTurnInputs).toHaveBeenCalledOnce()
     expect(commit).toHaveBeenCalledOnce()
+    expect(discard).not.toHaveBeenCalled()
     expect(published).toHaveLength(1)
   })
 
@@ -1012,7 +1017,8 @@ describe('AcpNativeFollowUpWorkflow', () => {
 
   it('keeps a confirmed inject if the live prompt ends before notebook commit', async () => {
     const commit = vi.fn()
-    const prepareTurnInputs = vi.fn(async () => ({ inputs: [], commit }))
+    const discard = vi.fn()
+    const prepareTurnInputs = vi.fn(async () => ({ inputs: [], commit, discard }))
     let liveTurnToken = 'turn-1'
     const { workflow } = createWorkflow({
       prepareTurnInputs,
@@ -1042,6 +1048,8 @@ describe('AcpNativeFollowUpWorkflow', () => {
     })
     expect(prepareTurnInputs).toHaveBeenCalledOnce()
     expect(commit).not.toHaveBeenCalled()
+    // The accepted message names the prepared inputs, so they stay for the provider's later reads.
+    expect(discard).not.toHaveBeenCalled()
     expect(published).toEqual([{ sessionId: 'app-1', messageId: 'message-steer-1', text: 'late' }])
   })
 
@@ -1075,9 +1083,10 @@ describe('AcpNativeFollowUpWorkflow', () => {
 
   it('does not commit notebook inputs when steering is refused', async () => {
     const commit = vi.fn()
-    const prepareTurnInputs = vi.fn(async () => ({ inputs: [], commit }))
+    const discard = vi.fn()
+    const prepareTurnInputs = vi.fn(async () => ({ inputs: [], commit, discard }))
     const { workflow } = createWorkflow({
-      request: vi.fn(async () => ({})),
+      request: vi.fn(async () => ({ outcome: 'promptRequired' })),
       prepareTurnInputs,
       prepareFollowUp: async () => ({
         prompt: [{ type: 'text' as const, text: 'see file' }],
@@ -1091,11 +1100,117 @@ describe('AcpNativeFollowUpWorkflow', () => {
       })
     })
     await expect(workflow.steerFollowUp({ sessionId: 'app-1', text: 'see file' })).resolves.toEqual(
-      { injected: false, reason: 'unrecognized-success' }
+      { injected: false, reason: 'prompt-required' }
     )
     expect(prepareTurnInputs).toHaveBeenCalledOnce()
     expect(commit).not.toHaveBeenCalled()
+    expect(discard).toHaveBeenCalledOnce()
     expect(published).toEqual([])
+  })
+
+  const notebookFollowUp = async (): Promise<NativeFollowUpPreparedContent> => ({
+    prompt: [{ type: 'text' as const, text: 'see file' }],
+    notebookTurnInputs: {
+      projectId: 'project-1',
+      sessionId: 'app-1',
+      livePromptMessageId: 'prompt-live',
+      uploads: [],
+      references: []
+    }
+  })
+
+  it('discards prepared notebook inputs when CodeBuddy does not inject the steer', async () => {
+    const commit = vi.fn()
+    const discard = vi.fn(async () => undefined)
+    const { workflow } = createWorkflow({
+      frameworkId: 'codebuddy',
+      advertised: false,
+      request: vi.fn(async () => ({ injected: false })),
+      prepareTurnInputs: async () => ({ inputs: [], commit, discard }),
+      prepareFollowUp: notebookFollowUp
+    })
+    await expect(workflow.steerFollowUp({ sessionId: 'app-1', text: 'see file' })).resolves.toEqual(
+      { injected: false, reason: 'prompt-required' }
+    )
+    expect(discard).toHaveBeenCalledOnce()
+    expect(commit).not.toHaveBeenCalled()
+    expect(published).toEqual([])
+  })
+
+  it.each([
+    {
+      name: 'unknown ACP outcome',
+      reason: 'unknown-outcome',
+      overrides: () => ({ request: vi.fn(async () => ({ outcome: 'queued' })) })
+    },
+    {
+      name: 'dispatch failure',
+      overrides: () => ({ request: vi.fn(async () => Promise.reject(new Error('closed'))) })
+    },
+    {
+      name: 'OpenCode HTTP rejection',
+      overrides: () => ({
+        frameworkId: 'opencode' as const,
+        advertised: false,
+        openCodeHttp: true,
+        fetchImpl: vi.fn<FetchImpl>(async () => new Response('', { status: 500 }))
+      })
+    }
+  ])(
+    'keeps prepared notebook inputs after an uncertain $name',
+    async ({ overrides, reason = 'dispatch-failed' }) => {
+      const commit = vi.fn()
+      const discard = vi.fn(async () => undefined)
+      const { workflow } = createWorkflow({
+        ...overrides(),
+        prepareTurnInputs: async () => ({ inputs: [], commit, discard }),
+        prepareFollowUp: notebookFollowUp
+      })
+      await expect(
+        workflow.steerFollowUp({ sessionId: 'app-1', text: 'see file' })
+      ).resolves.toEqual({ injected: false, reason })
+      expect(discard).not.toHaveBeenCalled()
+      expect(commit).not.toHaveBeenCalled()
+      expect(published).toEqual([])
+    }
+  )
+
+  it('discards prepared notebook inputs when the live prompt changes during preparation', async () => {
+    let liveTurnToken = 'turn-1'
+    const commit = vi.fn()
+    const discard = vi.fn()
+    const { workflow, request } = createWorkflow({
+      livePromptTurn: () => ({ turnToken: liveTurnToken, signal: new AbortController().signal }),
+      prepareTurnInputs: async () => {
+        liveTurnToken = 'turn-2'
+        return { inputs: [], commit, discard }
+      },
+      prepareFollowUp: notebookFollowUp
+    })
+    await expect(workflow.steerFollowUp({ sessionId: 'app-1', text: 'see file' })).resolves.toEqual(
+      { injected: false, reason: 'no-live-turn' }
+    )
+    expect(request).not.toHaveBeenCalled()
+    expect(discard).toHaveBeenCalledOnce()
+    expect(commit).not.toHaveBeenCalled()
+  })
+
+  it('keeps the refusal outcome when discarding prepared notebook inputs fails', async () => {
+    const discard = vi.fn(async () => Promise.reject(new Error('busy')))
+    const syncDiscard = vi.fn(() => {
+      throw new Error('busy')
+    })
+    for (const failing of [discard, syncDiscard]) {
+      const { workflow } = createWorkflow({
+        request: vi.fn(async () => ({ outcome: 'promptRequired' })),
+        prepareTurnInputs: async () => ({ inputs: [], commit: vi.fn(), discard: failing }),
+        prepareFollowUp: notebookFollowUp
+      })
+      await expect(
+        workflow.steerFollowUp({ sessionId: 'app-1', text: 'see file' })
+      ).resolves.toEqual({ injected: false, reason: 'prompt-required' })
+      expect(failing).toHaveBeenCalledOnce()
+    }
   })
 })
 
@@ -1205,6 +1320,7 @@ describe('Side chat advisory decision barrier', () => {
   })
   it('rechecks after asynchronous preparation and permits delivery after the decision settles', async () => {
     let waiting = false
+    const discard = vi.fn()
     const { workflow, request } = createWorkflow({
       sideChatInteraction: () => waiting,
       prepareFollowUp: async () => ({
@@ -1219,13 +1335,14 @@ describe('Side chat advisory decision barrier', () => {
       }),
       prepareTurnInputs: async () => {
         waiting = true
-        return { inputs: [], commit: () => undefined }
+        return { inputs: [], commit: () => undefined, discard }
       }
     })
     expect(await workflow.steerSideChatAdvisory({ sessionId: 'app-1', text: 'advisory' })).toEqual({
       injected: false
     })
     expect(request).not.toHaveBeenCalled()
+    expect(discard).toHaveBeenCalledOnce()
     const resumed = createWorkflow({ sideChatInteraction: () => waiting })
     waiting = false
     expect(

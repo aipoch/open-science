@@ -85,11 +85,17 @@ export {
 } from './native-lock-restoration'
 export { serializeProvisioner } from './environment-operation-foundation'
 export {
+  NOTEBOOK_WORKLOAD_CACHE_MAINTENANCE,
+  NotebookWorkloadCacheMaintenanceError,
+  beginNotebookWorkloadCacheMaintenance,
+  resolveNotebookWorkloadCacheForClear,
+  isNotebookWorkloadCacheUnderMaintenance,
   notebookWorkloadCacheEnv,
   notebookWorkloadCacheRoot,
   prepareNotebookWorkloadCache,
   removeNotebookWorkloadCache
 } from './notebook-workload-cache-paths'
+export type { NotebookWorkloadCacheClearResult } from './notebook-workload-cache-paths'
 export {
   EnvironmentManifestPublicationError,
   EnvironmentStateTracker,
