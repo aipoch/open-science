@@ -7,7 +7,8 @@ import {
   assertResearchVideoPlayerSize,
   researchVideoResolutionSchema
 } from '@aipoch/research-film/contracts'
-import type { composeResearchFilm } from '../composition/research-film'
+import type { createVideoExportTools } from '@aipoch/research-film'
+import type { ResearchVideoPresentationOwner } from '../research-video/presentation'
 import type { FilmFileAccess } from '../research-video/stored-presentation'
 import { compactResearchFilmHtml } from '../research-video/shareable-html'
 import { createOwnedTemporaryDirectory, OS_TEMPORARY_PREFIXES } from '../owned-temporary-directory'
@@ -35,11 +36,14 @@ const output = scope.extend({
   format: z.enum(['html', 'mp4']),
   resolution: researchVideoResolutionSchema.optional()
 })
-type FilmServices = Awaited<ReturnType<typeof composeResearchFilm>>
-export type SessionFilmPorts = Pick<
-  FilmServices,
-  'researchVideoPresentation' | 'videoExportTools'
-> & { filmFileAccess: FilmFileAccess }
+export type SessionFilmPorts = {
+  researchVideoPresentation: Pick<
+    ResearchVideoPresentationOwner,
+    'start' | 'status' | 'cancelObserved'
+  >
+  videoExportTools: Pick<ReturnType<typeof createVideoExportTools>, 'available' | 'acquire'>
+  filmFileAccess: Pick<FilmFileAccess, 'capture'>
+}
 export type FilmAction = 'generate' | 'status' | 'cancel' | 'export'
 
 type StatusView = Pick<
