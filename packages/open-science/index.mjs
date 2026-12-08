@@ -1,6 +1,7 @@
 /* eslint-disable @typescript-eslint/explicit-function-return-type */
 
 import { findServiceState, readWebToken } from './config-root.mjs'
+import { requestServiceLifetime } from './runtime-control.mjs'
 
 const defaultSleep = (milliseconds) =>
   new Promise((resolveSleep) => setTimeout(resolveSleep, milliseconds))
@@ -245,6 +246,27 @@ export class OpenScienceClient {
       method: 'POST',
       body: { language }
     })
+  }
+
+  startNotebookProtectionOperation(operationId, options) {
+    return this.request(
+      `/api/v1/notebook-network-protection/operations/${encodeURIComponent(operationId)}`,
+      {
+        ...options,
+        method: 'PUT',
+        body: { confirm: true }
+      }
+    )
+  }
+
+  getNotebookProtectionOperation(operationId, options) {
+    return this.request(
+      `/api/v1/notebook-network-protection/operations/${encodeURIComponent(operationId)}`,
+      {
+        ...options,
+        method: 'GET'
+      }
+    )
   }
 
   listNotebookRuntimes(language, options) {
@@ -750,6 +772,14 @@ export class OpenScienceClient {
       }
     }
     return this.callRpc('sessions:package-operation', [{ action: 'snapshot' }], options)
+  }
+
+  retryPackageCleanup(operationId, options) {
+    return this.callRpc(
+      'sessions:package-operation',
+      [{ action: 'retry-cleanup', operationId }],
+      options
+    )
   }
 
   respondExportReview(request, options) {
@@ -1650,6 +1680,17 @@ export const connectToOpenScience = async ({
         const bootstrap = await candidate.health({ signal })
         connectedBootstrap = bootstrap
         candidate.configRoot = state.configRoot
+        try {
+          const owner = await requestServiceLifetime(state.configRoot, 'status', fetch, signal)
+          if (owner?.pid && owner.lifetime?.generation)
+            candidate.serviceInstance = {
+              pid: owner.pid,
+              port: state.port,
+              generation: owner.lifetime.generation
+            }
+        } catch {
+          // Read-only MCP evidence is optional; an unverifiable owner must not block the SDK call.
+        }
         client = candidate
         return true
       } catch (error) {

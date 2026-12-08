@@ -280,6 +280,9 @@ type WebServerOptions = {
         | 'startNotebookEnvironmentOperation'
         | 'getNotebookEnvironmentOperation'
         | 'cancelNotebookEnvironmentOperation'
+        | 'supportsNotebookProtectionSetup'
+        | 'startNotebookProtectionOperation'
+        | 'getNotebookProtectionOperation'
         | 'executeNotebook'
         | 'getNotebookRun'
         | 'installCli'
@@ -721,6 +724,7 @@ const taskErrorStatus = (error: TaskApiError): number => {
     error.code === 'question_already_answered' ||
     error.code === 'notebook_environment_operation_conflict' ||
     error.code === 'notebook_runtime_unavailable' ||
+    error.code === 'notebook_runtime_selection_required' ||
     error.code === 'notebook_continuation_expired' ||
     error.code === 'session_read_only' ||
     error.code === 'session_branch_conflict' ||
@@ -1444,6 +1448,43 @@ const handleTaskApiRequest = async (
             requestBodyClientId
           )
           reply(200, { data: await tasks.configureNotebookRuntime(body) })
+          return true
+        }
+      }
+      const protectionOperation = url.pathname.match(
+        /^\/api\/v1\/notebook-network-protection\/operations\/([A-Za-z0-9_-]{1,128})$/
+      )
+      if (protectionOperation && tasks.supportsNotebookProtectionSetup?.()) {
+        if (!localBearer || externalAuthorization) {
+          reply(403, {
+            error: {
+              code: 'access_denied',
+              message: 'Notebook protection setup requires a local CLI or MCP connection.'
+            }
+          })
+          return true
+        }
+        const operationId = protectionOperation[1]
+        if (request.method === 'PUT' && tasks.startNotebookProtectionOperation) {
+          const body = await readJsonBody(
+            request,
+            response,
+            requestBodyBudgetRegistry,
+            requestBodyClientId
+          )
+          if (
+            (body as { confirm?: unknown } | null)?.confirm !== true ||
+            Object.keys(body as object).length !== 1
+          )
+            throw new TaskApiError(
+              'invalid_request',
+              'Confirm the requested Windows Notebook protection setup.'
+            )
+          reply(202, { data: await tasks.startNotebookProtectionOperation(operationId) })
+          return true
+        }
+        if (request.method === 'GET' && tasks.getNotebookProtectionOperation) {
+          reply(200, { data: tasks.getNotebookProtectionOperation(operationId) })
           return true
         }
       }
@@ -2779,6 +2820,9 @@ const startWebHttpServer = async (options: WebServerOptions): Promise<RunningWeb
                     : []),
                   ...(auth.localBearer && options.tasks.supportsNotebookRuntimeSelection?.()
                     ? ['notebook-runtime-selection']
+                    : []),
+                  ...(auth.localBearer && options.tasks.supportsNotebookProtectionSetup?.()
+                    ? ['notebook-network-protection-setup']
                     : []),
                   ...(!externalAuthorization &&
                   options.tasks.supportsNotebookEnvironmentOperations?.()

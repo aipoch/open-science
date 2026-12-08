@@ -8,7 +8,12 @@ import { resolveSessionPackageWebPolicy } from './web-evidence'
 import type { UseCaseSource } from '../../shared/use-cases'
 import { desktopShellInteraction, desktopFileInteraction } from '../desktop-interaction'
 import { ApplicationCommandError } from '../../shared/application-command-contract'
-import { isInvalidPackageArchive, PACKAGE_REQUIRES_UPDATE } from './archive'
+import {
+  isInvalidPackageArchive,
+  PACKAGE_DOT_SLASH_MEMBER,
+  PACKAGE_REQUIRES_UPDATE
+} from './archive'
+import { PACKAGE_RO_CRATE_MISMATCH } from './ro-crate'
 import {
   PackageSensitiveContentError,
   type PackageSensitiveContentSource
@@ -35,11 +40,16 @@ import { sanitizeExportFilename } from '../../shared/conversation-export'
 import type { NativeTranslator } from '../locale/main-process-messages'
 import { publishUserFile } from '../user-file-publisher'
 import { PACKAGE_MAX_BYTES } from '../../shared/session-package'
-import { PackageImportRecoveryRequiredError, type SessionPackageService } from './service'
+import {
+  PackageImportRecoveryRequiredError,
+  type SessionPackageImportRecovery,
+  type SessionPackageService
+} from './service'
 import { createLogger, diagnosticErrorFields } from '@aipoch/diagnostics/node'
 import { copyFileWithinBudget, digestFileWithinBudget } from '../bounded-file-io'
 import { PackageExportBlockedError, SessionPackageOperation } from './operation'
 import { readExportReceipt, saveExportReceipt } from './export-receipt'
+import { readImportReceipt, saveImportReceipt } from './import-receipt'
 import {
   createOwnedTemporaryDirectory,
   PackageCleanupPendingError,
@@ -200,6 +210,7 @@ export class SessionPackageDesktop {
       exportReceiptProfile?: string
       translate: NativeTranslator
       withDataRootWrite: <T>(work: () => Promise<T>) => Promise<T>
+      withPackageCleanupWrite?: <T>(operationId: string, work: () => Promise<T>) => Promise<T>
       afterImport: (
         identity: SessionPackageRequest,
         originClientId: string | undefined,
@@ -218,11 +229,51 @@ export class SessionPackageDesktop {
       uploadTeamCase?: TeamCaseUploader
     }
   ) {
-    this.operations = new SessionPackageOperation((snapshot) => {
-      options.onOperationChanged?.(snapshot)
-      // Defer until run() has completed ownership release and any active file has settled.
-      if (!this.operations.active) queueMicrotask(() => this.pumpOpenFiles())
+    this.operations = new SessionPackageOperation(
+      (snapshot) => {
+        options.onOperationChanged?.(snapshot)
+        // Defer until run() has completed ownership release and any active file has settled.
+        if (!this.operations.active) queueMicrotask(() => this.pumpOpenFiles())
+      },
+      (snapshot) => this.persistImportReceipt(snapshot)
+    )
+  }
+
+  private async persistImportReceipt(snapshot: PackageOperationSnapshot): Promise<void> {
+    if (!this.options.exportReceiptProfile) return
+    try {
+      await saveImportReceipt(this.options.exportReceiptProfile, snapshot)
+    } catch (error) {
+      createLogger('session-package').warn('Could not save import receipt', {
+        operationId: snapshot.id,
+        ...diagnosticErrorFields(error)
+      })
+    }
+  }
+
+  private async persistImportTarget(identity: SessionPackageRequest): Promise<void> {
+    const snapshot = this.operations.snapshot
+    const profile = this.options.exportReceiptProfile
+    if (!snapshot || !profile) return
+    await saveImportReceipt(profile, {
+      ...snapshot,
+      result: { recovery: { ...identity, operationId: snapshot.id, outcome: 'unconfirmed' } }
     })
+  }
+
+  private async lookupStoredPackageOperation(
+    request: Extract<PackageOperationRequest, { action: 'lookup-agent-operation' }>
+  ): Promise<PackageOperationSnapshot | null> {
+    const profile = this.options.exportReceiptProfile
+    if (profile) {
+      const receipt = await readImportReceipt(profile, request)
+      if (receipt) return receipt
+      const exported = await readExportReceipt(profile, request)
+      if (exported) return exported
+    }
+    if (!request.operationId || request.correlationId) return null
+    const recovery = await this.options.service.inspectImportRecovery(request.operationId)
+    return this.recoverySnapshot(recovery, undefined, true)
   }
 
   registerTeamCaseUploader(uploader: TeamCaseUploader): () => void {
@@ -375,9 +426,7 @@ export class SessionPackageDesktop {
         (!request.correlationId || current.agent.correlationId === request.correlationId)
       )
         return current
-      return this.options.exportReceiptProfile
-        ? readExportReceipt(this.options.exportReceiptProfile, request)
-        : null
+      return this.lookupStoredPackageOperation(request)
     }
     if (request.action === 'agent-fork') {
       const { session, correlationId } = request
@@ -571,27 +620,62 @@ export class SessionPackageDesktop {
     }
     if (request.action === 'retry-cleanup') {
       this.shutdown.signal.throwIfAborted()
-      if (this.operations.snapshot?.id !== request.operationId)
-        throw new Error('The package operation is no longer active.')
-      return this.operations.retryCleanup(async (signal) => {
-        await this.options.withDataRootWrite(async () => {
-          const errors: unknown[] = []
-          for (const cleanup of this.pendingCleanup) {
-            signal.throwIfAborted()
-            try {
-              await cleanup()
-              this.pendingCleanup.delete(cleanup)
-            } catch (error) {
-              errors.push(error)
+      if (this.operations.snapshot?.id === request.operationId) {
+        if (!this.operations.snapshot.cleanupPending) return this.operations.snapshot
+        if (this.pendingCleanup.size)
+          return this.operations.retryCleanup(async (signal) => {
+            await this.withPackageCleanupWrite(request.operationId, async () => {
+              const errors: unknown[] = []
+              for (const cleanup of this.pendingCleanup) {
+                signal.throwIfAborted()
+                try {
+                  await cleanup()
+                  this.pendingCleanup.delete(cleanup)
+                } catch (error) {
+                  errors.push(error)
+                }
+              }
+              if (errors.length)
+                throw new AggregateError(
+                  errors,
+                  this.options.translate('Temporary files could not be removed. Try cleanup again.')
+                )
+            })
+          })
+      }
+      return this.options.service
+        .inspectImportRecovery(request.operationId)
+        .then(async (recovery) => {
+          if (!recovery) throw new Error('The package operation is no longer available.')
+          const receipt = await this.lookupStoredPackageOperation({
+            action: 'lookup-agent-operation',
+            operationId: request.operationId
+          })
+          await this.withPackageCleanupWrite(request.operationId, () =>
+            this.options.service.recover({ operationId: request.operationId })
+          )
+          if (receipt?.kind === 'import' && receipt.agent?.sourcePath) {
+            const updated: PackageOperationSnapshot = {
+              ...receipt,
+              ...(recovery.committed
+                ? {
+                    state: 'succeeded',
+                    agent: { ...receipt.agent, failure: undefined },
+                    result: {
+                      ...receipt.result,
+                      recovery: undefined,
+                      imported: { projectId: recovery.projectId, sessionId: recovery.sessionId }
+                    },
+                    error: undefined
+                  }
+                : {}),
+              cleanupPending: false
             }
+            await this.persistImportReceipt(updated)
+            return updated
           }
-          if (errors.length)
-            throw new AggregateError(
-              errors,
-              this.options.translate('Temporary files could not be removed. Try cleanup again.')
-            )
+          return this.recoverySnapshot(recovery, undefined, false)
         })
-      })
     }
     if (request.action !== 'reveal') return this.operations.respond(request)
     const snapshot = this.operations.snapshot
@@ -604,6 +688,43 @@ export class SessionPackageDesktop {
     return desktopShellInteraction()
       .revealPath(snapshot.result.filePath)
       .then(() => snapshot)
+  }
+
+  private withPackageCleanupWrite<T>(operationId: string, work: () => Promise<T>): Promise<T> {
+    return (
+      this.options.withPackageCleanupWrite?.(operationId, work) ??
+      this.options.withDataRootWrite(work)
+    )
+  }
+
+  private recoverySnapshot(
+    recovery: SessionPackageImportRecovery | undefined,
+    correlationId: string | undefined,
+    cleanupPending: boolean
+  ): PackageOperationSnapshot | null {
+    if (!recovery) return null
+    const session = recovery.committed
+      ? { projectId: recovery.projectId, sessionId: recovery.sessionId }
+      : undefined
+    return {
+      id: recovery.operationId,
+      kind: 'import',
+      state: recovery.committed ? 'succeeded' : 'failed',
+      ...(correlationId || !recovery.committed
+        ? {
+            agent: {
+              correlationId: correlationId ?? recovery.operationId,
+              ...(recovery.committed ? {} : { failure: 'import-unconfirmed' as const })
+            }
+          }
+        : {}),
+      importTarget: { projectId: recovery.projectId },
+      progress: { phase: 'cleaning' },
+      ...(session
+        ? { result: { imported: session } }
+        : { result: { recovery: { ...recovery, outcome: 'unconfirmed' as const } } }),
+      ...(session ? { cleanupPending } : {})
+    }
   }
 
   hasActiveTransfer(): boolean {
@@ -946,6 +1067,17 @@ export class SessionPackageDesktop {
         undefined,
         { cause: error }
       )
+    }
+    if (snapshot?.kind === 'import') {
+      if (detail.startsWith(PACKAGE_DOT_SLASH_MEMBER))
+        this.operations.setAgentFailure('invalid-member-name')
+      if (detail.startsWith(PACKAGE_RO_CRATE_MISMATCH))
+        this.operations.setAgentFailure('ro-crate-mismatch')
+      if (
+        detail.startsWith(PACKAGE_DOT_SLASH_MEMBER) ||
+        detail.startsWith(PACKAGE_RO_CRATE_MISMATCH)
+      )
+        void this.persistImportReceipt(this.operations.snapshot!)
     }
     if (error instanceof PackageSourceUnavailableError) {
       this.operations.setAgentFailure('source-unavailable')
@@ -1798,7 +1930,11 @@ export class SessionPackageDesktop {
                                   budgetSignal
                                 )
                               },
-                        target
+                        target,
+                        options?.agent ? this.operations.snapshot?.id : undefined,
+                        options?.agent
+                          ? (identity) => this.persistImportTarget(identity)
+                          : undefined
                       )
                       .catch((error: unknown) => {
                         if (error instanceof PackageImportRecoveryRequiredError) {

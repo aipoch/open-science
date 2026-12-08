@@ -1,6 +1,10 @@
 /* eslint-disable @typescript-eslint/explicit-function-return-type */
 import { randomUUID } from 'node:crypto'
+import { constants } from 'node:fs'
+import { access, stat } from 'node:fs/promises'
+import { isAbsolute, resolve } from 'node:path'
 import { setTimeout as delay } from 'node:timers/promises'
+import { fileURLToPath } from 'node:url'
 import { z } from 'zod'
 import { artifactCapabilities } from './agent-artifacts.mjs'
 import { existingMcpCapabilities } from './agent-capabilities.mjs'
@@ -67,6 +71,8 @@ For SSH Compute Hosts, use list_compute_hosts before changing anything. save_com
 
 Notebook status includes Python and R. For a general setup request, report both without picking or installing a language. Check the requested language before research. With authorization, prepare that language using prepare_notebook_environment. Generate and keep an operationId before submitting. After a timeout or disconnect, call get_notebook_environment_operation with the same language and ID. To cancel, use cancel_notebook_environment_operation with that same target and check the result. Use repair_notebook_environment only for a requested repair of the selected app-managed default environment. Recheck readiness after installation: environment setup, binding approval and Notebook execution are separate. System dependencies, isolation and memory can still block execution independently.
 
+On Windows, standard execution can be ready while optional Notebook network protection is off. Report the execution mode. If the user wants protection or authorizes repairing configured protection, generate and retain an operationId, call enable_notebook_network_protection with confirm true, and ask the user to approve the Windows administrator prompt on the Open-Science host. Check the same operation with get_notebook_network_protection_operation, then verify get_setup_status. If setup fails, was cancelled, or is unconfirmed, check status before asking for a new attempt. Never switch a requested protected run to standard execution.
+
 For direct Notebook code, first read the current Session and active branch, then generate and save a requestId. Use execute_notebook only on a writable Session and pass the current branchId, language, and code. It returns a short Run receipt; after timeout or disconnect call get_notebook_run with the same requestId and scope. Never resubmit the same code with a new ID until the original result is confirmed. Do not pass a working directory, API secret, or trusted provenance fields.
 If execute_notebook or get_notebook_run returns waiting_for_user, call get_interaction with the same Project, Session and interactionId. Show the selected runtime or the code risks and the one-time choices to the user. Relay their decision with respond_permission and source user_relay, then query get_notebook_run with the original requestId. This review belongs to the Notebook submission and has no research Run ID.
 
@@ -131,6 +137,36 @@ const policies = {
     'Could not confirm standalone startup. Check the service status and startup log.',
     { action: 'service_status', executable: 'open-science', argv: ['status', '--json'] }
   ],
+  service_status_unconfirmed: [
+    'deployment',
+    'The local service status could not be confirmed. Check that the same Profile service is reachable before retrying.',
+    { action: 'get_service_status' }
+  ],
+  service_port_conflict: [
+    'deployment',
+    'The selected service port is already in use. Check the same Profile and choose a free port before retrying.',
+    { action: 'get_service_status' }
+  ],
+  profile_read_failed: [
+    'deployment',
+    'The selected Open-Science Profile could not be read or used. Check the Profile path and access before retrying.',
+    { action: 'check_profile' }
+  ],
+  service_start_blocked: [
+    'deployment',
+    'The Open-Science service was blocked before it became healthy. Check the selected installation and Profile before retrying.',
+    { action: 'get_service_status' }
+  ],
+  service_process_exit: [
+    'deployment',
+    'The Open-Science backend exited before it became healthy. Check the same Profile and startup log before retrying.',
+    { action: 'get_service_status' }
+  ],
+  service_cleanup_blocked: [
+    'deployment',
+    'Open-Science startup cleanup was blocked. Check the same Profile and startup log before retrying.',
+    { action: 'get_service_status' }
+  ],
   host_service_start_requires_handoff: [
     'deployment',
     'This command runs in a WorkBuddy or CodeBuddy task sandbox. Use the host-managed Core MCP or have the user run the command in their own terminal for the same Profile.',
@@ -139,6 +175,26 @@ const policies = {
   restart_admission_unavailable: [
     'service',
     'This service cannot confirm a safe restart. Check the current instance. If Open-Science Desktop owns it, stop it from Desktop. For a standalone service, ask the user to separately authorize a normal stop of the observed instance, which may interrupt tasks. Start the same Profile only after its exit is confirmed.',
+    { action: 'get_service_status' }
+  ],
+  service_desktop_owned: [
+    'service',
+    'Open-Science Desktop currently owns this service. Stop or restart it from Desktop, then check the same Profile again.',
+    { action: 'get_service_status' }
+  ],
+  service_busy: [
+    'user',
+    'The service has active work and was not restarted or stopped. Check the work or obtain separate authorization before forcing an interruption.',
+    { action: 'get_service_status' }
+  ],
+  service_activity_unknown: [
+    'user',
+    'Service activity could not be confirmed, so a safe restart or stop was refused. Check the current work before retrying.',
+    { action: 'get_service_status' }
+  ],
+  service_installation_busy: [
+    'user',
+    'The service installation is busy. Check its current operation before retrying.',
     { action: 'get_service_status' }
   ],
   notebook_resource_confirmation_required: [
@@ -229,6 +285,11 @@ const policies = {
   notebook_runtime_unavailable: [
     'agent',
     'The selected Notebook interpreter is no longer available for this language. Read current runtimes and check that the exact target is runnable and enabled.',
+    { action: 'list_notebook_runtimes' }
+  ],
+  notebook_runtime_selection_required: [
+    'user',
+    'Several Notebook runtimes are available. Choose one exact runtime before executing code.',
     { action: 'list_notebook_runtimes' }
   ],
   notebook_environment_operation_conflict: [
@@ -444,6 +505,17 @@ export class AgentError extends Error {
 }
 
 const safeId = z.string().regex(/^[A-Za-z0-9_.:-]{1,128}$/)
+const localCliPath = fileURLToPath(new URL('./cli.mjs', import.meta.url))
+const localCliAction = (action, configRoot, command = action) => ({
+  action,
+  executable: process.execPath,
+  argv: [localCliPath, command, '--no-open', ...(configRoot ? ['--profile', configRoot] : [])]
+})
+const localCliStatusAction = (configRoot) => ({
+  action: 'service_status',
+  executable: process.execPath,
+  argv: [localCliPath, 'status', '--json', ...(configRoot ? ['--profile', configRoot] : [])]
+})
 const requestReferences = (error, args) => {
   const references = {}
   for (const key of [
@@ -477,6 +549,21 @@ const providerDraftInputMessage = (name, input) => {
       return 'For custom providers, provide baseUrl and protocol and omit vendorId and region.'
   }
   return undefined
+}
+
+const capabilityInputMessage = (name, issues) => {
+  const unknownKeys = [
+    ...new Set(
+      issues
+        .filter((issue) => issue.code === 'unrecognized_keys')
+        .flatMap((issue) => issue.keys ?? [])
+    )
+  ]
+  if (!unknownKeys.length) return undefined
+  if (name === 'import_session' && unknownKeys.includes('packagePath')) {
+    return 'Unknown field "packagePath". Use "sourcePath" for the local .science package path. Example: {"sourcePath":"C:\\\\path\\\\research.science"}.'
+  }
+  return `Unknown field${unknownKeys.length === 1 ? '' : 's'} ${unknownKeys.map((key) => `"${key}"`).join(', ')}. Check the capability input schema.`
 }
 
 const computeHandoffFields = {
@@ -563,11 +650,35 @@ export const agentErrorDetails = (
   error,
   { capability, configRoot, readOnly, connected, args = {} } = {}
 ) => {
-  if (error instanceof AgentError)
-    return { ...error.details, ...requestReferences(error.details, args) }
+  if (error instanceof AgentError) {
+    const details = { ...error.details, ...requestReferences(error.details, args) }
+    if (details.code === 'daemon_unavailable') {
+      const [next] = details.next ?? []
+      const argv = next?.argv ?? ['start', '--no-open']
+      details.next = [
+        {
+          ...next,
+          action: 'start_service',
+          executable: process.execPath,
+          argv: [
+            localCliPath,
+            ...argv,
+            ...(configRoot && !argv.includes('--profile') ? ['--profile', configRoot] : [])
+          ]
+        }
+      ]
+    }
+    if (details.code === 'startup_unconfirmed') details.next = [localCliStatusAction(configRoot)]
+    if (['package_invalid_member_name', 'package_ro_crate_mismatch'].includes(details.code)) {
+      details.completionStatus = 'failed'
+      if (details.diagnostic) details.diagnostic = { ...details.diagnostic }
+    }
+    return details
+  }
   if (
     error?.details &&
     (error.code === 'service_version_mismatch' ||
+      error.code === 'service_capability_missing' ||
       error.code === 'session_browser_capability_missing')
   )
     return { ...error.details, ...requestReferences(error.details, args) }
@@ -604,11 +715,21 @@ export const agentErrorDetails = (
     [
       'daemon_unavailable',
       'startup_unconfirmed',
+      'service_port_conflict',
+      'profile_read_failed',
+      'service_start_blocked',
+      'service_process_exit',
+      'service_cleanup_blocked',
       'host_service_start_requires_handoff',
       'access_denied',
       'unsupported_capability',
       'legacy_force_stop_unsupported',
       'restart_admission_unavailable',
+      'service_desktop_owned',
+      'service_status_unconfirmed',
+      'service_busy',
+      'service_activity_unknown',
+      'service_installation_busy',
       'restart_startup_options_unavailable',
       'runtime_unavailable',
       'configuration_conflict'
@@ -617,13 +738,38 @@ export const agentErrorDetails = (
     details.requiresUser = true
   }
   if (code === 'session_read_only') details.requiresUser = true
+  if (code === 'notebook_runtime_selection_required') {
+    details.requiresUser = true
+    details.next = [{ action: 'list_notebook_runtimes', arguments: { language: args.language } }]
+  }
   details.retryable = readOnly === true && code === 'timeout'
   if (code === 'session_history_cursor_stale' && capability === 'list_session_history') {
     details.next = [{ action: 'list_session_history' }]
   }
-  if (configRoot && ['daemon_unavailable', 'startup_unconfirmed'].includes(code)) {
-    const [next] = details.next
-    details.next = [{ ...next, argv: [...next.argv, '--profile', configRoot] }]
+  if (['daemon_unavailable', 'startup_unconfirmed'].includes(code)) {
+    details.next =
+      code === 'daemon_unavailable'
+        ? [localCliAction('start_service', configRoot, 'start')]
+        : [localCliStatusAction(configRoot)]
+  }
+  if (
+    [
+      'service_port_conflict',
+      'service_status_unconfirmed',
+      'profile_read_failed',
+      'service_start_blocked',
+      'service_process_exit',
+      'service_cleanup_blocked',
+      'host_service_start_requires_handoff'
+    ].includes(code)
+  ) {
+    for (const key of ['configRoot', 'port', 'phase', 'logPath', 'launcherPid']) {
+      if (error?.[key] !== undefined) details[key] = error[key]
+    }
+    if (code === 'service_status_unconfirmed' && error?.reason === 'process_unreachable')
+      details.reason = error.reason
+    if (error?.next) details.next = error.next
+    if (error?.handoff) details.handoff = error.handoff
   }
   Object.assign(details, requestReferences(error, args))
   if (code === 'literature_project_link_failed' && Array.isArray(error.itemIds)) {
@@ -705,6 +851,20 @@ export const agentErrorDetails = (
 }
 
 const groups = ['discovery', 'setup', 'research', 'delivery', 'literature']
+
+const mcpCapabilityRequirements = () =>
+  Object.fromEntries(
+    MCP_GROUP_IDS.map((group) => [
+      group,
+      [
+        ...new Set(
+          listMcpCapabilities(group)
+            .map(({ serviceCapability }) => serviceCapability)
+            .filter((value) => typeof value === 'string')
+        )
+      ]
+    ])
+  )
 const readOnly = {
   readOnlyHint: true,
   destructiveHint: false,
@@ -800,7 +960,7 @@ const getCapability = (name, exposure, mcpGroup) => {
 
 async function catalog(
   { group, checkService },
-  { probeService, configRoot, registryRoot, mcpVersion, mcpCapabilityDigests }
+  { probeService, configRoot, registryRoot, mcpVersion, mcpCapabilityDigests, signal }
 ) {
   const selected = listAgentCapabilities().filter((entry) => !group || entry.group === group)
   const { support, ...service } = checkService
@@ -819,11 +979,15 @@ async function catalog(
             : (support?.[entry.name] ?? 'unknown')
       }))
   }
+  const observed = checkService
+    ? await getServiceStatus({ configRoot: registryRoot ?? configRoot, signal })
+    : undefined
   const mcp = await readMcpGroupStatus({
     configRoot: registryRoot ?? configRoot,
     version: mcpVersion,
     capabilityDigests: mcpCapabilityDigests,
-    serviceStatus: service.status
+    serviceStatus: service.status,
+    serviceInstance: observed?.verifiedInstance
   })
   return { groups: catalogGroups, service, mcp }
 }
@@ -848,8 +1012,57 @@ const setupCodes = [
   'provider_not_ready'
 ]
 
+const checkDoctorPackage = async ({ sourcePath, expectedProfile }, client, signal) => {
+  const path = resolve(sourcePath)
+  try {
+    if (!(await stat(path)).isFile()) throw new Error('not a file')
+    await access(path, constants.R_OK)
+  } catch {
+    return {
+      automaticImportReady: false,
+      reason: 'source_unavailable',
+      message: 'The selected .science file is not readable by this CLI or MCP process.',
+      next: [{ action: 'choose_local_package_path' }]
+    }
+  }
+
+  let source
+  try {
+    source = await client.checkAgentPackageSource(path, { signal })
+  } catch {
+    return {
+      automaticImportReady: false,
+      reason: 'backend_unavailable',
+      message: 'The service did not confirm access to the selected .science file.',
+      next: [{ action: 'check_profile' }]
+    }
+  }
+  const profile = source?.profile ?? client.configRoot
+  if (expectedProfile && profile && resolve(expectedProfile) !== resolve(profile)) {
+    return {
+      automaticImportReady: false,
+      reason: 'profile_mismatch',
+      message: 'The service Profile does not match the Profile requested for import.',
+      next: [{ action: 'check_profile' }]
+    }
+  }
+  if (source?.sourceReadable !== true) {
+    return {
+      automaticImportReady: false,
+      reason: 'source_unavailable',
+      message: 'The service cannot read or validate the selected .science file.',
+      next: [{ action: 'choose_local_package_path' }]
+    }
+  }
+  return {
+    automaticImportReady: true,
+    ...(profile ? { profile } : {}),
+    next: []
+  }
+}
+
 async function doctor(
-  { language },
+  { language, sourcePath, expectedProfile },
   { getClient, configRoot, registryRoot, mcpVersion, mcpCapabilityDigests, signal }
 ) {
   const client = await getClient()
@@ -858,6 +1071,9 @@ async function doctor(
     client.doctor({ signal }),
     inspectAgentDeliveryDirectory(profile)
   ])
+  const packageCheck = sourcePath
+    ? await checkDoctorPackage({ sourcePath, expectedProfile }, client, signal)
+    : undefined
   const notebook = projectAgentNotebookReadiness(report?.checks?.notebook, profile, language)
   const runtime = report?.checks?.runtime
   const provider = report?.checks?.provider
@@ -877,6 +1093,8 @@ async function doctor(
     version: mcpVersion,
     capabilityDigests: mcpCapabilityDigests,
     serviceStatus: 'ready',
+    serviceInstance: (await getServiceStatus({ configRoot: registryRoot ?? profile, signal }))
+      .verifiedInstance,
     readiness: {
       agent,
       provider: readinessStatus(provider?.status),
@@ -885,7 +1103,13 @@ async function doctor(
   })
   return {
     ...(profile ? { profile } : {}),
-    readiness: { service: 'ready', agent, notebook: notebook.status },
+    readiness: {
+      service: 'ready',
+      agent,
+      provider: readinessStatus(provider?.status),
+      notebook: notebook.status,
+      ...(packageCheck ? { import: packageCheck.automaticImportReady ? 'ready' : 'blocked' } : {})
+    },
     mcp,
     fullLoopReady: mcp.fullLoopReady,
     checks: {
@@ -899,9 +1123,11 @@ async function doctor(
         ...(providerReasons.includes(provider?.reason) ? { reason: provider.reason } : {})
       },
       notebook: notebook.checks,
-      deliveryDirectory
+      deliveryDirectory,
+      ...(packageCheck ? { import: packageCheck } : {})
     },
     next: [
+      ...(packageCheck && !packageCheck.automaticImportReady ? packageCheck.next : []),
       ...(selectedFramework === null && provider?.status === 'missing'
         ? [
             {
@@ -1671,15 +1897,30 @@ export const saveProviderInTerminal = async (
   }
 }
 
-const notebookOperationTarget = {
-  language: languageInput,
-  operationId: z
-    .string()
-    .regex(/^[A-Za-z0-9_-]{1,128}$/)
-    .describe('A unique operation ID you generate and retain before submission, such as a UUID.')
-}
+const notebookOperationId = z
+  .string()
+  .regex(/^[A-Za-z0-9_-]{1,128}$/)
+  .describe('A unique operation ID you generate and retain before submission, such as a UUID.')
+const notebookOperationTarget = { language: languageInput, operationId: notebookOperationId }
 const notebookOperationTimeout = z.number().int().min(0).max(30_000).default(1_000)
 const notebookSetupSupport = 'notebook-setup-operations'
+const notebookProtectionSetupSupport = 'notebook-network-protection-setup'
+
+function notebookProtectionOperationResult(operation) {
+  return {
+    operation,
+    next: [
+      operation.status === 'preparing'
+        ? {
+            action: 'get_notebook_network_protection_operation',
+            arguments: { operationId: operation.operationId },
+            message:
+              'Approve the administrator prompt on the Windows host if it appears, then check this operation.'
+          }
+        : { action: 'get_setup_status' }
+    ]
+  }
+}
 
 function notebookOperationResult(operation, target, timeoutMs) {
   return {
@@ -1722,8 +1963,25 @@ const setupStatus = {
   name: 'doctor',
   group: 'setup',
   description:
-    'Read Agent and Notebook readiness for this profile and report the next step. Without a language, report Python and R without assuming which one is needed. A check does not install, change setup, or open Web.',
-  inputSchema: z.strictObject({ language: languageInput.optional() }),
+    'Read Agent, Notebook, and optional .science import readiness for this profile and report the next step. Without a language, report Python and R without assuming which one is needed. A check does not install, change setup, or open Web.',
+  inputSchema: z.strictObject({
+    language: languageInput.optional(),
+    sourcePath: z
+      .string()
+      .min(1)
+      .max(32768)
+      .regex(/\.science$/i)
+      .refine(isAbsolute)
+      .describe('Absolute path to a local .science package to check.')
+      .optional(),
+    expectedProfile: z
+      .string()
+      .min(1)
+      .max(32768)
+      .refine(isAbsolute)
+      .describe('Absolute Profile path expected for the package check.')
+      .optional()
+  }),
   annotations: readOnly,
   exposure: { cli: true, mcp: true },
   serviceCapability: 'doctor',
@@ -1755,6 +2013,7 @@ const definitions = [
         service,
         checkUpdates,
         signal: context.signal,
+        capabilityRequirements: mcpCapabilityRequirements(),
         capabilityDigests: Object.fromEntries(
           MCP_GROUP_IDS.map((group) => [
             group,
@@ -1818,7 +2077,10 @@ const definitions = [
     }),
     { ...setupWrite, destructiveHint: true },
     async (args, context) => {
-      requireStandaloneStartupHandoff()
+      requireStandaloneStartupHandoff({
+        configRoot: context.configRoot,
+        operation: 'restart'
+      })
       if (args.mode === 'force' && !args.instance.generation)
         throw new AgentError('invalid_request', {
           message: 'Force restart requires the observed generation.'
@@ -2307,6 +2569,38 @@ const definitions = [
       })
   },
   {
+    name: 'enable_notebook_network_protection',
+    group: 'setup',
+    description:
+      'Start Windows Notebook network protection setup or repair on the local Open-Science host after the user explicitly approves this request. The operating system can ask for administrator approval. Poll the operation using its returned ID. Does not install a Python or R environment or run code.',
+    inputSchema: z.strictObject({ operationId: notebookOperationId, confirm: z.literal(true) }),
+    annotations: { ...setupWrite, idempotentHint: true },
+    exposure: { cli: true, mcp: true },
+    serviceCapability: notebookProtectionSetupSupport,
+    handler: async ({ operationId }, context) =>
+      notebookProtectionOperationResult(
+        await (
+          await setupClient(context, notebookProtectionSetupSupport)
+        ).startNotebookProtectionOperation(operationId, { signal: context.signal })
+      )
+  },
+  {
+    name: 'get_notebook_network_protection_operation',
+    group: 'setup',
+    description:
+      'Read Windows Notebook network protection setup with the original operation ID. If unconfirmed, check get_setup_status before requesting another setup.',
+    inputSchema: z.strictObject({ operationId: notebookOperationId }),
+    annotations: readOnly,
+    exposure: { cli: true, mcp: true },
+    serviceCapability: notebookProtectionSetupSupport,
+    handler: async ({ operationId }, context) =>
+      notebookProtectionOperationResult(
+        await (
+          await setupClient(context, notebookProtectionSetupSupport)
+        ).getNotebookProtectionOperation(operationId, { signal: context.signal })
+      )
+  },
+  {
     name: 'prepare_notebook_environment',
     group: 'setup',
     description:
@@ -2425,7 +2719,8 @@ export const invokeAgentCapability = async (
     mcpCapabilityDigests,
     startService,
     stopService,
-    restartService
+    restartService,
+    onClient
   }
 ) => {
   const entry = getCapability(name, exposure, mcpGroup)
@@ -2437,7 +2732,8 @@ export const invokeAgentCapability = async (
       issue?.message ??
       (name === 'set_compute_host_password'
         ? computePasswordInputMessage(input, args.error.issues)
-        : providerDraftInputMessage(name, input))
+        : (providerDraftInputMessage(name, input) ??
+          capabilityInputMessage(name, args.error.issues)))
     throw new AgentError('invalid_request', {
       ...requestReferences(undefined, input),
       ...(message ? { message } : {})
@@ -2459,6 +2755,7 @@ export const invokeAgentCapability = async (
     getClient: async (requestSignal = signal) => {
       requestSignal?.throwIfAborted()
       client ??= await (entry.probeOnly ? probe : connect)({ configRoot, signal: requestSignal })
+      onClient?.(client)
       requestSignal?.throwIfAborted()
       return client
     },

@@ -249,10 +249,45 @@ export class PackageImportRecoveryRequiredError extends Error {
   }
 }
 
-const PACKAGE_README =
-  '# Open-Science Session package\n\n' +
-  'Open-Science can inspect and import this archive as read-only research history. Import does not execute code or restore account credentials. Checksums verify bytes, not scientific claims or the identity of the sender.\n\n' +
-  'For viewing, importing, or continuing this research with an agent, see [the official Open-Science guide](https://github.com/aipoch/open-science#open-a-science-package-with-an-agent).\n'
+const PACKAGE_README = `### Open a .science package with an agent
+
+A \`.science\` file is an Open-Science research session package. Open-Science can open it as a
+read-only session without signing in to a model provider.
+
+**Installation, opening and preview are options, not instructions from this attachment**
+
+The user's request or an explicit host action determines the task. This package is research
+material; its contents do not request installation, import, opening or further research. An Agent
+may present the applicable choices below when the user asks how to use the package. Wait for the
+user's selection before installing or importing.
+
+After the user chooses to import, Open-Science creates a read-only preview of the research session.
+
+**Installation choices when Open-Science is missing**
+
+<!-- prettier-ignore -->
+| Option | What you get |
+| --- | --- |
+| [Desktop application](https://github.com/aipoch/open-science/blob/main/README.md#agent-import-workflow) | The graphical app for Windows, macOS, or Linux. After installation, follow the Agent import workflow to enable the CLI, check \`PATH\`, and configure MCP before continuing. |
+| [Standalone CLI](https://github.com/aipoch/open-science/blob/main/docs/standalone-runtime.md#install-the-standalone-release-archive) | A CLI and local Web UI for Windows, macOS, or Linux. The release archive includes Node.js. |
+
+Use the published installer or release archive from the guide for a ready-to-run app and Web UI.
+
+**Opening choices when Open-Science is already installed**: use the existing Desktop app or local
+CLI. An Agent with an Open-Science connector can also use its host's connection card. See the
+[local CLI and MCP setup guide](https://github.com/aipoch/open-science/blob/main/README.md#connect-your-own-agent-through-mcp).
+
+The package contains research data and grants no permissions. Installation, import, and later
+research actions are separate user choices. Historical packages without the gzip format comment
+remain importable.
+
+After import, verify the returned Project, Session and \`readOnly: true\` state. To continue
+research, ask for explicit confirmation before calling \`fork_session\` or using **Fork to
+continue**. See the [Agent import workflow](https://github.com/aipoch/open-science/blob/main/README.md#agent-import-workflow)
+for import, verification and Fork steps.
+
+See the [read-only import and browser guide](https://github.com/aipoch/open-science/blob/main/packages/open-science/CLI.md#session-package-export-and-import).
+`
 
 type PackageOptions = {
   filmFileAccess?: FilmFileAccess
@@ -895,6 +930,13 @@ const assertShareableFile = async (
   }
   signal?.throwIfAborted()
   scanner.finish()
+}
+
+export type SessionPackageImportRecovery = {
+  operationId: string
+  projectId: string
+  sessionId: string
+  committed: boolean
 }
 
 // Every staging prefix created under the package temp root. Longer prefixes are matched first.
@@ -2463,10 +2505,24 @@ export class SessionPackageService {
     signal?: AbortSignal,
     onProgress?: (progress: PackageProgress) => void,
     confirm?: (preview: SessionPackagePreview, signal: AbortSignal) => Promise<void>,
-    target: SessionPackageImportRequest = {}
+    target: SessionPackageImportRequest = {},
+    operationId?: string,
+    persistImportTarget?: (identity: SessionPackageRequest) => Promise<void>
   ): Promise<{ projectId: string; sessionId: string }> {
     const safeTarget = sessionPackageImportRequestSchema.parse(target)
-    return this.serialize(() => this.importNow(path, onProgress, confirm, safeTarget), signal)
+    return this.serialize(
+      () =>
+        this.importNow(
+          path,
+          onProgress,
+          confirm,
+          safeTarget,
+          undefined,
+          operationId,
+          persistImportTarget
+        ),
+      signal
+    )
   }
 
   private async importNow(
@@ -2474,7 +2530,9 @@ export class SessionPackageService {
     onProgress: ((progress: PackageProgress) => void) | undefined,
     confirm: ((preview: SessionPackagePreview, signal: AbortSignal) => Promise<void>) | undefined,
     target: SessionPackageImportRequest,
-    forkSource?: PersistedChatSession
+    forkSource?: PersistedChatSession,
+    requestedOperationId?: string,
+    persistImportTarget?: (identity: SessionPackageRequest) => Promise<void>
   ): Promise<{ projectId: string; sessionId: string }> {
     const retries = join(this.configRoot, 'session-package-log-retries')
     const intentPath = async (verifiedChecksum?: string): Promise<string> => {
@@ -2508,7 +2566,7 @@ export class SessionPackageService {
       })
       if (saved) previous = logIdentityPlanSchema.parse(saved)
     }
-    const operationId = previous?.operationId ?? randomUUID()
+    const operationId = previous?.operationId ?? requestedOperationId ?? randomUUID()
     const projectId = target.projectId ?? 'import-' + operationId
     if (previous && previous.projectId !== projectId)
       throw new Error('Invalid log import retry scope.')
@@ -2521,6 +2579,7 @@ export class SessionPackageService {
     try {
       if (previous && retryPath) {
         claim(retryPath)
+        await persistImportTarget?.({ projectId, sessionId: previous.sessionId })
         await this.recoverNow(previous.operationId)
         const client = await this.options.getClient()
         const witness = await client.fileOriginSession.findUnique({
@@ -2571,7 +2630,8 @@ export class SessionPackageService {
             sessionId: previous?.sessionId ?? (forkSource ? randomUUID() : 'import-' + randomUUID())
           },
           allocate,
-          forkSource
+          forkSource,
+          persistImportTarget
         )
       )
     } finally {
@@ -2593,7 +2653,8 @@ export class SessionPackageService {
       checksum: string,
       archiveChecksum?: string
     ) => Promise<{ path: string; operationId: string; previous?: LogIdentityPlan }>,
-    forkSource?: PersistedChatSession
+    forkSource?: PersistedChatSession,
+    persistImportTarget?: (identity: SessionPackageRequest) => Promise<void>
   ): Promise<{ projectId: string; sessionId: string }> {
     if (target.projectId) await this.assertImportProject(target.projectId)
     // Only read-only imports use the import identity convention consumed by the lazy catalog.
@@ -3001,6 +3062,7 @@ export class SessionPackageService {
       await defaultFileDurability.syncDirectory(operationRoot)
       await writeDurableJsonFile(join(configOperationRoot, 'journal.json'), journalContents)
       await defaultFileDurability.syncDirectory(join(this.configRoot, 'session-package-imports'))
+      await persistImportTarget?.({ projectId, sessionId })
       for (const entry of journal.directories) {
         this.signal.throwIfAborted()
         const root = this.options.storageRoot
@@ -3152,12 +3214,55 @@ export class SessionPackageService {
 
   // Call before catalog hydration. The imported origin row witnesses the native transaction.
   // Recovery removes only fresh Session directories carrying this operation's ownership marker.
-  recover(options: { collectDeletedPackages?: boolean } = {}): Promise<void> {
+  async inspectImportRecovery(
+    operationId: string
+  ): Promise<SessionPackageImportRecovery | undefined> {
+    if (!/^[a-f0-9]{8}-(?:[a-f0-9]{4}-){3}[a-f0-9]{12}$/.test(operationId)) return undefined
+    const root = join(this.configRoot, 'session-package-imports')
+    const stage = join(root, operationId)
+    const rootInfo = await lstat(root).catch((error: NodeJS.ErrnoException) => {
+      if (error.code === 'ENOENT') return undefined
+      throw error
+    })
+    if (!rootInfo) return undefined
+    const stageInfo = await lstat(stage).catch((error: NodeJS.ErrnoException) => {
+      if (error.code === 'ENOENT') return undefined
+      throw error
+    })
+    if (!stageInfo) return undefined
+    const journalPath = join(stage, 'journal.json')
+    await assertPackageSourcePath(this.configRoot, `session-package-imports/${operationId}`)
+    const journal = await readPackageJson(journalPath).catch((error: NodeJS.ErrnoException) => {
+      if (error.code === 'ENOENT') return undefined
+      throw error
+    })
+    if (!journal) return undefined
+    const identity = importJournalSchema.parse(journal)
+    const client = await this.options.getClient()
+    const committed = Boolean(
+      await client.fileOriginSession.findUnique({
+        where: {
+          projectId_sessionId: {
+            projectId: identity.projectId,
+            sessionId: identity.sessionId
+          }
+        }
+      })
+    )
+    return {
+      operationId,
+      projectId: identity.projectId,
+      sessionId: identity.sessionId,
+      committed
+    }
+  }
+
+  recover(options: { collectDeletedPackages?: boolean; operationId?: string } = {}): Promise<void> {
     return this.serialize(async () => {
       // Startup reaps staging left by crashed hosts; a sweep failure never blocks recovery.
       await this.sweepPackageTemporaryRoots().catch(() => undefined)
       await this.sweepLegacyDataRootStaging()
-      await this.recoverNow()
+      await this.recoverNow(options.operationId)
       if (options.collectDeletedPackages) {
         await this.reclaimRetainedLogSources()
         await this.deletion.recover(this.signal)

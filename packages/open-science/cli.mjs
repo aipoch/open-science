@@ -19,11 +19,17 @@ import {
   readWebToken,
   resolveConfigRoot
 } from './config-root.mjs'
-import { isMcpGroup, MCP_GROUP_IDS } from './agent-mcp-groups.mjs'
+import {
+  isMcpGroup,
+  MCP_CONFIG_SOURCE_ENV,
+  MCP_GROUP_IDS,
+  MCP_TRUST_STATUS_ENV
+} from './agent-mcp-groups.mjs'
 import { mcpCapabilityDigest } from './agent-mcp-readiness.mjs'
 import { codexLoginCommand } from './codex-login.mjs'
 import { connectToOpenScience, OpenScienceApiError } from './index.mjs'
 import {
+  hasHostNodeShim,
   requireStandaloneStartupHandoff,
   startService as startLocalService
 } from './service-control.mjs'
@@ -193,6 +199,8 @@ Options:
   --parent <id>          Parent collection (literature collection create)
   --new-project <name>   Import into a new Project with this name (session import)
   --non-interactive      Import without an interactive preview confirmation (session import)
+  --source-path <path>   Check a local .science package during doctor
+  --expected-profile <path>  Profile expected by a doctor package check
   --cancel-on-timeout    Cancel the server run when --timeout-ms expires
   --jsonl                With run --wait, stream one machine-readable event per line
   --credential-store <os|file>  Settings credential storage (Linux headless; start only)
@@ -253,6 +261,8 @@ const VALUE_OPTIONS = {
   '--agent-context-file': 'agentContextFile',
   '--output': 'output',
   '--new-project': 'newProject',
+  '--source-path': 'sourcePath',
+  '--expected-profile': 'expectedProfile',
   '--style': 'style',
   '--locale': 'locale',
   '--limit': 'limit',
@@ -314,7 +324,7 @@ const GROUP_COMMANDS = new Set([
 // positional Project names may contain multiple unquoted words.
 const POSITIONAL_LIMITS = new Map([
   ['version', 0],
-  ['help', 1],
+  ['help', 2],
   ['paths', 0],
   ['mcp', 0],
   ['repair mcp', 0],
@@ -424,6 +434,8 @@ export const parseCliArgs = (argv) => {
                   '-h',
                   '--config-root',
                   '--profile',
+                  '--source-path',
+                  '--expected-profile',
                   ...(command === 'tools' ? ['--check-service'] : [])
                 ]
               : undefined
@@ -546,6 +558,9 @@ export const parseCliArgs = (argv) => {
       throw new CliUsageError(`${command} requires --json.`)
     }
     assertPositionalLimit(command, subcommand, positionals)
+    if (command === 'help' && positionals.length === 2 && !GROUP_COMMANDS.has(positionals[0])) {
+      throw new CliUsageError(`Help for ${positionals[0]} does not accept a subcommand.`)
+    }
     return parsed
   }
   if (options.mcpGroup !== undefined) {
@@ -1118,18 +1133,143 @@ export const buildBackendLaunchArgs = (backend, options, port) => [
   `--serve=${port}`
 ]
 
-export const formatStartupFailure = (outcome, logTail) => {
-  if (outcome.kind === 'error') return `Could not start Open-Science: ${outcome.error.message}`
+export const buildBackendLaunchEnvironment = (env = process.env, overrides = {}) => {
+  const childEnv = { ...env, ...overrides }
+  for (const key of ['CODEBUDDY_SANDBOX_BROKER_TOOL_CALL_ID', 'ELECTRON_RUN_AS_NODE'])
+    delete childEnv[key]
+  if (hasHostNodeShim(childEnv.NODE_OPTIONS)) delete childEnv.NODE_OPTIONS
+  return childEnv
+}
+
+const startupStatusAction = (configRoot) => ({
+  action: 'get_service_status',
+  executable: process.execPath,
+  argv: [
+    fileURLToPath(import.meta.url),
+    'status',
+    '--json',
+    ...(configRoot ? ['--profile', configRoot] : [])
+  ]
+})
+
+export const classifyStartupFailure = (
+  outcome,
+  { configRoot, port, logPath, launcherPid, logTail = '', phase } = {}
+) => {
+  const error = outcome.kind === 'error' ? outcome.error : undefined
+  const detail = [error?.message, logTail].filter(Boolean).join('\n\n')
+  const addressInUse =
+    error?.code === 'EADDRINUSE' ||
+    /EADDRINUSE|address already in use|only one usage of each socket address/i.test(detail)
+  const profileFailure =
+    phase === 'profile' ||
+    /(?:profile|config root|configuration directory).*(?:not found|not readable|unreadable|invalid|access|permission|absolute)|(?:could not|cannot|failed).*(?:profile|config root|configuration directory)/i.test(
+      detail
+    )
+  const base = {
+    ...(configRoot ? { configRoot } : {}),
+    ...(port !== undefined ? { port } : {}),
+    ...(logPath ? { logPath } : {}),
+    ...(launcherPid !== undefined ? { launcherPid } : {}),
+    next: [startupStatusAction(configRoot)]
+  }
+  if (addressInUse)
+    return {
+      ...base,
+      code: 'service_port_conflict',
+      phase: 'bind',
+      message: `Open-Science could not bind Profile${configRoot ? ` ${configRoot}` : ''} to port ${port ?? 'the requested port'} because that port is already in use. Choose a free port or stop the owning process, then check the same Profile.`,
+      causeSummary:
+        'The requested loopback port is already in use. Inspect the local startup log for details.'
+    }
+  if (profileFailure)
+    return {
+      ...base,
+      code: 'profile_read_failed',
+      phase: 'profile',
+      message: `Open-Science could not read or use Profile${configRoot ? ` ${configRoot}` : ''}. Check that the path is absolute, exists, and is accessible, then check the same Profile.`,
+      causeSummary: 'The Profile could not be read. Inspect the local startup log for details.'
+    }
+  if (outcome.kind === 'error')
+    return {
+      ...base,
+      code: phase === 'cleanup' ? 'service_cleanup_blocked' : 'service_start_blocked',
+      phase: phase ?? 'launch',
+      message: `Open-Science startup was blocked before the service became healthy${configRoot ? ` for Profile ${configRoot}` : ''}. Check the selected installation and Profile before retrying.`,
+      causeSummary:
+        'The service process could not be started. Inspect the local startup log for details.'
+    }
 
   const exitStatus = outcome.signal
     ? ` after receiving ${outcome.signal}`
     : ` with exit code ${outcome.code ?? 'unknown'}`
-  return `Open-Science exited before becoming healthy${exitStatus}.${logTail ? `\n\n${logTail}` : ''}`
+  return {
+    ...base,
+    code: 'service_process_exit',
+    phase: 'process-exit',
+    message: `Open-Science exited before becoming healthy${exitStatus}. Inspect the local startup log for details.`,
+    causeSummary:
+      'The backend process exited before readiness was observed. Inspect the local startup log for details.'
+  }
+}
+
+export const formatStartupFailure = (outcome, logTail, context = {}) =>
+  classifyStartupFailure(outcome, { ...context, logTail }).message
+
+const attachStartupFailure = (failure) => Object.assign(new Error(failure.message), failure)
+
+const attachProfileFailure = (error, configRoot) =>
+  attachStartupFailure(
+    classifyStartupFailure({ kind: 'error', error }, { configRoot, phase: 'profile' })
+  )
+
+const attachLaunchFailure = (error, context) =>
+  attachStartupFailure(classifyStartupFailure({ kind: 'error', error }, context))
+
+const attachServiceStatusFailure = (error, configRoot) => {
+  if (
+    error instanceof SyntaxError ||
+    error?.message === 'The local service owner record is invalid.'
+  )
+    return attachProfileFailure(error, configRoot)
+  return Object.assign(
+    new Error(
+      `Open-Science could not confirm the local service status${configRoot ? ` for Profile ${configRoot}` : ''}. Check that the same service is reachable before retrying.`
+    ),
+    {
+      code: 'service_status_unconfirmed',
+      completionStatus: 'unconfirmed',
+      reason: 'process_unreachable',
+      configRoot,
+      causeSummary:
+        'The local service status could not be confirmed. Inspect the local service log for details.',
+      next: [startupStatusAction(configRoot)]
+    }
+  )
+}
+
+const checkRestartProfile = async (configRoot, deps) => {
+  if (!configRoot) return
+  try {
+    await (deps.requestServiceLifetime ?? requestServiceLifetime)(configRoot, 'status', deps.fetch)
+  } catch (error) {
+    throw attachServiceStatusFailure(error, configRoot)
+  }
+}
+
+const checkMissingStateProfile = async (state, options, deps) => {
+  if (state || !options.configRoot) return
+  await checkRestartProfile(options.configRoot, deps)
 }
 
 export const startCommand = async (options, deps = DEFAULT_DEPS) => {
-  requireStandaloneStartupHandoff()
-  const existing = await findCurrentState(options, deps)
+  requireStandaloneStartupHandoff({ configRoot: options.configRoot, operation: 'start' })
+  let existing
+  try {
+    existing = await findCurrentState(options, deps)
+  } catch (error) {
+    throw attachProfileFailure(error, options.configRoot)
+  }
   const bootstrap = await readServiceBootstrap(existing, deps)
   if (bootstrap) {
     await checkStartVersion(bootstrap, existing, options)
@@ -1161,7 +1301,19 @@ export const startCommand = async (options, deps = DEFAULT_DEPS) => {
     else if (!options.json) deps.log('Run "open-science url" to print a browser login URL.')
     return { state: existing, started: false }
   }
-
+  if (existing && deps.isAlive(existing.pid))
+    throw Object.assign(
+      new Error(
+        `Open-Science status is unconfirmed for Profile ${existing.configRoot}. A recorded process is present but not ready; check the same Profile before starting another service.`
+      ),
+      {
+        code: 'service_status_unconfirmed',
+        completionStatus: 'unconfirmed',
+        reason: 'process_unreachable',
+        configRoot: existing.configRoot,
+        next: [startupStatusAction(existing.configRoot)]
+      }
+    )
   if (options.noSandbox)
     throw new Error(
       '--no-sandbox does not apply to the Node backend. Notebook and process sandbox protections remain enabled.'
@@ -1206,21 +1358,40 @@ export const startCommand = async (options, deps = DEFAULT_DEPS) => {
       '--app-path is no longer used for Node startup. Install the standalone backend package.'
     )
   const backend = options.restartStartup?.backend ?? (await (deps.locateBackend ?? locateBackend)())
-  const configRoot = resolveConfigRoot({
-    packaged: !backend.development,
-    override: options.configRoot
-  })
+  let configRoot
+  try {
+    configRoot = resolveConfigRoot({
+      packaged: !backend.development,
+      override: options.configRoot
+    })
+  } catch (error) {
+    throw attachProfileFailure(error, options.configRoot)
+  }
   const restartFile = restartStartupFile(configRoot)
-  const savedRestart = await readFile(restartFile, 'utf8').catch((error) => {
-    if (error.code !== 'ENOENT') throw error
-    return undefined
-  })
-  const restartStartup =
-    options.restartStartup ??
-    (savedRestart === undefined
-      ? undefined
-      : await prepareRestartStartup(configRoot, parseRestartStartup(savedRestart), deps, backend))
-  await mkdir(configRoot, { recursive: true, mode: 0o700 })
+  let savedRestart
+  try {
+    savedRestart = await readFile(restartFile, 'utf8').catch((error) => {
+      if (error.code !== 'ENOENT') throw error
+      return undefined
+    })
+  } catch (error) {
+    throw attachProfileFailure(error, configRoot)
+  }
+  let restartStartup
+  try {
+    restartStartup =
+      options.restartStartup ??
+      (savedRestart === undefined
+        ? undefined
+        : await prepareRestartStartup(configRoot, parseRestartStartup(savedRestart), deps, backend))
+  } catch (error) {
+    throw attachProfileFailure(error, configRoot)
+  }
+  try {
+    await mkdir(configRoot, { recursive: true, mode: 0o700 })
+  } catch (error) {
+    throw attachProfileFailure(error, configRoot)
+  }
   const logPath = join(configRoot, `cli-daemon-${randomUUID()}.log`)
   const environmentPort = process.env.OPEN_SCIENCE_WEB_PORT?.trim()
   const port =
@@ -1230,12 +1401,11 @@ export const startCommand = async (options, deps = DEFAULT_DEPS) => {
     (environmentPort ? parsePortOption(environmentPort) : DEFAULT_PORT)
   const credentialStore = options.credentialStore ?? restartStartup?.credentialStore
   const passwordStore = options.passwordStore ?? restartStartup?.passwordStore
-  const childEnv = {
-    ...process.env,
+  const childEnv = buildBackendLaunchEnvironment(process.env, {
     OPEN_SCIENCE_CAPTURED_LAUNCH_OUTPUT: '1',
     OPEN_SCIENCE_LAUNCH_LOG_PIPE: '4',
     OPEN_SCIENCE_WEB_PORT: String(port)
-  }
+  })
   // A computed default is not an override: injecting it would make the backend select
   // <configRoot>/electron-profile instead of the existing desktop Electron profile.
   if (
@@ -1261,47 +1431,75 @@ export const startCommand = async (options, deps = DEFAULT_DEPS) => {
       'Settings credentials will be stored unencrypted in local files. Use this option at every start; existing encrypted credentials are not migrated. Compute credentials still require OS secure storage.'
     )
   let installationLease
-  const logFd = openLaunchLog(logPath)
+  let logFd
+  try {
+    logFd = openLaunchLog(logPath)
+  } catch (error) {
+    throw attachProfileFailure(error, configRoot)
+  }
   let capture
   let startup
   let launcherPid
   const startupTimeoutMs = options.timeoutMs ?? START_TIMEOUT_MS
+  let cleanupError
   try {
-    installationLease = protectInstallationStartup(backend.entry, configRoot)
-    capture = await startLaunchLogReader(backend.command, logFd, {
-      entryPath: backend.entry,
-      packaged: !backend.development
-    })
-    options.signal?.throwIfAborted()
-    const child = spawn(
-      backend.command,
-      buildBackendLaunchArgs(backend, { credentialStore, passwordStore }, port),
-      {
-        detached: true,
-        stdio: ['ignore', capture.input, capture.input, 'ignore', capture.control],
-        windowsHide: true,
-        env: childEnv
-      }
-    )
-    launcherPid = child.pid
-    const startupPromise = waitForStartup(
-      configRoot,
-      child,
-      deps,
-      startupTimeoutMs,
-      options.port ?? restartStartup?.port ?? options.defaultPort
-    )
-    child.unref()
-    capture.input.destroy()
-    capture.control.destroy()
+    try {
+      installationLease = protectInstallationStartup(backend.entry, configRoot)
+      capture = await startLaunchLogReader(backend.command, logFd, {
+        entryPath: backend.entry,
+        packaged: !backend.development
+      })
+      options.signal?.throwIfAborted()
+      const child = spawn(
+        backend.command,
+        buildBackendLaunchArgs(backend, { credentialStore, passwordStore }, port),
+        {
+          detached: true,
+          stdio: ['ignore', capture.input, capture.input, 'ignore', capture.control],
+          windowsHide: true,
+          env: childEnv
+        }
+      )
+      launcherPid = child.pid
+      const startupPromise = waitForStartup(
+        configRoot,
+        child,
+        deps,
+        startupTimeoutMs,
+        options.port ?? restartStartup?.port ?? options.defaultPort
+      )
+      child.unref()
+      capture.input.destroy()
+      capture.control.destroy()
 
-    startup = await startupPromise
+      startup = await startupPromise
+    } catch (error) {
+      if (options.signal?.aborted) throw error
+      throw attachLaunchFailure(error, {
+        configRoot,
+        port,
+        logPath,
+        launcherPid
+      })
+    }
   } finally {
-    capture?.input.destroy()
-    capture?.control.destroy()
-    closeSync(logFd)
-    installationLease?.release()
+    try {
+      capture?.input.destroy()
+      capture?.control.destroy()
+      closeSync(logFd)
+      installationLease?.release()
+    } catch (error) {
+      cleanupError = error
+    }
   }
+  if (cleanupError)
+    throw attachLaunchFailure(cleanupError, {
+      configRoot,
+      port,
+      logPath,
+      launcherPid,
+      phase: 'cleanup'
+    })
   if (startup.kind !== 'ready') {
     if (startup.kind === 'exit' || startup.kind === 'error') {
       // A surviving descendant may still hold the pipe. Give ordinary exits time to drain.
@@ -1318,9 +1516,16 @@ export const startCommand = async (options, deps = DEFAULT_DEPS) => {
       }
     }
     const logTail = await readLogTail(logPath)
-    if (startup.kind !== 'timeout') {
-      throw new Error(formatStartupFailure(startup, logTail, options))
-    }
+    if (startup.kind !== 'timeout')
+      throw attachStartupFailure(
+        classifyStartupFailure(startup, {
+          configRoot,
+          port,
+          logPath,
+          launcherPid,
+          logTail
+        })
+      )
     throw Object.assign(
       new Error(
         `Open-Science startup is unconfirmed after ${startupTimeoutMs / 1000}s. The service may still become ready. Check: open-science status --config-root ${JSON.stringify(configRoot)}. Log: ${logPath}${logTail ? `\n\n${logTail}` : ''}`
@@ -1401,7 +1606,7 @@ const restartAdmissionUnavailable = () =>
   )
 
 export const stopCommand = async (options, deps = DEFAULT_DEPS) => {
-  requireStandaloneStartupHandoff()
+  requireStandaloneStartupHandoff({ configRoot: options.configRoot, operation: 'stop' })
   const state = await findCurrentState(options, deps)
   if (!state) {
     const result = { result: 'already-stopped' }
@@ -1557,13 +1762,21 @@ export const stopCommand = async (options, deps = DEFAULT_DEPS) => {
 }
 
 export const restartCommand = async (options, deps = DEFAULT_DEPS) => {
-  requireStandaloneStartupHandoff()
+  requireStandaloneStartupHandoff({ configRoot: options.configRoot, operation: 'restart' })
   if (options.force && !options.generation)
     throw new CliUsageError('restart --force requires --generation from status --json.')
   const state = await findCurrentState(options, deps)
-  if (!state) throw new Error('Open-Science is not running.')
+  if (!state) {
+    await checkRestartProfile(options.configRoot, deps)
+    throw new Error('Open-Science is not running.')
+  }
   const requestLifetime = deps.requestServiceLifetime ?? requestServiceLifetime
-  const observed = await requestLifetime(state.configRoot, 'status', deps.fetch)
+  let observed
+  try {
+    observed = await requestLifetime(state.configRoot, 'status', deps.fetch)
+  } catch (error) {
+    throw attachServiceStatusFailure(error, state.configRoot)
+  }
   if (!observed?.lifetime || !observed.identity) throw restartAdmissionUnavailable()
   const instance = {
     pid: observed.pid,
@@ -1579,6 +1792,17 @@ export const restartCommand = async (options, deps = DEFAULT_DEPS) => {
       code: 'state_conflict',
       status: 409
     })
+  const refusal = {
+    desktop_owned: 'service_desktop_owned',
+    installation_busy: 'service_installation_busy',
+    ...(!options.force ? { active: 'service_busy', unknown: 'service_activity_unknown' } : {})
+  }[observed.restartAdmission]
+  if (refusal)
+    throw Object.assign(new Error('The local service refused the bound shutdown request.'), {
+      code: refusal,
+      status: 409
+    })
+  if (!options.force && observed.restartAdmission !== 'idle') throw restartAdmissionUnavailable()
   const restartStartup = await prepareRestartStartup(
     state.configRoot,
     observed.startupOptions,
@@ -1717,16 +1941,22 @@ const restartAgentService = async (configRoot, { mode, instance, signal }) => {
 
 export const statusCommand = async (options, deps = DEFAULT_DEPS) => {
   const state = await findCurrentState(options, deps)
+  await checkMissingStateProfile(state, options, deps)
   const bootstrap = await readServiceBootstrap(state, deps)
   const running = Boolean(bootstrap)
   const unreachable = !running && state && deps.isAlive(state.pid)
-  const service = running
-    ? await (deps.requestServiceLifetime ?? requestServiceLifetime)(
+  let service
+  if (running) {
+    try {
+      service = await (deps.requestServiceLifetime ?? requestServiceLifetime)(
         state.configRoot,
         'status',
         deps.fetch
       )
-    : undefined
+    } catch (error) {
+      throw attachServiceStatusFailure(error, state.configRoot)
+    }
+  }
   const installation = await observeCliInstallation()
   const getDigests = async () => {
     try {
@@ -1735,6 +1965,25 @@ export const statusCommand = async (options, deps = DEFAULT_DEPS) => {
         MCP_GROUP_IDS.map((group) => [
           group,
           mcpCapabilityDigest(listMcpCapabilities(group).map(({ name }) => name))
+        ])
+      )
+    } catch (error) {
+      if (error?.code !== 'ERR_MODULE_NOT_FOUND') throw error
+    }
+  }
+  const getRequirements = async () => {
+    try {
+      const { listMcpCapabilities } = await import('./agent-adapter.mjs')
+      return Object.fromEntries(
+        MCP_GROUP_IDS.map((group) => [
+          group,
+          [
+            ...new Set(
+              listMcpCapabilities(group)
+                .map(({ serviceCapability }) => serviceCapability)
+                .filter((value) => typeof value === 'string')
+            )
+          ]
         ])
       )
     } catch (error) {
@@ -1753,6 +2002,7 @@ export const statusCommand = async (options, deps = DEFAULT_DEPS) => {
         bootstrap?.configRoot && Array.isArray(bootstrap.taskCapabilities)
           ? bootstrap.taskCapabilities.filter((name) => typeof name === 'string')
           : undefined,
+      platform: bootstrap?.platform,
       verifiedInstance:
         service?.pid === state?.pid &&
         service?.identity &&
@@ -1762,6 +2012,7 @@ export const statusCommand = async (options, deps = DEFAULT_DEPS) => {
           : null
     },
     capabilityDigests: await getDigests(),
+    capabilityRequirements: await getRequirements(),
     checkUpdates: options.checkUpdates,
     registryFetch: deps.registryFetch
   })
@@ -2194,7 +2445,10 @@ const runAgentCommand = async ({ command, subcommand, positionals = [], options 
   let input
   if (command === 'doctor') {
     name = 'doctor'
-    input = {}
+    input = {
+      ...(options.sourcePath ? { sourcePath: resolve(options.sourcePath) } : {}),
+      ...(options.expectedProfile ? { expectedProfile: resolve(options.expectedProfile) } : {})
+    }
   } else if (subcommand === 'list') {
     name = 'list_capabilities'
     input = { group: operand, checkService: options.checkService }
@@ -3296,6 +3550,16 @@ export const reportCliError = (error, argv = process.argv.slice(2), dependencies
             ].includes(code) || code === 'specialist_not_found'
           ? 4
           : 1)
+  const hasStartupDiagnostics = [
+    'startup_unconfirmed',
+    'service_status_unconfirmed',
+    'service_port_conflict',
+    'profile_read_failed',
+    'service_start_blocked',
+    'service_process_exit',
+    'service_cleanup_blocked',
+    'host_service_start_requires_handoff'
+  ].includes(code)
   if (argv.includes('--json') || argv.includes('--jsonl')) {
     deps.error(
       JSON.stringify({
@@ -3317,6 +3581,18 @@ export const reportCliError = (error, argv = process.argv.slice(2), dependencies
                 logPath: error.logPath,
                 next: error.next
               }
+            : {}),
+          ...(hasStartupDiagnostics
+            ? {
+                ...(error?.configRoot ? { configRoot: error.configRoot } : {}),
+                ...(error?.port !== undefined ? { port: error.port } : {}),
+                ...(error?.phase ? { phase: error.phase } : {}),
+                ...(error?.logPath ? { logPath: error.logPath } : {}),
+                ...(error?.launcherPid !== undefined ? { launcherPid: error.launcherPid } : {}),
+                ...(error?.causeSummary ? { causeSummary: error.causeSummary } : {}),
+                ...(error?.next ? { next: error.next } : {}),
+                ...(error?.handoff ? { handoff: error.handoff } : {})
+              }
             : {})
         },
         exitCode
@@ -3329,21 +3605,31 @@ export const reportCliError = (error, argv = process.argv.slice(2), dependencies
   return exitCode
 }
 
-const commandHelp = (command) => {
+const commandHelp = (command, subcommand) => {
   if (!command || command === '-h' || command === '--help') return usage
   // Reuse the published command inventory rather than maintaining a second list.
+  const commandPath = [command, subcommand].filter(Boolean).join(' ')
   const commands = usage
     .split('Commands:\n')[1]
     .split('\n\nOptions:')[0]
     .split('\n')
-    .filter((line) => line.trimStart().startsWith(`${command} `))
+    .filter((line) => line.trimStart().startsWith(`${commandPath} `))
   if (!commands.length) throw new CliUsageError(`Unknown command: ${command}`)
-  return `Usage: open-science ${command}${GROUP_COMMANDS.has(command) ? ' <subcommand>' : ''} [options]
+  const details =
+    commandPath === 'session import'
+      ? `
+
+Import behavior:
+  Imports the package as a read-only Session. Use --non-interactive for automation.
+  After a timeout or disconnect, query the original operation with get_package_operation.
+  Import never runs the package Notebook or creates a writable Fork.`
+      : ''
+  return `Usage: open-science ${commandPath}${subcommand ? '' : GROUP_COMMANDS.has(command) ? ' <subcommand>' : ''} [options]
 
 Commands:
 ${commands.join('\n')}
 
-Run "open-science --help" for the complete option reference.`
+Run "open-science --help" for the complete option reference.${details}`
 }
 
 const readCliMetadata = readCliInstallation
@@ -3383,7 +3669,12 @@ export const runCli = async (argv = process.argv.slice(2)) => {
   }
   const { command, options } = parsed
   if (options.help || !command || command === 'help' || command === '-h' || command === '--help') {
-    console.log(commandHelp(command === 'help' ? parsed.positionals?.[0] : command))
+    console.log(
+      commandHelp(
+        command === 'help' ? parsed.positionals?.[0] : command,
+        command === 'help' ? parsed.positionals?.[1] : parsed.subcommand
+      )
+    )
     return
   }
   if (command === 'version') {
@@ -3413,6 +3704,8 @@ export const runCli = async (argv = process.argv.slice(2)) => {
       configRoot: options.configRoot,
       version,
       group: options.mcpGroup,
+      configurationSource: process.env[MCP_CONFIG_SOURCE_ENV],
+      trustStatus: process.env[MCP_TRUST_STATUS_ENV],
       restartService: (request) => restartAgentService(options.configRoot, request),
       startService: async (signal) => {
         // Let the kernel bind a free loopback port for a new MCP service. Reuse still uses the

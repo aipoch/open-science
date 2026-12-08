@@ -108,6 +108,64 @@ const authorizedExternalAccess = (
   principalId,
   isCurrent: () => true
 })
+
+it('admits confirmed Notebook protection setup only from an authenticated local CLI or MCP', async () => {
+  const staticRoot = await mkdtemp(join(tmpdir(), 'osci-protection-http-'))
+  roots.push(staticRoot)
+  const operationId = 'native-protection-1'
+  const operation = { operationId, status: 'preparing' } as const
+  const start = vi.fn(() => operation)
+  const server = await startTestWebHttpServer({
+    host: '127.0.0.1',
+    port: 0,
+    token: 'test-token',
+    staticRoot,
+    rpc: { channels: () => [], invoke: async () => undefined },
+    tasks: {
+      runWithCallerContext,
+      subscribeProgress: () => () => undefined,
+      supportsNotebookProtectionSetup: () => true,
+      startNotebookProtectionOperation: start,
+      getNotebookProtectionOperation: () => operation
+    } as never,
+    bootstrap: {
+      appName: 'Open-Science',
+      appVersion: '0.0.0',
+      configRoot: '/fake/root',
+      platform: 'win32',
+      versions: { electron: '1', chrome: '1', node: '1' }
+    }
+  })
+  servers.push(server)
+  const base = `http://127.0.0.1:${server.port}`
+  const url = `${base}/api/v1/notebook-network-protection/operations/${operationId}`
+  const bearer = { authorization: 'Bearer test-token', 'content-type': 'application/json' }
+  const login = await fetch(`${base}/?token=test-token`, { redirect: 'manual' })
+  const cookie = login.headers.get('set-cookie')!.split(';', 1)[0]
+  const denied = await fetch(url, {
+    method: 'PUT',
+    headers: { cookie, 'content-type': 'application/json' },
+    body: JSON.stringify({ confirm: true })
+  })
+  expect(denied.status).toBe(403)
+  const unconfirmed = await fetch(url, { method: 'PUT', headers: bearer, body: '{}' })
+  expect(unconfirmed.status).toBe(400)
+  expect(start).not.toHaveBeenCalled()
+  const accepted = await fetch(url, {
+    method: 'PUT',
+    headers: bearer,
+    body: JSON.stringify({ confirm: true })
+  })
+  expect(accepted.status).toBe(202)
+  expect(await accepted.json()).toEqual({ data: operation })
+  expect(start).toHaveBeenCalledOnce()
+  expect(start).toHaveBeenCalledWith(operationId)
+  expect(await (await fetch(url, { headers: bearer })).json()).toEqual({ data: operation })
+  expect(await (await fetch(`${base}/api/bootstrap`, { headers: bearer })).json()).toMatchObject({
+    taskCapabilities: expect.arrayContaining(['notebook-network-protection-setup'])
+  })
+})
+
 const accessOnlyExternalAccess = (
   principalId = 'one-time-session'
 ): ExternalWebAccessAuthorization => ({

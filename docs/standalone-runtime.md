@@ -355,9 +355,11 @@ and leaves any user stop in effect. The delivery directory check runs in the CLI
 After an action, rerun setup status for the same profile. Readiness covers native host
 prerequisites. A Project, selected R or guest runtime, and current execution permissions are
 checked by their Owners at execution time. The Windows Agent check uses the same bounded
-compatibility probe as the Settings protection check: a missing or incomplete AppContainer setup
-is blocked, a successful probe is ready, and an error that cannot be classified remains
-unconfirmed.
+compatibility probe as the Settings protection check. When protection is off, Windows standard
+execution can be ready while the sandbox check reports protection off. A configured protection
+probe failure keeps protected execution unavailable and reports the diagnostic. An error the
+service cannot classify remains unconfirmed. After the user agrees, the local CLI or Core MCP
+can start setup with `enable_notebook_network_protection`. The user approves the Windows prompt.
 
 The shared CLI/MCP contract is exercised with controlled service responses. Existing Owner tests
 cover native macOS readiness signals and Linux procfs/cgroup refusals. Those tests do not qualify

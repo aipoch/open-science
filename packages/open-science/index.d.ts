@@ -327,6 +327,7 @@ export type NotebookReadinessCheck = {
 }
 export type NotebookReadiness = {
   platform: string
+  executionMode?: 'standard' | 'protected'
   environment: NotebookReadinessCheck & {
     pythonReady?: boolean
     rReady?: boolean
@@ -334,8 +335,12 @@ export type NotebookReadiness = {
     r?: NotebookReadinessCheck
   }
   dependencies: NotebookReadinessCheck
-  sandbox: NotebookReadinessCheck
+  sandbox: NotebookReadinessCheck & { diagnostics?: readonly string[] }
   memoryPolicy: NotebookReadinessCheck & { source?: string; executionScope?: string }
+}
+export type NotebookProtectionOperation = {
+  operationId: string
+  status: 'preparing' | 'completed' | 'cancelled' | 'failed' | 'unconfirmed'
 }
 export type NotebookEnvironmentOperationTarget = {
   language: 'python' | 'r'
@@ -392,6 +397,8 @@ export type DirectNotebookExecutionStatus = {
   status: 'starting' | 'waiting_for_user' | 'failed' | 'unconfirmed'
   interactionId?: string
   code?: 'notebook_review_declined' | 'notebook_execution_admission_failed'
+  reasonCode?: 'notebook_runtime_selection_required'
+  next?: { action: 'list_notebook_runtimes'; arguments: { language: 'python' | 'r' } }
 }
 
 export type DoctorReport = {
@@ -856,6 +863,14 @@ export type PackageOperation = {
   id: string
   kind: 'export' | 'import' | 'fork'
   state: 'running' | 'awaiting-selection' | 'cancelling' | 'succeeded' | 'cancelled' | 'failed'
+  diagnostic?: {
+    stage: string
+    code: string
+    causeSummary?: string
+    retryable: boolean
+    published: boolean
+  }
+  cleanupPending?: boolean
   session?: { projectId: string; sessionId: string }
   importTarget?: { projectId?: string; projectName?: string }
   sensitiveExportReview?: {
@@ -1228,6 +1243,14 @@ export class OpenScienceClient {
     request: NotebookEnvironmentOperationRequest,
     options?: RequestOptions
   ): Promise<NotebookEnvironmentOperation>
+  startNotebookProtectionOperation(
+    operationId: string,
+    options?: RequestOptions
+  ): Promise<NotebookProtectionOperation>
+  getNotebookProtectionOperation(
+    operationId: string,
+    options?: RequestOptions
+  ): Promise<NotebookProtectionOperation>
   getNotebookEnvironmentOperation(
     target: NotebookEnvironmentOperationTarget,
     options?: RequestOptions
@@ -1684,6 +1707,10 @@ export class OpenScienceClient {
   ): Promise<PackageOperation>
   getPackageOperation(
     options?: RequestOptions & { operationId?: string; correlationId?: string }
+  ): Promise<PackageOperation | null>
+  retryPackageCleanup(
+    operationId: string,
+    options?: RequestOptions
   ): Promise<PackageOperation | null>
   respondExportReview(
     request: ExportReviewDecisionRequest,

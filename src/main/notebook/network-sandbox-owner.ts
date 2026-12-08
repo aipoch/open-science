@@ -514,7 +514,7 @@ class NotebookNetworkSandboxOwner implements NotebookProcessSandbox {
       assertProcessTreeSupport(this.platform)
       const status = presentStatus(await this.getOrCreateSandbox().status(this.platform))
       if (
-        this.windowsRuntime &&
+        this.platform === 'win32' &&
         status.kind === 'setupRequired' &&
         (await this.windowsProtectionConfigured())
       ) {
@@ -1607,8 +1607,10 @@ class NotebookNetworkSandboxOwner implements NotebookProcessSandbox {
           this.preparingWindowsRuntime = false
         }
       }
-      if (result.cancelled) operation.cancel()
-      else operation.complete()
+      if (result.cancelled) {
+        this.windowsSetupCancelled = true
+        operation.cancel()
+      } else operation.complete()
       return result
     } catch (error) {
       if (controller.signal.aborted && error === controller.signal.reason) {
