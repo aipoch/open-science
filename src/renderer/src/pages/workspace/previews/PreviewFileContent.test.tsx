@@ -226,7 +226,8 @@ describe('PreviewFileContent', () => {
       createFileItem({ name: 'experiment.mp4', path: '/workspace/experiment.mp4', format: 'video' })
     )
     const video = container.querySelector('video')!
-    expect(video?.controls).toBe(true)
+    expect(video?.controls).toBe(false)
+    expect(container.querySelector('[data-testid="video-preview-controls"]')).not.toBeNull()
     expect(video.getAttribute('src')).toBe('open-science-preview://resource-1/file-1')
     expect(window.api.previewResources.acquire).toHaveBeenCalledWith({
       source: 'artifact',
@@ -352,8 +353,8 @@ describe('PreviewFileContent', () => {
     vi.stubGlobal('IS_REACT_ACT_ENVIRONMENT', true)
     const note = {
       id: 'att_note',
-      name: 'attachment.md',
-      originalName: 'attachment.md',
+      name: 'introduction.md',
+      originalName: 'introduction.md',
       sha256: 'a'.repeat(64),
       mimeType: 'text/markdown',
       categoryId: null,
@@ -471,7 +472,7 @@ describe('PreviewFileContent', () => {
       createFileItem({
         format: 'markdown',
         source: 'packageAttachment',
-        name: 'attachment.md',
+        name: 'introduction.md',
         isPackageNote: true,
         path: 'att_note:' + 'a'.repeat(64),
         size: content.length,

@@ -28,6 +28,7 @@ import { VIDEO_PREVIEW_MIME_BY_EXTENSION } from '../../../../../../shared/previe
 import { getFileExtension } from '../../preview-support'
 import { PreviewLoadingContent } from '../PreviewFallback'
 import { useManagedPreviewResource } from '../useManagedPreviewResource'
+import { usePreviewResourceKey } from '../usePreviewResourceGeneration'
 import { useVideoControlsVisibility } from '../use-video-controls-visibility'
 import { VideoPreviewPresentation } from '../video-preview-presentation'
 
@@ -47,11 +48,15 @@ function VideoPlayback({
   source,
   loading,
   loadFailed,
+  remoteFailure,
+  onMediaError,
   onRetry
 }: {
   source?: VideoSource
   loading?: boolean
   loadFailed?: boolean
+  remoteFailure?: boolean
+  onMediaError?: () => void
   onRetry: () => void
 }): React.JSX.Element {
   const { t } = useTranslation()
@@ -59,6 +64,7 @@ function VideoPlayback({
   const [dragging, setDragging] = useState(false)
   const [speedOpen, setSpeedOpen] = useState(false)
   const [keyboardFocus, setKeyboardFocus] = useState(false)
+  const [elementError, setElementError] = useState(false)
   const surfaceRef = useRef<HTMLDivElement>(null)
   const controlsRef = useRef<HTMLDivElement>(null)
   const returningPointerFocus = useRef(false)
@@ -76,13 +82,13 @@ function VideoPlayback({
   const muted = usePlayer((state) => state.muted)
   const rate = usePlayer((state) => state.playbackRate)
   const rates = usePlayer((state) => state.playbackRates)
-  const failed = Boolean(mediaError || loadFailed)
+  const failed = Boolean(mediaError || elementError || loadFailed)
   const { reveal, visible } = useVideoControlsVisibility(
     playing && !failed,
     waiting || dragging || speedOpen || keyboardFocus,
     returnFocusToSurface
   )
-  const remote = source?.url.startsWith('https:')
+  const remote = Boolean(source?.url.startsWith('https:') || remoteFailure)
   const speedLabel = t('Playback speed')
   const muteLabel = muted ? t('Unmute video') : t('Mute video')
   const playLabel = playing ? t('Pause video') : t('Play video')
@@ -132,6 +138,10 @@ function VideoPlayback({
             const { paused, ended } = event.currentTarget
             if (paused || ended) void player.play().catch(() => undefined)
             else player.pause()
+          }}
+          onError={() => {
+            setElementError(true)
+            onMediaError?.()
           }}
         />
       ) : null}
@@ -269,11 +279,15 @@ export function VideoPreview({
   media,
   loading,
   loadFailed,
+  remoteFailure,
+  onMediaError,
   onRetryLoad
 }: {
   media?: VideoPreviewSource
   loading?: boolean
   loadFailed?: boolean
+  remoteFailure?: boolean
+  onMediaError?: () => void
   onRetryLoad?: () => void
 }): React.JSX.Element {
   const [attempt, setAttempt] = useState(0)
@@ -304,7 +318,9 @@ export function VideoPreview({
       <VideoPlayback
         source={url && media ? { url, name: media.name } : undefined}
         loadFailed={loadFailed}
+        remoteFailure={remoteFailure}
         loading={loading || Boolean(file && !url)}
+        onMediaError={onMediaError}
         onRetry={() => {
           if (loadFailed) onRetryLoad?.()
           else setAttempt((current) => current + 1)
@@ -321,16 +337,24 @@ function ManagedVideoPreview({
   item: PreviewFileItem
   retry: () => void
 }): React.JSX.Element {
-  const state = useManagedPreviewResource({
+  const request = {
     ...item,
     mimeType: VIDEO_PREVIEW_MIME_BY_EXTENSION.get(getFileExtension(item.name)) ?? item.mimeType
-  })
+  }
+  const requestKey = usePreviewResourceKey(request)
+  const [failed, setFailed] = useState<{ key: string; remote: boolean }>()
+  const playbackFailed = failed?.key === requestKey
+  const state = useManagedPreviewResource(request, !playbackFailed)
 
   return (
     <VideoPreview
       media={state.resource ? { url: state.resource.url, name: item.name } : undefined}
-      loading={state.status !== 'ready' && state.status !== 'error'}
-      loadFailed={state.status === 'error'}
+      loading={!playbackFailed && state.status !== 'ready' && state.status !== 'error'}
+      loadFailed={state.status === 'error' || playbackFailed}
+      remoteFailure={playbackFailed && failed.remote}
+      onMediaError={() =>
+        setFailed({ key: requestKey, remote: Boolean(state.resource?.url.startsWith('https:')) })
+      }
       onRetryLoad={retry}
     />
   )
