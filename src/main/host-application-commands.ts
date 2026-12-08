@@ -1,3 +1,4 @@
+import type { DictationOwner } from './dictation/owner'
 import type { PdfStructureResult } from '@aipoch/pdf-structure/result'
 import type { ArtifactPreviewResult, ReadArtifactPreviewRequest } from '../shared/artifacts'
 import type {
@@ -17,6 +18,7 @@ import type {
   SetGrantedLocalRootAccessRequest
 } from '../shared/local-fs'
 import type {
+  DictationLanguage,
   LocalModelApi,
   LocalModelCapability,
   LocalModelSnapshot,
@@ -468,6 +470,21 @@ const pdfStructureCommands = {
 }
 
 const localModelCommands = Object.freeze({
+  prepareTranscription: defineApplicationCommand<
+    'local-models:prepare-transcription',
+    readonly [string, DictationLanguage],
+    void
+  >('local-models:prepare-transcription'),
+  transcribe: defineApplicationCommand<
+    'local-models:transcribe',
+    readonly [string, string, DictationLanguage?, 'preview'?],
+    string
+  >('local-models:transcribe'),
+  cancelTranscription: defineApplicationCommand<
+    'local-models:cancel-transcription',
+    readonly [string],
+    void
+  >('local-models:cancel-transcription'),
   getSnapshot: defineApplicationCommand<
     'local-models:get-snapshot',
     readonly [capability?: LocalModelCapability],
@@ -475,7 +492,7 @@ const localModelCommands = Object.freeze({
   >('local-models:get-snapshot'),
   install: defineApplicationCommand<
     'local-models:install',
-    readonly [capability?: LocalModelCapability],
+    readonly [capability?: LocalModelCapability, attemptId?: string],
     LocalModelSnapshot
   >('local-models:install'),
   cancel: defineApplicationCommand<
@@ -595,6 +612,7 @@ type HostApplicationCommandDependencies = Readonly<{
     PdfStructureReader,
     'parse' | 'cancel' | 'readThumbnail' | 'clearCache' | 'readCached'
   >
+  dictation?: Pick<DictationOwner, 'prepare' | 'transcribe' | 'cancel'>
   localModels: LocalModelApi
   cli: CliCommandOwner
   github: GithubCommandOwner
@@ -954,8 +972,33 @@ const registerHostApplicationCommands = (
         )
     })
     scope.registerGroup(hostApplicationCommandGroups[9], {
+      'local-models:prepare-transcription': ({
+        callerContext,
+        callerLease,
+        args: [id, language]
+      }) => {
+        if (!dependencies.dictation) throw new Error('Speech recognition is unavailable.')
+        return dependencies.dictation.prepare(id, callerContext, callerLease, language)
+      },
+      'local-models:transcribe': ({
+        callerContext,
+        callerLease,
+        args: [id, audio, language, mode]
+      }) => {
+        if (!dependencies.dictation) throw new Error('Speech recognition is unavailable.')
+        return dependencies.dictation.transcribe(
+          id,
+          audio,
+          callerContext,
+          callerLease,
+          language,
+          mode
+        )
+      },
+      'local-models:cancel-transcription': ({ callerContext, callerLease, args: [id] }) =>
+        dependencies.dictation?.cancel(id, callerContext, callerLease),
       'local-models:get-snapshot': ({ args }) => dependencies.localModels.getSnapshot(args[0]),
-      'local-models:install': ({ args }) => dependencies.localModels.install(args[0]),
+      'local-models:install': ({ args }) => dependencies.localModels.install(...args),
       'local-models:cancel': ({ args }) => dependencies.localModels.cancel(args[0]),
       'local-models:remove': ({ args }) => dependencies.localModels.remove(args[0]),
       'local-models:set-ocr-languages': ({ args }) =>

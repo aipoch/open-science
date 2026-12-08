@@ -8,6 +8,8 @@
 import { isLocale, type Locale } from './locale'
 import type { ActiveSessionInfo } from './storage'
 
+export type MicrophoneAccess = 'not-determined' | 'granted' | 'denied' | 'restricted' | 'unknown'
+
 // Renderer -> main: close the focused window (the fallback when no pane is open).
 export const WINDOW_CLOSE_CHANNEL = 'window:close'
 

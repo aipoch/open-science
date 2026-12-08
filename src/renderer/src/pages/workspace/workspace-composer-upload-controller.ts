@@ -101,7 +101,11 @@ type WorkspaceComposerUploadController = {
     setError: (error: string | null, detail?: string) => void
     clearPastedTextUndo: (draftKey?: string) => void
     clearUndo: (draftKey?: string) => void
-    captureUndo: (draftKey?: string, caret?: ComposerCaretPosition) => void
+    captureUndo: (
+      draftKey?: string,
+      caret?: ComposerCaretPosition,
+      previousDoc?: ComposerDoc
+    ) => void
     beginUndoTransaction: (
       draftKey?: string,
       caret?: ComposerCaretPosition
@@ -392,9 +396,15 @@ export const useWorkspaceComposerUploadController = ({
     [releaseHistoryResources]
   )
   const captureUndo = useCallback(
-    (draftKey = activeDraftKeyRef.current, caret?: ComposerCaretPosition): void => {
+    (
+      draftKey = activeDraftKeyRef.current,
+      caret?: ComposerCaretPosition,
+      previousDoc?: ComposerDoc
+    ): void => {
       clearRedo(draftKey)
-      pushSnapshot(undoRef, draftKey, currentSnapshot(caret))
+      const snapshot = currentSnapshot(caret)
+      if (previousDoc) snapshot.doc = previousDoc
+      pushSnapshot(undoRef, draftKey, snapshot)
     },
     [activeDraftKeyRef, clearRedo, currentSnapshot, pushSnapshot]
   )

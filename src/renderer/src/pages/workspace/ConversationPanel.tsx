@@ -185,8 +185,12 @@ import { annotationValidationMessage } from './annotations/annotation-validation
 import { BookmarksPopover } from './bookmarks/BookmarksPopover'
 import { useBookmarks } from './bookmarks/bookmark-context'
 import { FOCUS_COMPOSER_EVENT } from './composer-focus-events'
+import { isDesktopRenderer } from '@/lib/interface-scale'
+import { ComposerDictation } from './dictation/ComposerDictation'
+import type { DictationTarget } from './dictation/draft-delivery'
+import { isComposerDraftDeleted } from './composer-draft-storage'
 import { ComposerEditor } from './composer/ComposerEditor'
-import type { ComposerEditorHandle } from './composer/ComposerEditor'
+import type { ComposerEditorHandle, DictationInsertion } from './composer/ComposerEditor'
 import {
   appendArtifactMention,
   docFromTemplate,
@@ -1002,6 +1006,8 @@ const ConversationPanel = ({
   const saveAsSkillDisabledReason = hasRunningSubagents
     ? t('Wait for all subagents to finish.')
     : saveAsSkillDisabledReasonFromParent
+  const dictationEditor = useRef<DictationInsertion>(null)
+  const [dictating, setDictating] = useState(false)
   const activePendingPlan = activeBranchPlan?.approval === 'pending' ? activeBranchPlan : undefined
   // Keep the mounted editor stable across receipts and run completion. Only a
   // different Plan or an explicit review request owns a fresh draft/collapse state.
@@ -1150,6 +1156,46 @@ const ConversationPanel = ({
       (runtimePhase === 'connected' &&
         (finishedCheck?.check !== sendCheck || finishedCheck.epoch !== runtimeEpoch)))
   const optimizationProjectId = useNavigationStore((state) => state.activeProjectId)
+  const dictationSessionId = activeSession?.id
+  const dictationDraftKey = dictationSessionId ?? `new:${optimizationProjectId}`
+  const dictationBranch = activeSession?.conversationGraph?.frames.find(
+    (frame) => frame.id === activeSession.conversationGraph?.rootFrameId
+  )?.activeBranchId
+  const dictationScope = JSON.stringify([
+    optimizationProjectId,
+    dictationSessionId,
+    dictationBranch,
+    composer.view.queuedEdit?.revisionMessageId,
+    composer.view.queuedEdit?.messageBranchId
+  ])
+  const findDictationSession = (): ChatSession | undefined =>
+    useSessionStore
+      .getState()
+      .sessions.find(
+        (session) =>
+          session.id === dictationSessionId && session.projectId === optimizationProjectId
+      )
+  const dictationTarget: DictationTarget | undefined = optimizationProjectId
+    ? {
+        scope: dictationScope,
+        projectId: optimizationProjectId,
+        draftKey: dictationDraftKey,
+        hasLeft: () =>
+          useSessionStore.getState().selectedSessionId !== dictationSessionId ||
+          useNavigationStore.getState().activeProjectId !== optimizationProjectId,
+        exists: () => !isComposerDraftDeleted(optimizationProjectId, dictationDraftKey),
+        matchesParked: (draft) => {
+          const session = findDictationSession()
+          if (dictationSessionId && !session) return false
+          const graph = session?.conversationGraph
+          return (
+            graph?.frames.find((frame) => frame.id === graph.rootFrameId)?.activeBranchId ===
+              dictationBranch && draft.queuedEdit === composer.view.queuedEdit
+          )
+        },
+        changeDoc: onValidatedDraftDocChange
+      }
+    : undefined
   const promptOptimizationModel = useSettingsStore((state) => state.promptOptimizationModel)
   const teamStateExpired = useSettingsStore((state) => state.team?.state === 'expired')
   const providers = useSettingsStore((state) => state.providers)
@@ -1313,6 +1359,7 @@ const ConversationPanel = ({
     teamSignInExpired ||
     (view.authenticationRecovery?.required ?? composerNotices.authenticationRequired)
   const effectiveCanSend =
+    !dictating &&
     canSendMessage &&
     !authenticationRequired &&
     !specialistSwitchInFlight &&
@@ -2699,7 +2746,7 @@ const ConversationPanel = ({
                         data-testid="ordinary-composer-form"
                         inert={ordinaryComposerBlocked || undefined}
                         className={cn(
-                          'relative z-10 flex flex-col gap-2 rounded-2xl border border-border-200 bg-bg-000 px-3 py-2',
+                          'relative z-10 flex flex-col gap-2 rounded-2xl border border-border-200 bg-bg-000 px-3 py-2 has-[>[data-dictation-mask]]:[&>:not([data-dictation-mask])]:[interactivity:inert]',
                           ordinaryComposerCovered && 'invisible pointer-events-none'
                         )}
                         data-specialist-color={specialistComposerColor}
@@ -3277,6 +3324,7 @@ const ConversationPanel = ({
                             {/* Draft editing waits for persistence hydration to avoid targeting the wrong session. */}
                             <ComposerEditor
                               editorHandleRef={composerEditorHandleRef}
+                              dictationRef={dictationEditor}
                               className={isNewConversation ? 'min-h-20' : undefined}
                               doc={draftDoc}
                               onDocChange={onValidatedDraftDocChange}
@@ -3333,7 +3381,10 @@ const ConversationPanel = ({
                             />
                           </div>
 
-                          <div className="flex flex-wrap items-center gap-1">
+                          <div
+                            data-composer-toolbar=""
+                            className="relative flex flex-wrap items-center gap-1 has-[>[data-dictation-bar]]:[&>:not([data-dictation-bar])]:invisible"
+                          >
                             {/* The + button opens a dropdown for attachments and session actions. */}
                             <DropdownMenu>
                               <>
@@ -3731,6 +3782,18 @@ const ConversationPanel = ({
                                 onChange={changeModelConfiguration}
                               />
                             </div>
+
+                            {canEditLocalDraft &&
+                              isDesktopRenderer() &&
+                              window.api.localModels?.transcribe && (
+                                <ComposerDictation
+                                  key={dictationScope}
+                                  target={dictationTarget}
+                                  editor={dictationEditor}
+                                  doc={draftDoc}
+                                  onBusyChange={setDictating}
+                                />
+                              )}
 
                             <Popover
                               open={specialistUnavailableOpen}

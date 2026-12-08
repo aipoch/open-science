@@ -1,6 +1,7 @@
 import { configureTestElectronHost } from '../../../test/runtime-host'
 import { createHash } from 'node:crypto'
-import { mkdtemp, mkdir, readFile, rm, stat, symlink, writeFile } from 'node:fs/promises'
+import { createReadStream } from 'node:fs'
+import { link, mkdtemp, mkdir, readFile, rm, stat, symlink, writeFile } from 'node:fs/promises'
 import { tmpdir } from 'node:os'
 import { dirname, join } from 'node:path'
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
@@ -23,6 +24,14 @@ import * as durableJson from '@aipoch/durable-files'
 vi.mock('@aipoch/durable-files', async (importOriginal) => ({
   ...(await importOriginal<typeof import('@aipoch/durable-files')>())
 }))
+vi.mock('node:fs', async (importOriginal) => {
+  const original = await importOriginal<typeof import('node:fs')>()
+  return { ...original, createReadStream: vi.fn(original.createReadStream) }
+})
+vi.mock('node:fs/promises', async (importOriginal) => {
+  const fs = await importOriginal<typeof import('node:fs/promises')>()
+  return { ...fs, link: vi.fn(fs.link) }
+})
 
 vi.mock('electron', () => ({
   net: { fetch: vi.fn() },
@@ -63,6 +72,265 @@ const waitForIdle = async (owner: ReturnType<typeof createLocalModelOwner>): Pro
     { timeout: 10_000 }
   )
 }
+
+it.each(['speech-recognition', 'speech-recognition-whisper'])(
+  'reuses only unchanged weight hashes in %s and verifies same-size repairs',
+  async (namespace) => {
+    const root = await prepare(),
+      model = revision('v1').assets[0],
+      lib = { ...model, file: 'engine.node' },
+      rev = { revision: 'v1', assets: [model, lib] }
+    const folder = join(root, 'models', namespace, 'revisions', 'v1'),
+      file = join(folder, model.file)
+    const owner = createLocalModelOwner({
+      namespace,
+      dataRoot: () => root,
+      revisions: [rev],
+      download: installFile
+    })
+    try {
+      await owner.install()
+      await waitForIdle(owner)
+      ;(await owner.acquireUse()).release()
+      vi.mocked(createReadStream).mockClear()
+      ;(await owner.acquireUse()).release()
+      expect(vi.mocked(createReadStream).mock.calls.map((c) => c[0])).toEqual([
+        join(folder, lib.file)
+      ])
+      const damaged = Buffer.from(content)
+      damaged[0] ^= 1
+      await writeFile(file, damaged)
+      await expect(owner.acquireUse()).rejects.toThrow()
+      expect(await owner.getSnapshot()).toMatchObject({ error: 'integrity', inUse: false })
+      await owner.install()
+      await waitForIdle(owner)
+      ;(await owner.acquireUse()).release()
+      expect(await readFile(file)).toEqual(content)
+      await owner.remove()
+      expect((await owner.getSnapshot()).hasFiles).toBe(false)
+    } finally {
+      await owner.close()
+    }
+  }
+)
+
+it.each(['speech-recognition', 'speech-recognition-whisper'])(
+  'allows only cleanup of known %s files without a compatible engine',
+  async (namespace) => {
+    const root = await prepare()
+    const rev = revision('old')
+    const options = { namespace, dataRoot: () => root, download: installFile }
+    const original = createLocalModelOwner({ ...options, revisions: [rev] })
+    await original.installForUse(new AbortController().signal)
+    await original.close()
+    installFile.mockClear()
+    const owner = createLocalModelOwner({ ...options, revisions: [], recognizedRevisions: [rev] })
+    try {
+      expect(await owner.install()).toMatchObject({
+        hasFiles: true,
+        installedRevision: 'old',
+        recommendedRevision: '',
+        downloadBytes: 0
+      })
+      await expect(owner.acquireUse()).rejects.toThrow('No compatible model')
+      await expect(owner.installForUse(new AbortController().signal)).rejects.toThrow(
+        'No compatible model'
+      )
+      expect(installFile).not.toHaveBeenCalled()
+      expect(await owner.remove()).toMatchObject({ hasFiles: false, availability: 'notInstalled' })
+      const path = join(root, 'models', namespace, 'active.json')
+      await expect(readFile(path)).rejects.toMatchObject({ code: 'ENOENT' })
+      await expect(
+        readFile(join(dirname(path), 'revisions', 'old', rev.assets[0].file))
+      ).rejects.toMatchObject({ code: 'ENOENT' })
+      const unknown = JSON.stringify({ schemaVersion: 1, revision: 'unknown' })
+      await writeFile(path, unknown)
+      expect(await owner.remove()).toMatchObject({ error: 'incompatible' })
+      expect(await readFile(path, 'utf8')).toBe(unknown)
+    } finally {
+      await owner.close()
+    }
+  }
+)
+
+it.each(['link', 'copy'])(
+  'reuses the verified speech weight across revisions (%s) without replacing the active receipt on failure',
+  async (method) => {
+    const root = await prepare(),
+      namespace = 'speech-recognition'
+    const weight = revision('v1').assets[0],
+      engine = { ...weight, file: 'engine.node' },
+      old = { revision: 'v1', assets: [weight, engine] }
+    const options = { namespace, dataRoot: () => root }
+    const seedOwner = createLocalModelOwner({ ...options, revisions: [old], download: installFile })
+    await seedOwner.installForUse(new AbortController().signal)
+    await seedOwner.close()
+    const nextBytes = Buffer.from('updated engine'),
+      updatedEngine = {
+        ...engine,
+        url: 'https://example.invalid/v2/engine',
+        size: nextBytes.length,
+        sha256: createHash('sha256').update(nextBytes).digest('hex')
+      }
+    const next = { revision: 'v2', assets: [updatedEngine, weight] }
+    const progress: DownloadProgress[] = []
+    const download = vi
+      .fn(
+        async (
+          url: string,
+          path: string,
+          opts?: { onProgress?: (p: DownloadProgress) => void }
+        ) => {
+          if (url !== updatedEngine.url) throw Error('unexpected download')
+          opts?.onProgress?.({
+            phase: 'downloading',
+            transferred: 7,
+            total: nextBytes.length,
+            bytesPerSecond: 1,
+            attempt: 1
+          })
+          progress.push((await owner.getSnapshot()).downloadProgress!)
+          await writeFile(path, nextBytes)
+          return path
+        }
+      )
+      .mockRejectedValueOnce(Error('offline'))
+    const owner = createLocalModelOwner({ ...options, revisions: [next, old], download })
+    const base = join(root, 'models', namespace),
+      prev = join(base, 'revisions', 'v1', weight.file),
+      dest = join(base, 'revisions', 'v2', weight.file)
+    const receipt = await readFile(join(base, 'active.json'))
+    const originalWeight = await stat(prev, { bigint: true })
+    if (method === 'copy')
+      vi.mocked(link).mockRejectedValueOnce(
+        Object.assign(Error('not supported'), { code: 'ENOTSUP' })
+      )
+    try {
+      const run = (): Promise<unknown> => owner.installForUse(new AbortController().signal)
+      await run()
+      expect(await readFile(join(base, 'active.json'))).toEqual(receipt)
+      expect(await readFile(prev)).toEqual(content)
+      expect(download.mock.calls.map(([url]) => url)).toEqual([updatedEngine.url])
+      await run()
+      expect(await owner.getSnapshot()).toMatchObject({ installedRevision: 'v2', error: undefined })
+      expect(download.mock.calls.map(([url]) => url)).toEqual([
+        updatedEngine.url,
+        updatedEngine.url
+      ])
+      expect(await readFile(dest)).toEqual(content)
+      expect(progress).toEqual([
+        expect.objectContaining({ transferred: 7, total: 14, percent: 50, etaSeconds: 7 })
+      ])
+      expect((await stat(dest, { bigint: true })).ino === originalWeight.ino).toBe(
+        method === 'link'
+      )
+      await expect(stat(prev)).rejects.toMatchObject({ code: 'ENOENT' })
+    } finally {
+      await owner.close()
+    }
+  }
+)
+
+it('downloads a changed speech weight even when the previous name and size match', async () => {
+  const root = await prepare(),
+    options = { namespace: 'speech-recognition', dataRoot: () => root }
+  const old = revision('v1'),
+    seed = createLocalModelOwner({ ...options, revisions: [old], download: installFile })
+  await seed.installForUse(new AbortController().signal)
+  await seed.close()
+  const changed = Buffer.from(content)
+  changed[0] ^= 1
+  const weight = { ...old.assets[0], sha256: createHash('sha256').update(changed).digest('hex') }
+  const download = vi.fn(async (_url: string, path: string) => {
+    await writeFile(path, changed)
+    return path
+  })
+  const owner = createLocalModelOwner({
+    ...options,
+    revisions: [{ revision: 'v2', assets: [weight] }, old],
+    download
+  })
+  try {
+    expect(await owner.installForUse(new AbortController().signal)).toMatchObject({
+      installedRevision: 'v2'
+    })
+    expect(download).toHaveBeenCalledOnce()
+    expect(link).not.toHaveBeenCalled()
+  } finally {
+    await owner.close()
+  }
+})
+
+it.each([false, true])(
+  'recovers individual speech weights when the old engine is missing (corrupt weight: %s)',
+  async (corrupt) => {
+    const root = await prepare(),
+      namespace = 'speech-recognition',
+      options = { namespace, dataRoot: () => root }
+    const weight = revision('v1').assets[0],
+      engine = { ...weight, file: 'engine.node', url: 'https://example.invalid/engine' }
+    const old = { revision: 'v1', assets: [engine, weight] },
+      next = { ...old, revision: 'v2' }
+    const seed = createLocalModelOwner({ ...options, revisions: [old], download: installFile })
+    await seed.installForUse(new AbortController().signal)
+    await seed.close()
+    const folder = join(root, 'models', namespace, 'revisions', 'v1')
+    await rm(join(folder, engine.file))
+    if (corrupt) await writeFile(join(folder, weight.file), Buffer.alloc(content.length))
+    installFile.mockClear()
+    const owner = createLocalModelOwner({
+      ...options,
+      revisions: [next, old],
+      download: installFile
+    })
+    try {
+      await expect(owner.acquireUse()).rejects.toThrow()
+      expect(await owner.installForUse(new AbortController().signal)).toMatchObject({
+        installedRevision: 'v2',
+        error: undefined
+      })
+      expect(installFile.mock.calls.map(([url]) => url)).toEqual(
+        corrupt ? [engine.url, weight.url] : [engine.url]
+      )
+      expect(
+        await readFile(join(root, 'models', namespace, 'revisions', 'v2', weight.file))
+      ).toEqual(content)
+    } finally {
+      await owner.close()
+    }
+  }
+)
+
+it('restores the successful Whisper installation identifier after the owner restarts', async () => {
+  const root = await prepare(),
+    options = {
+      namespace: 'speech-recognition-whisper',
+      dataRoot: () => root,
+      revisions: [revision('v1')],
+      download: installFile
+    }
+  const owner = createLocalModelOwner(options)
+  const id = crypto.randomUUID()
+  try {
+    expect(await owner.install(id)).toMatchObject({
+      installAttemptId: id,
+      availability: 'installing'
+    })
+    await waitForIdle(owner)
+    expect(await owner.getSnapshot()).toMatchObject({ installAttemptId: id, availability: 'ready' })
+  } finally {
+    await owner.close()
+  }
+  const reopened = createLocalModelOwner(options)
+  try {
+    expect(await reopened.getSnapshot()).toMatchObject({
+      installAttemptId: id,
+      availability: 'ready'
+    })
+  } finally {
+    await reopened.close()
+  }
+})
 
 it('accepts every catalog revision identifier', () => {
   for (const revisions of [PDF_TABLE_MODEL_REVISIONS, Object.values(OCR_LANGUAGE_PACK_REVISIONS)]) {
@@ -905,6 +1173,50 @@ describe('local model lifecycle', () => {
     ).toBe('future')
   })
 
+  it.each([true, false])(
+    'uninstalls without reading weight contents (initialized=%s)',
+    async (initialized) => {
+      const root = await prepare()
+      await seed(root)
+      const owner = createLocalModelOwner({ dataRoot: () => root, revisions: [revision('v1')] })
+      try {
+        if (initialized) await owner.getSnapshot()
+        vi.mocked(createReadStream).mockClear()
+        expect(await owner.remove()).toMatchObject({
+          availability: 'notInstalled',
+          hasFiles: false
+        })
+        expect(createReadStream).not.toHaveBeenCalled()
+        await expect(readFile(join(root, 'models/pdf-tables/active.json'))).rejects.toMatchObject({
+          code: 'ENOENT'
+        })
+      } finally {
+        await owner.close()
+      }
+    }
+  )
+
+  it('leaves the receipt and external files intact when a revision directory becomes a symlink', async () => {
+    const root = await prepare(),
+      outside = await prepare()
+    await seed(root)
+    const base = join(root, 'models/pdf-tables'),
+      folder = join(base, 'revisions/v1'),
+      receipt = await readFile(join(base, 'active.json'))
+    const owner = createLocalModelOwner({ dataRoot: () => root, revisions: [revision('v1')] })
+    try {
+      await owner.getSnapshot()
+      await rm(folder, { recursive: true })
+      await writeFile(join(outside, 'detection.onnx'), content)
+      await symlink(outside, folder, process.platform === 'win32' ? 'junction' : 'dir')
+      expect(await owner.remove()).toMatchObject({ error: 'storage' })
+      expect(await readFile(join(base, 'active.json'))).toEqual(receipt)
+      expect(await readFile(join(outside, 'detection.onnx'))).toEqual(content)
+    } finally {
+      await owner.close()
+    }
+  })
+
   it('preserves a newer receipt and refuses install and removal', async () => {
     const root = await prepare()
     await mkdir(join(root, 'models/pdf-tables'), { recursive: true })
@@ -953,6 +1265,34 @@ describe('local model lifecycle', () => {
     }
     expect(download).not.toHaveBeenCalled()
     await owner.close()
+  })
+
+  it('repairs a truncated speech receipt offline and preserves a future speech receipt', async () => {
+    const root = await prepare()
+    const options = {
+      dataRoot: () => root,
+      revisions: [revision('v1')],
+      namespace: 'speech-recognition',
+      download: installFile
+    }
+    const owner = createLocalModelOwner(options)
+    await owner.installForUse(new AbortController().signal)
+    await owner.close()
+    const path = join(root, 'models', options.namespace, 'active.json')
+    await writeFile(path, '{')
+    const repair = createLocalModelOwner(options)
+    installFile.mockClear()
+    expect((await repair.getSnapshot()).error).toBe('integrity')
+    expect((await repair.installForUse(new AbortController().signal)).availability).toBe('ready')
+    expect(JSON.parse(await readFile(path, 'utf8')).revision).toBe('v1')
+    expect(installFile).not.toHaveBeenCalled()
+    const future = '{"schemaVersion":2,"revision":"future"}'
+    await writeFile(path, future)
+    await repair.remove()
+    expect((await repair.getSnapshot()).error).toBe('incompatible')
+    await repair.install()
+    expect(await readFile(path, 'utf8')).toBe(future)
+    await repair.close()
   })
 
   it('does not classify a downloader SyntaxError as a receipt storage failure', async () => {

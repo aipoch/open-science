@@ -698,6 +698,31 @@ describe('resilientDownload', () => {
     expect(fetchImpl.mock.calls.length).toBe(1)
   })
 
+  it('cancels an idle response body after writing a partial download', async () => {
+    const fs = memFs()
+    const controller = new AbortController()
+    const cancel = vi.fn()
+    const body = new ReadableStream<Uint8Array>({
+      start(stream) {
+        stream.enqueue(Buffer.from('first'))
+      },
+      cancel
+    })
+    const fetchImpl = vi.fn(async () => new Response(body))
+    const download = resilientDownload('https://cdn/file', OUT_PATH, {
+      signal: controller.signal,
+      onProgress: ({ transferred }) => {
+        if (transferred === 5) controller.abort(new Error('cancelled by user'))
+      },
+      deps: { ...fs, fetchImpl }
+    })
+    await expect(download).rejects.toThrow('cancelled by user')
+    expect(cancel).toHaveBeenCalledOnce()
+    expect(fetchImpl).toHaveBeenCalledOnce()
+    expect(fs.files.get(OUT_PATH + '.part')).toEqual(Buffer.from('first'))
+    expect(fs.files.has(OUT_PATH)).toBe(false)
+  })
+
   it('cancels the retry backoff immediately when the signal fires mid-sleep', async () => {
     const body = Buffer.from('data')
     const fs = memFs()

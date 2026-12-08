@@ -162,7 +162,23 @@ export async function stageNativeComponents({
       prepared.push({ destination, bytes })
     }
     // Verify every input before replacing any package output. Never invoke a compiler on a miss.
-    for (const { destination, bytes } of prepared) await atomicWrite(destination, bytes, 0o755)
+    for (const { destination, bytes } of prepared) {
+      // Windows cannot replace a loaded addon. Reuse only the exact reviewed bytes.
+      if (target.startsWith('win32-')) {
+        try {
+          const info = await lstat(destination)
+          if (
+            info.isFile() &&
+            info.size === bytes.length &&
+            (await readFile(destination)).equals(bytes)
+          )
+            continue
+        } catch (error) {
+          if (error.code !== 'ENOENT') throw error
+        }
+      }
+      await atomicWrite(destination, bytes, 0o755)
+    }
   } finally {
     await dispatcher.close()
   }

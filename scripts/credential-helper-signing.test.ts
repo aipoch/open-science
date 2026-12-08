@@ -23,9 +23,11 @@ function loadHook(file: string): (context: unknown) => Promise<void> {
     require: (id: string) =>
       id === './verify-native-components.cjs'
         ? async () => new Set()
-        : id === './stage-windows-extractor.cjs'
-          ? async () => undefined
-          : require(id)
+        : id === '../scripts/verify-dictation-payload.cjs'
+          ? require(join(process.cwd(), 'scripts/verify-dictation-payload.cjs'))
+          : id === './stage-windows-extractor.cjs'
+            ? async () => undefined
+            : require(id)
   })
   return exports.default!
 }
@@ -107,6 +109,7 @@ it('preserves pinned credential signatures while signing other resources and the
     process: { env: {} },
     console: { log: vi.fn() },
     require: (id: string) => {
+      if (id === '../scripts/verify-dictation-payload.cjs') return async () => undefined
       if (id === './verify-native-components.cjs') return async () => new Set()
       if (id === './stage-windows-extractor.cjs') return async () => undefined
       if (id === 'builder-util') return { Arch: { 1: 'x64' } }

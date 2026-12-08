@@ -1,9 +1,13 @@
 // @vitest-environment jsdom
 import { createLiteratureTestRenderer } from '../../../../../../test/renderer/literature'
-import { act } from 'react'
+import { act, createRef } from 'react'
 import { type Root } from 'react-dom/client'
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
-import { ComposerEditor, type ComposerEditorHandle } from './ComposerEditor'
+import {
+  ComposerEditor,
+  type ComposerEditorHandle,
+  type DictationInsertion
+} from './ComposerEditor'
 import {
   domToDoc,
   emptyDoc,
@@ -249,6 +253,7 @@ const noop = (): void => {}
 
 type Overrides = Partial<{
   editorHandleRef: React.Ref<ComposerEditorHandle>
+  dictationRef: React.Ref<DictationInsertion>
   doc: ComposerDoc
   onDocChange: (doc: ComposerDoc) => void
   onSubmit: () => void
@@ -273,6 +278,7 @@ const renderEditor = (overrides: Overrides = {}): void => {
     root.render(
       <ComposerEditor
         editorHandleRef={overrides.editorHandleRef}
+        dictationRef={overrides.dictationRef}
         doc={overrides.doc ?? emptyDoc}
         onDocChange={overrides.onDocChange ?? noop}
         onSubmit={overrides.onSubmit ?? noop}
@@ -570,6 +576,59 @@ describe('ComposerEditor mention input safety', () => {
 })
 
 describe('ComposerEditor', () => {
+  it('restores the dictation undo caret inside the slot after a replay reference', () => {
+    const dictation = createRef<DictationInsertion>()
+    const change = vi.fn()
+    const prefix = { type: 'text', text: 'Before [step](#session-replay:abc) after ' } as const
+    const slot = { type: 'slot', placeholder: 'subject', value: 'AB' } as const
+    const doc = { nodes: [prefix, slot] }
+    renderEditor({ doc, dictationRef: dictation, onDocChange: change })
+    setCaret(editor().querySelector('[data-slot-placeholder]')!.firstChild!, 1)
+    const capture = dictation.current!.capture()!
+    act(() => {
+      expect(capture.commit('spoken')).toBe(true)
+    })
+    const [after, undoCaret] = change.mock.calls[0]
+    expect(after.nodes).toEqual([prefix, { ...slot, value: 'AspokenB' }])
+    renderEditor({ doc, caretRequest: { key: 1, position: undoCaret } })
+    const range = window.getSelection()!.getRangeAt(0)
+    range.insertNode(document.createTextNode('X'))
+    expect(domToDoc(editor()).nodes).toEqual([prefix, { ...slot, value: 'AXB' }])
+  })
+
+  it('dictates at the saved caret and discards a result after the draft changes', () => {
+    const dictation = createRef<DictationInsertion>()
+    const change = vi.fn()
+    renderEditor({
+      doc: { nodes: [{ type: 'text', text: 'a b' }] },
+      dictationRef: dictation,
+      onDocChange: change
+    })
+    setCaret(editor().firstChild!, 2)
+    const insert = dictation.current!.capture()!
+    setCaret(editor().firstChild!, 0)
+    act(() => insert.preview('研究'))
+    act(() => insert.preview('研究小组'))
+    expect(editor().textContent).toBe('a b')
+    expect(
+      editor().querySelector('[data-dictation-preview]')?.getAttribute('data-dictation-preview')
+    ).toBe('研究小组')
+    expect(change).not.toHaveBeenCalled()
+    act(() => {
+      expect(insert.commit('你好')).toBe(true)
+    })
+    expect(editor().textContent).toBe('a 你好b')
+    expect(change.mock.calls[0]?.[1]).toEqual({ nodeIndex: 0, offset: 2 })
+    expect(change).toHaveBeenCalledOnce()
+    const late = dictation.current!.capture()!
+    editor().textContent = 'updated'
+    act(() => {
+      expect(late.commit('stale')).toBe(false)
+    })
+    expect(editor().textContent).toBe('updated')
+    expect(change).toHaveBeenCalledOnce()
+  })
+
   it('shows the placeholder when the doc is empty and hides it once there is content', () => {
     renderEditor({ doc: emptyDoc })
     expect(
