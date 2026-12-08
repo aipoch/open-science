@@ -739,6 +739,10 @@ class AcpRuntime {
     return this.permissionContext.pendingNotebookReviews(sessionId)
   }
 
+  supportsOpenCodeDesktopSharing(): boolean {
+    return Boolean(this.options.mcpHttpHost?.desktopTools)
+  }
+
   captureBackend(): AcpBackendGenerationView {
     return this.backend
   }

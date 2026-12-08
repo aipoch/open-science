@@ -34,6 +34,7 @@ import {
 } from '../agent-framework'
 import { codeBuddyStorageDir } from '../agent-framework/codebuddy'
 import { codexStorageDir, codexSubscriptionStorageDir } from '../agent-framework/codex'
+import { desktopPluginFile } from '../agent-framework/opencode-desktop-plugin'
 import { opencodeConfigDir } from '../agent-framework/opencode'
 import { renderConnectorInstructions } from '../connectors/skill-document-renderer'
 import { harnessEntryPath } from '../harness-acp/config'
@@ -884,6 +885,15 @@ export class AgentBackendResolver {
         ...(framework.id === 'opencode'
           ? {
               opencodeMajorVersion,
+              ...(opencodeVersion === '1.19.5'
+                ? {
+                    opencodeDesktopPlugin: join(
+                      opencodeConfigDir(this.storageRoot),
+                      'open-science-managed',
+                      desktopPluginFile
+                    )
+                  }
+                : {}),
               opencodeConfigFiles: modelConfig.configFiles?.map((file) => ({ ...file }))
             }
           : {}),

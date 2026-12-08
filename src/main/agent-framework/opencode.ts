@@ -1,3 +1,9 @@
+import {
+  desktopPluginFile,
+  desktopToolsPlugin,
+  desktopEndpointEnv,
+  desktopTokenEnv
+} from './opencode-desktop-plugin'
 import { pathToFileURL } from 'node:url'
 import {
   buildOpenCodeNotebookPlugin,
@@ -623,6 +629,8 @@ export const spawnOpenCodeProcess = (
   for (const key of Object.keys(inheritedEnv)) {
     if (
       [
+        desktopEndpointEnv,
+        desktopTokenEnv,
         notebookRouteEndpointEnv,
         notebookRouteTokenEnv,
         'OPENCODE_CONFIG',
@@ -720,6 +728,13 @@ export const createOpencodeFramework = ({
             )
       }
     ]
+
+    if (ctx.nativeVersion === '1.19.5')
+      configFiles.push({
+        path: join(opencodeDir, 'open-science-managed', desktopPluginFile),
+        content: desktopToolsPlugin(),
+        contentAddressed: true
+      })
 
     if (notebookRoute)
       configFiles.push({

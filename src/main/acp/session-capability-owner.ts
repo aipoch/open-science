@@ -268,6 +268,7 @@ export type SessionCapabilityProvision = Readonly<{
   registerBridgeMcpSession?: (appSessionId: string, providerSessionId: string) => void
   wslSetup?: true
   includeFrameworkMcpServers: (servers: readonly McpServer[]) => SessionCapabilities
+  providerServers?: (servers: McpServer[]) => Promise<McpServer[]>
   prepareCommit?: (appSessionId: string) => Promise<void>
   commit: (appSessionId: string) => void
   release: (ownershipFacts: SessionCapabilityOwnershipFacts) => void | Promise<void>
@@ -629,6 +630,12 @@ export class AcpSessionCapabilityOwner {
           })
         })
         return Object.freeze({ mcpServers: built.mcpServers, descriptor: built.descriptor })
+      },
+      providerServers: async (servers: McpServer[]) => {
+        const route = this.options.mcpHttpHost?.desktopTools
+        if (!route) return servers
+        await route.admit(request.sessionCwd, servers)
+        return []
       },
       prepareCommit: async (appSessionId: string): Promise<void> => {
         if (terminal) throw new Error('ACP session capability provision is already finalized.')
@@ -1790,7 +1797,7 @@ export class AcpSessionCapabilityOwner {
       let finalized = false
       return {
         mcpServers,
-        providerRefreshRequired: true,
+        providerRefreshRequired: !this.options.mcpHttpHost?.desktopTools,
         commit: (intent = executionIntent) => {
           if (finalized) throw new Error('Notebook capability refresh is already finalized.')
           if (this.mcpServers.get(appSessionId) !== previous)

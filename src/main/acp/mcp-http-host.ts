@@ -1,3 +1,7 @@
+import { OpenCodeDesktopTools } from './opencode-desktop-tools'
+import { desktopEndpointEnv, desktopTokenEnv } from '../agent-framework/opencode-desktop-plugin'
+import { pathToFileURL } from 'node:url'
+import type { ResolvedAgentBackend } from '../agent-framework'
 import { OpenCodeNotebookRoute } from './opencode-notebook-route'
 import { createWebMcpServer, type WebMcpHandler } from '../web/mcp-server'
 import {
@@ -130,6 +134,33 @@ const writeJson = (response: ServerResponse, statusCode: number, payload: unknow
 // requests are routed by `/mcp/<kind>/<sessionId>`. Stateless: a fresh MCP server + transport is built
 // per request from the registered environment, mirroring the one-server-per-spawn stdio model.
 class AgentMcpHttpHost {
+  desktopTools?: OpenCodeDesktopTools
+
+  async enableDesktopTools(backend: ResolvedAgentBackend): Promise<ResolvedAgentBackend> {
+    if (!backend.opencodeDesktopPlugin || !backend.opencodeUsageApi) return backend
+    const { endpoint } = await this.ensureStarted()
+    this.desktopTools?.close()
+    const routes = new OpenCodeDesktopTools(
+      endpoint + '/opencode/desktop',
+      'Bearer ' + this.token,
+      backend.opencodeUsageApi
+    )
+    this.desktopTools = routes
+    const config = JSON.parse(backend.env.OPENCODE_CONFIG_CONTENT)
+    return {
+      ...backend,
+      env: {
+        ...backend.env,
+        [desktopEndpointEnv]: routes.endpoint,
+        [desktopTokenEnv]: routes.token,
+        OPENCODE_CONFIG_CONTENT: JSON.stringify({
+          ...config,
+          plugin: [...(config.plugin ?? []), pathToFileURL(backend.opencodeDesktopPlugin).href]
+        })
+      }
+    }
+  }
+
   private processNotebookRoute?: OpenCodeNotebookRoute
 
   get openCodeNotebookRoute(): OpenCodeNotebookRoute | undefined {
@@ -549,6 +580,8 @@ class AgentMcpHttpHost {
 
   // Drops every registered environment (e.g. on runtime disconnect); the server keeps running for reuse.
   clear(): void {
+    this.desktopTools?.close()
+    this.desktopTools = undefined
     this.processNotebookRoute?.close()
     this.sessions.clear()
     for (const response of this.readingToolRequests.keys()) response.destroy()
@@ -676,6 +709,15 @@ class AgentMcpHttpHost {
 
   // Authenticates, routes by path, and serves one MCP request from a fresh stateless server+transport.
   private async handleRequest(request: IncomingMessage, response: ServerResponse): Promise<void> {
+    if (request.url?.startsWith('/opencode/desktop/')) {
+      if (!this.desktopTools)
+        return writeJson(response, 404, { error: 'Desktop tool route unavailable' })
+      return this.desktopTools.handle(
+        request.url.slice('/opencode/desktop/'.length),
+        request,
+        response
+      )
+    }
     if (request.url === '/opencode/notebook') {
       const route = this.processNotebookRoute
       if (!route || request.headers.authorization !== 'Bearer ' + route.connection.token)

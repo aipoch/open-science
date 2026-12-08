@@ -1,3 +1,4 @@
+import { OpenCodeCatalogMismatch } from '../agent-framework/opencode-desktop-plugin'
 import { taskRunTracing } from './task-run-tracing'
 import { SessionPromptAdmissionError } from './runtime-activity-port'
 import { readFileSync } from 'node:fs'
@@ -1557,6 +1558,52 @@ describe('AcpRuntimeCoordinator', () => {
       coordinator.steerFollowUp({ sessionId, agentTarget, text: 'Keep testing.' })
     ).resolves.toMatchObject({ injected: true })
     expect(owner.steerFollowUp).toHaveBeenCalledOnce()
+  })
+
+  it('shares certified OpenCode admissions only within a project, profile, and compatible catalog', async () => {
+    const created: Array<ReturnType<typeof createFakeRuntime>> = []
+    const coordinator = new AcpRuntimeCoordinator(
+      (callbacks, _grants, _target, _profile, dedicated) => {
+        const prefix = 'runtime-' + created.length + '-'
+        const fake = createFakeRuntime({
+          frameworkId: 'opencode',
+          sessionIds: [prefix + 'a', prefix + 'b'],
+          callbacks
+        })
+        fake.runtime.supportsOpenCodeDesktopSharing = () => !dedicated
+        fake.runtime.captureBackend = vi.fn(
+          () => ({ framework: { id: 'opencode' }, backendId: 'opencode:desktop' }) as never
+        )
+        created.push(fake)
+        return fake.runtime
+      },
+      {},
+      '/project',
+      undefined,
+      undefined,
+      undefined,
+      {},
+      undefined,
+      undefined,
+      async () => 'opencode',
+      false,
+      true
+    )
+    const request = { cwd: '/project', projectId: 'project', permissionProfile: 'ask' as const }
+    const [a, b] = await Promise.all([
+      coordinator.createSession(request),
+      coordinator.createSession(request)
+    ])
+    expect(a.sessionId).not.toBe(b.sessionId)
+    const owner = created.find((f) => f.createSession.mock.calls.length === 2)!
+    expect(owner).toBeDefined()
+    await coordinator.createSession({ ...request, permissionProfile: 'full' })
+    await coordinator.createSession({ ...request, projectId: 'other' })
+    expect(owner.createSession).toHaveBeenCalledTimes(2)
+    owner.createSession.mockRejectedValueOnce(new OpenCodeCatalogMismatch())
+    const isolated = await coordinator.createSession(request)
+    expect(isolated.sessionId).not.toMatch(a.sessionId.slice(0, -1))
+    expect(owner.requestRetirement).not.toHaveBeenCalled()
   })
 
   it.each([false, true])(

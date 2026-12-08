@@ -15,6 +15,7 @@
     "src/main/agent-framework/index.ts",
     "src/main/agent-framework/native-shell-policy.test.ts",
     "src/main/agent-framework/opencode-mcp-image.integration.test.ts",
+    "src/main/agent-framework/opencode-desktop-plugin.ts",
     "src/main/agent-framework/opencode-mcp-isolation.integration.test.ts",
     "src/main/agent-framework/opencode-managed-notebook.integration.test.ts",
     "src/main/agent-framework/opencode-notebook-plugin.ts",

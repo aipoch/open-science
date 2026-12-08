@@ -130,6 +130,9 @@ export class AcpProviderSessionCreator {
       })
       const role = capability.descriptor.role
       const sessionCapabilities = capability.includeFrameworkMcpServers(setup.mcpServers ?? [])
+      const providerServers =
+        (await capability.providerServers?.(sessionCapabilities.mcpServers)) ??
+        sessionCapabilities.mcpServers
       log.info('createSession: buildSession', this.deps.diagnosticContext())
       const session = await traceMainSendWait(
         'acp-session-new',
@@ -137,7 +140,7 @@ export class AcpProviderSessionCreator {
           connection.agent
             .buildSession({
               cwd,
-              mcpServers: sessionCapabilities.mcpServers,
+              mcpServers: providerServers,
               ...setup.metaArg,
               ...(startupBackend.framework.id === 'open-science-agent'
                 ? {
