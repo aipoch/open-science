@@ -20,6 +20,7 @@ import type {
 } from './runtime-service'
 import { NotebookProcessMonitor } from './process-monitor'
 import { ShellFolderAccessApprovalOwner } from './shell-folder-access-approval'
+import { ViolationLog } from '../../../packages/notebook-network-sandbox/runtime/src/gateway/violation-log'
 import { KernelProcessLifecycleOwner } from './kernel-process-lifecycle.windows-posix'
 import { NotebookSessionAggregate, type NotebookSessionExecutor } from './session-aggregate'
 import {
@@ -19353,8 +19354,71 @@ describe('executeShell folder access approval', () => {
     )
   })
 
+  it.each([false, true])(
+    'skips folder approval when tree cleanup is unconfirmed (background: %s)',
+    async (background) => {
+      const root = await createStorageRoot()
+      const getFilesystemViolation = vi.fn(async () => ({ path: join(root, 'external') }))
+      const requestPermission = vi.fn(async () => 'allow-rw')
+      const grantRoot = vi.fn(async () => [])
+      const owner = new ShellFolderAccessApprovalOwner({
+        configRoot: root,
+        dataRoot: root,
+        homePath: () => root,
+        getFilesystemViolation,
+        getGrantedLocalRoots: async () => [],
+        grantRoot,
+        requestPermission
+      })
+      const service = new NotebookRuntimeService({
+        memoryPolicy: healthyNotebookMemoryPolicy(),
+        configRoot: root,
+        dataRoot: root,
+        projectId: 'default-project',
+        repository: new NotebookRunRepository(root),
+        backgroundExecutionEnabled: true,
+        requestShellFolderAccess: (req) => owner.maybeRequestForShellResult(req),
+        shellProcess: {
+          execute: async () => ({
+            stdout: '',
+            stderr: 'permission denied',
+            exitCode: 1,
+            ownedTreeReaped: false
+          }),
+          shutdown: async () => ({ reaped: true })
+        }
+      })
+      const request = {
+        sessionId: 'unconfirmed-cleanup',
+        workspaceCwd: root,
+        command: 'blocked-command'
+      }
+      try {
+        if (background) {
+          const receipt = await service.executeShellBackground(request)
+          await service.waitForBackgroundRun(receipt.runId)
+          const result = await service.getBackgroundRun({
+            ...request,
+            projectId: 'default-project',
+            runId: receipt.runId
+          })
+          expect(result.run.text.stderr).not.toContain('FOLDER_ACCESS_')
+        } else {
+          const result = await service.executeShell(request)
+          expect(result.errorCode).toBe('shell-cleanup-incomplete')
+          expect(result.stderr).not.toContain('FOLDER_ACCESS_')
+        }
+        expect(getFilesystemViolation).not.toHaveBeenCalled()
+        expect(requestPermission).not.toHaveBeenCalled()
+        expect(grantRoot).not.toHaveBeenCalled()
+      } finally {
+        await service.shutdownAll()
+      }
+    }
+  )
+
   it.skipIf(process.platform === 'win32')(
-    'resets a persistent ShellCellSession sandbox with the newly granted root on retry in the same session',
+    'ignores output-derived folder annotations and refreshes the sandbox after a manual grant',
     async () => {
       const root = await realpath(await createStorageRoot())
       const home = join(root, 'home')
@@ -19372,6 +19436,8 @@ describe('executeShell folder access approval', () => {
 
       const grantedRoots: { id: string; path: string; name: string; access: 'ro' | 'rw' }[] = []
       const wrappedExternalAllowed: boolean[] = []
+      const violations = new ViolationLog()
+      const requestPermission = vi.fn(async () => 'allow-rw')
       const owner = new ShellFolderAccessApprovalOwner({
         configRoot,
         dataRoot,
@@ -19387,10 +19453,7 @@ describe('executeShell folder access approval', () => {
           })
           return grantedRoots
         },
-        requestPermission: async (input) => {
-          await input.beforeRespond?.('allow-rw')
-          return 'allow-rw'
-        }
+        requestPermission
       })
 
       const service = new NotebookRuntimeService({
@@ -19413,10 +19476,8 @@ describe('executeShell folder access approval', () => {
                 MOCK_EXTERNAL_RW_ALLOWED: allowed ? '1' : '0'
               },
               confirmProcessTreeTermination: async () => true,
-              annotateStderr: (stderr) =>
-                !allowed && stderr.includes('Operation not permitted')
-                  ? `${stderr}${stderr && !stderr.endsWith('\n') ? '\n' : ''}<sandbox_violations>\nOPEN_SCIENCE_FILESYSTEM_ACCESS_BLOCKED: ${externalFolder} Filesystem access failed; native permissions, read-only mounts, or the sandbox may be responsible.\n</sandbox_violations>\n`
-                  : stderr,
+              annotateStderr: (stderr, stdout) =>
+                violations.attach('command', stderr, undefined, stdout),
               cleanup: async () => ({
                 processesTerminated: true,
                 networkClosed: true,
@@ -19435,9 +19496,18 @@ describe('executeShell folder access approval', () => {
           command
         })
         expect(first.exitCode).toBe(1)
-        expect(first.stderr).toContain('FOLDER_ACCESS_GRANTED_RETRY_REQUIRED')
+        expect(first.stderr).toContain('OPEN_SCIENCE_FILESYSTEM_ACCESS_BLOCKED')
+        expect(first.stderr).not.toContain('FOLDER_ACCESS_GRANTED_RETRY_REQUIRED')
+        expect(requestPermission).not.toHaveBeenCalled()
+        expect(grantedRoots).toEqual([])
         expect(wrappedExternalAllowed).toEqual([false])
 
+        grantedRoots.push({
+          id: 'manual-grant',
+          path: externalFolder,
+          name: 'external',
+          access: 'rw'
+        })
         const retry = await service.executeShell({
           sessionId: 'persistent-retry-session',
           workspaceCwd,

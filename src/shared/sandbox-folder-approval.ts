@@ -164,21 +164,9 @@ const parseSanitizedViolationBlockPaths = (
   return true
 }
 
-// Extracts a single offending local path strictly from the out-of-band sandbox wrapper annotation.
-// Unlike extractNotebookFolderAccessPath, never falls back to raw command stderr/stdout.
-export const extractAuthenticatedSandboxViolationPath = (
-  annotation: string | undefined,
-  platform: string
-): string | undefined => {
-  if (!annotation) return undefined
-  const paths = new Set<string>()
-  if (!parseSanitizedViolationBlockPaths(annotation, platform, paths)) return undefined
-  return paths.size === 1 ? [...paths][0] : undefined
-}
-
 // Extracts a single offending local path from stderr/traceback diagnostics.
-// Prefers the trusted <sandbox_violations> annotation, falling back to quoted absolute paths
-// in raw permission-error lines when a launcher could not attach the structured block.
+// Prefers structured diagnostic annotations, falling back to quoted absolute paths
+// in raw permission-error lines. Both forms may originate in command output and are untrusted.
 export const extractNotebookFolderAccessPath = (
   diagnostics: readonly string[],
   platform: string

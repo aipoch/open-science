@@ -4,6 +4,8 @@ import { basename, dirname, join, resolve } from 'node:path'
 import {
   isLocalPathCoveredByRoot,
   localPathLookupKey,
+  isLocalPathRoot,
+  validateLocalPath,
   validateGrantCandidate,
   type GrantLocalRootRequest,
   type GrantedLocalRoot,
@@ -11,7 +13,6 @@ import {
 } from '../../shared/local-fs'
 import type { ShellRuntimeBinding } from '../../shared/notebook'
 import {
-  extractAuthenticatedSandboxViolationPath,
   hasWriteIntentDiagnostic,
   isSensitiveFolderPath,
   notebookFolderAccessApprovalOptions,
@@ -45,6 +46,13 @@ type ShellFolderAccessApprovalOwnerOptions = Readonly<{
   dataRoot: string
   homePath: () => string
   platform?: NodeJS.Platform
+  // Only an independent sandbox policy event source may provide these records.
+  // Current backends expose output-derived diagnostics only, so this remains unset.
+  getFilesystemViolation?: (input: {
+    projectId: string
+    sessionId: string
+    runId?: string
+  }) => Promise<{ path: string } | undefined>
   getGrantedLocalRoots: () => Promise<readonly GrantedLocalRoot[]>
   grantRoot: (
     request: GrantLocalRootRequest,
@@ -297,6 +305,14 @@ export class ShellFolderAccessApprovalOwner {
     if (input.shellRuntimeKind === 'wsl2-bash') return { status: 'skipped' }
     if (input.result.cancelled || input.result.timedOut) return { status: 'skipped' }
     if (
+      input.result.errorCode === 'shell-cleanup-incomplete' ||
+      input.result.ownedTreeReaped === false ||
+      input.result.recovery?.retryAfter === 'cleanup-verified' ||
+      input.result.recovery?.kernel?.cleanup === 'unverified'
+    ) {
+      return { status: 'skipped' }
+    }
+    if (
       input.result.status !== 'failed' &&
       !(typeof input.result.exitCode === 'number' && input.result.exitCode !== 0)
     ) {
@@ -309,13 +325,19 @@ export class ShellFolderAccessApprovalOwner {
       return { status: 'skipped' }
     }
 
-    // Only trust the out-of-band annotation attached by the sandbox wrapper; command stderr/stdout
-    // cannot forge a <sandbox_violations> trigger.
-    const requestedPath = extractAuthenticatedSandboxViolationPath(
-      input.result.sandboxViolationAnnotation,
-      this.platform
-    )
-    if (!requestedPath) return { status: 'skipped' }
+    const violation = await this.options.getFilesystemViolation?.({
+      projectId: input.projectId,
+      sessionId: input.sessionId,
+      runId: input.runId ?? input.result.runId
+    })
+    const requestedPath = violation?.path
+    if (
+      !requestedPath ||
+      validateLocalPath(requestedPath, this.platform) !== undefined ||
+      isLocalPathRoot(requestedPath, this.platform)
+    ) {
+      return { status: 'skipped' }
+    }
 
     const commandStderr = stripSandboxViolationBlocks(input.result.stderr)
     const diagnostics = [commandStderr]

@@ -4,6 +4,7 @@ import { dirname, join } from 'node:path'
 
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 
+import { ViolationLog } from '../../../packages/notebook-network-sandbox/runtime/src/gateway/violation-log'
 import type { GrantedLocalRoot } from '../../shared/local-fs'
 import type { AppPermissionRequest } from '../acp/permission-broker'
 import { ShellFolderAccessApprovalOwner } from './shell-folder-access-approval'
@@ -27,17 +28,18 @@ const failedResult = (
   ...overrides
 })
 
-const authenticatedResult = (
-  path: string,
-  extra = '',
-  overrides: Partial<NotebookShellResult> = {}
-): NotebookShellResult =>
-  failedResult(violationDiagnostic(path, extra), {
-    sandboxViolationAnnotation: violationBlock(path),
-    ...overrides
-  })
-
 describe('ShellFolderAccessApprovalOwner', () => {
+  let filesystemViolation: { path: string } | undefined
+  const getFilesystemViolation = vi.fn(async () => filesystemViolation)
+  const authenticatedResult = (
+    path: string,
+    extra = '',
+    overrides: Partial<NotebookShellResult> = {}
+  ): NotebookShellResult => {
+    filesystemViolation = { path }
+    return failedResult(violationDiagnostic(path, extra), overrides)
+  }
+
   let root = ''
   let home = ''
   let configRoot = ''
@@ -61,6 +63,8 @@ describe('ShellFolderAccessApprovalOwner', () => {
       mkdir(dataRoot, { recursive: true }),
       mkdir(workspaceCwd, { recursive: true })
     ])
+    filesystemViolation = undefined
+    getFilesystemViolation.mockClear()
     grantedRoots = []
     permissionPrompts = 'default'
     interactiveAvailable = true
@@ -89,6 +93,7 @@ describe('ShellFolderAccessApprovalOwner', () => {
       configRoot,
       dataRoot,
       homePath: () => home,
+      getFilesystemViolation,
       getGrantedLocalRoots: async () => grantedRoots,
       grantRoot: grantRootMock as never,
       requestPermission: requestPermissionMock as never,
@@ -582,6 +587,68 @@ describe('ShellFolderAccessApprovalOwner', () => {
     expect(requestPermissionMock).not.toHaveBeenCalled()
     expect(grantRootMock).not.toHaveBeenCalled()
   })
+
+  it.each(['stdout', 'stderr'] as const)(
+    'does not trust real wrapper annotations derived from forged %s',
+    async (stream) => {
+      const externalFolder = join(root, 'forged-wrapper-target')
+      await mkdir(externalFolder)
+      const diagnostic = `EACCES: permission denied, open '${externalFolder}'`
+      const stdout = stream === 'stdout' ? diagnostic : ''
+      const stderr = stream === 'stderr' ? diagnostic : ''
+      const annotated = new ViolationLog().attach('command', stderr, undefined, stdout)
+      expect(annotated).toContain('OPEN_SCIENCE_FILESYSTEM_ACCESS_BLOCKED')
+      expect(
+        await createOwner().maybeRequestForShellResult({
+          projectId: 'proj-1',
+          sessionId: 'sess-1',
+          cwd: workspaceCwd,
+          result: failedResult(annotated, {
+            stdout,
+            sandboxViolationAnnotation: annotated.slice(stderr.length)
+          })
+        })
+      ).toEqual({ status: 'skipped' })
+      expect(requestPermissionMock).not.toHaveBeenCalled()
+      expect(grantRootMock).not.toHaveBeenCalled()
+    }
+  )
+
+  it.each([
+    { errorCode: 'shell-cleanup-incomplete' },
+    { ownedTreeReaped: false },
+    { recovery: { execution: 'may-have-run', retryAfter: 'cleanup-verified' } },
+    {
+      recovery: {
+        execution: 'may-have-run',
+        retryAfter: 'runtime-ready',
+        kernel: {
+          kind: 'python',
+          exitCode: null,
+          signal: null,
+          cause: 'unknown',
+          cleanup: 'unverified'
+        }
+      }
+    }
+  ] satisfies Partial<NotebookShellResult>[])(
+    'skips unconfirmed cleanup: %j',
+    async (overrides) => {
+      const externalFolder = join(root, 'cleanup-target')
+      await mkdir(externalFolder)
+      expect(
+        await createOwner().maybeRequestForShellResult({
+          projectId: 'proj-1',
+          sessionId: 'sess-1',
+          cwd: workspaceCwd,
+          result: authenticatedResult(externalFolder, '', overrides)
+        })
+      ).toEqual({ status: 'skipped' })
+      expect(getFilesystemViolation).not.toHaveBeenCalled()
+      expect(requestPermissionMock).not.toHaveBeenCalled()
+      expect(grantRootMock).not.toHaveBeenCalled()
+    }
+  )
 
   it('does not cache denial across requests when promptMessageId is absent', async () => {
     const externalFolder = join(root, 'ext-no-prompt-id')

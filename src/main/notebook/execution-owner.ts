@@ -2002,7 +2002,7 @@ class NotebookExecutionOwner {
                 fileEvidence,
                 exitCode: shellResult.exitCode,
                 runtimeStatus: shellResult.runtimeStatus,
-                errorCode: shellResult.errorCode,
+                errorCode: !ownedTreeReaped ? 'shell-cleanup-incomplete' : shellResult.errorCode,
                 recovery: shellResult.recovery,
                 kernelDispatched: shellResult.kernelDispatched,
                 executionStarted: shellResult.executionStarted,
