@@ -2,9 +2,10 @@
 import { createLiteratureTestRenderer } from '../../../../../../test/renderer/literature'
 import { cleanup, fireEvent, screen, waitFor } from '@testing-library/react'
 import { afterEach, beforeAll, expect, it, vi } from 'vitest'
-import type {
-  TeamLiteratureItemDetail,
-  TeamLiteratureSummary
+import {
+  teamLiteratureAttachmentSchema,
+  type TeamLiteratureItemDetail,
+  type TeamLiteratureSummary
 } from '../../../../../shared/team-literature'
 import { TeamLiteratureDetailDialog } from './TeamLiteratureDetailDialog'
 import type { TeamLiteratureController } from './useTeamLiterature'
@@ -98,6 +99,58 @@ const controllerWith = (
   execute,
   errorMessage: (code) => String(code)
 })
+
+it.each([
+  { isTeamAdmin: false, canDeleteItem: false },
+  { isTeamAdmin: false, canDeleteItem: true },
+  { isTeamAdmin: true, canDeleteItem: false }
+])(
+  'uses attachment ACLs before the item and admin fallbacks (%j)',
+  async ({ isTeamAdmin, canDeleteItem }) => {
+    const attachment: TeamLiteratureItemDetail['attachments'][number] = {
+      id: 'attachment-1',
+      kind: 'fullText',
+      title: 'Shared PDF',
+      filename: 'allowed.pdf',
+      content_type: 'application/pdf',
+      size_bytes: 1,
+      sha256: 'a'.repeat(64),
+      page_count: null,
+      created_at: detail.item.created_at
+    }
+    const execute = vi.fn().mockResolvedValue({
+      ok: true,
+      data: {
+        ...detail,
+        can_delete: canDeleteItem,
+        attachments: [
+          { ...attachment, can_delete: true },
+          { ...attachment, id: 'attachment-2', filename: 'denied.pdf', can_delete: false },
+          { ...attachment, id: 'attachment-3', filename: 'legacy.pdf' }
+        ].map((entry) => teamLiteratureAttachmentSchema.parse(entry))
+      }
+    })
+    render(
+      <TeamLiteratureDetailDialog
+        itemId="item-1"
+        controller={{ ...controllerWith(execute), isTeamAdmin }}
+        onClose={vi.fn()}
+        onChanged={vi.fn()}
+        onPreview={vi.fn()}
+        onLinkToProject={vi.fn()}
+        onSaveToPersonal={vi.fn()}
+        onReadWithAgent={vi.fn()}
+      />
+    )
+
+    expect(await screen.findByRole('button', { name: 'Delete allowed.pdf' })).not.toBeNull()
+    expect(screen.getByText(/denied\.pdf/)).not.toBeNull()
+    expect(screen.queryByRole('button', { name: 'Delete denied.pdf' })).toBeNull()
+    expect(Boolean(screen.queryByRole('button', { name: 'Delete legacy.pdf' }))).toBe(
+      isTeamAdmin || canDeleteItem
+    )
+  }
+)
 
 it('resolves a metadata revision conflict with the latest team revision', async () => {
   const execute = vi.fn(async (request: { action: string; expectedMetadataRevision?: number }) => {

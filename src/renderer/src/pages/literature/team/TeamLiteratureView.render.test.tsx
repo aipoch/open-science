@@ -1,16 +1,27 @@
 // @vitest-environment jsdom
 import { createLiteratureTestRenderer } from '../../../../../../test/renderer/literature'
+import { TooltipProvider } from '@/components/ui/tooltip'
 import { act, cleanup, fireEvent, screen, waitFor } from '@testing-library/react'
 import { afterEach, beforeAll, expect, it, vi } from 'vitest'
-import type {
-  TeamLiteratureResponse,
-  TeamLiteratureSummary
+import { create } from 'zustand'
+import {
+  teamLiteratureSummarySchema,
+  type TeamLiteratureResponse,
+  type TeamLiteratureSummary
 } from '../../../../../shared/team-literature'
-import type { TeamLiteratureTarget } from './TeamSidebarSection'
+import { TeamSidebarSection, type TeamLiteratureTarget } from './TeamSidebarSection'
 import { TeamLiteratureView } from './TeamLiteratureView'
-import type { TeamLiteratureController } from './useTeamLiterature'
+import {
+  resetTeamLiteratureSyncMemory,
+  useTeamConnection,
+  useTeamLiterature,
+  type TeamLiteratureController
+} from './useTeamLiterature'
 
-afterEach(cleanup)
+afterEach(() => {
+  cleanup()
+  resetTeamLiteratureSyncMemory()
+})
 beforeAll(() => {
   Element.prototype.scrollIntoView = vi.fn()
   Element.prototype.hasPointerCapture = vi.fn(() => false)
@@ -33,9 +44,7 @@ const team = {
   state: 'authenticated' as const,
   accountId: 'user-1',
   accountName: 'Ada',
-  orgId: 'org-1',
-  role: 'org_admin' as const,
-  orgName: 'Helix Lab'
+  orgId: 'org-1'
 }
 
 const row: TeamLiteratureResponse['list']['items'][number] = {
@@ -89,18 +98,20 @@ const useNavigationStore = Object.assign(
   <Value,>(selector: (state: typeof navigationState) => Value) => selector(navigationState),
   { getState: () => navigationState }
 )
+const useSettingsStore = create(() => ({ team }))
+const teamCommand = vi.fn()
 
-const { render } = createLiteratureTestRenderer({
-  api: { literature: { get: vi.fn() } } as never,
+const { render, renderHook } = createLiteratureTestRenderer({
+  api: { literature: { get: vi.fn(), team: teamCommand } } as never,
   getPreviewFormatForFile: () => 'pdf',
   useProjectStore: useProjectStore as never,
   useNavigationStore: useNavigationStore as never,
+  useSettingsStore: useSettingsStore as never,
   onRecovered: () => () => {}
 })
 
 const controllerWith = (
-  execute: TeamLiteratureController['execute'],
-  overrides: Partial<TeamLiteratureController> = {}
+  execute: TeamLiteratureController['execute']
 ): TeamLiteratureController => ({
   team,
   connectionKey: 'team:connection',
@@ -115,8 +126,7 @@ const controllerWith = (
   syncedResources: undefined,
   refreshSummary: vi.fn(async () => summary),
   execute,
-  errorMessage: (code) => String(code),
-  ...overrides
+  errorMessage: (code) => String(code)
 })
 
 const target: TeamLiteratureTarget = { kind: 'all' }
@@ -199,23 +209,121 @@ it('renders team quota and rows, patches private reading status, and gates destr
   )
 })
 
-it('hides admin-only permanent deletion for members', async () => {
-  const execute = vi.fn(async (request: { action: string }) => {
-    if (request.action === 'list')
-      return { ok: true, data: { total: 1, page: 1, page_size: 25, items: [row] } }
-    return { ok: true, data: {} }
-  }) as unknown as TeamLiteratureController['execute']
-  render(
-    <TeamLiteratureView
-      controller={controllerWith(execute, { isTeamAdmin: false })}
-      target={{ kind: 'trash' }}
-      onSelectTarget={vi.fn()}
-      onBack={vi.fn()}
-      onPreview={vi.fn()}
-    />
+it.each(['org_admin', 'member'] as const)(
+  'gates collection and trash actions for %s',
+  async (role) => {
+    teamCommand.mockImplementation(async (request: { action: string }) => {
+      if (request.action === 'summary')
+        return {
+          ok: true,
+          data: teamLiteratureSummarySchema.parse({
+            ...summary,
+            role,
+            org_name: ' Helix Lab ',
+            collections: [
+              {
+                id: 'team-collection',
+                parent_id: null,
+                name: 'Shared reading',
+                description: '',
+                revision: 1,
+                owner_user_id: 'user-1',
+                active_item_count: 0,
+                created_at: row.item.created_at,
+                updated_at: row.item.updated_at
+              }
+            ]
+          })
+        }
+      if (request.action === 'list')
+        return { ok: true, data: { total: 1, page: 1, page_size: 25, items: [row] } }
+      return {
+        ok: true,
+        data: { journalsSynced: 0, journalsRemoved: 0, stylesSynced: 0, stylesRemoved: 0 }
+      }
+    })
+    function TeamLibrary(): React.JSX.Element {
+      const controller = useTeamLiterature()
+      const trash = { kind: 'trash' } as const
+      return (
+        <>
+          <TeamSidebarSection
+            controller={controller}
+            selected={trash}
+            collapsed={false}
+            navButtonClassName=""
+            onSelect={vi.fn()}
+          />
+          <TeamLiteratureView
+            controller={controller}
+            target={trash}
+            onSelectTarget={vi.fn()}
+            onBack={vi.fn()}
+            onPreview={vi.fn()}
+          />
+        </>
+      )
+    }
+    render(<TeamLibrary />, { wrapper: TooltipProvider })
+    expect(await screen.findByRole('button', { name: 'Team · Helix Lab' })).not.toBeNull()
+    expect(screen.getByRole('button', { name: 'Shared reading' })).not.toBeNull()
+    const collectionActions = { name: 'Collection actions for Shared reading' }
+    if (role === 'org_admin') {
+      expect(screen.getByRole('button', { name: 'New team collection' })).not.toBeNull()
+      fireEvent.keyDown(screen.getByRole('button', collectionActions), { key: 'Enter' })
+      expect(await screen.findByRole('menuitem', { name: 'Rename' })).not.toBeNull()
+      expect(screen.getByRole('menuitem', { name: 'Delete' })).not.toBeNull()
+      fireEvent.keyDown(screen.getByRole('menuitem', { name: 'Rename' }), { key: 'Escape' })
+    } else {
+      expect(screen.queryByRole('button', { name: 'New team collection' })).toBeNull()
+      expect(screen.queryByRole('button', collectionActions)).toBeNull()
+    }
+
+    expect(await screen.findByText('Shared paper')).not.toBeNull()
+    await openRowMenu('Shared paper')
+    expect(await screen.findByRole('menuitem', { name: 'Restore' })).not.toBeNull()
+    expect(Boolean(screen.queryByRole('menuitem', { name: 'Delete permanently' }))).toBe(
+      role === 'org_admin'
+    )
+  }
+)
+
+it('shares the summary and discards a previous account response after switching', async () => {
+  const adminSummary = { ...summary, role: 'org_admin' as const, org_name: 'Helix Lab' }
+  const memberSummary = { ...summary, role: 'member' as const, org_name: 'Other Lab' }
+  const stale = Promise.withResolvers<{ ok: true; data: TeamLiteratureSummary }>()
+  teamCommand.mockImplementation(async (request: { action: string }) =>
+    request.action === 'summary'
+      ? { ok: true, data: useSettingsStore.getState().team === team ? adminSummary : memberSummary }
+      : {
+          ok: true,
+          data: { journalsSynced: 0, journalsRemoved: 0, stylesSynced: 0, stylesRemoved: 0 }
+        }
   )
-  expect(await screen.findByText('Shared paper')).not.toBeNull()
-  await openRowMenu('Shared paper')
-  expect(await screen.findByRole('menuitem', { name: 'Restore' })).not.toBeNull()
-  expect(screen.queryByRole('menuitem', { name: 'Delete permanently' })).toBeNull()
+  const { result } = renderHook(() => ({
+    controller: useTeamLiterature(),
+    connection: useTeamConnection()
+  }))
+  try {
+    await waitFor(() => expect(result.current.connection.isTeamAdmin).toBe(true))
+    expect(result.current.connection.summary).toBe(adminSummary)
+
+    teamCommand.mockReturnValueOnce(stale.promise)
+    act(() => {
+      void result.current.controller.refreshSummary()
+    })
+    act(() => useSettingsStore.setState({ team: { ...team, accountId: 'other-user' } }))
+    expect(result.current.connection.isTeamAdmin).toBe(false)
+    expect(result.current.connection.summary).toBeUndefined()
+    await waitFor(() => expect(result.current.connection.summary).toBe(memberSummary))
+
+    await act(async () => stale.resolve({ ok: true, data: adminSummary }))
+    expect(result.current.controller.isTeamAdmin).toBe(false)
+    expect(result.current.connection.orgName).toBe('Other Lab')
+    act(resetTeamLiteratureSyncMemory)
+    expect(result.current.connection.summary).toBeUndefined()
+  } finally {
+    cleanup()
+    useSettingsStore.setState({ team })
+  }
 })

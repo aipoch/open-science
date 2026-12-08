@@ -96,7 +96,8 @@ export const teamLiteratureAttachmentSchema = z.strictObject({
   size_bytes: count,
   sha256,
   page_count: revision.nullable(),
-  created_at: time
+  created_at: time,
+  can_delete: z.boolean().optional()
 })
 
 const overviewInput = z.strictObject({
@@ -184,6 +185,8 @@ export const teamLiteratureLookupMatchSchema = z.strictObject({
 })
 
 export const teamLiteratureSummarySchema = z.strictObject({
+  role: z.enum(['org_admin', 'member']).optional(),
+  org_name: z.string().optional(),
   quota_bytes: count,
   used_bytes: count,
   max_attachment_bytes: count,

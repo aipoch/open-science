@@ -21,7 +21,7 @@ import {
   LITERATURE_CSL_MAX_BYTES,
   type LiteratureCitationStyleView
 } from '@aipoch/literature-citations/contracts'
-import type { TeamLiteratureController } from './team/useTeamLiterature'
+import { useTeamLiterature, type TeamLiteratureController } from './team/useTeamLiterature'
 import type { TeamLiteratureCitationStyle } from '../../../../shared/team-literature'
 
 type CitationStylesViewProps = Readonly<{
@@ -37,13 +37,35 @@ type CitationStylePreviewState =
   | Readonly<{ status: 'loading' | 'error' }>
   | Readonly<{ status: 'ready'; value: CitationStylePreview }>
 
-const CitationStylesView = ({
+function CitationStylesView(props: CitationStylesViewProps): React.JSX.Element {
+  const { api } = useLiteratureHost()
+  return props.team || typeof api.literature.team !== 'function' ? (
+    <CitationStylesContent {...props} />
+  ) : (
+    <ConnectedCitationStylesView {...props} />
+  )
+}
+
+function ConnectedCitationStylesView(props: CitationStylesViewProps): React.JSX.Element {
+  const { api } = useLiteratureHost()
+  const team = useTeamLiterature({
+    onResourcesSynced: () => {
+      void api.literature.citationStyles({ kind: 'list' }).then(
+        ({ styles }) => props.onStylesChange(styles),
+        () => undefined
+      )
+    }
+  })
+  return <CitationStylesContent {...props} team={team} />
+}
+
+function CitationStylesContent({
   styles,
   onBack,
   onStylesChange,
   embedded = false,
   team
-}: CitationStylesViewProps): React.JSX.Element => {
+}: CitationStylesViewProps): React.JSX.Element {
   const { api: hostApi } = useLiteratureHost()
 
   const { t } = useTranslation()

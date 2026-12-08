@@ -1,7 +1,8 @@
 import { useLiteratureHost, type LiteratureTeamView } from '../renderer-host'
-import { useCallback, useEffect, useRef, useState } from 'react'
+import { useCallback, useEffect, useLayoutEffect, useRef, useState } from 'react'
 import { useTranslation } from 'react-i18next'
 import type { TFunction } from 'i18next'
+import { create } from 'zustand'
 import { buildTeamConnectionKey } from '../../../../../shared/team-cases'
 import type {
   TeamLiteratureErrorCode,
@@ -20,11 +21,22 @@ export type TeamLiteratureRequestInput = WithoutConnectionKey<TeamLiteratureRequ
 type TeamResourcesSynced = TeamLiteratureResponse['syncTeamResources']
 
 // 同一连接只同步一次远端期刊与引用样式，避免每个挂载点重复下载。
-const syncedConnections = new Set<string>()
+const resourceSyncs = new Map<
+  string,
+  { request: Promise<TeamLiteratureResult<TeamResourcesSynced>>; finished?: boolean }
+>()
+const useTeamSummary = create<{
+  connectionKey?: string
+  summary?: TeamLiteratureSummary
+  summaryError?: TeamLiteratureErrorCode
+  request?: Promise<TeamLiteratureResult<TeamLiteratureSummary>>
+}>(() => ({}))
+let connectionReaders = 0
 
-/** 测试在切换夹具连接时重置一次同步记忆。 */
+/** 测试在切换夹具连接时重置摘要与资源同步记忆。 */
 export function resetTeamLiteratureSyncMemory(): void {
-  syncedConnections.clear()
+  resourceSyncs.clear()
+  useTeamSummary.setState(({ connectionKey }) => ({ connectionKey }), true)
 }
 
 export type TeamLibraryStatus = 'signed-out' | 'synced' | 'syncing' | 'unconfigured' | 'offline'
@@ -50,19 +62,50 @@ export type TeamLiteratureController = {
 
 export function useTeamConnection(): Pick<
   TeamLiteratureController,
-  'team' | 'connectionKey' | 'isAuthenticated' | 'isTeamAdmin' | 'orgName' | 'currentUserId'
+  | 'team'
+  | 'connectionKey'
+  | 'isAuthenticated'
+  | 'isTeamAdmin'
+  | 'orgName'
+  | 'currentUserId'
+  | 'summary'
+  | 'summaryLoading'
+  | 'summaryError'
 > {
   const { useSettingsStore } = useLiteratureHost()
   const team = useSettingsStore((state) => state.team)
   const connectionKey = buildTeamConnectionKey(team)
+  const isAuthenticated = team?.state === 'authenticated'
+  const cached = useTeamSummary((state) =>
+    isAuthenticated && state.connectionKey === connectionKey ? state : undefined
+  )
+  const summary = cached?.summary
+
+  useLayoutEffect(() => {
+    connectionReaders += 1
+    return () => {
+      connectionReaders -= 1
+      // 页面关闭期间可能重新登录同一账号，离开最后一个页面后丢弃旧摘要。
+      if (connectionReaders === 0) useTeamSummary.setState({}, true)
+    }
+  }, [])
+
+  useLayoutEffect(() => {
+    if (useTeamSummary.getState().connectionKey !== connectionKey) {
+      useTeamSummary.setState({ connectionKey }, true)
+    }
+  }, [connectionKey])
+
   return {
     team,
     connectionKey,
-    isAuthenticated: team?.state === 'authenticated',
-    // 角色字段由团队视图透传；缺失时按普通成员处理，权限从严。
-    isTeamAdmin: team?.role === 'org_admin',
-    orgName: team?.orgName?.trim() || team?.accountName?.trim() || '',
-    currentUserId: team?.accountId
+    isAuthenticated,
+    isTeamAdmin: summary?.role === 'org_admin' || team?.role === 'org_admin',
+    orgName: summary?.org_name?.trim() || team?.orgName?.trim() || team?.accountName?.trim() || '',
+    currentUserId: team?.accountId,
+    summary,
+    summaryLoading: cached?.request !== undefined,
+    summaryError: cached?.summaryError
   }
 }
 
@@ -133,46 +176,34 @@ export function useTeamLiterature(options?: {
   const { api: hostApi } = useLiteratureHost()
   const { t } = useTranslation()
   const connection = useTeamConnection()
-  const [summary, setSummary] = useState<TeamLiteratureSummary>()
-  const [summaryLoading, setSummaryLoading] = useState(false)
-  const [summaryError, setSummaryError] = useState<TeamLiteratureErrorCode>()
+  const { connectionKey, isAuthenticated, summary, summaryError } = connection
   const [syncing, setSyncing] = useState(false)
   const [syncedResources, setSyncedResources] = useState<TeamResourcesSynced>()
   const generation = useRef(0)
-  const mounted = useRef(true)
   const optionsRef = useRef(options)
   useEffect(() => {
     optionsRef.current = options
   }, [options])
 
-  useEffect(() => {
-    mounted.current = true
-    return () => {
-      mounted.current = false
-    }
-  }, [])
-
-  useEffect(() => {
+  useLayoutEffect(() => {
     generation.current += 1
-    // eslint-disable-next-line react-hooks/set-state-in-effect -- 连接切换时必须立即清空旧团队摘要。
-    setSummary(undefined)
-    setSummaryError(undefined)
+    // eslint-disable-next-line react-hooks/set-state-in-effect -- 切换连接时清空资源同步状态。
     setSyncedResources(undefined)
     setSyncing(false)
-  }, [connection.connectionKey])
+  }, [connectionKey])
 
   const teamCommand = hostApi.literature.team
   const execute = useCallback(
     async <Request extends TeamLiteratureRequestInput>(
       request: Request
     ): Promise<TeamLiteratureResult<TeamLiteratureResponse[Request['action']]>> => {
-      if (!connection.isAuthenticated || typeof teamCommand !== 'function')
+      if (!isAuthenticated || typeof teamCommand !== 'function')
         return { ok: false, error: 'unavailable' }
       const requestGeneration = generation.current
       try {
         const result = await teamCommand({
           ...request,
-          connectionKey: connection.connectionKey
+          connectionKey
         } as TeamLiteratureRequest)
         if (requestGeneration !== generation.current) return { ok: false, error: 'cancelled' }
         return result as TeamLiteratureResult<TeamLiteratureResponse[Request['action']]>
@@ -180,56 +211,55 @@ export function useTeamLiterature(options?: {
         return { ok: false, error: 'unknown' }
       }
     },
-    [connection.connectionKey, connection.isAuthenticated, teamCommand]
+    [connectionKey, isAuthenticated, teamCommand]
   )
 
   const refreshSummary = useCallback(async (): Promise<TeamLiteratureSummary | undefined> => {
-    if (!connection.isAuthenticated) return undefined
-    const requestGeneration = generation.current
-    setSummaryLoading(true)
-    const result = await execute({ action: 'summary' })
-    if (requestGeneration !== generation.current) return undefined
-    if (mounted.current) setSummaryLoading(false)
-    if (!result.ok) {
-      if (mounted.current) setSummaryError(result.error)
+    if (!isAuthenticated || useTeamSummary.getState().connectionKey !== connectionKey) {
       return undefined
     }
-    if (mounted.current) {
-      setSummary(result.data)
-      setSummaryError(undefined)
+    const request = execute({ action: 'summary' })
+    useTeamSummary.setState({ request })
+    const result = await request
+    // 请求已被刷新、切换连接或重置取代时，旧响应不再写入摘要。
+    if (useTeamSummary.getState().request !== request) return undefined
+    if (!result.ok) {
+      useTeamSummary.setState({ request: undefined, summaryError: result.error })
+      return undefined
     }
+    useTeamSummary.setState({ request: undefined, summary: result.data, summaryError: undefined })
     return result.data
-  }, [connection.isAuthenticated, execute])
+  }, [connectionKey, isAuthenticated, execute])
 
   useEffect(() => {
-    if (!connection.isAuthenticated) return
-    // eslint-disable-next-line react-hooks/set-state-in-effect -- 摘要读取在异步回调中更新状态。
-    void refreshSummary()
-  }, [connection.connectionKey, connection.isAuthenticated, refreshSummary])
+    if (isAuthenticated && !useTeamSummary.getState().request) void refreshSummary()
+  }, [isAuthenticated, refreshSummary])
 
   useEffect(() => {
-    if (!connection.isAuthenticated || summary === undefined) return
-    if (syncedConnections.has(connection.connectionKey)) return
+    if (!isAuthenticated || summary === undefined) return
+    const sync = resourceSyncs.get(connectionKey) ?? {
+      request: execute({ action: 'syncTeamResources' })
+    }
+    if (sync.finished) return
+    resourceSyncs.set(connectionKey, sync)
     let current = true
     // eslint-disable-next-line react-hooks/set-state-in-effect -- 资源同步开始时显示状态指示。
     setSyncing(true)
-    void execute({ action: 'syncTeamResources' }).then(
-      (result) => {
-        if (!current) return
-        setSyncing(false)
-        if (!result.ok) return
-        syncedConnections.add(connection.connectionKey)
-        setSyncedResources(result.data)
-        optionsRef.current?.onResourcesSynced?.(result.data)
-      },
-      () => {
-        if (current) setSyncing(false)
+    void sync.request.then((result) => {
+      if (resourceSyncs.get(connectionKey) === sync) {
+        if (result.ok) sync.finished = true
+        else resourceSyncs.delete(connectionKey)
       }
-    )
+      if (!current) return
+      setSyncing(false)
+      if (!result.ok || resourceSyncs.get(connectionKey) !== sync) return
+      setSyncedResources(result.data)
+      optionsRef.current?.onResourcesSynced?.(result.data)
+    })
     return () => {
       current = false
     }
-  }, [connection.connectionKey, connection.isAuthenticated, execute, summary])
+  }, [connectionKey, isAuthenticated, execute, summary])
 
   const status: TeamLibraryStatus = !connection.isAuthenticated
     ? 'signed-out'
@@ -246,9 +276,6 @@ export function useTeamLiterature(options?: {
 
   return {
     ...connection,
-    summary,
-    summaryLoading,
-    summaryError,
     status,
     syncedResources,
     refreshSummary,

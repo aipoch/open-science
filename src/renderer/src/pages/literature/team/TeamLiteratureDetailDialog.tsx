@@ -955,7 +955,7 @@ export function TeamLiteratureDetailDialog({
                       )}
                       {t('Preview or download')}
                     </Button>
-                    {detail.can_delete || controller.isTeamAdmin ? (
+                    {(attachment.can_delete ?? (controller.isTeamAdmin || detail.can_delete)) ? (
                       <Button
                         type="button"
                         variant="ghost"

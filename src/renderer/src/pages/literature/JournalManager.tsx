@@ -54,24 +54,42 @@ import { useJournalDatasetActions } from './journals/useJournalDatasetActions'
 import { useJournalEditing } from './journals/useJournalEditing'
 import { useJournalEntries } from './journals/useJournalEntries'
 import { useJournalImport } from './journals/useJournalImport'
-import type { TeamLiteratureController } from './team/useTeamLiterature'
+import { useTeamLiterature, type TeamLiteratureController } from './team/useTeamLiterature'
 import type { TeamLiteratureJournalDataset } from '../../../../shared/team-literature'
 
 const REVIEW_PAGE_SIZE = 25
 
-export const JournalManager = memo(function JournalManager({
-  onClose,
-  onOpenItem,
-  embedded = false,
-  active: isActive = true,
-  team
-}: {
+type JournalManagerProps = {
   onClose: () => void
   onOpenItem: (id: string, initiator?: HTMLElement) => void | Promise<void>
   embedded?: boolean
   active?: boolean
   team?: TeamLiteratureController
-}): React.JSX.Element {
+}
+
+export const JournalManager = memo(function JournalManager(
+  props: JournalManagerProps
+): React.JSX.Element {
+  const { api } = useLiteratureHost()
+  return props.team || typeof api.literature.team !== 'function' ? (
+    <JournalManagerContent {...props} />
+  ) : (
+    <ConnectedJournalManager {...props} />
+  )
+})
+
+function ConnectedJournalManager(props: JournalManagerProps): React.JSX.Element {
+  const team = useTeamLiterature()
+  return <JournalManagerContent {...props} team={team} />
+}
+
+function JournalManagerContent({
+  onClose,
+  onOpenItem,
+  embedded = false,
+  active: isActive = true,
+  team
+}: JournalManagerProps): React.JSX.Element {
   const { setJournalSourceYear, refreshJournalAttributes } = useJournalStore()
 
   const host = useLiteratureHost()
@@ -1346,4 +1364,4 @@ export const JournalManager = memo(function JournalManager({
       {teamDialogs}
     </>
   )
-})
+}
