@@ -794,6 +794,15 @@ const composeAcpRuntimePromptOwners = (
             return false
           }
         }
+        const promptMessageId = request.provenanceContext?.promptMessageId
+        const releaseNotebookRoute =
+          options.mcpHttpHost?.openCodeNotebookRoute && promptMessageId
+            ? base.sessionCapabilities.bindOpenCodeNotebookTurn(
+                appSessionId,
+                providerSessionId,
+                promptMessageId
+              )
+            : undefined
         let stopObservation: (() => void) | undefined
         const release = intent.observeViolations(credential, () => {
           if (!isCurrent()) return
@@ -826,6 +835,7 @@ const composeAcpRuntimePromptOwners = (
         const onUserCancellation = (): void => release.acceptUserCancellation()
         signal.addEventListener('abort', onUserCancellation, { once: true })
         return () => {
+          releaseNotebookRoute?.()
           release()
           stopObservation?.()
           // The logical interaction can still be draining already dispatched Notebook work.

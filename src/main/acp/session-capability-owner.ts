@@ -1665,6 +1665,22 @@ export class AcpSessionCapabilityOwner {
     return this.shellRuntimeBindings.get(appSessionId)
   }
 
+  bindOpenCodeNotebookTurn(
+    appSessionId: string,
+    providerSessionId: string,
+    promptMessageId: string
+  ): (() => void) | undefined {
+    const routingId = this.notebookRoutingIds.get(appSessionId)
+    return routingId
+      ? this.options.mcpHttpHost?.bindOpenCodeNotebookTurn(
+          routingId,
+          providerSessionId,
+          appSessionId,
+          promptMessageId
+        )
+      : undefined
+  }
+
   mcpServersFor(appSessionId: string): readonly McpServer[] {
     return this.mcpServers.get(appSessionId)?.servers ?? []
   }

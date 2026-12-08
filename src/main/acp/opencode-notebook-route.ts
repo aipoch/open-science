@@ -1,0 +1,220 @@
+import { randomUUID } from 'node:crypto'
+import type { IncomingMessage, ServerResponse } from 'node:http'
+import type { Client } from '@modelcontextprotocol/sdk/client/index.js'
+import { z } from 'zod'
+import { readBoundedJsonBody, ResourceBudgetExceededError } from '../resource-budget'
+const replInput = z
+  .object({
+    code: z.string(),
+    background: z.boolean().optional(),
+    timeoutMs: z.number().int().positive().optional()
+  })
+  .strict()
+
+const invocation = z
+  .object({
+    sessionID: z.string().min(1),
+    callID: z.string().min(1),
+    turn: z.string().optional()
+  })
+  .strict()
+
+type Turn = {
+  id: string
+  sessionId: string
+  promptMessageId: string
+  client: Pick<Client, 'callTool' | 'listTools'>
+  catalog?: Promise<boolean>
+  pending: Map<string, z.infer<typeof replInput> | 'waiting' | 'spent'>
+  lifetime: AbortController
+}
+
+async function hasNotebookTool(turn: Turn): Promise<boolean> {
+  let cursor: string | undefined
+  do {
+    const page = await turn.client.listTools({ cursor }, { signal: turn.lifetime.signal })
+    if (page.tools.some((tool) => tool.name === 'repl_execute')) return true
+    cursor = page.nextCursor
+  } while (cursor)
+  return false
+}
+
+function reply(response: ServerResponse, status: number, body: unknown): void {
+  if (!response.destroyed)
+    response.writeHead(status, { 'content-type': 'application/json' }).end(JSON.stringify(body))
+}
+
+// One instance belongs to one provider process. The provider sends only its native identifiers.
+// The code passed to MCP comes exclusively from the desktop approval for this exact call.
+export class OpenCodeNotebookRoute {
+  private readonly turns = new Map<string, Turn>()
+
+  constructor(
+    readonly connection: { endpoint: string; token: string },
+    private readonly onClose: () => void
+  ) {}
+
+  bindHttpTurn(
+    providerSessionId: string,
+    sessionId: string,
+    promptMessageId: string,
+    endpoint: string,
+    hostToken: string
+  ): () => void {
+    const lifetime = new AbortController()
+    const connect = async (): Promise<Client> => {
+      const [{ Client }, { StreamableHTTPClientTransport }] = await Promise.all([
+        import('@modelcontextprotocol/sdk/client/index.js'),
+        import('@modelcontextprotocol/sdk/client/streamableHttp.js')
+      ])
+      lifetime.signal.throwIfAborted()
+      const client = new Client({ name: 'open-science-managed-notebook', version: '1' })
+      const close = (): void => {
+        void client.close().catch(() => undefined)
+      }
+      lifetime.signal.addEventListener('abort', close, { once: true })
+      try {
+        await client.connect(
+          new StreamableHTTPClientTransport(new URL(endpoint), {
+            requestInit: { headers: { authorization: 'Bearer ' + hostToken } }
+          }),
+          { signal: lifetime.signal }
+        )
+        lifetime.signal.throwIfAborted()
+        return client
+      } catch (error) {
+        lifetime.signal.removeEventListener('abort', close)
+        await client.close().catch(() => undefined)
+        throw error
+      }
+    }
+    let pending: Promise<Client> | undefined
+    const client = (): Promise<Client> =>
+      (pending ??= connect().catch((error) => {
+        pending = undefined
+        throw error
+      }))
+    return this.bindTurn(
+      providerSessionId,
+      sessionId,
+      promptMessageId,
+      {
+        listTools: async (...args) => (await client()).listTools(...args),
+        callTool: async (...args) => (await client()).callTool(...args)
+      },
+      () => lifetime.abort()
+    )
+  }
+
+  bindTurn(
+    providerSessionId: string,
+    sessionId: string,
+    promptMessageId: string,
+    client: Pick<Client, 'callTool' | 'listTools'>,
+    onRelease?: () => void
+  ): () => void {
+    for (const [providerId, previous] of this.turns) {
+      if (providerId === providerSessionId || previous.sessionId === sessionId) {
+        this.turns.delete(providerId)
+        previous.lifetime.abort()
+      }
+    }
+    const turn: Turn = {
+      id: randomUUID(),
+      sessionId,
+      promptMessageId,
+      client,
+      pending: new Map(),
+      lifetime: new AbortController()
+    }
+    if (onRelease) turn.lifetime.signal.addEventListener('abort', onRelease, { once: true })
+    this.turns.set(providerSessionId, turn)
+    return () => {
+      if (this.turns.get(providerSessionId) === turn) this.turns.delete(providerSessionId)
+      turn.lifetime.abort()
+    }
+  }
+
+  authorize(
+    approval: {
+      sessionId: string
+      promptMessageId: string
+      toolCallId: string
+      method: string
+      executionInput?: unknown
+    },
+    invocationId: string | undefined
+  ): void {
+    if (!invocationId || approval.method !== 'executeControl') return
+    const turn = Array.from(this.turns.values()).find(
+      (candidate) => candidate.sessionId === approval.sessionId
+    )
+    if (
+      !turn ||
+      turn.promptMessageId !== approval.promptMessageId ||
+      turn.pending.get(approval.toolCallId) !== 'waiting'
+    )
+      return
+    const input = replInput.safeParse(approval.executionInput)
+    if (input.success) turn.pending.set(approval.toolCallId, input.data)
+  }
+
+  close(): void {
+    this.onClose()
+    for (const turn of this.turns.values()) turn.lifetime.abort()
+    this.turns.clear()
+  }
+
+  async handle(request: IncomingMessage, response: ServerResponse): Promise<void> {
+    if (request.method !== 'POST') return reply(response, 405, { error: 'POST required.' })
+    let body: unknown
+    try {
+      body = await readBoundedJsonBody(request, 8192)
+    } catch (error) {
+      return reply(response, error instanceof ResourceBudgetExceededError ? 413 : 400, {
+        error: 'Invalid invocation.'
+      })
+    }
+    const parsed = invocation.safeParse(body)
+    if (!parsed.success) return reply(response, 400, { error: 'Invalid invocation.' })
+    const { sessionID, callID, turn: expectedTurn } = parsed.data
+    const turn = this.turns.get(sessionID)
+    if (!turn) return reply(response, 404, { error: 'Notebook turn unavailable.' })
+    if (expectedTurn === undefined) {
+      // Only a tool actually mounted for this Session can enter desktop approval.
+      turn.catalog ??= hasNotebookTool(turn).catch(() => {
+        turn.catalog = undefined
+        return false
+      })
+      if (!(await turn.catalog) || this.turns.get(sessionID) !== turn || response.destroyed)
+        return reply(response, 404, { error: 'Notebook tool unavailable.' })
+      if (turn.pending.has(callID)) return reply(response, 409, { error: 'Call already pending.' })
+      turn.pending.set(callID, 'waiting')
+      return reply(response, 200, { turn: turn.id })
+    }
+    const approved = turn.pending.get(callID)
+    if (expectedTurn !== turn.id || typeof approved !== 'object')
+      return reply(response, 403, { error: 'No current approval for this call.' })
+    turn.pending.set(callID, 'spent')
+    const disconnected = new AbortController()
+    const onClose = (): void => disconnected.abort()
+    response.once('close', onClose)
+    try {
+      if (response.destroyed) return
+      const result = await turn.client.callTool(
+        { name: 'repl_execute', arguments: approved },
+        undefined,
+        {
+          signal: AbortSignal.any([disconnected.signal, turn.lifetime.signal]),
+          onprogress: () => {
+            /* Keep a live Notebook request active while its host reports progress. */
+          },
+          resetTimeoutOnProgress: true
+        }
+      )
+      reply(response, 200, { content: result.content, isError: result.isError === true })
+    } finally {
+      response.off('close', onClose)
+    }
+  }
+}
