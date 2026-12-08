@@ -57,6 +57,22 @@ const callBefore = (first: string, second: string): void => {
 }
 
 describe('production application command wiring', () => {
+  it('requires a compatible engine for dictation and closes cleanup-only model owners', () => {
+    const source = compact(
+      between(ipcSource, 'const engines = selectDictationEngines()', 'const localModels =')
+    )
+    expect(source).toContain(
+      'const speechModels = engines.recognized.length ? createLocalModelOwner('
+    )
+    expect(source).toContain(
+      'const dictation = engines.recommended && speechModels ? createDictationOwner(speechModels, whisper) : undefined'
+    )
+    expect(source).toContain('if (speechModels) await modules.add(speechModels, (owner) =>')
+    expect(source).toContain(
+      'if (dictation) await dictation.close() else await Promise.all([owner.close(), whisper?.close()])'
+    )
+  })
+
   it('constructs each domain once at the root without composing domains inside each other', () => {
     const domains = readdirSync(resolve(projectRoot, 'src/main/composition'))
       .filter((name) => name.endsWith('.ts') && !name.endsWith('.test.ts'))

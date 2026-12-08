@@ -455,12 +455,16 @@ export const createApplicationModules = async (
       recognizedRevisions: [whisperRevision],
       requireRecommendedRevision: true
     })
-  const dictation = speechModels && createDictationOwner(speechModels, whisper)
-  if (dictation)
-    await modules.add(dictation, (owner) => ({
+  const dictation =
+    engines.recommended && speechModels ? createDictationOwner(speechModels, whisper) : undefined
+  if (speechModels)
+    await modules.add(speechModels, (owner) => ({
       name: 'composer-dictation',
       capability: undefined,
-      dispose: () => owner.close()
+      dispose: async () => {
+        if (dictation) await dictation.close()
+        else await Promise.all([owner.close(), whisper?.close()])
+      }
     }))
   const localModels = createLocalModelApi(
     documentReading.localModelOwner,
