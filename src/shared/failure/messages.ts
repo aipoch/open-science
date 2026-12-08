@@ -1,3 +1,5 @@
+import type { ProviderErrorReason } from '@aipoch/providers/errors'
+
 export const CALL_STACK_LIMIT_MESSAGE = 'Maximum call stack size exceeded'
 
 export const INTERRUPTED_TURN_ERROR = 'This turn was interrupted. Resume to continue.'
@@ -78,22 +80,22 @@ export const PROVIDER_CONNECTION_FAILED_PREFIX = 'Could not connect to the model
 export const PROVIDER_RESPONSE_INTERRUPTED_MESSAGE = 'API Error: Connection closed mid-response'
 export const PROVIDER_RESPONSE_TIMEOUT_MESSAGE = 'Model response timed out'
 
-// Codex retains only the message of a retried bridge 5xx. Tag completed upstream HTTP responses.
+// Some agents retain only the message of a completed upstream HTTP failure.
 export const upstreamHttpErrorPrefix = (status: number): string => `Upstream HTTP ${status}: `
 
-/** Preserve the HTTP origin when external SDKs flatten an error envelope to its message. */
+/** Preserve HTTP status and reason when an SDK flattens the envelope to its message. */
 export const upstreamHttpErrorBody = (
   status: number,
-  code = 'provider_error',
+  code: ProviderErrorReason = 'provider_error',
   excerpt?: string
 ): {
-  error: { type: 'upstream_error'; status: number; code: string; message: string }
+  error: { type: 'upstream_error'; status: number; code: ProviderErrorReason; message: string }
 } => ({
   error: {
     type: 'upstream_error',
     status,
     code,
-    message: excerpt && status < 500 ? excerpt : upstreamHttpErrorPrefix(status) + (excerpt ?? code)
+    message: upstreamHttpErrorPrefix(status) + code + (excerpt ? `: ${excerpt}` : '')
   }
 })
 

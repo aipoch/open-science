@@ -159,9 +159,25 @@ const sliceBalancedJson = (message: string, start: number): string | undefined =
   return undefined
 }
 
-// Extracts the provider's own `{ error: { message, type } }` payload when the wrapper carries one, so
-// we can show the human message instead of a raw JSON blob. Returns undefined for a text-only wrapper.
+const readFlattenedUpstreamDetail = (message: string): UpstreamDetail | undefined => {
+  const match = /^Upstream HTTP ([45]\d{2}): ([a-z_]+)(?:: (.*))?$/.exec(message)
+  const code = readProviderErrorCode(match?.[2])
+  if (!match || !code) return undefined
+  return {
+    type: 'upstream_error',
+    status: Number(match[1]),
+    code,
+    text: providerErrorExcerpt(match[3]) ?? ''
+  }
+}
+
+// Recover provider details from either a wrapped JSON envelope or the flattened bridge message.
 const extractUpstreamDetail = (message: string): UpstreamDetail | undefined => {
+  const flatDetail = readFlattenedUpstreamDetail(
+    stripWrapperPrefixes(message).replace(/^(?:api error:\s*[45]\d{2}\b\s*:?|forbidden:)\s*/i, '')
+  )
+  if (flatDetail) return flatDetail
+
   const braceStart = message.indexOf('{')
 
   if (braceStart === -1) return undefined
@@ -202,6 +218,9 @@ const extractUpstreamDetail = (message: string): UpstreamDetail | undefined => {
         ? err.status
         : undefined
     const wrappedStatus = message.slice(0, braceStart).match(/\b([45]\d{2})\b/)?.[1]
+    const bridgeDetail = nestedStatus === undefined ? undefined : readFlattenedUpstreamDetail(text)
+    if (bridgeDetail && bridgeDetail.status === nestedStatus && bridgeDetail.code === code)
+      return bridgeDetail
 
     return {
       text,
@@ -273,7 +292,7 @@ const codexServiceFailure = (
     return { origin: 'provider', code: 'overloaded_error', model, provider, text: data.message }
   if (data?.codexErrorInfo !== 'other' || typeof data.message !== 'string') return undefined
   const match =
-    /^unexpected status (403|408|5\d{2}) [^:\r\n]+: (.*), url: http:\/\/127\.0\.0\.1:\d+\/v1\/responses$/s.exec(
+    /^unexpected status ([45]\d{2}) [^:\r\n]+: (.*), url: http:\/\/127\.0\.0\.1:\d+\/v1\/responses$/s.exec(
       data.message
     )
   if (!match) return undefined
@@ -293,11 +312,21 @@ const codexServiceFailure = (
     }
   if (status === 504 && detail === PROVIDER_RESPONSE_TIMEOUT_MESSAGE)
     return { origin: 'provider', status, model, provider, code: 'request_timeout' }
+  const bridgeDetail = readFlattenedUpstreamDetail(detail)
+  if (bridgeDetail?.status === status)
+    return {
+      origin: 'provider',
+      status,
+      model,
+      provider,
+      code: bridgeDetail.code,
+      ...(bridgeDetail.text ? { responseMessage: bridgeDetail.text, text: bridgeDetail.text } : {})
+    }
+  // Older bridges prefix the excerpt without a code for these upstream statuses.
+  if (status < 500 && status !== 403 && status !== 408) return undefined
   const prefix = upstreamHttpErrorPrefix(status)
   if (!detail.startsWith(prefix)) return undefined
   const message = detail.slice(prefix.length)
-  const bridgeCode = readProviderErrorCode(message)
-  if (bridgeCode) return { origin: 'provider', status, model, provider, code: bridgeCode }
   const { reason } = normalizeProviderError({ message }, status)
   if (
     reason === 'permission_denied' ||
@@ -353,19 +382,25 @@ export const describePromptError = (
   if (isProviderNotFound(error, raw, detail)) {
     const providerText = safeProviderErrorDetail(detail?.text ?? stripWrapperPrefixes(raw))
     const modelPart = ctx.model ? ` for model "${ctx.model}"` : ''
+    const responsePart = providerText ? ` Provider response: ${providerText}` : ''
 
-    return `${PROVIDER_RESOURCE_NOT_FOUND_PREFIX}${modelPart}. The model name or endpoint is likely incorrect — check it in Settings → Model. Provider response: ${providerText}`
+    return `${PROVIDER_RESOURCE_NOT_FOUND_PREFIX}${modelPart}. The model name or endpoint is likely incorrect — check it in Settings → Model.${responsePart}`
   }
 
-  // Preserve structured provider messages while leaving untagged ACP/runtime errors unchanged.
+  // Render decoded details from confirmed provider failures.
   if (
-    (isApiError(error) || isProviderErrorKind(error) || isClaudeProviderApiError(error)) &&
-    detail?.text
+    detail &&
+    (isApiError(error) ||
+      isProviderErrorKind(error) ||
+      isClaudeProviderApiError(error) ||
+      (facts.origin === 'provider' && detail.type === 'upstream_error'))
   ) {
-    const modelPart = ctx.model ? ` for model "${ctx.model}"` : ''
-    const statusPart = detail.status ? ` (HTTP ${detail.status})` : ''
-
-    return `Provider error${modelPart}${statusPart}: ${safeProviderErrorDetail(detail.text)}`
+    if (detail.text) {
+      const modelPart = ctx.model ? ` for model "${ctx.model}"` : ''
+      const statusPart = detail.status ? ` (HTTP ${detail.status})` : ''
+      return `Provider error${modelPart}${statusPart}: ${safeProviderErrorDetail(detail.text)}`
+    }
+    if (detail.type === 'upstream_error' && detail.status) return `HTTP ${detail.status}`
   }
 
   return raw
@@ -596,8 +631,8 @@ export const collectPromptFailureFacts = (
     : taggedProvider || providerWrapper || authenticationFailure
       ? 'provider'
       : 'agent-runtime'
-  // Our compatibility bridge deliberately transports deterministic upstream failures as HTTP 400.
-  // Only its typed envelope, inside a confirmed provider failure, can restore the original status.
+  // A compatibility bridge can transport an upstream failure as HTTP 400. Restore the original
+  // status from its envelope or message inside a confirmed provider failure.
   // OpenCode can retain the HTTP status label while dropping the numeric field.
   const namedStatus =
     taggedProvider && /^\s*(?:Internal error:\s*)?Forbidden(?:\s*:|\s*$)/i.test(text)
@@ -644,9 +679,8 @@ export const collectPromptFailureFacts = (
       return { origin, ...identity, code: reason }
     if (
       upstream?.type === 'upstream_error' &&
-      status !== undefined &&
       readProviderErrorCode(upstream.code) &&
-      responseText === upstreamHttpErrorPrefix(status) + upstream.code
+      !responseText
     )
       return { origin, ...identity, code: upstream.code }
     if (status === 502 && responseText === PROVIDER_RESPONSE_INTERRUPTED_MESSAGE)

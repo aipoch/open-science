@@ -67,15 +67,15 @@ async function sendModelRequest(
 describe('xAI OAuth provider bridge', () => {
   it.each([
     [502, 'server_error', undefined],
-    [503, 'server_error', undefined],
+    [503, 'server_error', 'server_error', 'The model is overloaded'],
     [524, 'request_timeout', undefined],
     [403, 'permission_denied', undefined],
     [403, 'content_filtered', 'content_policy_violation'],
     [429, 'rate_limit_exceeded', undefined],
-    [429, 'insufficient_quota', 'insufficient_quota']
+    [429, 'insufficient_quota', 'insufficient_quota', 'Too many requests']
   ] as const)(
     'preserves upstream HTTP %i, %s and the validated request ID',
-    async (status, reason, code) => {
+    async (status, reason, code, excerpt?: string) => {
       warn.mockClear()
       const gateway = createServer((_request, response) => {
         response.writeHead(status, {
@@ -86,7 +86,9 @@ describe('xAI OAuth provider bridge', () => {
         })
         response.end(
           code
-            ? JSON.stringify({ error: { code, message: 'private provider message' } })
+            ? JSON.stringify({
+                error: { code, message: excerpt ? `${excerpt} (private detail)` : 'private detail' }
+              })
             : '<html>private gateway page</html>'
         )
       })
@@ -103,7 +105,11 @@ describe('xAI OAuth provider bridge', () => {
         expect(response.headers.has('request-id')).toBe(false)
         expect(response.headers.has('set-cookie')).toBe(false)
         const body = await response.json()
-        expect(body.error).toMatchObject({ code: reason, status })
+        expect(body.error).toMatchObject({
+          code: reason,
+          status,
+          message: `Upstream HTTP ${status}: ${reason}${excerpt ? `: ${excerpt}` : ''}`
+        })
         expect(JSON.stringify(body)).not.toMatch(/private|SyntaxError|Unexpected token/)
         expect(warn).toHaveBeenCalledExactlyOnceWith(
           'loopback request failed',

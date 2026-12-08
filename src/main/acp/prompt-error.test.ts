@@ -1,5 +1,6 @@
 import { recordModelHttpDenial } from '../settings/provider-failure-observation'
 import { classifyFailure } from '../../shared/failure/classify'
+import { upstreamHttpErrorBody } from '../../shared/failure/messages'
 import { readPersistedFailure } from '../../shared/session-persistence/turn-outcome'
 import { describe, expect, it } from 'vitest'
 import { RequestError } from '@agentclientprotocol/sdk'
@@ -631,6 +632,45 @@ describe('compatibility bridge upstream status preservation', () => {
     }
   )
 
+  const { error: quotaError } = upstreamHttpErrorBody(
+    429,
+    'insufficient_quota',
+    'Too many requests'
+  )
+  const codexMessage = `unexpected status 429 Too Many Requests: ${quotaError.message}, url: http://127.0.0.1:43210/v1/responses`
+  it.each([
+    [
+      'Codex',
+      RequestError.internalError({ message: codexMessage, codexErrorInfo: 'other' }, codexMessage)
+    ],
+    [
+      'Claude Code',
+      RequestError.internalError({ errorKind: 'unknown' }, `API Error: 429 ${quotaError.message}`)
+    ],
+    [
+      'OpenCode',
+      RequestError.internalError({ service: 'session', errorName: 'APIError' }, quotaError.message)
+    ]
+  ] as const)('%s recovers upstream details from a flattened error', (_framework, error) => {
+    expect(classifyFailure(collectPromptFailureFacts(error))).toMatchObject({
+      reason: 'configuration/billing',
+      responseMessage: 'Too many requests',
+      diagnostics: { status: 429, code: 'insufficient_quota' }
+    })
+    const description = describePromptError(error)
+    expect(description).toContain('Too many requests')
+    expect(description).not.toMatch(/127\.0\.0\.1|insufficient_quota/)
+  })
+
+  it('retains content filtering when OpenCode flattens a Forbidden bridge response', () => {
+    const { error: body } = upstreamHttpErrorBody(403, 'content_filtered')
+    const error = agentError(`Internal error: Forbidden: ${body.message}`)
+    expect(classifyFailure(collectPromptFailureFacts(error))).toMatchObject({
+      reason: 'input/content-filtered',
+      diagnostics: { status: 403, code: 'content_filtered' }
+    })
+  })
+
   it('does not attribute a local response conversion failure to upstream HTTP', () => {
     const message =
       'unexpected status 502 Bad Gateway: The model service returned invalid JSON., url: http://127.0.0.1:43210/v1/responses'
@@ -784,9 +824,9 @@ describe('compatibility bridge upstream status preservation', () => {
   )
 
   it('attributes a confirmed upstream stack error to the model service', () => {
-    const body = JSON.stringify({
-      error: { type: 'upstream_error', message: 'Maximum call stack size exceeded', status: 400 }
-    })
+    const body = JSON.stringify(
+      upstreamHttpErrorBody(400, 'provider_error', 'Maximum call stack size exceeded')
+    )
     const failure = classifyFailure(
       collectPromptFailureFacts(agentError('Internal error: ' + body, { message: body }))
     )
