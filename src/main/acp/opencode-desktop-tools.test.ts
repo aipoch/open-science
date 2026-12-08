@@ -47,7 +47,9 @@ it('registers one shared catalog per directory and forwards admitted calls to th
     expect(enabled.env[notebookRouteEndpointEnv]).toContain('/opencode/notebook')
     expect(enabled.env[notebookRouteTokenEnv]).toBe(host.openCodeNotebookRoute?.connection.token)
     expect(enabled.opencodeConfigFiles).toEqual(
-      expect.arrayContaining([expect.objectContaining({ path: expect.stringMatching(/notebook\.mjs$/) })])
+      expect.arrayContaining([
+        expect.objectContaining({ path: expect.stringMatching(/notebook\.mjs$/) })
+      ])
     )
     const gateway = host.desktopTools!
     const { token } = await host.ensureStarted()

@@ -8,10 +8,7 @@ import type { McpServer } from '@agentclientprotocol/sdk'
 import type { Client } from '@modelcontextprotocol/sdk/client/index.js'
 import type { StreamableHTTPServerTransport } from '@modelcontextprotocol/sdk/server/streamableHttp.js'
 import type { Tool } from '@modelcontextprotocol/sdk/types.js'
-import {
-  appMcpServerAliases,
-  appMcpServerNames
-} from '../agent-framework/app-mcp-names'
+import { appMcpServerAliases, appMcpServerNames } from '../agent-framework/app-mcp-names'
 import type { ResolvedAgentBackend } from '../agent-framework'
 import { LOCAL_RESOURCE_BUDGETS, readBoundedJsonBody } from '../resource-budget'
 
