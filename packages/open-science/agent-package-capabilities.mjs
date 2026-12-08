@@ -356,7 +356,7 @@ async function packageStatus(snapshot, expected, signal) {
       ...status,
       ...failure,
       completionStatus: 'failed',
-      retryable: false,
+      retryable: Boolean(snapshot.cleanupPending),
       ...(snapshot.cleanupPending ? { next: status.next } : {})
     }
   }
@@ -505,7 +505,7 @@ async function requirePackageOperations(
     throw new AgentError('unsupported_capability', { requiresUser: true })
 }
 
-async function checkAutomaticImport({ sourcePath, expectedProfile }, context) {
+export async function checkAutomaticImport({ sourcePath, expectedProfile }, context) {
   const { getClient, hasCapability, signal } = context
   const blocked = (reason, message, action) => ({
     automaticImportReady: false,

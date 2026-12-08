@@ -1,8 +1,6 @@
 /* eslint-disable @typescript-eslint/explicit-function-return-type */
 import { randomUUID } from 'node:crypto'
-import { constants } from 'node:fs'
-import { access, stat } from 'node:fs/promises'
-import { isAbsolute, resolve } from 'node:path'
+import { isAbsolute } from 'node:path'
 import { setTimeout as delay } from 'node:timers/promises'
 import { fileURLToPath } from 'node:url'
 import { z } from 'zod'
@@ -17,7 +15,7 @@ import {
   updateModelHandoff
 } from './agent-model-handoff.mjs'
 import { projectAgentNotebookReadiness, readinessActions } from './agent-notebook-readiness.mjs'
-import { getAgentPackageCapabilities } from './agent-package-capabilities.mjs'
+import { checkAutomaticImport, getAgentPackageCapabilities } from './agent-package-capabilities.mjs'
 import {
   computeHostKeyRecovery,
   openBrowser,
@@ -1012,59 +1010,8 @@ const setupCodes = [
   'provider_not_ready'
 ]
 
-const checkDoctorPackage = async ({ sourcePath, expectedProfile }, client, signal) => {
-  const path = resolve(sourcePath)
-  try {
-    if (!(await stat(path)).isFile()) throw new Error('not a file')
-    await access(path, constants.R_OK)
-  } catch {
-    return {
-      automaticImportReady: false,
-      reason: 'source_unavailable',
-      message: 'The selected .science file is not readable by this CLI or MCP process.',
-      next: [{ action: 'choose_local_package_path' }]
-    }
-  }
-
-  let source
-  try {
-    source = await client.checkAgentPackageSource(path, { signal })
-  } catch {
-    return {
-      automaticImportReady: false,
-      reason: 'backend_unavailable',
-      message: 'The service did not confirm access to the selected .science file.',
-      next: [{ action: 'check_profile' }]
-    }
-  }
-  const profile = source?.profile ?? client.configRoot
-  if (expectedProfile && profile && resolve(expectedProfile) !== resolve(profile)) {
-    return {
-      automaticImportReady: false,
-      reason: 'profile_mismatch',
-      message: 'The service Profile does not match the Profile requested for import.',
-      next: [{ action: 'check_profile' }]
-    }
-  }
-  if (source?.sourceReadable !== true) {
-    return {
-      automaticImportReady: false,
-      reason: 'source_unavailable',
-      message: 'The service cannot read or validate the selected .science file.',
-      next: [{ action: 'choose_local_package_path' }]
-    }
-  }
-  return {
-    automaticImportReady: true,
-    ...(profile ? { profile } : {}),
-    next: []
-  }
-}
-
-async function doctor(
-  { language, sourcePath, expectedProfile },
-  { getClient, configRoot, registryRoot, mcpVersion, mcpCapabilityDigests, signal }
-) {
+async function doctor({ language, sourcePath, expectedProfile }, context) {
+  const { getClient, configRoot, registryRoot, mcpVersion, mcpCapabilityDigests, signal } = context
   const client = await getClient()
   const profile = client.configRoot ?? configRoot
   const [report, deliveryDirectory] = await Promise.all([
@@ -1072,7 +1019,7 @@ async function doctor(
     inspectAgentDeliveryDirectory(profile)
   ])
   const packageCheck = sourcePath
-    ? await checkDoctorPackage({ sourcePath, expectedProfile }, client, signal)
+    ? await checkAutomaticImport({ sourcePath, expectedProfile }, context)
     : undefined
   const notebook = projectAgentNotebookReadiness(report?.checks?.notebook, profile, language)
   const runtime = report?.checks?.runtime

@@ -5909,6 +5909,7 @@ it.each(['succeeded', 'failed'] as const)(
       result: {
         completionStatus,
         cleanupPending: true,
+        retryable: true,
         diagnostic: { cleanup: 'retry_unconfirmed' },
         ...session
       }

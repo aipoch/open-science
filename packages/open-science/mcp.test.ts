@@ -1206,49 +1206,58 @@ it('explains the public sourcePath when import_session receives packagePath', as
   expect(JSON.stringify(result.structuredContent)).toContain('research.science')
 })
 
-it('checks package import readiness before continuation checks in doctor', async () => {
-  const profile = await mkdtemp(join(tmpdir(), 'osci-doctor-import-'))
-  cleanup.push(() => rm(profile, { recursive: true, force: true }))
-  const sourcePath = join(profile, 'research.science')
-  await writeFile(sourcePath, 'source package')
-  const sdk = {
-    configRoot: profile,
-    health: vi.fn().mockResolvedValue({
+it.each([true, false])(
+  'checks package import support in doctor (supported: %s)',
+  async (supported) => {
+    const profile = await mkdtemp(join(tmpdir(), 'osci-doctor-import-'))
+    cleanup.push(() => rm(profile, { recursive: true, force: true }))
+    const sourcePath = join(profile, 'research.science')
+    await writeFile(sourcePath, 'source package')
+    const sdk = {
       configRoot: profile,
-      taskCapabilities: ['agent-package-import']
-    }),
-    doctor: vi.fn().mockResolvedValue({
-      ready: true,
-      checks: {
-        runtime: { status: 'ready' },
-        provider: { status: 'ready' },
-        notebook: { status: 'ready' }
-      },
-      next: []
-    }),
-    checkAgentPackageSource: vi.fn().mockResolvedValue({
-      profile,
-      sourceReadable: true
-    })
-  }
-  const { client } = await groupedHarness(vi.fn().mockResolvedValue(sdk), 'core', {
-    configRoot: profile
-  })
-
-  const result = await client.callTool({
-    name: 'doctor',
-    arguments: { sourcePath, expectedProfile: profile }
-  })
-
-  expect(result.isError).not.toBe(true)
-  expect(result.structuredContent).toMatchObject({
-    result: {
-      readiness: { import: 'ready' },
-      checks: { import: { automaticImportReady: true, profile } }
+      health: vi.fn().mockResolvedValue({
+        configRoot: profile,
+        taskCapabilities: supported ? ['agent-package-import'] : ['agent-package-import-readiness']
+      }),
+      doctor: vi.fn().mockResolvedValue({
+        ready: true,
+        checks: {
+          runtime: { status: 'ready' },
+          provider: { status: 'ready' },
+          notebook: { status: 'ready' }
+        },
+        next: []
+      }),
+      checkAgentPackageSource: vi.fn().mockResolvedValue({
+        profile,
+        sourceReadable: true
+      })
     }
-  })
-  expect(sdk.checkAgentPackageSource).toHaveBeenCalledWith(sourcePath, expect.any(Object))
-})
+    const { client } = await groupedHarness(vi.fn().mockResolvedValue(sdk), 'core', {
+      configRoot: profile
+    })
+
+    const result = await client.callTool({
+      name: 'doctor',
+      arguments: { sourcePath, expectedProfile: profile }
+    })
+
+    expect(result.isError).not.toBe(true)
+    expect(result.structuredContent).toMatchObject({
+      result: {
+        readiness: { import: supported ? 'ready' : 'blocked' },
+        checks: {
+          import: supported
+            ? { automaticImportReady: true, profile }
+            : { automaticImportReady: false, reason: 'backend_unsupported' }
+        }
+      }
+    })
+    if (supported)
+      expect(sdk.checkAgentPackageSource).toHaveBeenCalledWith(sourcePath, expect.any(Object))
+    else expect(sdk.checkAgentPackageSource).not.toHaveBeenCalled()
+  }
+)
 
 it('keeps the package import check in Core and rejects caller-supplied version overrides', async () => {
   const { client: core } = await groupedHarness(vi.fn(), 'core', { version: '1.3.5' })
