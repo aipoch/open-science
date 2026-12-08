@@ -35,6 +35,7 @@ import {
   fullTextUrl
 } from './full-text-download.js'
 
+const MAX_ARCHIVE_PDF_ENTRIES = 4
 const isPdfBytes = (bytes: Buffer): boolean => bytes.subarray(0, 5).toString('ascii') === '%PDF-'
 // Both Europe PMC and the PMC open-access bucket name the article by its PMCID.
 const candidatePmcid = (candidate: Candidate): string | undefined => {
@@ -47,8 +48,21 @@ const candidatePmcid = (candidate: Candidate): string | undefined => {
     return undefined
   }
 }
-const extractPdfFromArchive = (archive: Buffer, maxBytes: number): Buffer | undefined => {
-  const files = unzipSync(archive, { filter: ({ name }) => /\.pdf$/iu.test(name) })
+export const extractPdfFromArchive = (archive: Buffer, maxBytes: number): Buffer | undefined => {
+  let remainingBytes = maxBytes
+  let pdfEntries = 0
+  // fflate calls the filter before decompressing, so a declared expansion cannot allocate
+  // an unbounded buffer. Keep the post-decompression check as defense in depth.
+  const files = unzipSync(archive, {
+    filter: ({ name, originalSize }) => {
+      if (!/\.pdf$/iu.test(name) || pdfEntries >= MAX_ARCHIVE_PDF_ENTRIES) return false
+      if (!Number.isSafeInteger(originalSize) || originalSize < 0 || originalSize > remainingBytes)
+        return false
+      pdfEntries += 1
+      remainingBytes -= originalSize
+      return true
+    }
+  })
   for (const data of Object.values(files)) {
     const pdf = Buffer.from(data.buffer, data.byteOffset, data.byteLength)
     if (pdf.length <= maxBytes && isPdfBytes(pdf)) return pdf

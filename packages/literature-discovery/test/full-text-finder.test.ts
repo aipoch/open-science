@@ -10,6 +10,7 @@ import {
 } from '../src/contracts.js'
 
 import {
+  extractPdfFromArchive,
   LiteratureFullTextFinder,
   type LiteratureFullTextFinderOptions
 } from '../src/full-text-finder.js'
@@ -291,6 +292,19 @@ describe('Literature full-text discovery and attachment', () => {
       )
     }
   )
+  it('bounds archive expansion before decompressing PDF entries', () => {
+    const pdf = Buffer.from('%PDF-1.7\nok')
+    expect(
+      extractPdfFromArchive(Buffer.from(zipSync({ 'paper.pdf': new Uint8Array(pdf) })), 1024)
+    ).toEqual(pdf)
+    expect(
+      extractPdfFromArchive(Buffer.from(zipSync({ 'oversized.pdf': new Uint8Array(2048) })), 1024)
+    ).toBeUndefined()
+    const valid = new Uint8Array(600)
+    valid.set(Buffer.from('%PDF-1.7\n'))
+    const cumulative = zipSync({ 'first.pdf': new Uint8Array(600), 'second.pdf': valid })
+    expect(extractPdfFromArchive(Buffer.from(cumulative), 1024)).toBeUndefined()
+  })
   it('falls back to the Europe PMC bulk archive when the PMC open-access copy is unavailable', async () => {
     const { finder, options, item } = setup()
     const s3 = 'https://pmc-oa-opendata.s3.amazonaws.com/PMC12345.1/paper.pdf'
