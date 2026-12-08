@@ -256,6 +256,7 @@ export function composeCommandDependencies({
       literatureOverview: researchCatalog.literatureOverview,
       literatureOverviewBatch: researchCatalog.literatureOverviewBatch,
       journalAttributes: researchCatalog.journalAttributes,
+      teamLiterature: researchCatalog.teamLiterature,
       literatureBatchJobs: researchCatalog.literatureBatchJobs,
       literatureCitationFormatter: researchCatalog.literatureCitationFormatter,
       literatureReferenceResolver: researchCatalog.literatureReferenceResolver,

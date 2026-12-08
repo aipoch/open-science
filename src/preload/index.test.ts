@@ -446,6 +446,7 @@ describe('preload bridge — public surface inventory', () => {
       'literature.supplementAttachment',
       'literature.supplementAttachmentProgress',
       'literature.supplements',
+      'literature.team',
       'literature.transact',
       'localFs.getRoots',
       'localFs.grantRoot',

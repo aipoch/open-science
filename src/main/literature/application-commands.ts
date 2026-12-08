@@ -1,3 +1,8 @@
+import {
+  teamLiteratureContract,
+  type TeamLiteratureRequest,
+  type TeamLiteratureResult
+} from '../../shared/team-literature'
 import type { OverviewBatchRequest, OverviewBatch } from '../../shared/literature-overview-batch'
 import type {
   LiteratureOverviewRequest,
@@ -85,6 +90,7 @@ type LiteratureCommandOwner = Readonly<{
     signal?: AbortSignal
   ): Promise<LiteraturePdfImportReceipt>
   journals(request: JournalRequest): Promise<JournalResult>
+  team(request: TeamLiteratureRequest, signal: AbortSignal): Promise<TeamLiteratureResult>
   collect(request: CollectorRequest, signal?: AbortSignal): Promise<CollectorResult>
   exportRecord(request: LiteratureExportRecordRequest): Promise<LiteratureExportRecordResult>
   jobs(request: LiteratureJobRequest): Promise<LiteratureJobsResult>
@@ -137,6 +143,11 @@ const literatureApplicationCommands = Object.freeze({
     readonly [PdfAddToLiteratureRequest],
     LiteraturePdfImportReceipt
   >('literature:add-pdf', pdfAddToLiteratureContract),
+  team: defineApplicationCommand<
+    'literature:team',
+    readonly [TeamLiteratureRequest],
+    TeamLiteratureResult
+  >('literature:team', teamLiteratureContract),
   journals: defineApplicationCommand<
     'literature:journals',
     readonly [JournalRequest],
@@ -270,6 +281,7 @@ const literatureApplicationCommands = Object.freeze({
 const literatureApplicationCommandGroup = defineApplicationCommandGroup('literature', [
   literatureApplicationCommands.getCandidateStates,
   literatureApplicationCommands.journals,
+  literatureApplicationCommands.team,
   literatureApplicationCommands.collect,
   literatureApplicationCommands.exportRecord,
   literatureApplicationCommands.jobs,
@@ -356,6 +368,8 @@ const registerLiteratureApplicationCommands = (
       'literature:collect': ({ args, callerLease }) =>
         run(() => owner.collect(args[0], AbortSignal.any([callerLease.signal, lifetime.signal]))),
       'literature:get-candidate-states': ({ args }) => run(() => owner.getCandidateStates(args[0])),
+      'literature:team': ({ args, callerLease }) =>
+        run(() => owner.team(args[0], AbortSignal.any([callerLease.signal, lifetime.signal]))),
       'literature:journals': ({ args }) => run(() => owner.journals(args[0])),
       'literature:export-record': ({ args }) => run(() => owner.exportRecord(args[0])),
       'literature:jobs': ({ args }) => run(() => owner.jobs(args[0])),

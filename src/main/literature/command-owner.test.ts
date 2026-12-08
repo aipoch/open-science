@@ -227,6 +227,16 @@ describe('Literature command workflows', () => {
     expect(broadcastToRenderers).not.toHaveBeenCalled()
   })
 
+  it('routes Team literature requests with the caller signal', async () => {
+    const result = { ok: false, error: 'unavailable' }
+    const teamLiterature = { execute: vi.fn().mockResolvedValue(result) }
+    const owner = createLiteratureCommandOwner({ teamLiterature } as unknown as Services)
+    const request = { action: 'summary' as const }
+    const signal = new AbortController().signal
+    await expect(owner.team(request, signal)).resolves.toBe(result)
+    expect(teamLiterature.execute).toHaveBeenCalledWith(request, signal)
+  })
+
   it('routes journal requests through the dataset service', async () => {
     const result = { datasets: [] }
     const journalAttributes = { run: vi.fn().mockResolvedValue(result) }

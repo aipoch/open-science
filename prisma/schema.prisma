@@ -670,6 +670,7 @@ model LiteratureItem {
   smartAssessments         LiteratureSmartAssessment[]
   smartOverrides           LiteratureSmartOverride[]
   journalBinding           JournalItemBinding?
+  teamLiteratureLinks      TeamLiteratureLocalLink[]
 
   @@index([deletedAt, updatedAt])
   @@index([mergedIntoItemId])
@@ -1536,6 +1537,7 @@ model JournalDataset {
   fieldsJson String
   importedAt DateTime              @default(now())
   entries    JournalDatasetEntry[]
+  teamLink   TeamJournalDatasetLink?
 
   @@unique([source, year])
 }
@@ -1673,4 +1675,31 @@ model ScheduleMutationReceipt {
   expiresAt  DateTime
 
   @@index([expiresAt])
+}
+
+model TeamJournalDatasetLink {
+  datasetId        String         @id
+  teamScopeKey     String
+  remoteId         String
+  remoteRevision   Int
+  remoteSha256     String
+  displaySource    String
+  ownerDisplayName String         @default("")
+  syncedAt         DateTime       @default(now())
+  dataset          JournalDataset @relation(fields: [datasetId], references: [id], onDelete: Cascade)
+
+  @@unique([teamScopeKey, remoteId])
+  @@index([teamScopeKey])
+}
+
+model TeamLiteratureLocalLink {
+  teamScopeKey           String
+  remoteItemId           String
+  localItemId            String
+  syncedMetadataRevision Int            @default(1)
+  syncedAt               DateTime       @default(now())
+  localItem              LiteratureItem @relation(fields: [localItemId], references: [id], onDelete: Cascade)
+
+  @@id([teamScopeKey, remoteItemId])
+  @@index([localItemId])
 }

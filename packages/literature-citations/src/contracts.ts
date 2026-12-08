@@ -188,7 +188,7 @@ const literatureCitationStyleViewSchema = z
   .object({
     id: nonEmptyTextSchema,
     title: nonEmptyTextSchema,
-    source: z.enum(['built-in', 'custom']),
+    source: z.enum(['built-in', 'team', 'custom']),
     summary: optionalTextSchema,
     rights: optionalTextSchema,
     preview: literatureCitationStylePreviewSchema.optional()

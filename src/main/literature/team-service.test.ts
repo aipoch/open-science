@@ -1,0 +1,559 @@
+import { mkdtemp, readFile, readdir, rm, writeFile } from 'node:fs/promises'
+import { tmpdir } from 'node:os'
+import { join } from 'node:path'
+import { gzipSync } from 'node:zlib'
+import type { PrismaClient } from '@prisma/client'
+import { afterEach, describe, expect, it, vi } from 'vitest'
+import { literatureItemInputSchema } from '@aipoch/literature-library/contracts'
+import type { TeamView } from '../../shared/team'
+import { buildTeamConnectionKey } from '../../shared/team-cases'
+import type {
+  TeamLiteratureAttachment,
+  TeamLiteratureItemDetail,
+  TeamLiteratureSummary
+} from '../../shared/team-literature'
+import { migrateApplicationDatabase } from '../database/migration-service'
+import { createProjectDbClient } from '../projects/prisma-client'
+import { fetchTeamLiteratureBlob, TeamApi } from '../settings/team-api'
+import { ContentRepository } from '../storage/content-repository'
+import { LiteratureCatalog } from './catalog'
+import { JournalAttributes } from './journal-attributes'
+import { digest } from './team-files'
+import { TeamLiteratureService, buildTeamLiteratureScopeKey } from './team-service'
+
+const serverUrl = 'https://team.example.test'
+const timestamp = '2026-12-08T12:00:00Z'
+const org = 'organization_001'
+const itemId = 'literature_001'
+const signedIn: TeamView = {
+  state: 'authenticated',
+  serverUrl,
+  orgId: org,
+  accountId: 'account_001'
+}
+const person = { id: 'account_001', display_name: 'Team member' }
+const json = (data: unknown, status = 200): Response => Response.json(data, { status })
+const emptySummary: TeamLiteratureSummary = {
+  quota_bytes: 1024,
+  used_bytes: 0,
+  max_attachment_bytes: 256,
+  active_item_count: 0,
+  trash_item_count: 0,
+  collections: [],
+  journal_datasets: [],
+  citation_styles: []
+}
+const detail = (): TeamLiteratureItemDetail => ({
+  item: {
+    id: itemId,
+    title: 'Shared bibliography',
+    itemType: 'book',
+    abstract: '',
+    issued_text: '',
+    issued_year: null,
+    container_title: '',
+    short_title: '',
+    language: '',
+    rights: '',
+    url: '',
+    accessed_at: null,
+    citation_key: null,
+    extra: '',
+    creators: [],
+    identifiers: [],
+    collection_ids: [],
+    type_fields: {},
+    metadata_revision: 1,
+    status: 'active',
+    deleted_at: null,
+    created_at: timestamp,
+    updated_at: timestamp
+  },
+  owner: person,
+  updated_by: person,
+  user_state: {
+    reading_status: 'read',
+    rating: 5,
+    personal_note: 'Team-only note',
+    updated_at: timestamp
+  },
+  has_pdf: false,
+  has_overview: false,
+  retracted: false,
+  can_delete: true,
+  attachments: [],
+  sources: [],
+  publication_check: {},
+  journal_binding: null,
+  overviews: {}
+})
+
+function asset(bytes: Uint8Array | string): { sha256: string; size_bytes: number } {
+  return { sha256: digest(bytes), size_bytes: Buffer.byteLength(bytes) }
+}
+
+function attachmentFor(bytes: string): TeamLiteratureAttachment {
+  return {
+    id: 'attachment_001',
+    kind: 'supplement',
+    title: 'Supplement',
+    filename: 'supplement.txt',
+    content_type: 'text/plain',
+    page_count: null,
+    created_at: timestamp,
+    ...asset(bytes)
+  }
+}
+
+const cleanup: (() => Promise<void>)[] = []
+afterEach(async () => {
+  for (const release of cleanup.splice(0).reverse()) await release()
+})
+
+async function fixture(
+  fetch: typeof globalThis.fetch,
+  download?: typeof globalThis.fetch
+): Promise<{
+  root: string
+  db: PrismaClient
+  service: TeamLiteratureService
+  catalog: LiteratureCatalog
+  journals: JournalAttributes
+  contentRepository: ContentRepository
+  changed: ReturnType<typeof vi.fn>
+  changeView: (view: TeamView) => void
+}> {
+  const root = await mkdtemp(join(tmpdir(), 'team-literature-service-'))
+  const db: PrismaClient = createProjectDbClient(root)
+  cleanup.push(async () => {
+    await db.$disconnect()
+    await rm(root, { recursive: true, force: true })
+  })
+  await migrateApplicationDatabase(db)
+  let view = signedIn
+  const api = new TeamApi({ fetch })
+  const contentRepository = new ContentRepository({
+    storageRoot: root,
+    getClient: async () => db,
+    references: {
+      findReferencedIds: async () => new Set<string>(),
+      hasReferences: async () => false
+    }
+  })
+  const catalog = new LiteratureCatalog(async () => db, undefined, contentRepository)
+  const journals = new JournalAttributes(
+    async () => db,
+    undefined,
+    () => service.getActiveTeamScopeKey()
+  )
+  const changed = vi.fn()
+  const service = new TeamLiteratureService({
+    teamAccountOwner: {
+      getView: () => view,
+      teamLiterature: (request, signal) =>
+        api.teamLiterature(serverUrl, 'test-token', request, signal)
+    },
+    getPrismaClient: async () => db,
+    getStorageRoot: () => root,
+    literatureCatalog: catalog,
+    journalAttributes: journals,
+    contentRepository,
+    onChanged: changed,
+    download: (url, signal) => fetchTeamLiteratureBlob(url, signal, download)
+  })
+  service.handleTeamViewChanged()
+  cleanup.push(
+    () => journals.dispose(),
+    () => service.dispose()
+  )
+  return {
+    root,
+    db,
+    service,
+    catalog,
+    journals,
+    contentRepository,
+    changed,
+    changeView: (next: TeamView) => {
+      view = next
+      service.handleTeamViewChanged()
+    }
+  }
+}
+
+describe('Team literature service', () => {
+  it('shares bibliographic fields and sanitized sources, probes by digest, and resumes without duplicate attachments', async () => {
+    const bytes = 'Purchased supplement placeholder'
+    const attachment = attachmentFor(bytes)
+    const remote = detail()
+    const fetch = vi.fn<typeof globalThis.fetch>(async (url, init) => {
+      const path = new URL(String(url)).pathname
+      if (path.endsWith('/items')) {
+        const payload = JSON.parse(String(init?.body))
+        expect(payload.item).toMatchObject({ title: 'Personal bibliography', itemType: 'book' })
+        expect(payload.sources).toEqual([
+          {
+            provider: 'index',
+            rawMetadata: { fields: [{ publicKey: 'shared value' }] }
+          }
+        ])
+        expect(String(init?.body)).not.toMatch(
+          /private|personalNote|readingStatus|rating|annotation/iu
+        )
+        return json({ ...remote, reused: remote.attachments.length > 0 }, 201)
+      }
+      if (new Headers(init?.headers).get('content-type') === 'application/json') {
+        expect(JSON.parse(String(init?.body))).toMatchObject({
+          kind: 'attachment',
+          item_id: itemId,
+          sha256: digest(bytes)
+        })
+        return json({ error: { code: 'BLOB_NOT_FOUND' } }, 409)
+      }
+      const multipart = await new Response(init?.body, { headers: init?.headers }).formData()
+      expect(await (multipart.get('file') as File).text()).toBe(bytes)
+      expect(multipart.get('provenance')).toBeNull()
+      remote.attachments = [attachment]
+      return json({ attachment, instant: false }, 201)
+    })
+    const { service, catalog, contentRepository, db, root } = await fixture(fetch)
+    const local = literatureItemInputSchema.parse({
+      itemType: 'book',
+      title: 'Personal bibliography',
+      personalNote: 'private text',
+      rating: 4,
+      typeFields: { reading_status: 'private state', edition: 'first' }
+    })
+    const {
+      itemIds: [localItemId]
+    } = await catalog.importLinkedItem(
+      local,
+      [
+        {
+          provider: 'index',
+          rawMetadata: {
+            fields: [{ publicKey: 'shared value', Pdf_Annotations: ['private markup'], rating: 5 }]
+          }
+        }
+      ],
+      async () => {}
+    )
+    const path = join(root, attachment.filename)
+    await writeFile(path, bytes)
+    await contentRepository.withPublishedContent(
+      { sourcePath: path, contentType: 'text/plain' },
+      (content) =>
+        catalog.attachContent({
+          itemId: localItemId,
+          contentBlobId: content.id,
+          kind: attachment.kind,
+          title: attachment.title,
+          filename: attachment.filename,
+          contentType: attachment.content_type,
+          sizeBytes: attachment.size_bytes,
+          checksum: digest(bytes)
+        })
+    )
+    const request = {
+      action: 'shareFromLocal',
+      localItemIds: [localItemId],
+      includeAttachments: true
+    } as const
+    await expect(
+      service.execute({ ...request, localItemIds: [localItemId] })
+    ).resolves.toMatchObject({
+      ok: true,
+      data: { items: [{ localItemId, remoteItemId: itemId, attachmentsUploaded: 1 }] }
+    })
+    await expect(
+      service.execute({ ...request, localItemIds: [localItemId] })
+    ).resolves.toMatchObject({
+      ok: true,
+      data: { items: [{ reused: true, attachmentsUploaded: 0 }] }
+    })
+    expect(fetch).toHaveBeenCalledTimes(4)
+    await expect(db.teamLiteratureLocalLink.findFirst()).resolves.toMatchObject({
+      teamScopeKey: buildTeamLiteratureScopeKey(serverUrl, org),
+      remoteItemId: itemId,
+      localItemId
+    })
+    expect((await catalog.get(localItemId))?.item.personalNote).toBe('private text')
+  })
+
+  it('materializes concurrent requests once, links a project and syncs without replacing personal state', async () => {
+    const remote = detail()
+    const payload = 'Supplement bytes'
+    const attachment = attachmentFor(payload)
+    remote.attachments.push(attachment)
+    const download = vi.fn<typeof globalThis.fetch>().mockImplementation(async (_url, init) => {
+      expect(init).toMatchObject({ redirect: 'error', credentials: 'omit' })
+      expect(new Headers(init?.headers).has('authorization')).toBe(false)
+      return new Response(payload)
+    })
+    const fetch: typeof globalThis.fetch = async (url) =>
+      new URL(String(url)).pathname.endsWith('/downloads')
+        ? json({
+            ...asset(payload),
+            url: 'https://assets.example.test/file?signature=temporary',
+            expires_at: timestamp,
+            filename: attachment.filename
+          })
+        : json(remote)
+    const { service, catalog, db } = await fixture(fetch, download)
+    const project = await db.project.create({ data: { name: 'Current project' } })
+    const request = {
+      action: 'materializeToLocal' as const,
+      itemId,
+      projectId: project.id,
+      includeAttachments: true
+    }
+    const [first, repeat] = await Promise.all([service.execute(request), service.execute(request)])
+    if (!first.ok) throw new Error('Materialize failed: ' + first.error)
+    expect(first.data).toMatchObject({ created: true, synced: false, syncedMetadataRevision: 1 })
+    const { localItemId } = first.data
+    expect(repeat).toMatchObject({ ok: true, data: { created: false, localItemId } })
+    expect(download).toHaveBeenCalledTimes(1)
+    const local = (await catalog.get(localItemId))!
+    expect(local).toMatchObject({
+      projectIds: [project.id],
+      readingStatus: 'unread',
+      item: { rating: 0, personalNote: '' },
+      attachments: [{ title: 'Supplement', versions: [{ filename: 'supplement.txt' }] }]
+    })
+    await catalog.transact({
+      kind: 'update-item',
+      itemId: localItemId,
+      expectedMetadataRevision: local.metadataRevision,
+      item: { ...local.item, personalNote: 'Local-only note', rating: 3 }
+    })
+    remote.item.metadata_revision = 2
+    remote.item.title = 'Revised remote title'
+    await expect(service.execute({ action: 'get', itemId })).resolves.toMatchObject({
+      ok: true,
+      data: {
+        cachedAttachmentIds: [attachment.id],
+        localLink: { localItemId, syncedMetadataRevision: 1, hasRemoteUpdate: true }
+      }
+    })
+    await expect(service.execute({ ...request, syncIfOutdated: true })).resolves.toMatchObject({
+      ok: true,
+      data: { localItemId, created: false, synced: true, syncedMetadataRevision: 2 }
+    })
+    expect((await catalog.get(localItemId))?.item).toMatchObject({
+      title: 'Revised remote title',
+      personalNote: 'Local-only note',
+      rating: 3
+    })
+    expect(await db.literatureItem.count()).toBe(1)
+    expect(download).toHaveBeenCalledTimes(1)
+  })
+
+  it('rejects corrupt downloads without publishing a cache file and reuses only verified bytes', async () => {
+    const remote = detail()
+    const payload = 'Good bytes'
+    const attachment = attachmentFor(payload)
+    remote.attachments = [attachment]
+    const download = vi
+      .fn<typeof globalThis.fetch>()
+      .mockResolvedValueOnce(new Response('Fake bytes'))
+      .mockResolvedValueOnce(new Response(payload))
+      .mockResolvedValueOnce(new Response(payload))
+    const fetch: typeof globalThis.fetch = async (url) =>
+      new URL(String(url)).pathname.endsWith('/downloads')
+        ? json({
+            ...asset(payload),
+            url: 'https://assets.example.test/file',
+            expires_at: timestamp,
+            filename: attachment.filename
+          })
+        : json(remote)
+    const { service, root } = await fixture(fetch, download)
+    const request = {
+      action: 'ensureAttachmentCached' as const,
+      itemId,
+      attachmentId: attachment.id
+    }
+    await expect(service.execute(request)).resolves.toEqual({
+      ok: false,
+      error: 'invalid-download'
+    })
+    const directory = join(
+      root,
+      'team-literature',
+      buildTeamLiteratureScopeKey(serverUrl, org),
+      'blobs'
+    )
+    expect(await readdir(directory)).toEqual([])
+    const path = join(directory, digest(payload))
+    await expect(service.execute(request)).resolves.toMatchObject({
+      ok: true,
+      data: { filePath: path }
+    })
+    await service.execute(request)
+    expect(download).toHaveBeenCalledTimes(2)
+    await writeFile(path, 'Fake bytes')
+    await expect(service.execute(request)).resolves.toMatchObject({ ok: true })
+    expect(await readFile(path, 'utf8')).toBe(payload)
+    expect(download).toHaveBeenCalledTimes(3)
+  })
+
+  it('cancels outstanding requests and hides links and styles on account or organization changes', async () => {
+    const remote = detail()
+    let release: () => void = () => {}
+    const started = new Promise<void>((resolve) => {
+      release = resolve
+    })
+    const fetch = vi
+      .fn<typeof globalThis.fetch>()
+      .mockImplementationOnce(async (_url, init) => {
+        release()
+        return new Promise<Response>((_resolve, reject) => {
+          init?.signal?.addEventListener('abort', () => reject(init.signal?.reason), { once: true })
+        })
+      })
+      .mockImplementation(async () => json(remote))
+    const { service, db, changed, changeView } = await fixture(fetch)
+    const firstDir = service.getActiveTeamStylesDir()
+    const local = await db.literatureItem.create({
+      data: { itemType: 'book', title: 'Locally linked' }
+    })
+    await db.teamLiteratureLocalLink.create({
+      data: {
+        teamScopeKey: buildTeamLiteratureScopeKey(serverUrl, org),
+        remoteItemId: itemId,
+        localItemId: local.id
+      }
+    })
+    const connectionKey = buildTeamConnectionKey(signedIn)
+    const pending = service.execute({ action: 'summary', connectionKey })
+    await started
+    changeView({ ...signedIn, accountId: 'account_002' })
+    await expect(pending).resolves.toEqual({ ok: false, error: 'cancelled' })
+    expect(service.getActiveTeamStylesDir()).toBe(firstDir)
+    await expect(service.execute({ action: 'get', itemId, connectionKey })).resolves.toEqual({
+      ok: false,
+      error: 'cancelled'
+    })
+
+    changeView({ ...signedIn, orgId: 'organization_002' })
+    const result = await service.execute({ action: 'get', itemId })
+    expect(result).toMatchObject({ ok: true, data: { cachedAttachmentIds: [] } })
+    if (result.ok) expect(result.data.localLink).toBeUndefined()
+    expect(service.getActiveTeamStylesDir()).not.toBe(firstDir)
+    changeView({ state: 'signedOut', serverUrl })
+    expect(service.getActiveTeamStylesDir()).toBeNull()
+    await expect(service.execute({ action: 'summary' })).resolves.toEqual({
+      ok: false,
+      error: 'unavailable'
+    })
+    expect(changed).toHaveBeenCalledTimes(3)
+  })
+
+  it('syncs journal bundles and inline CSL, removes missing resources and preserves other scopes', async () => {
+    const timestampFields = { created_at: timestamp, updated_at: timestamp }
+    const fields = [{ id: 'score', label: 'Score', kind: 'number', colors: {}, visible: true }]
+    const bundle = gzipSync(
+      JSON.stringify({
+        format: 'open-science-journals',
+        version: 1,
+        dataset: { source: 'Journal metrics', year: 2031, fields },
+        rows: [
+          { row: 1, name: 'Imaginary Studies', issns: [], aliases: [], values: { score: '5' } }
+        ]
+      })
+    )
+    const remoteJournal = {
+      id: 'journal_001',
+      name: null,
+      source: 'Journal metrics',
+      year: 2031,
+      fields,
+      revision: 1,
+      entry_count: 1,
+      ...asset(bundle),
+      ...timestampFields
+    }
+    const content = '<style xmlns="http://purl.org/net/xbiblio/csl">test</style>'
+    const style = {
+      id: 'style_001',
+      style_id: 'https://example.test/style',
+      title: 'Style',
+      summary: '',
+      rights: '',
+      ...asset(content),
+      ...timestampFields
+    }
+    let summary: TeamLiteratureSummary = {
+      ...emptySummary,
+      journal_datasets: [remoteJournal],
+      citation_styles: [style]
+    }
+    const fetch = vi.fn<typeof globalThis.fetch>().mockImplementation(async (input) => {
+      const url = new URL(String(input))
+      if (url.pathname.endsWith('/summary')) return json(summary)
+      if (url.searchParams.get('kind') === 'style') return json({ ...style, content })
+      return json({
+        ...asset(bundle),
+        url: 'https://assets.example.test/bundle',
+        expires_at: timestamp,
+        filename: 'data.json.gz'
+      })
+    })
+    const download = vi
+      .fn<typeof globalThis.fetch>()
+      .mockImplementation(async () => new Response(new Uint8Array(bundle)))
+    const { service, journals, changeView, db } = await fixture(fetch, download)
+    await expect(service.execute({ action: 'syncTeamResources' })).resolves.toEqual({
+      ok: true,
+      data: { journalsSynced: 1, journalsRemoved: 0, stylesSynced: 1, stylesRemoved: 0 }
+    })
+    const firstStyles = service.getActiveTeamStylesDir()!
+    expect(await readdir(firstStyles)).toEqual([digest(content) + '.csl'])
+    expect(await journals.run({ action: 'list' })).toMatchObject({
+      datasets: [{ scope: 'team', displaySource: 'Journal metrics', count: 1 }]
+    })
+    await expect(service.execute({ action: 'syncTeamResources' })).resolves.toEqual({
+      ok: true,
+      data: { journalsSynced: 0, journalsRemoved: 0, stylesSynced: 0, stylesRemoved: 0 }
+    })
+    expect(download).toHaveBeenCalledTimes(1)
+    changeView({ ...signedIn, orgId: 'organization_002' })
+    expect(await journals.run({ action: 'list' })).toEqual({ datasets: [] })
+    await service.execute({ action: 'syncTeamResources' })
+    expect(await db.teamJournalDatasetLink.count()).toBe(2)
+    summary = emptySummary
+    await expect(service.execute({ action: 'syncTeamResources' })).resolves.toEqual({
+      ok: true,
+      data: { journalsSynced: 0, journalsRemoved: 1, stylesSynced: 0, stylesRemoved: 1 }
+    })
+    expect(await db.teamJournalDatasetLink.count()).toBe(1)
+    expect(await readdir(firstStyles)).toEqual([digest(content) + '.csl'])
+  })
+
+  it('returns the current remote detail on a metadata revision conflict', async () => {
+    const current = detail()
+    const { service } = await fixture(async () =>
+      json(
+        {
+          error: {
+            code: 'REVISION_CONFLICT',
+            details: { current_item: current }
+          }
+        },
+        409
+      )
+    )
+    await expect(
+      service.execute({
+        action: 'patch',
+        itemId,
+        item: { title: 'Changed title' },
+        expectedMetadataRevision: 1
+      })
+    ).resolves.toEqual({
+      ok: false,
+      error: 'REVISION_CONFLICT',
+      conflict: { current_item: current }
+    })
+  })
+})

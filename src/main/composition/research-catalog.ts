@@ -27,6 +27,7 @@ import { LiteratureCitationDocument } from '../literature/citation-document'
 import { discoveryJobOptions } from '../literature/discovery-adapters'
 import { LiteratureDocumentReader } from '../literature/document-reader'
 import { JournalAttributes } from '../literature/journal-attributes'
+import { TeamLiteratureService } from '../literature/team-service'
 import { LiteraturePdfImporter } from '../literature/pdf-importer'
 import { LiteratureSupplementAttachments } from '../literature/supplement-attachments'
 import { createLiteratureScreening } from '../literature/screening-adapter'
@@ -40,6 +41,7 @@ import { runtimeNetwork } from '../runtime-network'
 import type { SessionPersistenceCommands } from '../session-persistence/coordinator'
 import { tryDecryptKey } from '../settings/crypto'
 import { SettingsService } from '../settings/service'
+import { fetchTeamLiteratureBlob } from '../settings/team-api'
 import { parseSystemProxyRules } from '../settings/system-proxy'
 import { SpecialistService } from '../specialist/service'
 import { resolveConfigRoot, resolveDataRoot } from '../storage-root'
@@ -85,6 +87,7 @@ export async function composeResearchCatalog({
   literatureOverviewBatch: LiteratureOverviewBatch
   literatureOverview: LiteratureOverviewService
   journalAttributes: JournalAttributes
+  teamLiterature: TeamLiteratureService
   literatureCitationFormatter: LiteratureCitationFormatter
   literatureCitationDocument: LiteratureCitationDocument
   literatureReferenceResolver: LiteratureReferenceResolver
@@ -144,9 +147,12 @@ export async function composeResearchCatalog({
     start: () => owner.start(),
     dispose: () => owner.dispose()
   }))
+  const journalsChanged = (): void =>
+    applicationEvents.publish('literature:changed', { revision: ++smartCollectionRevision })
   const journalAttributes = new JournalAttributes(
     () => getProjectDbClient(configRoot),
-    () => applicationEvents.publish('literature:changed', { revision: ++smartCollectionRevision })
+    journalsChanged,
+    () => teamLiterature.getActiveTeamScopeKey()
   )
   const literatureCatalog = new LiteratureCatalog(
     () => getProjectDbClient(configRoot),
@@ -205,8 +211,41 @@ export async function composeResearchCatalog({
     literatureOverview
   )
   const literatureCitationStyles = new LiteratureCitationStyleLibrary(
-    join(resolveDataRoot(), 'literature', 'citation-styles')
+    join(resolveDataRoot(), 'literature', 'citation-styles'),
+    { getTeamStylesDir: () => teamLiterature.getActiveTeamStylesDir() }
   )
+  const teamAccountOwner = settingsService.getTeamLiteratureAccount()
+  const teamLiterature = new TeamLiteratureService({
+    teamAccountOwner,
+    download: fetchTeamLiteratureBlob,
+    getPrismaClient: () => getProjectDbClient(configRoot),
+    getStorageRoot: resolveDataRoot,
+    literatureCatalog,
+    journalAttributes,
+    contentRepository,
+    onChanged: (kind) => {
+      if (kind !== 'library') literatureCitationStyles.invalidateTeamStyles()
+      if (kind === 'connection') journalAttributes.datasetsChanged()
+      journalsChanged()
+    }
+  })
+  await modules.add(teamLiterature, (capability) => {
+    let unsubscribe: (() => void) | undefined
+    return {
+      name: 'team-literature',
+      capability,
+      start: () => {
+        capability.handleTeamViewChanged()
+        unsubscribe = teamAccountOwner.subscribeViewChanged(() =>
+          capability.handleTeamViewChanged()
+        )
+      },
+      dispose: async () => {
+        unsubscribe?.()
+        await capability.dispose()
+      }
+    }
+  })
   const literatureCitationFormatter = new LiteratureCitationFormatter(literatureCitationStyles)
   const literatureCitationDocument = new LiteratureCitationDocument(
     literatureCatalog,
@@ -319,6 +358,7 @@ export async function composeResearchCatalog({
     tagService,
     memoryService,
     journalAttributes,
+    teamLiterature,
     literatureCatalog,
     literatureOverview,
     literatureOverviewBatch,

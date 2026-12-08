@@ -23,7 +23,13 @@ import type {
   TeamCaseDownloadTicket,
   TeamCasesPage
 } from '../../shared/team-cases'
-import { TeamApi, TeamApiError, type UploadTeamCaseInput } from './team-api'
+import {
+  TeamApi,
+  TeamApiError,
+  type TeamLiteratureApiRequest,
+  type UploadTeamCaseInput
+} from './team-api'
+import type { TeamLiteratureWireResponse } from '../../shared/team-literature'
 import { teamUsageDeploymentKey } from './team-turn-receipts'
 import { TeamCredentialStore, type TeamPreviousSelection } from './team-credential-store'
 import { TeamOAuthController } from './team-oauth'
@@ -79,6 +85,7 @@ export class TeamAccountOwner {
   private readonly oauth: TeamOAuthController
   private readonly now: () => number
   private readonly onChange?: () => void
+  private readonly viewListeners = new Set<() => void>()
   private readonly projection = new ProviderRuntimeProjectionOwner()
 
   private view: TeamView = { state: 'unconfigured' }
@@ -117,6 +124,13 @@ export class TeamAccountOwner {
 
   getView(): TeamView {
     return this.view
+  }
+
+  subscribeViewChanged(listener: () => void): () => void {
+    this.viewListeners.add(listener)
+    return () => {
+      this.viewListeners.delete(listener)
+    }
   }
 
   // Called once during app startup and never awaited by the bootstrap path. A failure only changes
@@ -543,6 +557,15 @@ export class TeamAccountOwner {
     )
   }
 
+  teamLiterature<Request extends TeamLiteratureApiRequest>(
+    request: Request,
+    signal: AbortSignal
+  ): Promise<TeamLiteratureWireResponse[Request['action']]> {
+    return this.withAuthorizedCaseRequest(signal, (serverUrl, accessToken) =>
+      this.api.teamLiterature(serverUrl, accessToken, request, signal)
+    )
+  }
+
   private async withAuthorizedCaseRequest<T>(
     signal: AbortSignal | undefined,
     execute: (serverUrl: string, accessToken: string) => Promise<T>
@@ -682,6 +705,7 @@ export class TeamAccountOwner {
   }
 
   async dispose(): Promise<void> {
+    this.viewListeners.clear()
     this.releaseLoginAttempt()
     await Promise.all([this.oauth.dispose(), this.pendingSessionClear, this.loginCancellation])
   }
@@ -1005,6 +1029,7 @@ export class TeamAccountOwner {
     )
       this.resetCallPointsCache()
     this.view = Object.freeze(view)
+    for (const listener of this.viewListeners) listener()
     this.onChange?.()
     return this.view
   }

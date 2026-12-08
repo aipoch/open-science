@@ -13,8 +13,11 @@ import {
   normalizeJournalName,
   journalBindingIdentity,
   journalIdentityFromItem,
+  type JournalBundle,
+  type JournalRequest,
   type JournalDataset
 } from '@aipoch/journal-catalog/contracts'
+import { importJournalBundle } from '@aipoch/journal-catalog/files'
 import { createLogger } from '@aipoch/diagnostics/node'
 const log = createLogger('journal-attributes')
 function adaptReferences(client: Prisma.TransactionClient): JournalReferences {
@@ -102,11 +105,42 @@ function identity(row: IdentityRow): JournalRecord {
     externalIds: JSON.parse(row.externalIdsJson)
   }
 }
-function adaptStore(client: Prisma.TransactionClient): JournalStore {
+const visibleLink = (scopeKey: string | null): Prisma.Sql =>
+  scopeKey === null
+    ? Prisma.sql`link."datasetId" IS NULL`
+    : Prisma.sql`(link."datasetId" IS NULL OR link."teamScopeKey" = ${scopeKey})`
+
+const visibleJournal = (scopeKey: string | null, excludeDataset?: string): Prisma.Sql =>
+  Prisma.sql`EXISTS (
+    SELECT 1 FROM "JournalDatasetEntry" e
+    LEFT JOIN "TeamJournalDatasetLink" link ON link."datasetId" = e."datasetId"
+    WHERE e."journalId" = j.id AND ${visibleLink(scopeKey)}
+    ${excludeDataset ? Prisma.sql`AND e."datasetId" != ${excludeDataset}` : Prisma.empty}
+  )`
+
+function adaptStore(
+  client: Prisma.TransactionClient,
+  getScope: () => string | null,
+  importing?: { excludeDataset?: string }
+): JournalStore {
+  const assertLocalDataset = async (datasetId: string): Promise<void> => {
+    if (
+      !importing &&
+      (await client.teamJournalDatasetLink.findUnique({
+        where: { datasetId },
+        select: { datasetId: true }
+      }))
+    )
+      throw new Error('Team journal datasets are read-only.')
+  }
   return {
     references: adaptReferences(client),
     async listJournals() {
-      return (await client.$queryRaw<IdentityRow[]>`SELECT * FROM "Journal"`).map(identity)
+      return (
+        await client.$queryRaw<
+          IdentityRow[]
+        >`SELECT j.* FROM "Journal" j WHERE ${visibleJournal(getScope(), importing?.excludeDataset)}`
+      ).map(identity)
     },
     async listDatasets() {
       const rows = await client.$queryRaw<
@@ -119,24 +153,36 @@ function adaptStore(client: Prisma.TransactionClient): JournalStore {
           fieldsJson: string
           importedAt: Date | string | number
           count: bigint
+          displaySource: string | null
         }[]
-      >`SELECT d.*, COUNT(e."journalId") AS count FROM "JournalDataset" d LEFT JOIN "JournalDatasetEntry" e ON e."datasetId" = d.id GROUP BY d.id ORDER BY d.year DESC, d.source`
-      return rows.map(({ fieldsJson, importedAt, count, ...row }): JournalDataset => ({
-        ...row,
-        fields: JSON.parse(fieldsJson),
-        importedAt: new Date(importedAt).getTime(),
-        count: Number(count)
-      }))
+      >`SELECT d.*, COUNT(e."journalId") AS count, link."displaySource"
+        FROM "JournalDataset" d LEFT JOIN "JournalDatasetEntry" e ON e."datasetId" = d.id
+        LEFT JOIN "TeamJournalDatasetLink" link ON link."datasetId" = d.id
+        WHERE ${visibleLink(getScope())}
+        ${importing?.excludeDataset ? Prisma.sql`AND d.id != ${importing.excludeDataset}` : Prisma.empty}
+        GROUP BY d.id ORDER BY d.year DESC, d.source`
+      return rows.map(
+        ({ fieldsJson, importedAt, count, displaySource, ...row }): JournalDataset => ({
+          ...row,
+          scope: displaySource === null ? 'local' : 'team',
+          ...(displaySource !== null && { displaySource }),
+          fields: JSON.parse(fieldsJson),
+          importedAt: new Date(importedAt).getTime(),
+          count: Number(count)
+        })
+      )
     },
     async readEntries({ datasetIds, journalIds, after, limit }) {
       if (!datasetIds.length || journalIds?.length === 0) return []
       const rows = await client.$queryRaw<
         (Omit<JournalEntry, 'values'> & { valuesJson: string })[]
       >(Prisma.sql`
-        SELECT * FROM "JournalDatasetEntry" WHERE "datasetId" IN (${Prisma.join([...datasetIds])})
+        SELECT e.* FROM "JournalDatasetEntry" e
+        LEFT JOIN "TeamJournalDatasetLink" link ON link."datasetId" = e."datasetId"
+        WHERE e."datasetId" IN (${Prisma.join([...datasetIds])}) AND ${visibleLink(getScope())}
         ${journalIds ? Prisma.sql`AND "journalId" IN (${Prisma.join([...journalIds])})` : Prisma.empty}
         ${after !== undefined ? Prisma.sql`AND "journalId" > ${after}` : Prisma.empty}
-        ORDER BY "journalId", "datasetId" ${limit !== undefined ? Prisma.sql`LIMIT ${limit}` : Prisma.empty}`)
+        ORDER BY e."journalId", e."datasetId" ${limit !== undefined ? Prisma.sql`LIMIT ${limit}` : Prisma.empty}`)
       return rows.map(({ valuesJson, ...row }) => ({ ...row, values: JSON.parse(valuesJson) }))
     },
     async readDatasetRows(datasetId, { journalIds, after, limit }) {
@@ -145,7 +191,8 @@ function adaptStore(client: Prisma.TransactionClient): JournalStore {
         (IdentityRow & { valuesJson: string; sourceRow: number })[]
       >(Prisma.sql`
         SELECT j.*, e."valuesJson", e."sourceRow" FROM "JournalDatasetEntry" e JOIN "Journal" j ON j.id = e."journalId"
-        WHERE e."datasetId" = ${datasetId}
+        LEFT JOIN "TeamJournalDatasetLink" link ON link."datasetId" = e."datasetId"
+        WHERE e."datasetId" = ${datasetId} AND ${visibleLink(getScope())}
         ${journalIds ? Prisma.sql`AND j.id IN (${Prisma.join([...journalIds])})` : Prisma.empty}
         ${after !== undefined ? Prisma.sql`AND j.id > ${after}` : Prisma.empty}
         ORDER BY j.id ${limit !== undefined ? Prisma.sql`LIMIT ${limit}` : Prisma.empty}`)
@@ -163,11 +210,15 @@ function adaptStore(client: Prisma.TransactionClient): JournalStore {
     },
     async hasJournal(id) {
       return (
-        (await client.$queryRaw<{ id: string }[]>`SELECT id FROM "Journal" WHERE id = ${id}`)
-          .length > 0
+        (
+          await client.$queryRaw<
+            { id: string }[]
+          >`SELECT j.id FROM "Journal" j WHERE j.id = ${id} AND ${visibleJournal(getScope())}`
+        ).length > 0
       )
     },
     async saveDatasetImport(dataset) {
+      await assertLocalDataset(dataset.id)
       await client.$executeRaw`INSERT INTO "JournalDataset" (id, name, source, year, revision, "fieldsJson", "importedAt")
         VALUES (${dataset.id}, ${dataset.name ?? null}, ${dataset.source}, ${dataset.year}, 1, ${JSON.stringify(dataset.fields)}, ${new Date(dataset.importedAt)})
         ON CONFLICT(id) DO UPDATE SET revision = revision + 1, "fieldsJson" = excluded."fieldsJson", "importedAt" = excluded."importedAt"`
@@ -176,15 +227,22 @@ function adaptStore(client: Prisma.TransactionClient): JournalStore {
       if (!journals.length) return
       await client.$executeRaw(Prisma.sql`INSERT INTO "Journal" (id, name, "normalizedName", "aliasesJson", "issnsJson", "externalIdsJson") VALUES
         ${Prisma.join(journals.map((journal) => Prisma.sql`(${journal.id}, ${journal.name}, ${normalizeJournalName(journal.name)}, ${JSON.stringify(journal.aliases)}, ${JSON.stringify(journal.issns)}, ${JSON.stringify(journal.externalIds ?? [])})`))}
-        ON CONFLICT(id) DO UPDATE SET "aliasesJson" = excluded."aliasesJson", "issnsJson" = excluded."issnsJson", "externalIdsJson" = excluded."externalIdsJson"`)
+        ON CONFLICT(id) ${
+          importing
+            ? Prisma.sql`DO NOTHING`
+            : Prisma.sql`DO UPDATE SET "aliasesJson" = excluded."aliasesJson", "issnsJson" = excluded."issnsJson", "externalIdsJson" = excluded."externalIdsJson"`
+        }`)
     },
     async saveEntries(entries) {
       if (!entries.length) return
+      for (const datasetId of new Set(entries.map((entry) => entry.datasetId)))
+        await assertLocalDataset(datasetId)
       await client.$executeRaw(Prisma.sql`INSERT INTO "JournalDatasetEntry" ("datasetId", "journalId", "valuesJson", "sourceRow") VALUES
         ${Prisma.join(entries.map((entry) => Prisma.sql`(${entry.datasetId}, ${entry.journalId}, ${JSON.stringify(entry.values)}, ${entry.sourceRow})`))}
         ON CONFLICT("datasetId", "journalId") DO UPDATE SET "valuesJson" = excluded."valuesJson", "sourceRow" = excluded."sourceRow"`)
     },
     async updateDataset(id, patch) {
+      await assertLocalDataset(id)
       const assignments = [Prisma.sql`revision = revision + 1`]
       if (patch.name !== undefined) assignments.push(Prisma.sql`name = ${patch.name}`)
       if (patch.source !== undefined) assignments.push(Prisma.sql`source = ${patch.source}`)
@@ -196,34 +254,177 @@ function adaptStore(client: Prisma.TransactionClient): JournalStore {
       )
     },
     async removeDataset(id) {
+      await assertLocalDataset(id)
       await client.$executeRaw`DELETE FROM "JournalDataset" WHERE id = ${id}`
       await client.$executeRaw`DELETE FROM "Journal" WHERE NOT EXISTS (SELECT 1 FROM "JournalDatasetEntry" WHERE "journalId" = "Journal".id)`
     }
   }
 }
-const databases = new WeakMap<PrismaClient, JournalDatabase>()
-function adaptDatabase(client: PrismaClient): JournalDatabase {
-  let database = databases.get(client)
-  if (!database) {
-    database = {
-      ...adaptStore(client),
-      transaction: (operation, options) =>
-        client.$transaction((tx) => operation(adaptStore(tx)), options)
-    }
-    databases.set(client, database)
-  }
-  return database
+
+type TeamDatasetLink = {
+  teamScopeKey: string
+  remoteId: string
+  remoteRevision: number
+  remoteSha256: string
+  displaySource: string
 }
+
 export class JournalAttributes extends Catalog {
-  constructor(getClient: () => Promise<PrismaClient>, changed: () => void = () => {}) {
-    super(async () => adaptDatabase(await getClient()), changed, {
+  private readonly adaptDatabase: (client: PrismaClient) => JournalDatabase
+  private scopeKey: string | null = null
+
+  constructor(
+    private readonly getPrismaClient: () => Promise<PrismaClient>,
+    changed: () => void = () => {},
+    private readonly getActiveTeamScopeKey: () => string | null = () => null
+  ) {
+    const databases = new WeakMap<PrismaClient, JournalDatabase>()
+    const adapt = (client: PrismaClient): JournalDatabase => {
+      let database = databases.get(client)
+      if (!database) {
+        database = {
+          ...adaptStore(client, getActiveTeamScopeKey),
+          transaction: (operation, options) =>
+            client.$transaction((tx) => operation(adaptStore(tx, getActiveTeamScopeKey)), options)
+        }
+        databases.set(client, database)
+      }
+      return database
+    }
+    super(async () => adapt(await getPrismaClient()), changed, {
       warn: (message, error) => log.warn(message, error)
     })
+    this.adaptDatabase = adapt
   }
-  override filterItemIds(
+
+  private observeScope(): string | null {
+    const scope = this.getActiveTeamScopeKey()
+    if (this.scopeKey !== scope) {
+      this.scopeKey = scope
+      this.datasetsChanged()
+    }
+    return scope
+  }
+
+  override async run(request: JournalRequest): ReturnType<Catalog['run']> {
+    const scope = this.observeScope()
+    const result = await super.run(request)
+    if (this.observeScope() !== scope) throw new Error('Journal data changed. Reload the dataset.')
+    return result
+  }
+
+  override async filterItemIds(
     client: PrismaClient | JournalDatabase,
     ...args: Parameters<Catalog['filterItemIds']> extends [unknown, ...infer Rest] ? Rest : never
   ): Promise<string[]> {
-    return super.filterItemIds('transaction' in client ? client : adaptDatabase(client), ...args)
+    const scope = this.observeScope()
+    const result = await super.filterItemIds(
+      'transaction' in client ? client : this.adaptDatabase(client),
+      ...args
+    )
+    if (this.observeScope() !== scope) throw new Error('Journal data changed. Reload the dataset.')
+    return result
+  }
+
+  async importTeamDataset(
+    bundle: JournalBundle,
+    link: TeamDatasetLink,
+    signal: AbortSignal
+  ): Promise<void> {
+    const db = await this.getPrismaClient()
+    const source = `team:${link.teamScopeKey.slice(0, 8)}:${bundle.dataset.source}`
+    await db.$transaction(
+      async (tx) => {
+        signal.throwIfAborted()
+        const previous = await tx.teamJournalDatasetLink.findFirst({
+          where: {
+            teamScopeKey: link.teamScopeKey,
+            OR: [{ remoteId: link.remoteId }, { dataset: { source, year: bundle.dataset.year } }]
+          },
+          select: { datasetId: true }
+        })
+        const previousId = previous?.datasetId
+        // 同一事务替换条目和远程关联，保留本地数据集 ID 及筛选引用。
+        const store = adaptStore(tx, () => link.teamScopeKey, { excludeDataset: previousId })
+        const database: JournalDatabase = {
+          ...store,
+          transaction: async (operation) =>
+            operation({
+              ...store,
+              saveDatasetImport: async (dataset) => {
+                signal.throwIfAborted()
+                const datasetId = previousId ?? dataset.id
+                if (previousId) {
+                  await tx.journalDatasetEntry.deleteMany({ where: { datasetId } })
+                  await tx.journalDataset.update({
+                    where: { id: datasetId },
+                    data: {
+                      name: dataset.name,
+                      fieldsJson: JSON.stringify(dataset.fields),
+                      importedAt: new Date(dataset.importedAt),
+                      revision: { increment: 1 }
+                    }
+                  })
+                } else await store.saveDatasetImport(dataset)
+                await tx.teamJournalDatasetLink.upsert({
+                  where: { datasetId },
+                  create: { datasetId, ...link },
+                  update: { ...link, syncedAt: new Date() }
+                })
+              },
+              saveEntries: async (entries) => {
+                signal.throwIfAborted()
+                await store.saveEntries(
+                  previousId
+                    ? entries.map((entry) => ({ ...entry, datasetId: previousId }))
+                    : entries
+                )
+              }
+            })
+        }
+        const importer = new Catalog(
+          async () => database,
+          () => {},
+          { warn: () => {} }
+        )
+        try {
+          await importJournalBundle(
+            (request) => importer.run(request),
+            { ...bundle, dataset: { ...bundle.dataset, source } },
+            () => signal.aborted
+          )
+          if (previousId) await this.removeOrphanJournals(tx)
+          signal.throwIfAborted()
+        } finally {
+          await importer.dispose()
+        }
+      },
+      { timeout: 120_000, maxWait: 30_000 }
+    )
+    this.datasetsChanged()
+  }
+
+  async removeTeamDatasets(
+    teamScopeKey: string,
+    remoteIds: readonly string[],
+    signal: AbortSignal
+  ): Promise<number> {
+    if (!remoteIds.length) return 0
+    const db = await this.getPrismaClient()
+    const count = await db.$transaction(async (tx) => {
+      signal.throwIfAborted()
+      const removed = await tx.journalDataset.deleteMany({
+        where: { teamLink: { teamScopeKey, remoteId: { in: [...remoteIds] } } }
+      })
+      if (removed.count) await this.removeOrphanJournals(tx)
+      signal.throwIfAborted()
+      return removed.count
+    })
+    if (count) this.datasetsChanged()
+    return count
+  }
+
+  private async removeOrphanJournals(tx: Prisma.TransactionClient): Promise<void> {
+    await tx.journal.deleteMany({ where: { entries: { none: {} } } })
   }
 }

@@ -260,6 +260,19 @@ describe('production application command wiring', () => {
     )
   })
 
+  it('wires the Team literature command to the account-scoped research catalog owner', () => {
+    const research = domainCompact('research-catalog')
+    expect(research).toContain(
+      'const teamAccountOwner = settingsService.getTeamLiteratureAccount()'
+    )
+    expect(research).toContain('getTeamStylesDir: () => teamLiterature.getActiveTeamStylesDir()')
+    expect(research).toContain('teamAccountOwner.subscribeViewChanged(')
+    expect(dependencyBlock).toContain('teamLiterature: researchCatalog.teamLiterature')
+    expect(literatureOwnerSource).toContain(
+      'team: (request, signal) => teamLiterature.execute(request, signal)'
+    )
+  })
+
   it('wakes durable delegated messages after command saves without holding the write gate', () => {
     const source = compact(domain('command-dependencies'))
     expect(source).toContain(

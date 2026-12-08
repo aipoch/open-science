@@ -536,3 +536,45 @@ JT  - Second Journal
     expect(parsed.truncated).toBe(true)
   })
 })
+
+it('lists and formats read-only team styles and releases them on team switch and logout', async () => {
+  const root = await mkdtemp(join(tmpdir(), 'open-science-team-csl-'))
+  try {
+    let active: string | null = join(root, 'team-one')
+    const other = join(root, 'team-two')
+    await Promise.all([mkdir(active), mkdir(other)])
+    const apa = await readFile(join(citationResourceDirectory(), 'apa.csl'), 'utf8')
+    const mla = await readFile(join(citationResourceDirectory(), 'mla.csl'), 'utf8')
+    await Promise.all([
+      writeFile(join(active, 'apa.csl'), apa),
+      writeFile(join(active, 'broken.csl'), '<style>'),
+      writeFile(join(other, 'mla.csl'), mla)
+    ])
+    const styles = new LiteratureCitationStyleLibrary(join(root, 'custom'), {
+      getTeamStylesDir: () => active
+    })
+    const formatter = new LiteratureCitationFormatter(styles)
+    const [first, ...extra] = (await styles.list()).filter(({ source }) => source === 'team')
+    expect(extra).toEqual([])
+    expect(first.id).toMatch(/^team:[a-f0-9]{64}$/u)
+    await expect(formatter.formatStyleExample(first.id)).resolves.toMatchObject({
+      reference: expect.any(String)
+    })
+    await expect(styles.delete(first.id)).rejects.toThrow('Only imported CSL styles')
+    await expect(styles.import(apa + '\n')).rejects.toThrow('managed by the team')
+
+    active = other
+    const [second] = (await styles.list()).filter(({ source }) => source === 'team')
+    expect(second.id).not.toBe(first.id)
+    await expect(formatter.formatStyleExample(first.id)).rejects.toThrow()
+    await expect(formatter.formatStyleExample(second.id)).resolves.toMatchObject({
+      reference: expect.any(String)
+    })
+    active = null
+    expect((await styles.list()).some(({ source }) => source === 'team')).toBe(false)
+    await expect(formatter.formatStyleExample(second.id)).rejects.toThrow()
+    await expect(styles.import(apa)).resolves.toMatch(/^custom:/u)
+  } finally {
+    await rm(root, { recursive: true, force: true })
+  }
+})

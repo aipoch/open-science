@@ -259,7 +259,7 @@ const loadEngine = async (
         engine.loadStyle(id, content)
       } catch (error) {
         // A broken imported style must not disable the other citation and import workflows.
-        if (!id.startsWith('custom:')) throw error
+        if (!id.startsWith('custom:') && !id.startsWith('team:')) throw error
       }
     }),
     ...LITERATURE_CITATION_LOCALES.map(async (locale) =>
@@ -288,7 +288,9 @@ class LiteratureCitationFormatter {
       })
       this.enginePromise = loading
     }
-    return this.enginePromise
+    return this.enginePromise.then((engine) =>
+      revision === (this.styleLibrary?.revision ?? 0) ? engine : this.engine()
+    )
   }
 
   /** Style mutation and formatter refresh are one package operation. */

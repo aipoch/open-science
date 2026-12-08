@@ -28,6 +28,7 @@ import type { LiteratureSupplementAttachments } from './supplement-attachments'
 import type { LiteratureCitationDocument } from './citation-document'
 import { withCitationStyleErrors } from './citation-errors'
 import type { JournalAttributes } from './journal-attributes'
+import type { TeamLiteratureService } from './team-service'
 import type { LiteraturePdfImporter } from './pdf-importer'
 import { transactLiterature } from './transact'
 import { ApplicationCommandError } from '../../shared/application-command-contract'
@@ -45,6 +46,7 @@ type LiteratureCommandServices = Readonly<{
   literatureOverviewBatch: Pick<LiteratureOverviewBatch, 'run'>
   literatureOverview: Pick<LiteratureOverviewService, 'run'>
   journalAttributes: Pick<JournalAttributes, 'run'>
+  teamLiterature: Pick<TeamLiteratureService, 'execute'>
   literatureBatchJobs: Pick<LiteratureBatchJobs, 'run'>
   literatureCitationFormatter: Pick<
     LiteratureCitationFormatter,
@@ -89,6 +91,7 @@ export const createLiteratureCommandOwner = ({
   literatureOverview,
   literatureOverviewBatch,
   journalAttributes,
+  teamLiterature,
   literatureBatchJobs,
   literatureCitationFormatter,
   literatureReferenceResolver,
@@ -129,6 +132,7 @@ export const createLiteratureCommandOwner = ({
   overviewBatch: (request, signal) => literatureOverviewBatch.run(request, signal),
   studySnapshot: (request, signal) => literatureOverview.run(request, signal),
   getCandidateStates: (request) => literatureCatalog.getCandidateStates(request),
+  team: (request, signal) => teamLiterature.execute(request, signal),
   journals: (request) => journalAttributes.run(request),
   jobs: (request) => literatureBatchJobs.run(request),
   citationStyles: (request) =>

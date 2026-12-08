@@ -1969,6 +1969,13 @@ class SettingsService {
     return this.team.callPoints(reference, signal)
   }
 
+  getTeamLiteratureAccount(): Pick<
+    TeamAccountOwner,
+    'getView' | 'teamLiterature' | 'subscribeViewChanged'
+  > {
+    return this.team
+  }
+
   executeTeamSkill(
     request: unknown,
     connection: string,

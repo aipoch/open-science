@@ -1,4 +1,4 @@
-import { randomUUID } from 'node:crypto'
+import { createHash, randomUUID } from 'node:crypto'
 import { createReadStream } from 'node:fs'
 import { stat } from 'node:fs/promises'
 import { Readable } from 'node:stream'
@@ -22,6 +22,7 @@ import {
   TEAM_CASE_MAX_PAGE_SIZE,
   TEAM_CASE_MAX_QUERY_LENGTH,
   isValidTeamCaseId,
+  isAllowedTeamCaseDownloadUrl,
   normalizeTeamCaseSearchQuery,
   teamCaseUploadMetadataSchema,
   parseTeamCaseDetailResponse,
@@ -31,6 +32,13 @@ import {
   type TeamCaseDownloadTicket,
   type TeamCasesPage
 } from '../../shared/team-cases'
+import {
+  TEAM_LITERATURE_FILE_LIMITS,
+  teamLiteratureConflictDetailSchema,
+  teamLiteratureWireResponses,
+  type TeamLiteratureRequest,
+  type TeamLiteratureWireResponse
+} from '../../shared/team-literature'
 import { netFetchStandard } from '../network-fetch'
 import { TEAM_RESOURCE_LIMITS } from './team-resource-limits'
 
@@ -69,6 +77,275 @@ export type TeamSkillApiRequest =
       archive: Uint8Array
       onProgress: (sent: number, total: number) => void
     }
+
+type LiteratureFile = { path: string } | { bytes: Uint8Array }
+type LiteratureAssetKind = 'attachment' | 'journal' | 'style'
+type LiteratureAttachmentFields = {
+  item_id: string
+  attachment_kind: 'fullText' | 'supplement' | 'other'
+  filename: string
+  content_type?: string
+  title?: string
+  sha256: string
+  page_count?: number
+  provenance?: Record<string, unknown>
+}
+type LiteratureRequestFor<Action extends TeamLiteratureRequest['action']> = Extract<
+  TeamLiteratureRequest,
+  { action: Action }
+>
+export type TeamLiteratureApiRequest =
+  | LiteratureRequestFor<
+      | 'summary'
+      | 'list'
+      | 'get'
+      | 'lookup'
+      | 'create'
+      | 'patch'
+      | 'delete'
+      | 'createCollection'
+      | 'patchCollection'
+      | 'deleteCollection'
+    >
+  | { action: 'uploadAttachment'; fields: LiteratureAttachmentFields; file?: LiteratureFile }
+  | {
+      action: 'publishJournalDataset'
+      file: LiteratureFile
+      filename: string
+      expectedRevision?: number
+    }
+  | ({
+      action: 'publishCitationStyle'
+      replace?: boolean
+    } & ({ filename: string; file: LiteratureFile } | { content: string }))
+  | { action: 'downloadBlob'; kind: 'attachment' | 'journal'; id: string }
+  | { action: 'downloadStyle'; id: string }
+  | { action: 'deleteAsset'; kind: LiteratureAssetKind; id: string }
+
+// 对象存储请求独立于 Team Bearer 请求，且禁止重定向。
+export function fetchTeamLiteratureBlob(
+  url: string,
+  signal: AbortSignal,
+  fetch: FetchLike = netFetchStandard
+): Promise<Response> {
+  if (!isAllowedTeamCaseDownloadUrl(url))
+    throw new TeamApiError('invalid-response', 'The team download address is invalid.')
+  return fetch(url, { credentials: 'omit', redirect: 'error', signal })
+}
+
+function literatureMultipart(
+  fields: { kind: LiteratureAssetKind } & Record<string, string | number | boolean | undefined>,
+  file: LiteratureFile,
+  filename: string,
+  signal: AbortSignal,
+  expectedDigest?: string
+): RequestInit {
+  const boundary = '----OpenScienceBoundary' + randomUUID().replaceAll('-', '')
+  const safeName = Array.from(filename, (character) =>
+    character < ' ' || character === '\u007f' || '"\\/'.includes(character) ? '_' : character
+  ).join('')
+  const preamble =
+    Object.entries(fields)
+      .filter(([, value]) => value !== undefined)
+      .map(
+        ([name, value]) =>
+          `--${boundary}\r\nContent-Disposition: form-data; name="${name}"\r\n\r\n${value}\r\n`
+      )
+      .join('') +
+    `--${boundary}\r\nContent-Disposition: form-data; name="file"; filename="${safeName}"\r\nContent-Type: application/octet-stream\r\n\r\n`
+  async function* chunks(): AsyncGenerator<Uint8Array> {
+    signal.throwIfAborted()
+    yield Buffer.from(preamble)
+    const limit = TEAM_LITERATURE_FILE_LIMITS[fields.kind]
+    if ('path' in file) {
+      const stream = createReadStream(file.path, { signal, highWaterMark: 256 * 1024 })
+      const hash = expectedDigest ? createHash('sha256') : undefined
+      let size = 0
+      for await (const chunk of stream) {
+        size += chunk.length
+        if (size > limit)
+          throw new TeamApiError(
+            'server-error',
+            'The upload exceeds its limit.',
+            413,
+            'ASSET_TOO_LARGE'
+          )
+        hash?.update(chunk)
+        yield chunk
+      }
+      // 文件在秒传检查之后被替换时，不发送 multipart 结束标记。
+      if (hash && hash.digest('hex') !== expectedDigest)
+        throw new TeamApiError('invalid-response', 'The upload file changed.')
+    } else {
+      if (file.bytes.length > limit)
+        throw new TeamApiError(
+          'server-error',
+          'The upload exceeds its limit.',
+          413,
+          'ASSET_TOO_LARGE'
+        )
+      for (let offset = 0; offset < file.bytes.length; offset += 256 * 1024) {
+        signal.throwIfAborted()
+        yield file.bytes.subarray(offset, offset + 256 * 1024)
+      }
+    }
+    signal.throwIfAborted()
+    yield Buffer.from(`\r\n--${boundary}--\r\n`)
+  }
+  return {
+    method: 'POST',
+    headers: { 'content-type': `multipart/form-data; boundary=${boundary}` },
+    body: Readable.toWeb(Readable.from(chunks())) as unknown as BodyInit,
+    duplex: 'half'
+  } as RequestInit
+}
+
+type LiteratureHttpRequest = {
+  path: string
+  init: (signal: AbortSignal) => RequestInit
+  upload?: boolean
+}
+
+// 仅传服务端声明的字段，避免把桌面的连接信息发到服务器。
+function literatureHttpRequest(input: TeamLiteratureApiRequest): LiteratureHttpRequest {
+  const json = (path: string, method: string, body?: object): LiteratureHttpRequest => ({
+    path,
+    init: () => ({
+      method,
+      ...(body && {
+        headers: { 'content-type': 'application/json' },
+        body: JSON.stringify(body)
+      })
+    })
+  })
+  const multipart = (
+    fields: Parameters<typeof literatureMultipart>[0],
+    file: LiteratureFile,
+    filename: string,
+    expectedDigest?: string
+  ): LiteratureHttpRequest => ({
+    path: '/assets',
+    init: (signal: AbortSignal) =>
+      literatureMultipart(fields, file, filename, signal, expectedDigest),
+    upload: true
+  })
+  switch (input.action) {
+    case 'summary':
+      return json('/summary', 'GET')
+    case 'list': {
+      const q = input.query
+      const params = new URLSearchParams()
+      for (const [name, value] of Object.entries({
+        q: q.q,
+        collection_id: q.collectionId,
+        year_from: q.yearFrom,
+        year_to: q.yearTo,
+        item_type: q.itemType,
+        has_pdf: q.hasPdf,
+        reading_status: q.readingStatus,
+        status: q.status,
+        sort: q.sort,
+        order: q.order,
+        page: q.page,
+        page_size: q.pageSize
+      })) {
+        if (value !== undefined) params.set(name, String(value))
+      }
+      return json('/items?' + params, 'GET')
+    }
+    case 'get':
+      return json('/items/' + encodeURIComponent(input.itemId), 'GET')
+    case 'lookup':
+      return json('/items/lookup', 'POST', { identifiers: input.identifiers })
+    case 'create':
+      return json('/items', 'POST', {
+        item: input.item,
+        sources: input.sources,
+        client_request_id: input.clientRequestId,
+        duplicate_policy: input.duplicatePolicy
+      })
+    case 'patch':
+      return json('/items/' + encodeURIComponent(input.itemId), 'PATCH', {
+        item: input.item,
+        sources: input.sources,
+        expected_metadata_revision: input.expectedMetadataRevision,
+        publication_check: input.publicationCheck,
+        journal_binding: input.journalBinding,
+        overview: input.overview,
+        status: input.status,
+        user_state: input.userState && {
+          reading_status: input.userState.readingStatus,
+          rating: input.userState.rating,
+          personal_note: input.userState.personalNote
+        }
+      })
+    case 'delete':
+      return json(
+        '/items/' + encodeURIComponent(input.itemId) + (input.permanent ? '?permanent=true' : ''),
+        'DELETE'
+      )
+    case 'createCollection':
+      return json('/collections', 'POST', {
+        name: input.name,
+        description: input.description,
+        parent_id: input.parentId
+      })
+    case 'patchCollection':
+      return json('/collections/' + encodeURIComponent(input.collectionId), 'PATCH', {
+        name: input.name,
+        description: input.description,
+        parent_id: input.parentId,
+        expected_revision: input.expectedRevision,
+        add_item_ids: input.addItemIds,
+        remove_item_ids: input.removeItemIds
+      })
+    case 'deleteCollection':
+      return json('/collections/' + encodeURIComponent(input.collectionId), 'DELETE')
+    case 'uploadAttachment': {
+      const fields = { kind: 'attachment' as const, ...input.fields }
+      if (!input.file) return { ...json('/assets', 'POST', fields), upload: true }
+      const { sha256, provenance, ...multipartFields } = fields
+      return multipart(
+        { ...multipartFields, provenance: provenance && JSON.stringify(provenance) },
+        input.file,
+        input.fields.filename,
+        sha256
+      )
+    }
+    case 'publishJournalDataset':
+      return multipart(
+        {
+          kind: 'journal',
+          expected_revision: input.expectedRevision
+        },
+        input.file,
+        input.filename
+      )
+    case 'publishCitationStyle':
+      return 'file' in input
+        ? multipart({ kind: 'style', replace: input.replace }, input.file, input.filename)
+        : {
+            ...json('/assets', 'POST', {
+              kind: 'style',
+              content: input.content,
+              replace: input.replace
+            }),
+            upload: true
+          }
+    case 'downloadBlob':
+    case 'downloadStyle':
+      return json(
+        '/downloads?' +
+          new URLSearchParams({
+            kind: input.action === 'downloadStyle' ? 'style' : input.kind,
+            id: input.id
+          }),
+        'GET'
+      )
+    case 'deleteAsset':
+      return json('/assets/' + input.kind + '/' + encodeURIComponent(input.id), 'DELETE')
+  }
+}
 
 const CLIENT_UPLOAD_ID_REGEX = /^[A-Za-z0-9._:-]{8,64}$/
 const UPLOAD_PROGRESS_THROTTLE_MS = 100
@@ -738,6 +1015,37 @@ export class TeamApi {
     )
   }
 
+  async teamLiterature<Request extends TeamLiteratureApiRequest>(
+    serverUrl: string,
+    accessToken: string,
+    input: Request,
+    signal: AbortSignal
+  ): Promise<TeamLiteratureWireResponse[Request['action']]> {
+    const { path, init, upload } = literatureHttpRequest(input)
+    const body = await this.executeRequest(
+      serverUrl + '/api/literature' + path,
+      (requestSignal) => {
+        const request = init(requestSignal)
+        const headers = new Headers(request.headers)
+        headers.set('authorization', `Bearer ${accessToken}`)
+        return { ...request, headers }
+      },
+      upload ? 5 * 60_000 : TEAM_RESOURCE_LIMITS.bootstrapTimeoutMs,
+      {
+        allowEmpty:
+          input.action === 'delete' ||
+          input.action === 'deleteAsset' ||
+          input.action === 'deleteCollection',
+        maxResponseBytes: 16 * 1024 * 1024,
+        signal
+      }
+    )
+    const parsed = teamLiteratureWireResponses[input.action].safeParse(body)
+    if (!parsed.success)
+      throw new TeamApiError('invalid-response', 'The team literature response is invalid.')
+    return parsed.data as TeamLiteratureWireResponse[Request['action']]
+  }
+
   private async request(
     url: string,
     init: RequestInit,
@@ -768,6 +1076,7 @@ export class TeamApi {
           response = await fetchProviderRequest(this.fetch, url, { ...buildInit(signal), signal })
         } catch (error) {
           if (error instanceof TeamApiError) throw error
+          if (error instanceof Error && error.cause instanceof TeamApiError) throw error.cause
           if (error instanceof TypeError && /redirect/i.test(error.message)) {
             throw new TeamApiError(
               'server-error',
@@ -805,7 +1114,7 @@ export class TeamApi {
             parsed = undefined
           }
           const { code, reason } = errorCodeFrom(response.status, parsed)
-          const details =
+          let details: Record<string, unknown> | undefined =
             reason === 'SKILL_NAME_TAKEN' &&
             isRecord(parsed) &&
             isRecord(parsed.error) &&
@@ -815,6 +1124,15 @@ export class TeamApi {
                   code: parsed.error.details.code
                 }
               : undefined
+          if (
+            reason === 'REVISION_CONFLICT' &&
+            response.status === 409 &&
+            isRecord(parsed) &&
+            isRecord(parsed.error)
+          ) {
+            const conflict = teamLiteratureConflictDetailSchema.safeParse(parsed.error.details)
+            if (conflict.success) details = { ...conflict.data }
+          }
           throw new TeamApiError(code, 'The team request failed.', response.status, reason, details)
         }
         if (!text && options.allowEmpty) return {}
