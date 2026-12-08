@@ -93,7 +93,8 @@ const NOTEBOOK_CONTROL_RPC_METHODS = [
   'currentModelCall',
   'listModelsCall',
   'llmCall',
-  'viewImageCall'
+  'viewImageCall',
+  'readPdfPageCall'
 ] as const
 
 export type SessionCapabilityName = (typeof CURRENT_PRIMARY_CAPABILITIES)[number]

@@ -67,6 +67,7 @@ type WorkspaceComposerUploadControllerInput = {
   requestCaret: (position: ComposerCaretPosition) => void
   canStageAttachments: boolean
   supportsImageInput: boolean | undefined
+  uploadReferencesEnabled?: boolean
   uploads: ComposerUploadApi
   readingContextSourcesRef: { current: SessionPdfContextSource[] }
   restoreReadingContextSources: (sources: SessionPdfContextSource[]) => void
@@ -157,6 +158,7 @@ export const useWorkspaceComposerUploadController = ({
   requestCaret,
   canStageAttachments,
   supportsImageInput,
+  uploadReferencesEnabled,
   uploads,
   readingContextSourcesRef,
   restoreReadingContextSources,
@@ -788,7 +790,11 @@ export const useWorkspaceComposerUploadController = ({
         deletionCleanupRef.current[draftKey]
       )
         return
-      if (imageAttachmentMimeType(file.name, file.type) && supportsImageInput !== true) {
+      if (
+        imageAttachmentMimeType(file.name, file.type) &&
+        supportsImageInput !== true &&
+        !uploadReferencesEnabled
+      ) {
         setError(VISION_MODEL_NOT_CONFIGURED_MESSAGE)
         return
       }
@@ -819,6 +825,7 @@ export const useWorkspaceComposerUploadController = ({
       activeDraftKeyRef,
       canStageAttachments,
       supportsImageInput,
+      uploadReferencesEnabled,
       setError,
       reconcileHistorySnapshots,
       updateActiveTransfers,
@@ -832,7 +839,8 @@ export const useWorkspaceComposerUploadController = ({
       if (!canStageAttachments || files.length === 0) return
       if (
         files.some((file) => imageAttachmentMimeType(file.name, file.type) !== undefined) &&
-        supportsImageInput !== true
+        supportsImageInput !== true &&
+        !uploadReferencesEnabled
       ) {
         setError(VISION_MODEL_NOT_CONFIGURED_MESSAGE)
         return
@@ -872,6 +880,7 @@ export const useWorkspaceComposerUploadController = ({
       markChanged,
       runPendingUploads,
       supportsImageInput,
+      uploadReferencesEnabled,
       transfers.length,
       captureUndo,
       updateActiveTransfers,

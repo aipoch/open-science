@@ -258,6 +258,18 @@ const immutableInputIdentities = (
     }))
     .sort((left, right) => left.inputFileVersionId.localeCompare(right.inputFileVersionId))
 
+const observationInputs = (
+  admitted: readonly NotebookRunInputFile[] | undefined,
+  historical: readonly NotebookRunInputFile[] | undefined
+): { registeredInputFiles?: NotebookRunInputFile[] } => {
+  const inputs = new Map<string, NotebookRunInputFile>()
+  for (const input of [...(admitted ?? []), ...(historical ?? [])]) {
+    const key = `${input.sourceKind}\0${input.inputFileVersionId}`
+    if (!inputs.has(key)) inputs.set(key, input)
+  }
+  return inputs.size ? { registeredInputFiles: [...inputs.values()] } : {}
+}
+
 const dataRunFingerprint = (
   session: NotebookSessionAggregate,
   cell: Readonly<NotebookCell>,
@@ -890,6 +902,7 @@ class NotebookExecutionOwner {
           let reachedExecutor = false
           const terminalized = await this.options.runTerminalization.runAdmitted({
             session,
+            historicalInputCandidates: request.historicalInputCandidates,
             // Admission freezes the exact Version identities. The request-owned copies retain only
             // the monotonic access association gathered while that frozen Version is resolved.
             queuedRun: executionRun,
@@ -990,9 +1003,10 @@ class NotebookExecutionOwner {
                       sessionId: session.sessionId,
                       projectId: session.projectId,
                       inputRunLeaseId: request.inputRunLeaseId,
-                      ...(durableAdmission.run.inputFiles?.length
-                        ? { registeredInputFiles: durableAdmission.run.inputFiles }
-                        : {}),
+                      ...observationInputs(
+                        durableAdmission.run.inputFiles,
+                        request.historicalInputCandidates
+                      ),
                       ...(sourceFileAccessContext ? { sourceFileAccessContext } : {})
                     })
                     .catch((error: unknown) => {
@@ -1417,8 +1431,10 @@ class NotebookExecutionOwner {
     )
     let executedOnLiveKernel = !blockedMutation
     let reachedExecutor = false
+    const admittedInputs = queuedRun.inputFiles?.map((input) => ({ ...input }))
     const terminalized = await this.options.runTerminalization.runAdmitted({
       session,
+      historicalInputCandidates: request.historicalInputCandidates,
       queuedRun,
       startLive: () => {
         if (!blockedMutation) {
@@ -1479,7 +1495,27 @@ class NotebookExecutionOwner {
                       .map((input) => input.sourceFileId) ?? []
                 },
                 notebookExecutionIntent(request),
-                notebookExecutionCredential(request)
+                notebookExecutionCredential(request),
+                (input) => {
+                  if (input.sourceProjectId !== session.projectId) return
+                  // Terminalization uses this live array to retain inputs read by this Run.
+                  const inputs = (queuedRun.inputFiles ??= [])
+                  const existing = inputs.find(
+                    (candidate) =>
+                      candidate.sourceKind === input.sourceKind &&
+                      candidate.inputFileVersionId === input.inputFileVersionId
+                  )
+                  if (existing) {
+                    existing.association = 'resolver-accessed'
+                    existing.accessEvidence = 'resolver'
+                  } else {
+                    inputs.push({
+                      ...input,
+                      association: 'resolver-accessed',
+                      accessEvidence: 'resolver'
+                    })
+                  }
+                }
               )
               reachedExecutor = true
               return session
@@ -1506,6 +1542,7 @@ class NotebookExecutionOwner {
                   projectId: session.projectId,
                   workspaceCwd: request.workspaceCwd,
                   inputRunLeaseId: request.inputRunLeaseId,
+                  ...observationInputs(admittedInputs, request.historicalInputCandidates),
                   controlInvocationId: runId,
                   controlInvocationNonce: releaseControlInvocation?.nonce
                 })
@@ -1874,6 +1911,7 @@ class NotebookExecutionOwner {
         {
           const terminalized = await this.options.runTerminalization.runAdmitted({
             session,
+            historicalInputCandidates: request.historicalInputCandidates,
             queuedRun: {
               ...durableAdmission.run,
               inputFiles: queuedRun.inputFiles,
@@ -1899,10 +1937,15 @@ class NotebookExecutionOwner {
                 notebookSessionRoot: frozenShellContext.notebookSessionRoot,
                 ...this.fileEvidenceLocation(session),
                 runId: runId!,
+                ...observationInputs(
+                  durableAdmission.run.inputFiles,
+                  request.historicalInputCandidates
+                ),
                 signal: lifecycleSignal
               })
               let workingFiles: NotebookWorkingFile[] = []
               let fileEvidence: ExecutionFileEvidenceSummary | undefined
+              let confirmedReadPaths: string[] | undefined
               const blockedMutation = detectManagedRuntimeMutation({
                 source: request.command,
                 surface: runtimeBinding.kind === 'powershell' ? 'powershell' : 'bash',
@@ -1935,6 +1978,7 @@ class NotebookExecutionOwner {
                 )
                 workingFiles = observation.workingFiles
                 fileEvidence = observation.fileEvidence
+                confirmedReadPaths = observation.confirmedReadPaths
               }
               if (!shellResult)
                 throw new Error('Notebook shell execution completed without a result.')
@@ -1997,6 +2041,7 @@ class NotebookExecutionOwner {
                 truncated: shellResult.truncated,
                 workingFiles,
                 fileEvidence,
+                confirmedReadPaths,
                 exitCode: shellResult.exitCode,
                 runtimeStatus: shellResult.runtimeStatus,
                 errorCode: shellResult.errorCode,

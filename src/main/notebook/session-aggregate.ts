@@ -239,7 +239,8 @@ export type NotebookSessionMcpRpcConnection = {
   beginControlInvocation?(
     context: TrustedControlInvocationIdentity,
     intent?: NotebookExecutionIntentReference,
-    credential?: string
+    credential?: string,
+    recordInputRead?: (input: NotebookRunInputFile) => void
   ): (() => void) & { readonly nonce?: string }
   completeControlInvocation?: (
     controlInvocationId: string,

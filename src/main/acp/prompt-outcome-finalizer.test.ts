@@ -628,6 +628,50 @@ describe('AcpPromptOutcomeFinalizer', () => {
       failure: { category: 'input' }
     },
     {
+      name: 'OpenCode nested provider context limit',
+      error: Object.assign(
+        new Error(
+          'Internal error: 400 BadRequest: {"error":{"message":"Input exceeds the context limit (1048568 tokens)","type":"invalid_request_error"}}'
+        ),
+        {
+          code: -32603,
+          data: { service: 'session', errorName: 'APIError', statusCode: 400 },
+          name: 'RequestError'
+        }
+      ),
+      recoverable: 'context-overflow',
+      failure: {
+        category: 'input',
+        reason: 'input/context-overflow',
+        contextOverflowSource: 'provider'
+      }
+    },
+    {
+      name: 'OpenCode flattened unsupported parameter',
+      error: Object.assign(new Error('Internal error: Unsupported parameter: temperature'), {
+        code: -32603,
+        data: { service: 'session', errorName: 'APIError' },
+        name: 'RequestError'
+      }),
+      recoverable: undefined,
+      failure: { category: 'configuration', reason: 'configuration/request-invalid' }
+    },
+    {
+      name: 'OpenCode nested unsupported parameter',
+      error: Object.assign(
+        new Error(
+          'Internal error: 400 BadRequest: {"error":{"message":"Unsupported parameter: temperature","type":"invalid_request_error"}}'
+        ),
+        {
+          code: -32603,
+          data: { service: 'session', errorName: 'APIError', statusCode: 400 },
+          name: 'RequestError'
+        }
+      ),
+      recoverable: undefined,
+      failure: { category: 'configuration', reason: 'configuration/request-invalid' }
+    },
+    {
       name: 'OpenCode typed overflow without provider wording',
       error: Object.assign(
         new Error(

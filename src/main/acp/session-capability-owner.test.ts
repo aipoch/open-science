@@ -2461,7 +2461,8 @@ describe('ACP session capability owner', () => {
       'currentModelCall',
       'listModelsCall',
       'llmCall',
-      'viewImageCall'
+      'viewImageCall',
+      'readPdfPageCall'
     ])
     expect(reviewer.mcpServers).toEqual([])
     expect(reviewer.descriptor.capabilities).toEqual([])

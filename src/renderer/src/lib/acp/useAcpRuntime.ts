@@ -158,7 +158,8 @@ const useAcpRuntime = (): {
     currentImages?: AcpPromptRequest['currentImages'],
     parts?: AcpPromptRequest['parts'],
     notebookSubmission?: AcpPromptRequest['notebookSubmission'],
-    sendAttempt?: AcpPromptRequest['sendAttempt']
+    sendAttempt?: AcpPromptRequest['sendAttempt'],
+    historyAttachmentBindings?: AcpPromptRequest['historyAttachmentBindings']
   ) => Promise<AcpRuntimeState>
   respondToPermission: (
     requestId: string,
@@ -602,7 +603,8 @@ const useAcpRuntime = (): {
       currentImages?: AcpPromptRequest['currentImages'],
       parts?: AcpPromptRequest['parts'],
       notebookSubmission?: AcpPromptRequest['notebookSubmission'],
-      sendAttempt?: AcpPromptRequest['sendAttempt']
+      sendAttempt?: AcpPromptRequest['sendAttempt'],
+      historyAttachmentBindings?: AcpPromptRequest['historyAttachmentBindings']
     ) =>
       runPromptAction(() =>
         window.api.acp.sendPrompt({
@@ -610,6 +612,7 @@ const useAcpRuntime = (): {
           text,
           memoryEnabled,
           ...(sendAttempt ? { sendAttempt } : {}),
+          ...(historyAttachmentBindings?.length ? { historyAttachmentBindings } : {}),
           attachments,
           // Omit the field entirely when no skills were picked so the request stays minimal.
           ...(forcedSkillIds && forcedSkillIds.length > 0 ? { forcedSkillIds } : {}),

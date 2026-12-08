@@ -4,6 +4,8 @@ import { readFile, readdir, writeFile } from 'node:fs/promises'
 import { dirname, join } from 'node:path'
 import type { AddressInfo } from 'node:net'
 import { expect, type Locator } from '@playwright/test'
+import { PDFDocument } from 'pdf-lib'
+import sharp from 'sharp'
 import { createJournalAgentStore } from '@aipoch/agent-harness'
 import type { PersistedChatSession } from '../src/shared/session-persistence'
 import { test } from './fixtures/electron-app'
@@ -16,6 +18,7 @@ import {
   type HarnessReply,
   type HarnessRequest
 } from './fixtures/capability-host'
+import { readUploadManifest } from './fixtures/upload-manifest.mjs'
 
 const initialPrompt =
   'Use the Notebook REPL tool repl_execute to execute exactly eval("console.log(\'HARNESS_TOOL_OK\')"). Do not use any other tool. After successful execution, reply exactly HARNESS_TURN_OK.'
@@ -885,13 +888,152 @@ test('built-in harness isolates Side chat and drops it on application restart', 
   }
 })
 
-test('built-in harness carries host.viewImage results and uploaded images to the model', async ({
+test('built-in queues an attachment until the active turn completes', async ({ app }) => {
+  test.setTimeout(120000)
+  const released = Promise.withResolvers<string>()
+  const initial = 'Calculate the cohort totals.'
+  const followup = 'Use the attached list to exclude calibration samples.'
+  const host = await capabilityHost(app, (body) => {
+    if (lastUser(body).includes(followup)) return 'QUEUED_ATTACHMENT_DONE'
+    if (lastUser(body).includes(initial)) return released.promise
+    return 'READY'
+  })
+  try {
+    await createProject(host.page, 'Queued attachment')
+    await submitPromptViaUi(host.page, initial)
+    await expect
+      .poll(() => host.requests.some((body) => lastUser(body).includes(initial)))
+      .toBe(true)
+    await host.page.locator('input[type="file"][multiple]').setInputFiles({
+      name: 'exclusions.tsv',
+      mimeType: 'text/tab-separated-values',
+      buffer: Buffer.from('PRIVATE_EXCLUSION_MARKER')
+    })
+    await host.page.getByRole('textbox', { name: 'Ask anything' }).fill(followup)
+    await host.page.getByTestId('composer-queue-submit').click()
+    const held = JSON.stringify(host.requests)
+    expect(held).not.toContain('exclusions.tsv')
+    expect(held).not.toContain(followup)
+    released.resolve('FIRST_TURN_DONE')
+    await expect(host.page.getByText('QUEUED_ATTACHMENT_DONE', { exact: true })).toBeVisible({
+      timeout: 30000
+    })
+    const matching = host.requests.filter((body) => lastUser(body).includes(followup))
+    expect(matching).toHaveLength(1)
+    const next = matching[0].messages.at(-1)!
+    expect(readUploadManifest(next.content)).toEqual([
+      { name: 'exclusions.tsv', notebookPath: expect.stringMatching(/^inputs\//) }
+    ])
+    expect(JSON.stringify(next)).not.toContain('PRIVATE_EXCLUSION_MARKER')
+  } finally {
+    released.resolve('FIRST_TURN_DONE')
+    await host.close()
+  }
+})
+
+function imageUrls(content: unknown): string[] {
+  return Array.isArray(content)
+    ? content.filter((part) => part.type === 'image_url').map((part) => part.image_url.url)
+    : []
+}
+
+function decodeImageDataUrl(url: string): ReturnType<typeof sharp> {
+  const match = /^data:image\/(?:png|jpeg);base64,(.+)$/.exec(url)
+  if (!match) throw new Error('Expected native PNG or JPEG data in the model request')
+  return sharp(Buffer.from(match[1], 'base64'))
+}
+
+test('built-in sends mixed upload references and native images through the provider', async ({
   app
-}, testInfo) => {
+}) => {
+  const prompt = 'Compare the two charts with the attached measurements and report.'
+  const followup = 'Summarize your comparison.'
+  const host = await capabilityHost(app, (body) =>
+    lastUser(body).includes(followup) ? 'Summary received.' : 'Attachments received.'
+  )
+  try {
+    const { page } = host
+    await createProject(page, 'Compare uploaded charts')
+    const measurements = 'sample,value\nA,123.45\nB,234.56\n'
+    const reportText = 'The comparison uses measurements collected in the morning.'
+    const report = await PDFDocument.create()
+    report.addPage().drawText(reportText)
+    const chart = (
+      name: string,
+      width: number,
+      height: number,
+      background: string
+    ): Promise<{ name: string; mimeType: string; buffer: Buffer }> =>
+      sharp({ create: { width, height, channels: 3, background } })
+        .png()
+        .toBuffer()
+        .then((buffer) => ({
+          name,
+          mimeType: 'image/png',
+          buffer
+        }))
+    const files = [
+      await chart('baseline.png', 32, 24, '#ff0000'),
+      { name: 'measurements.csv', mimeType: 'text/csv', buffer: Buffer.from(measurements) },
+      await chart('treatment.png', 48, 20, '#0000ff'),
+      { name: 'report.pdf', mimeType: 'application/pdf', buffer: Buffer.from(await report.save()) }
+    ]
+    await page.locator('input[type="file"][multiple]').setInputFiles(files)
+    await submitPromptViaUi(page, prompt)
+    await expect(page.getByText('Attachments received.', { exact: true })).toBeVisible()
+    await expect(page.getByRole('button', { name: 'Cancel run', exact: true })).toBeHidden()
+
+    const initialRequest = host.requests.find((body) => lastUser(body).includes(prompt))!
+    const initialUser = initialRequest.messages.at(-1)!
+    expect(initialUser.role).toBe('user')
+    const path = expect.stringMatching(/^inputs\//)
+    expect(readUploadManifest(initialUser.content)).toEqual([
+      { name: 'baseline.png', notebookPath: path, imageNumber: 1 },
+      { name: 'measurements.csv', notebookPath: path },
+      { name: 'treatment.png', notebookPath: path, imageNumber: 2 },
+      { name: 'report.pdf', notebookPath: path }
+    ])
+    const urls = imageUrls(initialUser.content)
+    expect(urls).toHaveLength(2)
+    for (const [index, expected] of [
+      { width: 32, height: 24, rgb: [255, 0, 0] },
+      { width: 48, height: 20, rgb: [0, 0, 255] }
+    ].entries()) {
+      const image = decodeImageDataUrl(urls[index])
+      expect(await image.metadata()).toMatchObject({
+        width: expected.width,
+        height: expected.height
+      })
+      const { channels } = await image.stats()
+      for (const [channel, value] of expected.rgb.entries()) {
+        expect(channels[channel].min).toBeGreaterThanOrEqual(value - 5)
+        expect(channels[channel].max).toBeLessThanOrEqual(value + 5)
+      }
+    }
+
+    await submitPromptViaUi(page, followup)
+    await expect(page.getByText('Summary received.', { exact: true })).toBeVisible()
+    const latestUser = host.requests
+      .find((body) => lastUser(body).includes(followup))!
+      .messages.at(-1)!
+    expect(latestUser.role).toBe('user')
+    expect(imageUrls(latestUser.content)).toEqual([])
+    expect(readUploadManifest(latestUser.content)).toEqual([])
+    for (const request of host.requests) {
+      const wire = JSON.stringify(request.messages)
+      expect(wire).not.toContain('123.45')
+      expect(wire).not.toContain(reportText)
+      expect(wire).not.toContain(files[3].buffer.toString('base64'))
+    }
+  } finally {
+    await host.close()
+  }
+})
+
+test('built-in harness sends viewImage results on demand', async ({ app }, testInfo) => {
   test.setTimeout(120000)
   const host = await capabilityHost(app, (body) => {
     const prompt = lastUser(body)
-    if (prompt.includes('UPLOAD_IMAGE')) return 'HARNESS_UPLOAD_RECEIVED'
     if (prompt.includes('untrusted tool output')) return 'HARNESS_IMAGE_RECEIVED'
     if (body.messages.at(-1)?.role === 'tool')
       return prompt.includes('VIEW_IMAGE') ? 'HARNESS_IMAGE_RECEIVED' : 'HARNESS_IMAGE_WORKSPACE'
@@ -918,7 +1060,6 @@ test('built-in harness carries host.viewImage results and uploaded images to the
     const workspace = runs.find((r) => r.script.includes('IMAGE_WORKSPACE_READY'))!.cwdBefore!
     const { writeFile } = await import('node:fs/promises')
     const { join } = await import('node:path')
-    const { default: sharp } = await import('sharp')
     const png = await sharp({
       create: { width: 32, height: 32, channels: 3, background: '#ff0000' }
     })
@@ -930,30 +1071,15 @@ test('built-in harness carries host.viewImage results and uploaded images to the
       timeout: 30000
     })
     const view = host.requests.at(-1)!
-    const imageParts = view.messages
-      .filter((m) => m.role === 'user')
-      .flatMap((m) =>
-        Array.isArray(m.content) ? m.content.filter((part) => part.type === 'image_url') : []
-      )
-    expect(imageParts).toHaveLength(1)
-    expect(imageParts[0].image_url.url).toMatch(/^data:image\/(?:png|jpeg);base64,/)
-    expect(
-      await sharp(Buffer.from(imageParts[0].image_url.url.split(',')[1], 'base64')).metadata()
-    ).toMatchObject({ width: 32, height: 32 })
+    const urls = view.messages
+      .filter(({ role }) => role === 'user')
+      .flatMap(({ content }) => imageUrls(content))
+    expect(urls).toHaveLength(1)
+    expect(await decodeImageDataUrl(urls[0]).metadata()).toMatchObject({ width: 32, height: 32 })
     const imageRun = (await app.readNotebookFixtureRuns(projectId, session.id)).find((r) =>
       r.script.includes('host.viewImage(')
     )
     expect(imageRun?.status).toBe('completed')
-    await host.page
-      .locator('input[type="file"][multiple]')
-      .setInputFiles({ name: 'uploaded-image.png', mimeType: 'image/png', buffer: png })
-    await submitPromptViaUi(host.page, 'UPLOAD_IMAGE')
-    await expect(host.page.getByText('HARNESS_UPLOAD_RECEIVED', { exact: true })).toBeVisible({
-      timeout: 30000
-    })
-    expect(
-      JSON.stringify(host.requests.at(-1)!.messages.filter((m) => m.role === 'user'))
-    ).toContain('data:image/')
     await host.page.screenshot({ path: testInfo.outputPath('images.png') })
   } finally {
     await host.close()
@@ -1025,7 +1151,6 @@ test('built-in harness relays host.viewImage through Vision for a text-only main
       run.script.includes('VISION_IMAGE_WORKSPACE_READY')
     )!
     const { writeFile } = await import('node:fs/promises')
-    const { default: sharp } = await import('sharp')
     const png = await sharp({
       create: { width: 48, height: 24, channels: 3, background: '#ff0000' }
     })
@@ -1041,14 +1166,9 @@ test('built-in harness relays host.viewImage through Vision for a text-only main
     expect(visionRequests).toHaveLength(1)
     expect(mainRequests).toHaveLength(4)
     expect(host.requests).toHaveLength(mainRequests.length + visionRequests.length)
-    const imageParts = visionRequests[0].messages.flatMap((message) =>
-      Array.isArray(message.content)
-        ? message.content.filter((part) => part.type === 'image_url')
-        : []
-    )
-    expect(imageParts).toHaveLength(1)
-    expect(imageParts[0].image_url.url).toMatch(/^data:image\/(?:png|jpeg);base64,/)
-    const inspected = sharp(Buffer.from(imageParts[0].image_url.url.split(',')[1], 'base64'))
+    const urls = visionRequests[0].messages.flatMap(({ content }) => imageUrls(content))
+    expect(urls).toHaveLength(1)
+    const inspected = decodeImageDataUrl(urls[0])
     expect(await inspected.metadata()).toMatchObject({ width: 48, height: 24 })
     const colors = (await inspected.stats()).channels
     // The host may normalize PNG pixels to JPEG before forwarding them.
@@ -1057,7 +1177,7 @@ test('built-in harness relays host.viewImage through Vision for a text-only main
     expect(colors[2].max).toBeLessThanOrEqual(5)
     expect(JSON.stringify(mainRequests)).not.toContain('data:image/')
     expect(JSON.stringify(mainRequests)).not.toContain('"type":"image')
-    expect(JSON.stringify(mainRequests)).not.toContain(imageParts[0].image_url.url.split(',')[1])
+    expect(JSON.stringify(mainRequests)).not.toContain(urls[0].split(',')[1])
     const continuation = mainRequests.at(-1)!
     expect(continuation.messages.at(-1)?.role).toBe('tool')
     const toolContent = continuation.messages.at(-1)?.content
@@ -1085,7 +1205,7 @@ test('built-in harness relays host.viewImage through Vision for a text-only main
         visionModel: visionRequests[0].model,
         mainRequests: mainRequests.length,
         visionRequests: visionRequests.length,
-        visionImageParts: imageParts.length,
+        visionImageParts: urls.length,
         mainImageParts: 0,
         continuationRole: continuation.messages.at(-1)?.role,
         evidenceSummary: evidence.summary,

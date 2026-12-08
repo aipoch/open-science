@@ -16,7 +16,9 @@ import { tmpdir } from 'node:os'
 import { dirname, isAbsolute, join } from 'node:path'
 
 import type { PrismaClient } from '@prisma/client'
-import { afterEach, describe, expect, it } from 'vitest'
+import { PDFDocument } from 'pdf-lib'
+import { afterEach, describe, expect, it, vi } from 'vitest'
+import * as promptMaterialization from './prompt-input-materialization'
 
 import { createProjectDbClient, migrateApplicationDatabase } from '../projects/prisma-client'
 import { ManagedFileIndexRepository } from '../project-files/repository'
@@ -30,15 +32,22 @@ import { getNotebookInputRoot } from './input-staging'
 import {
   getNotebookDataRoot,
   getNotebookSessionRoot,
-  getNotebookFileEvidenceLocation
+  getNotebookFileEvidenceLocation,
+  NotebookRunRepository
 } from './repository'
+import { NotebookLocalRpcServer } from './local-rpc-server'
+import { healthyNotebookMemoryPolicy } from './memory-policy.test-support'
+import { NotebookRuntimeService } from './runtime-service'
 import { createRootNotebookLane } from './lane-identity'
 import {
   startWorkingFileObservation,
   completeWorkingFileEvidence,
   deleteWorkingFileEvidenceProject
 } from './working-file-observer'
-import { materializeNotebookPromptInput } from './prompt-input-materialization'
+import {
+  materializeNotebookPromptInput,
+  notebookPromptInputPaths
+} from './prompt-input-materialization'
 
 // Hosted Windows runners migrate a fresh database for each case under disk
 // contention. The Windows full-test workflow default is 60s; the heavier
@@ -55,9 +64,13 @@ afterEach(async () => {
   storageRoot = undefined
 })
 
-const checksum = (content: string): string => createHash('sha256').update(content).digest('hex')
+const checksum = (content: string | Uint8Array): string =>
+  createHash('sha256').update(content).digest('hex')
 
-const writeManagedContent = async (storageKey: string, content: string): Promise<void> => {
+const writeManagedContent = async (
+  storageKey: string,
+  content: string | Uint8Array
+): Promise<void> => {
   if (!storageRoot) throw new Error('Test storage is not initialized.')
   const path = join(storageRoot, ...storageKey.split('/'))
   await mkdir(dirname(path), { recursive: true })
@@ -70,7 +83,8 @@ const createUpload = async (input: {
   uploadFileId: string
   versionId: string
   filename: string
-  content: string
+  content: string | Uint8Array
+  contentType?: string
 }): Promise<string> => {
   if (!client) throw new Error('Test database is not initialized.')
   const storageKey = `uploads/${input.projectId}/${input.sessionId}/${input.uploadFileId}/${input.versionId}/content`
@@ -97,7 +111,7 @@ const createUpload = async (input: {
           contentStorageKey: storageKey,
           filename: input.filename,
           originalFilename: input.filename,
-          contentType: 'text/csv',
+          contentType: input.contentType ?? 'text/csv',
           sizeBytes: BigInt(Buffer.byteLength(input.content)),
           checksum: checksum(input.content),
           createdAt: new Date('2026-07-27T10:00:00.000Z')
@@ -217,6 +231,403 @@ const setup = async (): Promise<NotebookInputRegistry> => {
 }
 
 describe('NotebookInputRegistry', () => {
+  it(
+    'restores legacy PDF paths after a cold reset and records only verified reads in their Run',
+    async () => {
+      const registry = await setup()
+      const root = storageRoot!
+      const projectId = 'project-1'
+      const sessionId = 'active'
+      const createPdf = async (text: string): Promise<Uint8Array> => {
+        const pdf = await PDFDocument.create()
+        pdf.addPage().drawText(text)
+        return pdf.save()
+      }
+      const original = await createPdf('ORIGINAL')
+      const newer = await createPdf('NEWER')
+      const uploads = await Promise.all(
+        (
+          [
+            ['original', original],
+            ['newer', newer],
+            ['duplicate', newer]
+          ] as const
+        ).map(async ([fileId, content]) => {
+          const versionId = `version-${fileId}`
+          await createUpload({
+            projectId,
+            sessionId,
+            uploadFileId: fileId,
+            versionId,
+            filename: 'report.pdf',
+            content,
+            contentType: 'application/pdf'
+          })
+          return {
+            id: fileId,
+            versionId,
+            sessionId,
+            name: 'report.pdf',
+            originalName: 'report.pdf',
+            path: '',
+            size: content.length
+          }
+        })
+      )
+      const registration = { projectId, appSessionId: sessionId, references: [] }
+      const [oldInput] = await registry.registerTurn({
+        ...registration,
+        promptMessageId: 'old-prompt',
+        uploads: [uploads[0]]
+      })
+      const legacyPath = `inputs/report-${checksum(original).slice(0, 12)}.pdf`
+      expect(oldInput.notebookPath).toBe(legacyPath)
+      registry.clearSession(sessionId)
+      await expect(registry.openRetainedInput(projectId, sessionId, legacyPath)).rejects.toThrow()
+
+      const promptMessageId = 'follow-up'
+      const restored = await registry.registerTurn({
+        ...registration,
+        promptMessageId,
+        uploads,
+        optionalHistoricalUploadVersionIds: uploads.map(({ versionId }) => versionId),
+        versionDistinctUploadPaths: true,
+        materializeOnly: true
+      })
+      expect(new Set(restored.map(({ notebookPath }) => notebookPath)).size).toBe(3)
+      for (const { notebookPath, inputFileVersionId } of restored) {
+        const retained = await registry.openRetainedInput(projectId, sessionId, notebookPath)
+        expect(retained.input.inputFileVersionId).toBe(inputFileVersionId)
+        await retained.close()
+      }
+      const ambiguousPath = `inputs/report-${checksum(newer).slice(0, 12)}.pdf`
+      for (const [project, session, path] of [
+        [projectId, sessionId, ambiguousPath],
+        [projectId, 'other-session', legacyPath],
+        ['project-2', sessionId, legacyPath],
+        [projectId, sessionId, `../${legacyPath}`],
+        [projectId, sessionId, join(root, legacyPath)]
+      ]) {
+        await expect(registry.openRetainedInput(project, session, path)).rejects.toThrow(
+          /not registered/
+        )
+      }
+
+      const provenanceContext = {
+        rootFrameId: 'root',
+        agentFrameId: 'root',
+        messageBranchId: 'branch',
+        runtimeSegmentId: 'segment',
+        promptMessageId
+      }
+      let previousNonce: string | undefined
+      const service = new NotebookRuntimeService({
+        configRoot: root,
+        dataRoot: root,
+        projectId,
+        repository: new NotebookRunRepository(root),
+        memoryPolicy: healthyNotebookMemoryPolicy(),
+        executorFactory: () => ({
+          execute: async (request) => {
+            const call = (nonce: string | undefined, path: string, page = 1): Promise<Response> =>
+              fetch(request.mcpRpcEndpoint!, {
+                method: 'POST',
+                headers: {
+                  authorization: `Bearer ${request.mcpRpcToken}`,
+                  'content-type': 'application/json',
+                  ...(nonce ? { 'x-open-science-control-invocation': nonce } : {})
+                },
+                body: JSON.stringify({
+                  method: 'readPdfPageCall',
+                  params: { path, page, control_invocation_id: request.controlInvocationId }
+                })
+              })
+            if (previousNonce) {
+              expect((await call(previousNonce, legacyPath)).status).toBe(403)
+            } else {
+              expect((await call(undefined, legacyPath)).status).toBe(403)
+              const invalidPage = await call(
+                request.controlInvocationNonce,
+                restored[1].notebookPath,
+                2
+              )
+              expect(invalidPage.status).not.toBe(200)
+              expect(await invalidPage.json()).toMatchObject({
+                error: 'Requested PDF page must be between 1 and 1.'
+              })
+              for (let attempt = 0; attempt < 2; attempt += 1) {
+                const response = await call(request.controlInvocationNonce, legacyPath)
+                expect(response.status).toBe(200)
+                expect(await response.json()).toMatchObject({ result: { text: 'ORIGINAL' } })
+              }
+            }
+            previousNonce = request.controlInvocationNonce
+            return {
+              status: 'completed',
+              stdout: '',
+              stderr: '',
+              traceback: '',
+              cwdAfter: request.cwd,
+              outputs: []
+            }
+          },
+          shutdown: async () => ({ reaped: true })
+        })
+      })
+      const server = new NotebookLocalRpcServer(service, {
+        transport: 'tcp',
+        inputRegistry: registry
+      })
+      service.setMcpRpcConnectionResolver(({ sessionId, projectId, agentFrameId }) =>
+        server.issueControlConnection(sessionId, projectId, agentFrameId)
+      )
+      try {
+        const runs: string[] = []
+        for (const code of ['read previous PDF', 'no PDF read']) {
+          const lease = await registry.openRun({ ...registration, promptMessageId })
+          try {
+            const run = await service.executeControl({
+              projectId,
+              sessionId,
+              workspaceCwd: root,
+              code,
+              provenanceContext,
+              historicalInputCandidates: lease.getHistoricalCandidates()
+            })
+            expect(run).toMatchObject({
+              status: 'completed',
+              stderr: '',
+              runId: expect.any(String)
+            })
+            if (!run.runId) throw new Error('Expected a recorded Notebook Run.')
+            runs.push(run.runId)
+          } finally {
+            await lease.close()
+          }
+        }
+        const state = await service.state({ projectId, sessionId, workspaceCwd: root })
+        expect(state.runs.find(({ runId }) => runId === runs[0])?.inputFiles).toEqual([
+          expect.objectContaining({
+            sourceFileId: 'original',
+            inputFileVersionId: 'version-original',
+            association: 'resolver-accessed',
+            accessEvidence: 'resolver'
+          })
+        ])
+        expect(state.runs.find(({ runId }) => runId === runs[1])?.inputFiles ?? []).toEqual([])
+      } finally {
+        try {
+          await service.shutdown({ projectId, sessionId, workspaceCwd: root })
+        } finally {
+          await server.close()
+        }
+      }
+    },
+    WINDOWS_SQLITE_TEST_TIMEOUT_MS
+  )
+
+  it('reuses retained historical paths without reading bytes and restores them after a cold reset', async () => {
+    const registry = await setup()
+    await createUpload({
+      projectId: 'project-1',
+      sessionId: 'source',
+      uploadFileId: 'image',
+      versionId: 'v-image',
+      filename: 'image.png',
+      content: 'image bytes'
+    })
+    const upload = {
+      id: 'image',
+      versionId: 'v-image',
+      sessionId: 'source',
+      name: 'image.png',
+      originalName: 'image.png',
+      path: '',
+      size: 11
+    }
+    const request = {
+      projectId: 'project-1',
+      appSessionId: 'active',
+      promptMessageId: 'first',
+      uploads: [upload],
+      references: [],
+      versionDistinctUploadPaths: true
+    }
+    const [first] = await registry.registerTurn(request)
+    const materialize = vi.spyOn(promptMaterialization, 'materializeNotebookPromptInputFile')
+    const resolve = vi.spyOn(ImmutableInputAuthority.prototype, 'resolveVersion')
+    try {
+      for (const promptMessageId of ['follow-1', 'follow-2']) {
+        const result = await registry.registerTurn({
+          ...request,
+          promptMessageId,
+          materializeOnly: true,
+          optionalHistoricalUploadVersionIds: ['v-image']
+        })
+        expect(result).toEqual([first])
+        expect(registry.getTurnInputs({ ...request, promptMessageId })).toEqual([])
+        const run = await registry.openRun({ ...request, promptMessageId })
+        expect(run.getRunInputFiles()).toEqual([])
+        expect(run.getHistoricalCandidates()).toEqual([
+          expect.objectContaining({ inputFileVersionId: 'v-image' })
+        ])
+        await run.close()
+      }
+      expect(materialize).not.toHaveBeenCalled()
+      expect(resolve).not.toHaveBeenCalled()
+      const lease = await registry.openRetainedInput('project-1', 'active', first!.notebookPath)
+      try {
+        expect(Buffer.from(await lease.readRange(0, lease.size)).toString()).toBe('image bytes')
+      } finally {
+        await lease.close()
+      }
+      await expect(
+        registry.openRetainedInput('project-2', 'active', first!.notebookPath)
+      ).rejects.toThrow()
+      await rm(join(getNotebookDataRoot(storageRoot!, 'project-1', 'active'), first!.notebookPath))
+      const replaced = await registry.registerTurn({
+        ...request,
+        promptMessageId: 'missing-path',
+        materializeOnly: true,
+        optionalHistoricalUploadVersionIds: ['v-image']
+      })
+      expect(replaced).toEqual([first])
+      expect(materialize).toHaveBeenCalledOnce()
+      expect(resolve).toHaveBeenCalledOnce()
+      materialize.mockClear()
+      resolve.mockClear()
+      registry.clearSession('active')
+      const restored = await registry.registerTurn({
+        ...request,
+        promptMessageId: 'cold',
+        materializeOnly: true,
+        optionalHistoricalUploadVersionIds: ['v-image']
+      })
+      expect(restored).toEqual([first])
+      expect(resolve).toHaveBeenCalled()
+      expect(materialize).toHaveBeenCalled()
+      expect(registry.getTurnInputs({ ...request, promptMessageId: 'cold' })).toEqual([])
+      const restoredLease = await registry.openRetainedInput(
+        'project-1',
+        'active',
+        first!.notebookPath
+      )
+      try {
+        expect(Buffer.from(await restoredLease.readRange(0, restoredLease.size)).toString()).toBe(
+          'image bytes'
+        )
+      } finally {
+        await restoredLease.close()
+      }
+    } finally {
+      materialize.mockRestore()
+      resolve.mockRestore()
+    }
+  }, 120_000)
+
+  it('bounds versioned locator filenames with long dotted and multibyte names', () => {
+    for (const filename of [`a.${'x'.repeat(185)}`, `${'科'.repeat(150)}.csv`]) {
+      const paths = notebookPromptInputPaths({
+        filename,
+        checksum: 'a'.repeat(64),
+        sourceKind: 'upload-version',
+        inputFileVersionId: 'v1'
+      })
+      for (const path of paths.slice(1))
+        expect(Buffer.byteLength(path.slice('inputs/'.length))).toBeLessThanOrEqual(255)
+    }
+  })
+
+  it('rebinds same-named historical versions and skips only missing optional versions', async () => {
+    const registry = await setup()
+    for (const [id, version, content] of [
+      ['one', 'v-one', 'original'],
+      ['two', 'v-two', 'original']
+    ] as const) {
+      await createUpload({
+        projectId: 'project-1',
+        sessionId: 'source',
+        uploadFileId: id,
+        versionId: version,
+        filename: 'same.txt',
+        content
+      })
+    }
+    const versions = new ManagedFileVersionService({
+      storageRoot: storageRoot!,
+      getClient: () => Promise.resolve(client!)
+    })
+    const edit = await versions.saveTextEdit({
+      source: 'upload',
+      projectId: 'project-1',
+      fileId: 'one',
+      basedOnVersionId: 'v-one',
+      expectedHeadVersionId: 'v-one',
+      operationId: 'history-exact-version-edit',
+      content: 'edited'
+    })
+    expect(edit.kind).toBe('created')
+    if (edit.kind !== 'created') throw new Error('Expected a new head version')
+    expect(edit.headVersionId).not.toBe('v-one')
+    const head = await versions.openLatest({
+      source: 'upload',
+      projectId: 'project-1',
+      fileId: 'one'
+    })
+    try {
+      expect(head.version.id).toBe(edit.headVersionId)
+      expect(Buffer.from(await head.readRange(0, head.size)).toString()).toBe('edited')
+    } finally {
+      await head.close()
+    }
+    const missingStorageKey = await createUpload({
+      projectId: 'project-1',
+      sessionId: 'source',
+      uploadFileId: 'missing',
+      versionId: 'v-missing',
+      filename: 'same.txt',
+      content: 'deleted'
+    })
+    await rm(join(storageRoot!, missingStorageKey))
+    const uploads = [
+      ['one', 'v-one'],
+      ['missing', 'v-missing'],
+      ['two', 'v-two']
+    ].map(([id, versionId]) => ({
+      id: id!,
+      versionId: versionId!,
+      sessionId: 'source',
+      name: 'same.txt',
+      originalName: 'same.txt',
+      path: 'untrusted',
+      size: 8
+    }))
+    const request = {
+      projectId: 'project-1',
+      appSessionId: 'active',
+      promptMessageId: 'p1',
+      uploads,
+      references: [],
+      optionalHistoricalUploadVersionIds: ['v-one', 'v-missing', 'v-two'],
+      versionDistinctUploadPaths: true
+    }
+    const inputs = await registry.registerTurn(request)
+    expect(inputs.map((input) => input.inputFileVersionId)).toEqual(['v-one', 'v-two'])
+    expect(inputs[0]!.notebookPath).not.toBe(inputs[1]!.notebookPath)
+    const root = getNotebookDataRoot(storageRoot!, 'project-1', 'active')
+    expect(await readFile(join(root, inputs[0]!.notebookPath), 'utf8')).toBe('original')
+    expect(await readFile(join(root, inputs[1]!.notebookPath), 'utf8')).toBe('original')
+    const again = await registry.registerTurn({ ...request, promptMessageId: 'p2' })
+    expect(again).toEqual(inputs)
+    await expect(
+      registry.registerTurn({
+        ...request,
+        promptMessageId: 'p3',
+        optionalHistoricalUploadVersionIds: []
+      })
+    ).rejects.toThrow()
+  }, 120_000)
+
   it.each(['unlink', 'project-delete'] as const)(
     'shares upload evidence with one isolated execution copy through %s',
     async (cleanup) => {
@@ -249,6 +660,26 @@ describe('NotebookInputRegistry', () => {
         references: []
       }
       const [input] = await registry.registerTurn(request)
+      const retained = await registry.openRetainedInput(
+        request.projectId,
+        request.appSessionId,
+        input!.notebookPath
+      )
+      expect(Buffer.from(await retained.readRange(0, retained.size)).toString()).toBe(content)
+      await retained.close()
+      const equivalent = await registry.openRetainedInput(
+        request.projectId,
+        request.appSessionId,
+        `./${input!.notebookPath.replace('/', '//')}`
+      )
+      expect(Buffer.from(await equivalent.readRange(0, equivalent.size)).toString()).toBe(content)
+      await equivalent.close()
+      await expect(
+        registry.openRetainedInput(request.projectId, 'another-session', input!.notebookPath)
+      ).rejects.toThrow(/not registered/)
+      await expect(
+        registry.openRetainedInput(request.projectId, request.appSessionId, 'inputs/forged.csv')
+      ).rejects.toThrow(/not registered/)
       const dataRoot = getNotebookDataRoot(storageRoot!, request.projectId, request.appSessionId)
       const workingPath = join(dataRoot, input!.notebookPath)
       const originalPath = join(storageRoot!, storageKey)
@@ -508,6 +939,69 @@ describe('NotebookInputRegistry', () => {
     expect(registry.getTurnInputs(request)).toHaveLength(1)
     expect(prepared.commit()).toBeUndefined()
     expect(registry.getTurnInputs(request)).toHaveLength(1)
+  })
+
+  it('appends accepted concurrent follow-ups to an existing turn without losing inputs', async () => {
+    const registry = await setup()
+    const uploads = await Promise.all(
+      ['one', 'two', 'three'].map(async (name) => {
+        await createUpload({
+          projectId: 'project-1',
+          sessionId: 'source-session-1',
+          uploadFileId: name,
+          versionId: `version-${name}`,
+          filename: `${name}.csv`,
+          content: name
+        })
+        return {
+          id: name,
+          versionId: `version-${name}`,
+          versionNumber: 1,
+          sessionId: 'source-session-1',
+          name: `${name}.csv`,
+          originalName: `${name}.csv`,
+          path: '/untrusted',
+          size: name.length
+        }
+      })
+    )
+    const request = {
+      projectId: 'project-1',
+      appSessionId: 'active-session',
+      promptMessageId: 'prompt-1',
+      uploads: [uploads[0]!],
+      references: []
+    }
+    const appendBeforeRoot = await registry.prepareTurn({
+      ...request,
+      uploads: [uploads[1]!],
+      appendToTurn: true
+    })
+    appendBeforeRoot.commit()
+    await registry.registerTurn(request)
+    expect(registry.getTurnInputs(request).map((input) => input.inputFileVersionId)).toEqual([
+      'version-one',
+      'version-two'
+    ])
+    const [second, third] = await Promise.all(
+      [uploads[1]!, uploads[2]!].map((upload) =>
+        registry.prepareTurn({ ...request, uploads: [upload], appendToTurn: true })
+      )
+    )
+    third!.commit()
+    second!.commit()
+    expect(registry.getTurnInputs(request).map((input) => input.inputFileVersionId)).toEqual([
+      'version-one',
+      'version-two',
+      'version-three'
+    ])
+    await registry.registerTurn(request)
+    expect(registry.getTurnInputs(request).map((input) => input.inputFileVersionId)).toEqual([
+      'version-one',
+      'version-two',
+      'version-three'
+    ])
+    await expect(registry.registerTurn({ ...request, uploads: [] })).rejects.toThrow('conflict')
   })
 
   it('rejects a conflicting registration committed after preparation', async () => {

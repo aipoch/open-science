@@ -1,3 +1,4 @@
+import { DEFAULT_AGENT_FRAMEWORK_ID } from '../../../../shared/agent-framework-id'
 import { classifyFailure } from '../../../../shared/failure/classify'
 import { i18next } from '../../i18n'
 import type { AcpStateSnapshot } from '../../../../shared/acp'
@@ -23,6 +24,7 @@ import { useSessionStore } from '../../stores/session-store'
 import type { ChatMessage, ChatSession } from '../../stores/session-store-contract'
 import {
   buildWorkspaceHistoryReplay,
+  buildWorkspaceHistoryAttachmentBindings,
   resolveHistoryReplayTarget,
   type HistoryReplayDescriptor
 } from './history-preamble'
@@ -45,6 +47,7 @@ type WorkspacePromptPreparationRuntime = Pick<
 type HistoryReplayContext = {
   historyPreamble?: string
   historyAttachments?: UploadedAttachment[]
+  historyAttachmentBindings?: UploadedAttachment[]
   historyImages?: AcpMessageImage[]
 }
 
@@ -188,9 +191,11 @@ const sessionAgentTargetMatches = (
 const isReplayImage = (attachment: Pick<UploadedAttachment, 'name' | 'mimeType'>): boolean =>
   imageAttachmentMimeType(attachment.name, attachment.mimeType) !== undefined
 
-const hasHistoryImages = (messages: ChatMessage[]): boolean =>
+const hasHistoryImages = (messages: ChatMessage[], includeUploads = true): boolean =>
   messages.some(
-    (message) => (message.images?.length ?? 0) > 0 || message.uploads?.some(isReplayImage) === true
+    (message) =>
+      (message.images?.length ?? 0) > 0 ||
+      (includeUploads && message.uploads?.some(isReplayImage) === true)
   )
 
 const supportsReplayImages = (
@@ -199,15 +204,6 @@ const supportsReplayImages = (
   runtime.supportsImageInput === false
     ? runtime.supportsImageRelay === true
     : runtime.supportsImageInput
-
-const replayAttachmentsForModel = (
-  replay: HistoryReplayContext | undefined,
-  supportsImageInput: boolean | undefined
-): UploadedAttachment[] | undefined => {
-  if (supportsImageInput !== false) return replay?.historyAttachments
-  const attachments = replay?.historyAttachments?.filter((attachment) => !isReplayImage(attachment))
-  return attachments?.length ? attachments : undefined
-}
 
 const buildReplay = (
   messages: ChatMessage[],
@@ -308,10 +304,18 @@ const prepareExistingWorkspacePrompt = async (
   const branchResetRequired = Boolean(
     request.replay.cutMessageId || currentSession?.branchContextResetRequired
   )
+  const replayFramework =
+    request.selectedRuntime.frameworkId ??
+    currentSession?.agentFrameworkId ??
+    DEFAULT_AGENT_FRAMEWORK_ID
+  const referenceOnlyFramework =
+    replayFramework === 'opencode' || replayFramework === 'open-science-agent'
   const resumeNeedsImageFiltering =
-    (selectedRuntimeChanged || selectedModelChanged || runtimeDetached) &&
     request.selectedRuntime.supportsImageInput === false &&
-    hasHistoryImages(currentSession?.messages ?? [])
+    (((selectedRuntimeChanged || selectedModelChanged) &&
+      hasHistoryImages(currentSession?.messages ?? [])) ||
+      (runtimeDetached &&
+        hasHistoryImages(currentSession?.messages ?? [], !referenceOnlyFramework)))
   const replaySupportsImageInput = supportsReplayImages(request.selectedRuntime)
   const preparationRequired = branchResetRequired || runtimeMustAdoptSession
 
@@ -523,37 +527,47 @@ const prepareExistingWorkspacePrompt = async (
   )
 
   const createReplay = (): PreparedWorkspacePromptReplay => {
-    const replay =
-      contextReset && historyMessages
-        ? buildReplay(
-            historyMessages,
-            request.replay.descriptor,
-            request.selectedRuntime.frameworkId,
-            request.projectId,
-            replaySupportsImageInput
-          )
-        : undefined
+    const frameworkId =
+      request.selectedRuntime.frameworkId ??
+      preparedSession?.agentFrameworkId ??
+      DEFAULT_AGENT_FRAMEWORK_ID
+    const referenceOnly = frameworkId === 'opencode' || frameworkId === 'open-science-agent'
     const includeResumeFallback = Boolean(request.replay.includeResumeFallback && historyMessages)
-    const fallback =
-      includeResumeFallback && historyMessages
+    const selected =
+      historyMessages && (contextReset || includeResumeFallback || referenceOnly)
         ? buildReplay(
             historyMessages,
             request.replay.descriptor,
-            request.selectedRuntime.frameworkId,
+            frameworkId,
             request.projectId,
             replaySupportsImageInput
           )
         : undefined
-
+    const replay = contextReset ? selected : undefined
+    const filteredAttachments = (
+      value: HistoryReplayContext | undefined
+    ): UploadedAttachment[] | undefined => {
+      if (replaySupportsImageInput !== false) return value?.historyAttachments
+      const attachments = referenceOnly
+        ? value?.historyAttachments
+        : value?.historyAttachments?.filter((attachment) => !isReplayImage(attachment))
+      return attachments?.length ? attachments : undefined
+    }
     return {
+      historyAttachmentBindings: referenceOnly
+        ? contextReset
+          ? selected?.historyAttachments?.filter((upload) => upload.versionId)
+          : historyMessages &&
+            buildWorkspaceHistoryAttachmentBindings(historyMessages, request.projectId)
+        : undefined,
       historyPreamble: replay?.historyPreamble,
-      historyAttachments: replayAttachmentsForModel(replay, replaySupportsImageInput),
+      historyAttachments: filteredAttachments(replay),
       historyImages: replaySupportsImageInput === false ? undefined : replay?.historyImages,
       resumeFallback: includeResumeFallback
         ? {
-            historyPreamble: fallback?.historyPreamble,
-            historyAttachments: replayAttachmentsForModel(fallback, replaySupportsImageInput),
-            historyImages: replaySupportsImageInput === false ? undefined : fallback?.historyImages
+            historyPreamble: selected?.historyPreamble,
+            historyAttachments: filteredAttachments(selected),
+            historyImages: replaySupportsImageInput === false ? undefined : selected?.historyImages
           }
         : undefined,
       contextReset
