@@ -64,7 +64,7 @@ it('blocks conflicting reuse and supplementation, exposes matches, and permits e
   }
   const { rerender } = render(<LiteratureRecordImportDialog {...props} duplicatePolicy="reuse" />)
   const submit = (): HTMLButtonElement =>
-    screen.getByRole('button', { name: 'Import references' }) as HTMLButtonElement
+    screen.getByRole('button', { name: 'Import selected' }) as HTMLButtonElement
   expect(submit().disabled).toBe(true)
   fireEvent.click(submit())
   expect(onImport).not.toHaveBeenCalled()
@@ -175,10 +175,18 @@ it.each(['existing', 'conflict'] as const)(
         onPreviewSelection={onPreviewSelection}
       />
     )
-    fireEvent.click(screen.getByRole('checkbox', { name: 'Select reference 1: Imported paper' }))
-    const submit = screen.getByRole('button', { name: 'Import references' }) as HTMLButtonElement
+    if (status === 'conflict') {
+      fireEvent.click(screen.getByRole('button', { name: 'Show problem rows' }))
+      expect(screen.queryByText(item.title)).toBeNull()
+      expect(screen.getByText(second.title)).not.toBeNull()
+      expect(screen.getByText('2 of 2 selected')).not.toBeNull()
+      fireEvent.click(screen.getByRole('button', { name: 'Show all rows' }))
+      expect(onPreviewSelection).not.toHaveBeenCalled()
+    }
+    fireEvent.click(screen.getByText(item.title))
+    const submit = screen.getByRole('button', { name: 'Import selected' }) as HTMLButtonElement
     expect(submit.disabled).toBe(true)
-    expect(screen.getByText('Loading…')).not.toBeNull()
+    expect(screen.getByText('Checking selected references…')).not.toBeNull()
     expect(screen.queryByText('New references')).toBeNull()
     expect(onPreviewSelection).toHaveBeenCalledWith({ content: 'source' }, [1])
     fireEvent.click(screen.getByRole('button', { name: 'Check all' }))
@@ -186,15 +194,23 @@ it.each(['existing', 'conflict'] as const)(
     expect(onPreviewSelection).toHaveBeenCalledTimes(2)
     await act(async () => completions[0]({ ...preview, entries: [] }))
     expect(submit.disabled).toBe(true)
+    onPreviewSelection.mockRejectedValueOnce(new Error('preview unavailable'))
+    fireEvent.click(screen.getByRole('button', { name: 'Check all' }))
+    fireEvent.click(screen.getByText(item.title))
+    await screen.findByText('Could not check selected references.')
+    expect(submit.disabled).toBe(true)
+    fireEvent.click(screen.getByRole('button', { name: 'Retry' }))
+    expect(onImport).not.toHaveBeenCalled()
     await act(async () =>
-      completions[1]({
+      completions[2]({
         ...preview,
         entries: [{ ...preview.entries[1], status: 'ready', conflict: undefined }]
       })
     )
     await waitFor(() => expect(submit.disabled).toBe(false))
+    expect(screen.getByText('1 of 2 selected')).not.toBeNull()
     expect(screen.getByText('New references').parentElement?.textContent).toBe('1New references')
-    expect(screen.getByText('Existing').parentElement?.textContent).toBe('0Existing')
+    expect(screen.queryByText('Existing')).toBeNull()
     expect(screen.queryByText('File reference 1: Imported paper')).toBeNull()
     fireEvent.click(submit)
     expect(onImport).toHaveBeenCalledWith([1])
