@@ -1,6 +1,7 @@
 import { z } from 'zod'
 import { MAX_UPLOAD_FILE_BYTES } from './uploads'
 
+export const PACKAGE_NOTE_FILENAME = 'introduction.md'
 export const PACKAGE_NOTE_PAGE_BYTES = 64 * 1024
 export const PACKAGE_NOTE_INLINE_BYTES = 512 * 1024
 export const packageNotePageSchema = z
@@ -95,7 +96,7 @@ export function safePackageAttachmentName(original: string): string {
 export const isPackageAttachmentName = (name: string): boolean =>
   safePackageAttachmentName(name) === name.normalize('NFC') &&
   packageAttachmentKey(name) !== 'attachment.json' &&
-  (packageAttachmentKey(name) !== 'attachment.md' || name === 'attachment.md')
+  (packageAttachmentKey(name) !== PACKAGE_NOTE_FILENAME || name === PACKAGE_NOTE_FILENAME)
 
 const categoryId = z.string().regex(/^cat_[a-zA-Z0-9-]+$/)
 const categoryName = z.string().refine(
@@ -188,8 +189,8 @@ export const packageAttachmentIndexSchema = z
       index.files.every(
         (f) =>
           (!f.wholeSpecialistPackage || f.resource?.kind === 'specialist') &&
-          (!f.resource || (f.categoryId === null && f.name !== 'attachment.md')) &&
-          (f.categoryId === null || (f.name !== 'attachment.md' && ids.has(f.categoryId)))
+          (!f.resource || (f.categoryId === null && f.name !== PACKAGE_NOTE_FILENAME)) &&
+          (f.categoryId === null || (f.name !== PACKAGE_NOTE_FILENAME && ids.has(f.categoryId)))
       )
     )
   })
@@ -260,7 +261,7 @@ function availablePackageAttachmentName(
   pendingId: string | undefined,
   taken: ReadonlySet<string>
 ): string {
-  if (packageAttachmentKey(name) === 'attachment.md') return 'attachment.md'
+  if (packageAttachmentKey(name) === PACKAGE_NOTE_FILENAME) return PACKAGE_NOTE_FILENAME
   if (!pendingId || !taken.has(packageAttachmentKey(name))) return name
   let candidate = name
   const dot = name.lastIndexOf('.')
@@ -297,8 +298,8 @@ export function packageAttachmentDraftNames(
       const originalKey = packageAttachmentKey(safePackageAttachmentName(row.originalName))
       if (
         !isPackageAttachmentName(name) ||
-        key === 'attachment.md' ||
-        originalKey === 'attachment.md' ||
+        key === PACKAGE_NOTE_FILENAME ||
+        originalKey === PACKAGE_NOTE_FILENAME ||
         originalKey === 'attachment.json' ||
         taken.has(key)
       )
@@ -359,7 +360,7 @@ export function parsePackageNoteDestination(
   try {
     if (segments.length === 1) {
       const name = decodeURIComponent(path).normalize('NFC')
-      if (!isPackageAttachmentName(name) || name === 'attachment.md') return undefined
+      if (!isPackageAttachmentName(name) || name === PACKAGE_NOTE_FILENAME) return undefined
       return { name }
     }
     if (segments.length === 3 && segments[0] === packageNoteResourceDirectory) {

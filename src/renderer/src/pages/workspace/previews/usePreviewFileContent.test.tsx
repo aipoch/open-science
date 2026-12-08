@@ -50,7 +50,7 @@ const SwitchingProbe = ({ fileId }: { fileId: string }): React.JSX.Element => {
 }
 
 const PackagePageProbe = ({
-  name = 'attachment.md',
+  name = 'introduction.md',
   source = 'packageAttachment',
   maxBytes
 }: {
@@ -223,7 +223,7 @@ describe('usePreviewFileContent', () => {
     const link = formatPackageNoteLink(fixture.label, packageNoteFileDestination(fixture.target))
     const tail = introduction + link
     await openAttachmentFixture(Buffer.concat([prefix, Buffer.from(tail)]))
-    await changeAttachmentPage(() => root.render(<PackagePageProbe name="ATTACHMENT.MD " />))
+    await changeAttachmentPage(() => root.render(<PackagePageProbe name="INTRODUCTION.MD " />))
     const page = (): HTMLPreElement => container.querySelector('pre')!
     const previous = (): HTMLButtonElement => container.querySelectorAll('button')[0]
     const next = (): HTMLButtonElement => container.querySelectorAll('button')[1]
@@ -305,8 +305,8 @@ describe('usePreviewFileContent', () => {
 
   it.each([
     ['packageAttachment', 'report.md', 'aaaa[label](./report.txt)'],
-    ['local', 'attachment.md', 'aaaa[label](./report.txt)'],
-    ['packageAttachment', 'attachment.md', 'aaa\\[label](./report.txt)']
+    ['local', 'introduction.md', 'aaaa[label](./report.txt)'],
+    ['packageAttachment', 'introduction.md', 'aaa\\[label](./report.txt)']
   ] as const)('keeps the regular cutoff for %s %s with %s', async (source, name, content) => {
     const bytes = Buffer.from(content)
     await openAttachmentFixture(bytes)

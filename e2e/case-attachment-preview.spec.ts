@@ -38,7 +38,7 @@ async function makeArchive(gate: string): Promise<Buffer> {
   await writeFile(gate + '.png', plot)
   const sources = [
     {
-      name: 'attachment.md',
+      name: 'introduction.md',
       mimeType: 'text/markdown',
       bytes: Buffer.from(
         '# ' +
@@ -264,7 +264,7 @@ for (const source of ['official', 'team'] as const) {
         await expect(dialog).toHaveCSS('transition-duration', '0.18s')
         await expectTitleAboveBanner()
         const topBar = (await header.boundingBox())!
-        const previewPanel = dialog.getByRole('region', { name: 'attachment.md', exact: true })
+        const previewPanel = dialog.getByRole('region', { name: 'introduction.md', exact: true })
         const preview = (await previewPanel.boundingBox())!
         expect(preview.y).toBeGreaterThanOrEqual(topBar.y + topBar.height - 1)
         expect(preview.x + preview.width).toBeLessThanOrEqual(topBar.x + topBar.width + 1)
@@ -320,7 +320,7 @@ for (const source of ['official', 'team'] as const) {
         await expect(note).toHaveCount(0)
         expect(await downloads()).toBe(1)
         await shot('04-selected-file')
-        await dialog.getByRole('button', { name: 'attachment.md', exact: true }).click()
+        await dialog.getByRole('button', { name: 'introduction.md', exact: true }).click()
         await dialog.getByText('Read the station observations', { exact: true }).click()
         await expect(dialog.getByText(observations, { exact: false }).last()).toBeVisible()
         await shot('05-note-link')

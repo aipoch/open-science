@@ -8,6 +8,7 @@ import type {
   ReadArtifactPreviewRequest
 } from '../../../../../shared/artifacts'
 import {
+  PACKAGE_NOTE_FILENAME,
   packageAttachmentKey,
   safePackageAttachmentName
 } from '../../../../../shared/package-attachment'
@@ -284,7 +285,7 @@ export const usePreviewFileContent = ({
     (size === undefined || size > maxBytes) &&
     (isPackageNote ??
       (name !== undefined &&
-        packageAttachmentKey(safePackageAttachmentName(name)) === 'attachment.md'))
+        packageAttachmentKey(safePackageAttachmentName(name)) === PACKAGE_NOTE_FILENAME))
   const fileKey = JSON.stringify([
     generation,
     projectId ?? null,

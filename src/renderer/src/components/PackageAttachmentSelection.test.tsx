@@ -317,7 +317,7 @@ it('waits for the last note edit before removing a saved file', async () => {
     if (request.action === 'update-attachment-draft') return write()
     return null
   })
-  const editor = ui.getByRole('textbox', { name: 'attachment.md' })
+  const editor = ui.getByRole('textbox', { name: 'introduction.md' })
   await act(async () => fireEvent.change(editor, { target: { value: 'First edit' } }))
   await act(async () => fireEvent.change(editor, { target: { value: 'Intermediate edit' } }))
   await act(async () => fireEvent.change(editor, { target: { value: 'Final note' } }))

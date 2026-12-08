@@ -46,7 +46,7 @@ const caseAttachmentIndex = {
   categories: [],
   files: [
     caseAttachmentFile('data.txt', 'text/plain'),
-    caseAttachmentFile('attachment.md', 'text/markdown'),
+    caseAttachmentFile('introduction.md', 'text/markdown'),
     caseAttachmentFile('archive.zip', 'application/zip')
   ],
   resourceReferences: [{ kind: 'skill', id: 'skill-1', name: 'Reference skill' }]

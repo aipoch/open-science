@@ -12,6 +12,7 @@ import {
 import { readBoundedManagedFilePreview } from '../managed-file-preview'
 import { legacySpecialistResources } from './package-resources'
 import {
+  PACKAGE_NOTE_FILENAME,
   PACKAGE_NOTE_PAGE_BYTES,
   packageAttachmentDraftFromIndex,
   packageAttachmentKey,
@@ -672,13 +673,13 @@ export class SessionPackageDesktop {
         throw new Error('Package attachment selection is unavailable.')
       const session = snapshot.session
       const note = snapshot.summary.packageAttachments.index?.files.find(
-        (f) => f.name === 'attachment.md'
+        (f) => f.name === PACKAGE_NOTE_FILENAME
       )
       const source = request.pendingId
         ? pendingPackageAttachment(request.operationId, request.pendingId).then((upload) => {
             if (
               packageAttachmentKey(safePackageAttachmentName(upload.originalName)) !==
-              'attachment.md'
+              PACKAGE_NOTE_FILENAME
             )
               throw new Error('Invalid package description.')
             return upload.path

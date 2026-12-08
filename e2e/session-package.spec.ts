@@ -1041,7 +1041,7 @@ test('resizes the centered export dialog and retains the size while editing atta
   for (let step = 0; step < 7; step += 1) await edge('bottom').press('ArrowDown')
   const manualHeight = (await bounds()).height
   await attachments.click()
-  const editor = panel.getByRole('textbox', { name: 'attachment.md', exact: true })
+  const editor = panel.getByRole('textbox', { name: 'introduction.md', exact: true })
   await editor.fill('Notes edited after resizing.')
   await expect.poll(async () => (await bounds()).height).toBeCloseTo(manualHeight, 0)
   await expectCentered(1200, 860)
@@ -1059,7 +1059,7 @@ test('resizes the centered export dialog and retains the size while editing atta
   await expect(panel).toHaveCount(0)
   const unpacked = testInfo.outputPath('resized-export')
   await readPackageArchive(archive, unpacked)
-  expect(await readFile(join(unpacked, 'attachment', 'attachment.md'), 'utf8')).toBe(
+  expect(await readFile(join(unpacked, 'attachment', 'introduction.md'), 'utf8')).toBe(
     'Notes edited after resizing.'
   )
 })
@@ -1098,11 +1098,11 @@ test('commits supplemental files and Markdown only after confirming the package 
   const attachmentsHelp = dialog.getByRole('button', { name: 'Help for Attachments' })
   const attachmentsPurpose =
     'These supplemental files and resources were shared with the research package to help you review the methods and results.'
-  const attachmentsWithNote = `${attachmentsPurpose} Open attachment.md for notes on what is included and how to use it.`
+  const attachmentsWithNote = `${attachmentsPurpose} Open introduction.md for notes on what is included and how to use it.`
   await attachmentsHelp.hover({ timeout: 5000 })
   await expect(page.getByRole('tooltip')).toHaveText(attachmentsPurpose)
   await attachmentsHelp.click()
-  const editor = dialog.getByRole('textbox', { name: 'attachment.md', exact: true })
+  const editor = dialog.getByRole('textbox', { name: 'introduction.md', exact: true })
   const upload = dialog.getByRole('button', { name: 'Upload files', exact: true })
   const source = dialog.getByRole('radio', { name: 'Source', exact: true })
   const preview = dialog.getByRole('radio', { name: 'Preview', exact: true })
@@ -1142,7 +1142,7 @@ test('commits supplemental files and Markdown only after confirming the package 
   await expect(attachments).not.toHaveCSS('background-color', 'rgba(0, 0, 0, 0)')
   await expect(attachments).toHaveCSS('background-clip', 'border-box')
   await expect(editor).toHaveCSS('border-top-width', '0px')
-  const viewSwitch = dialog.getByRole('radiogroup', { name: 'attachment.md', exact: true })
+  const viewSwitch = dialog.getByRole('radiogroup', { name: 'introduction.md', exact: true })
   await expect(viewSwitch).toHaveCSS('border-top-width', '0px')
   const switchBounds = (await viewSwitch.boundingBox())!
   const sourceBounds = (await source.boundingBox())!
@@ -1193,7 +1193,7 @@ test('commits supplemental files and Markdown only after confirming the package 
   await expect
     .poll(async () => Math.abs((await editor.boundingBox())!.height - editorBounds.height))
     .toBeLessThanOrEqual(1)
-  const replaceNoteLabel = 'Choose a local .md file to replace the contents of attachment.md'
+  const replaceNoteLabel = 'Choose a local .md file to replace the contents of introduction.md'
   const replaceNote = dialog.getByRole('button', { name: replaceNoteLabel, exact: true })
   await expect(replaceNote).toBeVisible({ timeout: 5000 })
   expect((await replaceNote.boundingBox())!.x).toBeGreaterThan((await preview.boundingBox())!.x)
@@ -1208,7 +1208,7 @@ test('commits supplemental files and Markdown only after confirming the package 
   expect(await noteChooser.element().getAttribute('accept')).toBe('.md')
   await noteChooser.setFiles(notePath)
   await expect(editor).toHaveValue('Supplemental methods')
-  await dialog.getByRole('button', { name: 'Help for attachment.md' }).hover()
+  await dialog.getByRole('button', { name: 'Help for introduction.md' }).hover()
   await expect(page.getByRole('tooltip')).toContainText(
     'It opens automatically in the preview sidebar when readers open the imported conversation.'
   )
@@ -1594,14 +1594,14 @@ test('commits supplemental files and Markdown only after confirming the package 
     projectId
   )
   expect(files.map((f) => f.name).sort()).toEqual([
-    'attachment.md',
+    'introduction.md',
     'measurements.csv',
     'notes.txt'
   ])
   const note = await page.evaluate((ref) => window.api.packageAttachments.read(ref), {
     projectId,
     sessionId,
-    attachmentId: files.find((f) => f.name === 'attachment.md')!.id
+    attachmentId: files.find((f) => f.name === 'introduction.md')!.id
   })
   expect(note.content).toBe('Supplemental methods')
   const data = await page.evaluate((ref) => window.api.packageAttachments.read(ref), {
@@ -1630,7 +1630,7 @@ test('commits supplemental files and Markdown only after confirming the package 
   ).toBeVisible()
 
   const toggle = banner.getByRole('button', { name: 'Science package attachments', exact: true })
-  const noteFile = banner.getByRole('button', { name: 'attachment.md', exact: true })
+  const noteFile = banner.getByRole('button', { name: 'introduction.md', exact: true })
   await expect(toggle).toHaveAttribute('aria-expanded', 'true')
   const list = banner.locator(`[id="${await toggle.getAttribute('aria-controls')}"]`)
   const attachmentDescription = list.getByText(attachmentsWithNote, { exact: true })
@@ -2021,7 +2021,6 @@ test('waits for native folder enumeration and preserves four logical attachment 
     await page.mouse.move(x, y + distance, { steps: 4 })
     await page.mouse.up()
   }
-  await dragListBy(200)
   const initialHeight = await listHeight('scrollHeight')
   await expect.poll(listHeight).toBe(initialHeight)
   await dragListBy(-24)
@@ -2525,7 +2524,7 @@ test('validates local resources and exports selected session resources flat', as
   })
   await expect(filesTab).toHaveAccessibleDescription('1')
 
-  const editor = dialog.getByRole('textbox', { name: 'attachment.md', exact: true })
+  const editor = dialog.getByRole('textbox', { name: 'introduction.md', exact: true })
   const picker = dialog.getByRole('listbox', { name: 'Insert attachment link' })
   await editor.fill('Data: @')
   await expect(picker.getByRole('option', { name: /omit-methods/ })).toHaveCount(0)
@@ -2590,9 +2589,9 @@ test('validates local resources and exports selected session resources flat', as
   expect((await readdir(attachment)).sort()).toEqual([
     dataName,
     'attachment.json',
-    'attachment.md',
     'fixture-connector.json',
     'fixture-specialist.zip',
+    'introduction.md',
     'package-methods.zip'
   ])
   const index = JSON.parse(await readFile(join(attachment, 'attachment.json'), 'utf8'))
@@ -2602,7 +2601,7 @@ test('validates local resources and exports selected session resources flat', as
     expect.objectContaining({ kind: 'connector', id: 'pubmed' })
   ])
   expect(index.files).toHaveLength(5)
-  expect(await readFile(join(attachment, 'attachment.md'), 'utf8')).toBe(note)
+  expect(await readFile(join(attachment, 'introduction.md'), 'utf8')).toBe(note)
   expect(index.files).toEqual(
     expect.arrayContaining([
       expect.objectContaining({
@@ -2643,9 +2642,9 @@ test('validates local resources and exports selected session resources flat', as
   const firstSaved = await listSaved()
   expect(firstSaved.map((file) => file.originalName).sort()).toEqual([
     dataName,
-    'attachment.md',
     'fixture-connector.json',
     'fixture-specialist.zip',
+    'introduction.md',
     'omit-methods.md',
     'package-methods.zip'
   ])
@@ -2744,7 +2743,7 @@ test('validates local resources and exports selected session resources flat', as
   const bannerRows = banner.locator(
     `[id="${await bannerToggle.getAttribute('aria-controls')}"] > ul > li`
   )
-  const rowOrder = ['attachment.md', 'Files', 'Skills', 'Connectors', 'Specialists']
+  const rowOrder = ['introduction.md', 'Files', 'Skills', 'Connectors', 'Specialists']
   await expect(bannerRows).toHaveCount(rowOrder.length)
   for (const [i, name] of rowOrder.entries()) {
     await expect(bannerRows.nth(i).getByRole('button', { name, exact: true })).toBeAttached({
@@ -2792,8 +2791,8 @@ test('validates local resources and exports selected session resources flat', as
   )
 
   const rightPanel = page.locator('#right-panel')
-  await banner.getByRole('button', { name: 'attachment.md', exact: true }).click()
-  const noteTab = rightPanel.getByRole('tab', { name: 'attachment.md', exact: true })
+  await banner.getByRole('button', { name: 'introduction.md', exact: true }).click()
+  const noteTab = rightPanel.getByRole('tab', { name: 'introduction.md', exact: true })
   await rightPanel.getByRole('link', { name: dataName, exact: true }).click()
   await expect(rightPanel.getByRole('tabpanel').getByText('731', { exact: true })).toBeVisible()
   await noteTab.click()
@@ -2871,9 +2870,9 @@ test('allows exporting 50 ordinary attachments while rejecting a new description
   )
   const dialog = page.getByRole('dialog', { name: 'Export Session package', exact: true })
   await dialog.getByRole('button', { name: 'Attachments', exact: true }).click()
-  const editor = dialog.getByRole('textbox', { name: 'attachment.md', exact: true })
+  const editor = dialog.getByRole('textbox', { name: 'introduction.md', exact: true })
   await editor.fill('Description exceeds capacity')
-  await expect(dialog.getByText('Remove a file before adding attachment.md.')).toBeVisible()
+  await expect(dialog.getByText('Remove a file before adding introduction.md.')).toBeVisible()
   await expect(editor).toHaveValue('')
   await dialog.getByRole('button', { name: 'Choose save location…' }).click()
   await expect(dialog.getByText('Session package exported', { exact: true })).toBeVisible()
@@ -2933,7 +2932,7 @@ test.describe('attachment note picker', () => {
   test('undoes and redoes a mention as a native edit without losing earlier typing', async ({
     app
   }) => {
-    const editor = app.page.getByRole('textbox', { name: 'attachment.md' })
+    const editor = app.page.getByRole('textbox', { name: 'introduction.md' })
     await editor.pressSequentially('Earlier text')
     await editor.evaluate((field: HTMLTextAreaElement) => field.setSelectionRange(0, 0))
     await app.page.keyboard.insertText('!@keep01 ')
@@ -2956,7 +2955,7 @@ test.describe('attachment note picker', () => {
   })
 
   test('keeps the active mention visible when it moves or the picker shrinks', async ({ app }) => {
-    const editor = app.page.getByRole('textbox', { name: 'attachment.md' })
+    const editor = app.page.getByRole('textbox', { name: 'introduction.md' })
     const picker = app.page.getByRole('listbox', { name: 'Insert attachment link' })
     const selected = picker.getByRole('option', { selected: true })
     const fullyVisible = (): Promise<boolean> =>
@@ -3000,7 +2999,7 @@ test.describe('attachment note picker', () => {
   test('shows each same-name file target in the option and its accessible name', async ({
     app
   }) => {
-    const editor = app.page.getByRole('textbox', { name: 'attachment.md' })
+    const editor = app.page.getByRole('textbox', { name: 'introduction.md' })
     const picker = app.page.getByRole('listbox', { name: 'Insert attachment link' })
     await editor.pressSequentially('@measurements')
     for (const direction of ['east', 'west']) {
@@ -3057,7 +3056,7 @@ test('shows large export notes literally across link and fence boundaries while 
     await expect(dialog.getByText(name, { exact: true })).toBeVisible()
   }
 
-  const editor = dialog.getByRole('textbox', { name: 'attachment.md', exact: true })
+  const editor = dialog.getByRole('textbox', { name: 'introduction.md', exact: true })
   const preview = dialog.getByRole('region', { name: 'Preview', exact: true })
   const previewMode = dialog.getByRole('radio', { name: 'Preview', exact: true })
   const sourceMode = dialog.getByRole('radio', { name: 'Source', exact: true })
@@ -3078,7 +3077,7 @@ test('shows large export notes literally across link and fence boundaries while 
   const noteChooserPromise = page.waitForEvent('filechooser')
   await dialog
     .getByRole('button', {
-      name: 'Choose a local .md file to replace the contents of attachment.md'
+      name: 'Choose a local .md file to replace the contents of introduction.md'
     })
     .click()
   await (
@@ -3118,7 +3117,7 @@ test('shows large export notes literally across link and fence boundaries while 
       return window.api.packageAttachments.read({
         projectId,
         sessionId,
-        attachmentId: index.files.find((file) => file.name === 'attachment.md')!.id,
+        attachmentId: index.files.find((file) => file.name === 'introduction.md')!.id,
         maxBytes: 1024 * 1024
       })
     },
@@ -3128,7 +3127,7 @@ test('shows large export notes literally across link and fence boundaries while 
   expect(result.content).toBe(expected)
   const unpacked = testInfo.outputPath('unpacked')
   await readPackageArchive(archive, unpacked)
-  expect(await readFile(join(unpacked, 'attachment', 'attachment.md'))).toEqual(
+  expect(await readFile(join(unpacked, 'attachment', 'introduction.md'))).toEqual(
     Buffer.from(expected)
   )
 })

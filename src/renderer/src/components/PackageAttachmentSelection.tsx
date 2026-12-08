@@ -68,6 +68,7 @@ import {
   PACKAGE_ATTACHMENT_CATEGORY_LIMIT,
   PACKAGE_ATTACHMENT_FOLDER_LEVELS,
   PACKAGE_ATTACHMENT_LIMIT,
+  PACKAGE_NOTE_FILENAME,
   PACKAGE_NOTE_INLINE_BYTES,
   type PackageNotePage,
   normalizePackageAttachmentCategoryName,
@@ -721,7 +722,7 @@ export function PackageAttachmentSelection({
       const named = items.map((item) => ({
         ...item,
         name: item.replaceNote
-          ? 'attachment.md'
+          ? PACKAGE_NOTE_FILENAME
           : packageAttachmentKey(safePackageAttachmentName(item.file.name))
       }))
       if (named.some(({ name }) => name === 'attachment.json')) {
@@ -731,23 +732,27 @@ export function PackageAttachmentSelection({
       const current = draftRef.current
       const regularFiles = current.files.filter((f) => !f.deleted && isRegularFile(f))
       const existing = new Set(regularFiles.map(key))
-      let usedSlots = regularFiles.filter((f) => key(f) !== 'attachment.md').length
-      if (current.markdown === '') existing.delete('attachment.md')
-      if (current.markdown) existing.add('attachment.md')
-      if (existing.has('attachment.md')) usedSlots++
+      let usedSlots = regularFiles.filter((f) => key(f) !== PACKAGE_NOTE_FILENAME).length
+      if (current.markdown === '') existing.delete(PACKAGE_NOTE_FILENAME)
+      if (current.markdown) existing.add(PACKAGE_NOTE_FILENAME)
+      if (existing.has(PACKAGE_NOTE_FILENAME)) usedSlots++
       const duplicates = new Set<string>()
       let skippedFolder = false
       let atCapacity = false
       let next = current
       for (const { file, folders = [], replaceNote, name } of named) {
         signal.throwIfAborted()
-        const folderFile = folders.length > 0 && name !== 'attachment.md'
-        const replacingNote = name === 'attachment.md' && existing.has(name)
+        const folderFile = folders.length > 0 && name !== PACKAGE_NOTE_FILENAME
+        const replacingNote = name === PACKAGE_NOTE_FILENAME && existing.has(name)
         if (!folderFile && existing.has(name) && !replaceNote) {
           duplicates.add(file.name)
           continue
         }
-        if (name === 'attachment.md' && !replacingNote && usedSlots >= PACKAGE_ATTACHMENT_LIMIT) {
+        if (
+          name === PACKAGE_NOTE_FILENAME &&
+          !replacingNote &&
+          usedSlots >= PACKAGE_ATTACHMENT_LIMIT
+        ) {
           atCapacity = true
           continue
         }
@@ -755,7 +760,7 @@ export function PackageAttachmentSelection({
         const destination = resolveUploadFolders(
           next.categories,
           folderFile ? relativeFolders : [],
-          name === 'attachment.md' ? null : target
+          name === PACKAGE_NOTE_FILENAME ? null : target
         )
         if (!destination) {
           skippedFolder = true
@@ -764,7 +769,7 @@ export function PackageAttachmentSelection({
         if (!(await draftSave.flush())) return
         signal.throwIfAborted()
         const pending = await stageAttachment(file, replaceNote ? name : file.name, signal)
-        if (name !== 'attachment.md') {
+        if (name !== PACKAGE_NOTE_FILENAME) {
           const result = await window.api.sessions.packageOperation({
             action: 'inspect-attachment-upload',
             operationId,
@@ -802,10 +807,10 @@ export function PackageAttachmentSelection({
           size: pending.size
         }
         next.files.push(row)
-        if (!row.id && name !== 'attachment.md') {
+        if (!row.id && name !== PACKAGE_NOTE_FILENAME) {
           row.canonicalName = packageAttachmentDraftNames(selection.index, next.files).get(row)
         }
-        if (name === 'attachment.md') {
+        if (name === PACKAGE_NOTE_FILENAME) {
           delete next.markdownPages
           setPositions([0])
           delete next.markdown
@@ -835,7 +840,9 @@ export function PackageAttachmentSelection({
         })
       }
     })
-  const note = draft.files.find((f) => !f.deleted && isRegularFile(f) && key(f) === 'attachment.md')
+  const note = draft.files.find(
+    (f) => !f.deleted && isRegularFile(f) && key(f) === PACKAGE_NOTE_FILENAME
+  )
   const large = !!note && note.size > PACKAGE_NOTE_INLINE_BYTES && draft.markdown === undefined
   const offset = positions[positions.length - 1]
   const pendingId = note?.pendingId
@@ -865,10 +872,12 @@ export function PackageAttachmentSelection({
     : (draft.markdown ?? draft.uploadedMarkdown ?? selection.markdown ?? '')
   const files = draft.files.filter(
     (f) =>
-      !f.deleted && isRegularFile(f) && (key(f) !== 'attachment.md' || draft.markdown === undefined)
+      !f.deleted &&
+      isRegularFile(f) &&
+      (key(f) !== PACKAGE_NOTE_FILENAME || draft.markdown === undefined)
   )
   const atNoteCapacity =
-    files.filter((file) => key(file) !== 'attachment.md').length >= PACKAGE_ATTACHMENT_LIMIT
+    files.filter((file) => key(file) !== PACKAGE_NOTE_FILENAME).length >= PACKAGE_ATTACHMENT_LIMIT
   const noteCapacityError = noteCapacityRejected && atNoteCapacity
   const excludedResources = new Set(draft.excludedResourceKeys)
   const removedResources = new Set(
@@ -1067,7 +1076,7 @@ export function PackageAttachmentSelection({
   const draftNames = packageAttachmentDraftNames(selection.index, draft.files)
   const fileDestinations = new Map(
     files
-      .filter((file) => key(file) !== 'attachment.md')
+      .filter((file) => key(file) !== PACKAGE_NOTE_FILENAME)
       .map((file) => [file, packageNoteFileDestination(draftNames.get(file)!)] as const)
   )
   const noteCandidates = [
@@ -1091,7 +1100,7 @@ export function PackageAttachmentSelection({
         }))
     )
   ]
-  const replaceNoteLabel = t('Choose a local .md file to replace the contents of attachment.md')
+  const replaceNoteLabel = t('Choose a local .md file to replace the contents of introduction.md')
   const resizePanes = (height: number): void => {
     setPaneHeight(clampPaneHeight(Math.round(height)))
   }
@@ -1151,7 +1160,7 @@ export function PackageAttachmentSelection({
           (f) =>
             !f.deleted &&
             f.categoryId === c.id &&
-            key(f) !== 'attachment.md' &&
+            key(f) !== PACKAGE_NOTE_FILENAME &&
             (!f.id || !storedResources.has(f.id))
         )
         .map((f) => (
@@ -1423,15 +1432,15 @@ export function PackageAttachmentSelection({
             <div className="flex min-h-8 shrink-0 flex-wrap items-center justify-between gap-x-2">
               <div className="flex items-center gap-1">
                 <span id={markdownId} className="font-mono text-xs font-medium">
-                  {'attachment.md'}
+                  {PACKAGE_NOTE_FILENAME}
                 </span>
                 <FieldHelp
-                  label="attachment.md"
+                  label={PACKAGE_NOTE_FILENAME}
                   content={
                     <div className="space-y-2">
                       <p>
                         {t(
-                          'Use attachment.md to explain what is included and how to use it. It opens automatically in the preview sidebar when readers open the imported conversation.'
+                          'Use introduction.md to explain what is included and how to use it. It opens automatically in the preview sidebar when readers open the imported conversation.'
                         )}
                       </p>
                       <p>{t('Type @ to link to an included file or resource.')}</p>
@@ -1572,7 +1581,7 @@ export function PackageAttachmentSelection({
             )}
             {noteCapacityError && (
               <p id={markdownErrorId} role="alert" className="shrink-0 text-xs text-destructive">
-                {t('Remove a file before adding attachment.md.')}
+                {t('Remove a file before adding introduction.md.')}
               </p>
             )}
             {large && (

@@ -1,4 +1,5 @@
 import {
+  PACKAGE_NOTE_FILENAME,
   packageAttachmentDraftFromIndex,
   packageAttachmentKey,
   safePackageAttachmentName,
@@ -30,7 +31,7 @@ export async function findPackageAttachmentDuplicate(
     const matches = (originalName: string, checksum?: string): boolean => {
       const otherName = regularName(originalName)
       return (
-        otherName !== 'attachment.md' &&
+        otherName !== PACKAGE_NOTE_FILENAME &&
         ((!candidate.matchContentOnly && otherName === name) ||
           (file.checksum !== undefined && file.checksum === checksum))
       )

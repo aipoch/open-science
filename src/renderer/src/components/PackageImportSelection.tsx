@@ -140,7 +140,7 @@ export const PackageImportSelection = ({
                     defaultValue_one: '{{count}} attachment, {{size}}'
                   })}
                   {preview.packageAttachments.hasReadme && (
-                    <code className="ml-2">{'attachment.md'}</code>
+                    <code className="ml-2">{'introduction.md'}</code>
                   )}
                 </p>
               ) : null}

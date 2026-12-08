@@ -5,6 +5,7 @@ import { unified } from 'unified'
 import { PackageNoteMarkdown } from '@/components/PackageNoteMarkdown'
 import { AgentMarkdown } from '@/components/streamdown/AgentMarkdown'
 import {
+  PACKAGE_NOTE_FILENAME,
   packageAttachmentPreviewPath,
   resolvePackageNoteLink
 } from '../../../../../../shared/package-attachment'
@@ -103,7 +104,8 @@ export const MarkdownPreviewRenderer = (props: PreviewFileRendererProps): React.
   const { t } = useTranslation()
   // Older tabs persisted only the display name. Check their pinned file against the package index.
   const noteCandidate =
-    item.source === 'packageAttachment' && (item.isPackageNote ?? item.name === 'attachment.md')
+    item.source === 'packageAttachment' &&
+    (item.isPackageNote ?? item.name === PACKAGE_NOTE_FILENAME)
   const { groups } = usePackageAttachments(noteCandidate ? item.projectId : undefined)
   const noteGroup = groups.find(
     ({ index }) =>
@@ -111,7 +113,7 @@ export const MarkdownPreviewRenderer = (props: PreviewFileRendererProps): React.
       index.sessionId === item.sessionId &&
       index.files.some(
         (file) =>
-          file.name === 'attachment.md' &&
+          file.name === PACKAGE_NOTE_FILENAME &&
           packageAttachmentPreviewPath(file.id, file.sha256) === item.path
       )
   )

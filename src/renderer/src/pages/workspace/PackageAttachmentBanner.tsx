@@ -11,6 +11,7 @@ import {
   usePreviewWorkbenchStore
 } from '@/stores/preview-workbench-store'
 import {
+  PACKAGE_NOTE_FILENAME,
   packageResourceKey,
   type PackageAttachmentIndex,
   type PackageResource
@@ -173,6 +174,7 @@ export function PackageAttachmentBanner({
     <PackageAttachmentBannerView
       index={group.index}
       expanded={expanded}
+      defaultSizing="fit"
       listId={listId}
       listRef={listRef}
       rememberHeightFor={JSON.stringify([projectId, sessionId])}
@@ -205,6 +207,7 @@ type AttachmentFile = PackageAttachmentIndex['files'][number]
 export function PackageAttachmentBannerView({
   index,
   expanded,
+  defaultSizing = 'compact',
   listId,
   listRef: externalListRef,
   rememberHeightFor,
@@ -217,6 +220,7 @@ export function PackageAttachmentBannerView({
 }: {
   index?: PackageAttachmentIndex | null
   expanded: boolean
+  defaultSizing?: 'compact' | 'fit'
   listId: string
   listRef?: React.RefObject<HTMLDivElement | null>
   rememberHeightFor?: string
@@ -297,7 +301,7 @@ export function PackageAttachmentBannerView({
           )
         : sizing?.height
   const files = index?.files.filter((file) => !file.resource) ?? []
-  const note = files.find((file) => file.name === 'attachment.md')
+  const note = files.find((file) => file.name === PACKAGE_NOTE_FILENAME)
   const resourceFiles = index?.files.filter((file) => file.resource) ?? []
   const references = index?.resourceReferences ?? []
   const resourceCount = resourceFiles.length + references.length
@@ -396,7 +400,10 @@ export function PackageAttachmentBannerView({
           style={
             heightLimit === undefined ? undefined : { maxHeight: `min(${heightLimit}px, 60dvh)` }
           }
-          className="max-h-[min(12rem,30dvh)] overflow-y-auto overscroll-contain px-2 pb-2"
+          className={cn(
+            defaultSizing === 'fit' ? 'max-h-[min(480px,60dvh)]' : 'max-h-[min(12rem,30dvh)]',
+            'overflow-y-auto overscroll-contain px-2 pb-2'
+          )}
         >
           <p className="px-2.5 pb-2 text-xs leading-5 text-muted-foreground">
             {packageAttachmentDescription(t, Boolean(note))}

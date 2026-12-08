@@ -419,7 +419,7 @@ it('keeps the attachment editor independent of file customization and preserves 
 
   const attachments = getByRole(document.body, 'button', { name: 'Attachments' })
   const editor = (): HTMLTextAreaElement =>
-    getByRole(document.body, 'textbox', { name: 'attachment.md' }) as HTMLTextAreaElement
+    getByRole(document.body, 'textbox', { name: 'introduction.md' }) as HTMLTextAreaElement
   expect(attachments.getAttribute('aria-expanded')).toBe('false')
   act(() => attachments.click())
   expect(attachments.getAttribute('aria-expanded')).toBe('true')
@@ -495,7 +495,7 @@ it('keeps export unavailable until the latest attachment note has been saved', a
   usePackageOperationStore.getState().receive(operation)
   await act(async () => root.render(<SessionPackageOperation />))
   await act(async () => button('Attachments').click())
-  const editor = getByRole(document.body, 'textbox', { name: 'attachment.md' })
+  const editor = getByRole(document.body, 'textbox', { name: 'introduction.md' })
   await act(async () => fireEvent.change(editor, { target: { value: 'Final text to export' } }))
   const submit = button('Choose save location…')
   expect(submit.disabled).toBe(true)
@@ -633,7 +633,7 @@ it('inserts selected attachments and resources at the note caret', async () => {
   await act(async () => root.render(<SessionPackageOperation />))
   act(() => getByRole(document.body, 'button', { name: 'Attachments' }).click())
   const editor = getByRole(document.body, 'textbox', {
-    name: 'attachment.md'
+    name: 'introduction.md'
   }) as HTMLTextAreaElement
   // jsdom does not lay out the textarea or its text. Electron covers actual popup geometry.
   editor.style.cssText = 'width: 480px; height: 240px; line-height: 20px'

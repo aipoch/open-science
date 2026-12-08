@@ -24,6 +24,7 @@ import {
   type CaseAttachmentProgress
 } from '../../../../shared/case-attachments'
 import {
+  PACKAGE_NOTE_FILENAME,
   packageResourceKey,
   resolvePackageNoteLink,
   type PackageAttachmentIndex,
@@ -49,7 +50,7 @@ type RequestState = { requestId: string; scope: string; restoreFileId?: string; 
 
 function defaultAttachment(index: PackageAttachmentIndex | null): Selection | undefined {
   const file =
-    index?.files.find((file) => file.name === 'attachment.md') ??
+    index?.files.find((file) => file.name === PACKAGE_NOTE_FILENAME) ??
     index?.files.find((file) => getPreviewFormatForFile(file) !== 'unknown')
   return file ? { file } : undefined
 }
@@ -168,13 +169,15 @@ export function CaseAttachmentDialogContent({
             sessionId: '',
             path,
             name:
-              selectedFile.name === 'attachment.md' ? selectedFile.name : selectedFile.originalName,
+              selectedFile.name === PACKAGE_NOTE_FILENAME
+                ? selectedFile.name
+                : selectedFile.originalName,
             mimeType: selectedFile.mimeType,
             size: selectedFile.size,
             source: 'caseAttachment'
           }),
           format: getPreviewFormatForFile(selectedFile),
-          isPackageNote: selectedFile.name === 'attachment.md'
+          isPackageNote: selectedFile.name === PACKAGE_NOTE_FILENAME
         }
       : undefined
 

@@ -1056,7 +1056,7 @@ it('transfers attachment bytes and categories through the Core MCP stdio tools',
         const index = await service.packageAttachments.read(identity)
         expect(index).toMatchObject({
           categories: [{ name: '数据' }],
-          files: [{ name: 'attachment.md' }]
+          files: [{ name: 'introduction.md' }]
         })
         const { path } = await service.packageAttachments.locate(identity, index!.files[0].id)
         expect(await readFile(path, 'utf8')).toBe('Study notes')

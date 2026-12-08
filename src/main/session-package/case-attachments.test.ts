@@ -19,8 +19,8 @@ const checksum = (content: string | Buffer): string =>
   createHash('sha256').update(content).digest('hex')
 const file = {
   id: 'att_note',
-  name: 'attachment.md',
-  originalName: 'attachment.md',
+  name: 'introduction.md',
+  originalName: 'introduction.md',
   categoryId: null,
   size: Buffer.byteLength('a猫b'),
   sha256: checksum('a猫b'),

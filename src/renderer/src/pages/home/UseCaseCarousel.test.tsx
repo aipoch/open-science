@@ -155,7 +155,7 @@ const caseAttachmentIndex = {
   categories: [],
   files: [
     caseAttachmentFile('data.txt', 'text/plain'),
-    caseAttachmentFile('attachment.md', 'text/markdown'),
+    caseAttachmentFile('introduction.md', 'text/markdown'),
     caseAttachmentFile('archive.zip', 'application/zip')
   ],
   resourceReferences: [{ kind: 'skill', id: 'skill-1', name: 'Reference skill' }]
@@ -172,7 +172,7 @@ it('lazily opens official attachments, handles note links in the same dialog and
   const close = vi.fn(async () => undefined)
   const read = vi.fn(async ({ attachmentId }: { attachmentId: string }) => ({
     content:
-      attachmentId === 'att_attachment'
+      attachmentId === 'att_introduction'
         ? 'Archive instructions. [Open data](./data.txt) [Open skill](./.resources/skill/skill-1)'
         : 'Case dataset',
     size: 100,
@@ -194,7 +194,7 @@ it('lazily opens official attachments, handles note links in the same dialog and
   expect(read).toHaveBeenLastCalledWith(
     expect.objectContaining({
       requestId,
-      attachmentId: 'att_attachment',
+      attachmentId: 'att_introduction',
       expectedSha256: 'b'.repeat(64),
       offset: 0
     })
@@ -206,7 +206,7 @@ it('lazily opens official attachments, handles note links in the same dialog and
   await act(async () => fireEvent.click(dialog.getByRole('button', { name: 'archive.zip' })))
   expect(dialog.getByText("This file type isn't supported for preview")).toBeTruthy()
   expect(dialog.queryByRole('button', { name: 'Download archive.zip' })).toBeNull()
-  await act(async () => fireEvent.click(dialog.getByRole('button', { name: 'attachment.md' })))
+  await act(async () => fireEvent.click(dialog.getByRole('button', { name: 'introduction.md' })))
   await act(async () => fireEvent.click(dialog.getByRole('link', { name: 'Open skill' })))
   expect(dialog.getByText('Reference skill', { selector: 'h3' })).toBeTruthy()
   expect(within(document.body).getAllByRole('dialog')).toHaveLength(1)

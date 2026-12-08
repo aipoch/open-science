@@ -1,6 +1,8 @@
 import { describe, expect, it } from 'vitest'
 import {
+  PACKAGE_NOTE_FILENAME,
   formatPackageNoteLink,
+  isPackageAttachmentName,
   packageAttachmentDraftNames,
   packageAttachmentIndexSchema,
   packageNoteFileDestination,
@@ -149,6 +151,7 @@ describe('portable package attachments', () => {
       { name: '测量.CSV' },
       { name: 'ok', categoryId: 'cat_missing' },
       { name: 'ATTACHMENT.JSON' },
+      { name: 'INTRODUCTION.MD' },
       { name: '../测量' }
     ]) {
       expect(
@@ -158,5 +161,9 @@ describe('portable package attachments', () => {
         }).success
       ).toBe(false)
     }
+    expect(PACKAGE_NOTE_FILENAME).toBe('introduction.md')
+    expect(isPackageAttachmentName('introduction.md')).toBe(true)
+    expect(isPackageAttachmentName('INTRODUCTION.MD')).toBe(false)
+    expect(resolvePackageNoteLink(index, './introduction.md')).toBeUndefined()
   })
 })

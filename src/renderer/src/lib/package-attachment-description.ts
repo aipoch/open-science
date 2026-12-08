@@ -5,6 +5,6 @@ export function packageAttachmentDescription(t: TFunction, hasMarkdown: boolean)
     'These supplemental files and resources were shared with the research package to help you review the methods and results.'
   )
   return hasMarkdown
-    ? `${purpose} ${t('Open attachment.md for notes on what is included and how to use it.')}`
+    ? `${purpose} ${t('Open introduction.md for notes on what is included and how to use it.')}`
     : purpose
 }

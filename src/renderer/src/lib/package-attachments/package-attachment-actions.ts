@@ -1,4 +1,5 @@
 import {
+  PACKAGE_NOTE_FILENAME,
   packageAttachmentPreviewPath,
   packageResourceKey,
   type PackageAttachmentGroup,
@@ -15,7 +16,7 @@ export function openPackageAttachment(
 ): void {
   const { projectId, sessionId } = group.index
   const workbench = usePreviewWorkbenchStore.getState()
-  const isPackageNote = file.name === 'attachment.md'
+  const isPackageNote = file.name === PACKAGE_NOTE_FILENAME
   workbench.upsertAndActivateItem({
     ...createPreviewFileItem({
       projectId,

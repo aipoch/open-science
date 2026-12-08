@@ -13,6 +13,7 @@ import {
 import { createLogger, errorLogFields } from '@aipoch/diagnostics/node'
 import {
   PACKAGE_ATTACHMENT_LIMIT,
+  PACKAGE_NOTE_FILENAME,
   PACKAGE_NOTE_INLINE_BYTES,
   type PackageNotePage,
   packageAttachmentDraftNames,
@@ -234,7 +235,7 @@ export class PackageAttachmentStore {
     >
   > {
     const index = await this.read(identity)
-    const note = index?.files.find((f) => f.name === 'attachment.md')
+    const note = index?.files.find((f) => f.name === PACKAGE_NOTE_FILENAME)
     // Large or binary notes stay byte-preserving staged files until explicitly edited.
     const markdown =
       note && note.size <= PACKAGE_NOTE_INLINE_BYTES
@@ -333,14 +334,15 @@ export class PackageAttachmentStore {
           })
         }
         if (draft.markdownPages?.length && draft.markdown === undefined) {
-          const note = files.find((f) => f.name === 'attachment.md')
+          const note = files.find((f) => f.name === PACKAGE_NOTE_FILENAME)
           if (!note) throw new Error('Unknown package description.')
           const staged = join(incoming, note.id)
           const row = draft.files.find(
             (f) =>
               !f.deleted &&
               !old?.files.some((file) => file.id === f.id && file.resource) &&
-              packageAttachmentKey(safePackageAttachmentName(f.originalName)) === 'attachment.md'
+              packageAttachmentKey(safePackageAttachmentName(f.originalName)) ===
+                PACKAGE_NOTE_FILENAME
           )
           if (!row?.pendingId) await assertRegularStoragePath(dir, note.name)
           const source = row?.pendingId ? staged : join(dir, note.name)
@@ -356,7 +358,7 @@ export class PackageAttachmentStore {
           } else files.splice(files.indexOf(note), 1)
         }
         if (draft.markdown !== undefined) {
-          const at = files.findIndex((f) => f.name === 'attachment.md')
+          const at = files.findIndex((f) => f.name === PACKAGE_NOTE_FILENAME)
           const previous = at < 0 ? undefined : files.splice(at, 1)[0]
           if (draft.markdown) {
             const id = previous?.id ?? `att_${randomUUID()}`
@@ -366,8 +368,8 @@ export class PackageAttachmentStore {
             await defaultFileDurability.syncFile(path)
             files.unshift({
               id,
-              name: 'attachment.md',
-              originalName: 'attachment.md',
+              name: PACKAGE_NOTE_FILENAME,
+              originalName: PACKAGE_NOTE_FILENAME,
               categoryId: null,
               size: Buffer.byteLength(draft.markdown),
               sha256: await fileChecksum(path),
@@ -383,7 +385,7 @@ export class PackageAttachmentStore {
         let resourceFileCount = files.filter((file) => file.resource).length
         const names = new Set([
           'attachment.json',
-          'attachment.md',
+          PACKAGE_NOTE_FILENAME,
           ...files.map((row) => packageAttachmentKey(row.name))
         ])
         for await (const { archive, wholeSpecialistPackage, ...resource } of prepared ?? []) {

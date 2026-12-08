@@ -6569,7 +6569,7 @@ it('exports, imports, forwards and forks package attachment bytes and categories
       ...targetId,
       revision: 1,
       categories: [{ name: '实验数据' }],
-      files: [{ name: 'attachment.md', sha256: sha256('实验说明') }]
+      files: [{ name: 'introduction.md', sha256: sha256('实验说明') }]
     })
     expect(
       await readFile(
@@ -6579,7 +6579,7 @@ it('exports, imports, forwards and forks package attachment bytes and categories
           'attachment',
           targetId.projectId,
           targetId.sessionId,
-          'attachment.md'
+          'introduction.md'
         ),
         'utf8'
       )
@@ -6685,7 +6685,7 @@ it('imports the replacement and both ordinary files at the destinations written 
     imported.projectId,
     imported.sessionId
   )
-  expect(await readFile(join(importedDir, 'attachment.md'), 'utf8')).toBe(markdown)
+  expect(await readFile(join(importedDir, 'introduction.md'), 'utf8')).toBe(markdown)
   for (const [destination, originalName, text] of [
     [firstDestination, 'METHODS.md', 'Replacement methods'],
     [secondDestination, canonicalName, 'Other file']

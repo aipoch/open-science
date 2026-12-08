@@ -37,8 +37,8 @@ vi.mock('streamdown', async (importOriginal) => {
 
 const note = {
   id: 'att_note',
-  name: 'attachment.md',
-  originalName: 'attachment.md',
+  name: 'introduction.md',
+  originalName: 'introduction.md',
   sha256: 'a'.repeat(64),
   mimeType: 'text/markdown',
   categoryId: null,
@@ -48,7 +48,7 @@ const note = {
 const ordinary = {
   ...note,
   id: 'att_ordinary',
-  name: 'att_ordinary-attachment.md',
+  name: 'att_ordinary-introduction.md',
   sha256: 'b'.repeat(64),
   size: PREVIEW_TEXT_MAX_BYTES + 1,
   resource: { kind: 'skill' as const, id: 'local-skill', name: 'Skill' }
@@ -119,10 +119,10 @@ describe('Package note preview', () => {
   }
 
   it.each(['new', 'restored', 'legacy'])(
-    'uses ordinary Markdown for a %s resource named attachment.md',
+    'uses ordinary Markdown for a %s resource named introduction.md',
     async (kind) => {
       let item = open(ordinary)
-      expect(item.name).toBe('attachment.md')
+      expect(item.name).toBe('introduction.md')
       if (kind === 'restored') {
         const saved = normalizePersistedPreviewState(
           toPersistedPreviewState(usePreviewWorkbenchStore.getState())

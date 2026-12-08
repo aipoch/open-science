@@ -5,6 +5,7 @@ import { ActionMenuProvider, ActionMenuTarget } from '@/components/action-menu'
 import { ErrorNotice } from '@/components/error-notice'
 import { Button } from '@/components/ui/button'
 import {
+  PACKAGE_NOTE_FILENAME,
   packageAttachmentCategoryPath,
   type PackageAttachmentGroup,
   type PackageAttachmentReference
@@ -43,7 +44,7 @@ export function PackageAttachmentList({
               <h3 className="font-medium">{group.title}</h3>
               {[
                 ...files
-                  .filter((f) => f.name === 'attachment.md')
+                  .filter((f) => f.name === PACKAGE_NOTE_FILENAME)
                   .map((f) => ({ id: f.id, label: '', files: [f] })),
                 ...[...group.index.categories, { id: null }].map((c) => ({
                   id: c.id ?? 'uncategorized',
@@ -52,7 +53,9 @@ export function PackageAttachmentList({
                         .map(({ name }) => name)
                         .join(' / ')
                     : t('Uncategorized'),
-                  files: files.filter((f) => f.categoryId === c.id && f.name !== 'attachment.md')
+                  files: files.filter(
+                    (f) => f.categoryId === c.id && f.name !== PACKAGE_NOTE_FILENAME
+                  )
                 }))
               ]
                 .filter((c) => c.files.length)

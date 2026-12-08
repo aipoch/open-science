@@ -1,5 +1,9 @@
 import type { TeamCaseUploadMetadata } from '../../shared/team-cases'
-import { packageResourceKey, type PackageAttachmentIndex } from '../../shared/package-attachment'
+import {
+  PACKAGE_NOTE_FILENAME,
+  packageResourceKey,
+  type PackageAttachmentIndex
+} from '../../shared/package-attachment'
 import { ApplicationCommandError } from '../../shared/application-command-contract'
 import type { PackageFileSelection } from '../../shared/session-package'
 import { randomUUID } from 'node:crypto'
@@ -334,7 +338,7 @@ export class SessionPackageOperation {
       !attachments ||
       attachments.readOnly ||
       !file ||
-      file.name === 'attachment.md' ||
+      file.name === PACKAGE_NOTE_FILENAME ||
       this.attachmentRemovalOperationId === operationId
     )
       throw new Error('Package attachment selection is unavailable.')

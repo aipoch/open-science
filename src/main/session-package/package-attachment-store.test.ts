@@ -135,21 +135,21 @@ it('keeps opaque Markdown bytes and clears only the independent pending link', a
     size: 3,
     sessionId: '.pending',
     path,
-    name: 'attachment.md',
-    originalName: 'attachment.md'
+    name: 'introduction.md',
+    originalName: 'introduction.md'
   })
   await store.commit(
     identity,
     operation,
     {
       baseRevision: 0,
-      files: [{ originalName: 'attachment.md', size: 3, pendingId: id, categoryId: null }],
+      files: [{ originalName: 'introduction.md', size: 3, pendingId: id, categoryId: null }],
       categories: []
     },
     true
   )
   await discardPackageAttachmentTransfers(operation)
-  expect(await readFile(join(dir, 'attachment.md'))).toEqual(bytes)
+  expect(await readFile(join(dir, 'introduction.md'))).toEqual(bytes)
   const index = (await store.read(identity))!
   await expect(store.remove(identity, index.files[0].id)).rejects.toThrow(/exported/)
   store.releaseExport(identity)
@@ -169,7 +169,7 @@ it('publishes a committed deletion even when byte cleanup must be retried', asyn
     markdown: bytes
   })
   const before = (await store.read(identity))!
-  const original = join(dir, 'attachment.md')
+  const original = join(dir, 'introduction.md')
   const copy = join(root, 'chat-copy.md')
   await writeFile(copy, await readFile(original))
   const fs = await vi.importActual<typeof import('node:fs/promises')>('node:fs/promises')
@@ -461,9 +461,9 @@ it.skipIf(process.platform === 'win32')(
       files: [],
       markdown: 'before'
     })
-    await rm(join(dir, 'attachment.md'))
+    await rm(join(dir, 'introduction.md'))
     await writeFile(join(root, 'outside'), 'private')
-    await symlink(join(root, 'outside'), join(dir, 'attachment.md'))
+    await symlink(join(root, 'outside'), join(dir, 'introduction.md'))
     await expect(store.selection(identity, false)).rejects.toThrow(/link/)
   }
 )
