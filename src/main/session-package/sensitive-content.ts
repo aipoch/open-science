@@ -224,6 +224,26 @@ const findPackageTextMatch = (
         /^[[{][ \t\r\n]*$/.test(rest))
     )
   }
+  // Recognize an option declaration by its position, angle-bracket metavar and
+  // description column. Both assignment and flag scans can see the same row.
+  const isHelpOption = (index: number): boolean => {
+    if (index < 0 || !text.startsWith('--', index)) return false
+    const prefix = (beforeText + text.slice(Math.max(0, index - 128), index)).slice(-128)
+    const preceding = jsonMetadata ? prefix.replace(/\\+[rn]/g, '\n') : prefix
+    if (!/(?:^|[\r\n])[ \t]{0,64}(?:-[a-z\d],?[ \t]+)?$/i.test(preceding)) return false
+    const declaration = /^--[\w.-]+(?:=|[ \t]+)/.exec(text.slice(index))
+    if (!declaration) return false
+    const start = index + declaration[0].length
+    const value = text.slice(start)
+    const metavar = /^<[a-z][\w-]{0,63}>/i.exec(value)
+    if (!metavar) return !complete && /^<(?:[a-z][\w-]{0,63})?$/i.test(value)
+    const column = value.slice(metavar[0].length)
+    return (
+      /^(?: {2}|\t)/.test(column) ||
+      (jsonMetadata && /^\\t/.test(column)) ||
+      (!complete && (column === '' || column === ' ' || (jsonMetadata && column === '\\')))
+    )
+  }
   const finished = (end: number): boolean =>
     complete || (end < text.length && text.slice(end).trim() !== '')
   const decodedCredential = (raw: string, decoded: string, closed: boolean): boolean =>
@@ -433,7 +453,7 @@ const findPackageTextMatch = (
       }
       if (!isCredentialKey(key)) continue
     }
-    if (nonCredentialField(match.index)) continue
+    if (nonCredentialField(match.index) || isHelpOption(match.index - 2)) continue
     // A Python loop's iterable is not a credential assignment. Inspect only the
     // header prefix; credentials in its body still pass through every recognizer.
     // shortcut: headers longer than 512 characters remain conservative until needed.
@@ -587,7 +607,7 @@ const findPackageTextMatch = (
   for (const match of text.matchAll(
     /(?<![\p{L}\p{N}\p{M}_-])--?([a-z][a-z0-9_.-]*)(?:\s+|=)(["'](?:\\.|[^"'\\\r\n])*["']|["'][^\r\n]*$|(?:(?:Bearer|Basic|Digest|Negotiate)\s+)?[^\s"'&;]+)/giu
   )) {
-    if (!isCredentialKey(match[1])) continue
+    if (!isCredentialKey(match[1]) || isHelpOption(match.index)) continue
     const value = match[2].replace(/^(["'])(.*)\1$/, '$2').replace(/^["']/, '')
     if (privateValue(value, match.index + match[0].length)) {
       const quotedValue = /^['"]/.test(match[2])

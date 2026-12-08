@@ -8,6 +8,33 @@ import {
   PackageTextScanner
 } from './sensitive-content'
 
+describe('CLI help in notebook output', () => {
+  const help =
+    'OPTIONS\n      --token=<value>    Token used for lookup; falls back to the stored token'
+  const execution = (text: string): string => JSON.stringify({ outputs: [{ text, type: 'text' }] })
+
+  it.each([
+    [help, false],
+    [execution(help), false],
+    [execution('Options:\n  -p, --password <PASSWORD>\tSet the password'), false],
+    ['Options:\n  --api-key=<api-key>  Use this key', false],
+    ['run --token=<value>  now', true],
+    ['run\\n  --token=<value>  now', true],
+    ['--token=<value>\\tsuffix', true],
+    [execution(help.replace('<value>', 'synthetic-private-value')), true],
+    [execution(help.replace('<value>', '<value>suffix')), true],
+    [execution(help + '\npassword=synthetic-private-value'), true]
+  ] as const)('checks the option value in plain and serialized help: %s', (text, blocked) => {
+    expect(Boolean(findSensitivePackageText(text))).toBe(blocked)
+    for (let split = 0; split <= text.length; split++) {
+      const scanner = new PackageTextScanner()
+      scanner.write(text.slice(0, split))
+      scanner.write(text.slice(split))
+      expect(Boolean(scanner.finish()), `split ${split}`).toBe(blocked)
+    }
+  })
+})
+
 describe('quoted punctuation in parser diagnostics', () => {
   const diagnostic = "SyntaxError: Unexpected token ':' while parsing 'LDHA'"
 
