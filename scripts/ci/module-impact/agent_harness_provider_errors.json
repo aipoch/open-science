@@ -11,10 +11,11 @@
   ],
   "interfacePaths": ["packages/agent-harness/src/errors/adapter-error.ts"],
   "testFiles": {
-    "owner": ["packages/agent-harness/src/protocol-adapters.test.ts"],
+    "owner": [],
     "contract": [
       "packages/agent-harness/src/chat-completions.test.ts",
-      "packages/agent-harness/src/chat-completions.integration.test.ts"
+      "packages/agent-harness/src/chat-completions.integration.test.ts",
+      "packages/agent-harness/src/protocol-adapters.test.ts"
     ],
     "consumer": [
       "src/main/harness-acp/agent.integration.test.ts",

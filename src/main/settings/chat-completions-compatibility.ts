@@ -5,7 +5,6 @@ import {
   providerRequestIdHeaders
 } from '@aipoch/providers/errors'
 import { upstreamHttpErrorBody } from '../../shared/failure/messages'
-import { readBoundedProviderErrorBody } from './provider-error-replay'
 import { resolveProviderHttpAccess } from './provider-http-access'
 import {
   observeProviderFailure,
@@ -134,14 +133,20 @@ export class ChatCompletionsCompatibilityBridge {
     for (const [name, id] of Object.entries(providerRequestIdHeaders(upstream.headers)))
       response.setHeader(name, id)
     if (!upstream.ok) {
-      const bounded = await readBoundedProviderErrorBody(upstream, {
-        ...PROVIDER_ERROR_BODY_LIMITS,
-        signal: request.signal
-      }).catch(() => {
+      const errorSignal = AbortSignal.any([
+        request.signal,
+        AbortSignal.timeout(PROVIDER_ERROR_BODY_LIMITS.timeoutMs)
+      ])
+      const text = await readBoundedResponseText(
+        upstream,
+        PROVIDER_ERROR_BODY_LIMITS.maxBytes,
+        'Provider compatibility error response',
+        undefined,
+        errorSignal
+      ).catch(() => {
         request.signal.throwIfAborted()
         return undefined
       })
-      const text = bounded?.complete ? bounded.body.toString('utf8') : undefined
       await observeProviderFailure(
         this.target.onProviderFailure,
         failureTarget,
