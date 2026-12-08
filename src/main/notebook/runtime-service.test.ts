@@ -19,6 +19,7 @@ import type {
   NotebookExecutorLifecycleCallbacks
 } from './runtime-service'
 import { NotebookProcessMonitor } from './process-monitor'
+import { ShellFolderAccessApprovalOwner } from './shell-folder-access-approval'
 import { KernelProcessLifecycleOwner } from './kernel-process-lifecycle.windows-posix'
 import { NotebookSessionAggregate, type NotebookSessionExecutor } from './session-aggregate'
 import {
@@ -19351,6 +19352,106 @@ describe('executeShell folder access approval', () => {
       expect.objectContaining({ sourceId: failedApprovalReceipt.runId })
     )
   })
+
+  it.skipIf(process.platform === 'win32')(
+    'resets a persistent ShellCellSession sandbox with the newly granted root on retry in the same session',
+    async () => {
+      const root = await realpath(await createStorageRoot())
+      const home = join(root, 'home')
+      const configRoot = join(root, 'app-config')
+      const dataRoot = join(root, 'app-data')
+      const workspaceCwd = join(root, 'workspace')
+      const externalFolder = join(root, 'external-credentials')
+      await Promise.all([
+        mkdir(home, { recursive: true }),
+        mkdir(configRoot, { recursive: true }),
+        mkdir(dataRoot, { recursive: true }),
+        mkdir(workspaceCwd, { recursive: true }),
+        mkdir(externalFolder, { recursive: true })
+      ])
+
+      const grantedRoots: { id: string; path: string; name: string; access: 'ro' | 'rw' }[] = []
+      const wrappedExternalAllowed: boolean[] = []
+      const owner = new ShellFolderAccessApprovalOwner({
+        configRoot,
+        dataRoot,
+        homePath: () => home,
+        getGrantedLocalRoots: async () => grantedRoots,
+        // Simulate first-time LocalFsService.grantRoot: persists the new root without calling shutdownAll().
+        grantRoot: async (req) => {
+          grantedRoots.push({
+            id: `grant-${grantedRoots.length + 1}`,
+            path: req.path,
+            name: 'external-credentials',
+            access: req.access
+          })
+          return grantedRoots
+        },
+        requestPermission: async (input) => {
+          await input.beforeRespond?.('allow-rw')
+          return 'allow-rw'
+        }
+      })
+
+      const service = new NotebookRuntimeService({
+        memoryPolicy: healthyNotebookMemoryPolicy(),
+        configRoot,
+        dataRoot,
+        projectId: 'default-project',
+        repository: new NotebookRunRepository(dataRoot),
+        getGrantedLocalRoots: async () => grantedRoots,
+        requestShellFolderAccess: (req) => owner.maybeRequestForShellResult(req),
+        processSandbox: {
+          wrap: async (invocation) => {
+            const allowed = grantedRoots.some((r) => r.path === externalFolder && r.access === 'rw')
+            wrappedExternalAllowed.push(allowed)
+            return {
+              executable: invocation.executable,
+              args: invocation.args,
+              env: {
+                ...invocation.env,
+                MOCK_EXTERNAL_RW_ALLOWED: allowed ? '1' : '0'
+              },
+              confirmProcessTreeTermination: async () => true,
+              annotateStderr: (stderr) =>
+                !allowed && stderr.includes('Operation not permitted')
+                  ? `${stderr}${stderr && !stderr.endsWith('\n') ? '\n' : ''}<sandbox_violations>\nOPEN_SCIENCE_FILESYSTEM_ACCESS_BLOCKED: ${externalFolder} Filesystem access failed; native permissions, read-only mounts, or the sandbox may be responsible.\n</sandbox_violations>\n`
+                  : stderr,
+              cleanup: async () => ({
+                processesTerminated: true,
+                networkClosed: true,
+                temporaryResourcesRemoved: true
+              })
+            }
+          }
+        }
+      })
+
+      const command = `if [ "$MOCK_EXTERNAL_RW_ALLOWED" != "1" ]; then echo "sh: ${externalFolder}: Operation not permitted" >&2; false; else echo "ok"; fi`
+      try {
+        const first = await service.executeShell({
+          sessionId: 'persistent-retry-session',
+          workspaceCwd,
+          command
+        })
+        expect(first.exitCode).toBe(1)
+        expect(first.stderr).toContain('FOLDER_ACCESS_GRANTED_RETRY_REQUIRED')
+        expect(wrappedExternalAllowed).toEqual([false])
+
+        const retry = await service.executeShell({
+          sessionId: 'persistent-retry-session',
+          workspaceCwd,
+          command
+        })
+        expect(retry.exitCode).toBe(0)
+        expect(retry.stdout.trim()).toBe('ok')
+        expect(retry.stderr).toContain('Shell launch context changed; interpreter state was reset.')
+        expect(wrappedExternalAllowed).toEqual([false, true])
+      } finally {
+        await service.shutdownAll()
+      }
+    }
+  )
 })
 
 configureTestRuntimeMetadata()

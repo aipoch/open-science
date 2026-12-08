@@ -401,6 +401,10 @@ export class ShellFolderAccessApprovalOwner {
         signal: input.signal,
         beforeRespond: async (optionId) => {
           if (optionId !== 'allow-rw' && optionId !== 'allow-ro') return
+          // LocalFsService.grantRoot stops active notebooks when modifying an existing root
+          // (e.g. ro -> rw). Newly added roots take effect on the next Shell retry because
+          // executionOwner.executeShell reloads grantedRoots and ShellCellSession resets its
+          // persistent sandboxed child whenever grantedRoots changes in launchContext.
           await this.options.grantRoot(
             {
               path: targetFolder,
