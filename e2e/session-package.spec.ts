@@ -1735,12 +1735,25 @@ test('commits supplemental files and Markdown only after confirming the package 
   await expect(toggle).toHaveAttribute('aria-expanded', 'true')
   const surface = banner.locator(':scope > div')
   const composerDock = page.getByTestId('conversation-composer-dock')
+  const importedActions = composerDock.getByRole('region', { name: 'Imported research history' })
   const conversation = page.getByRole('region', { name: 'Conversation', exact: true })
   const gapToDock = async (): Promise<number> => {
     const panel = (await surface.boundingBox())!
-    return Math.abs((await composerDock.boundingBox())!.y - panel.y - panel.height)
+    return Math.round((await composerDock.boundingBox())!.y - panel.y - panel.height)
   }
-  await expect.poll(gapToDock).toBeLessThan(1)
+  const actionEdgeOffsets = async (): Promise<number[]> => {
+    const [panel, actions] = await Promise.all([
+      surface.boundingBox(),
+      importedActions.boundingBox()
+    ])
+    return [
+      Math.round(actions!.x - panel!.x),
+      Math.round(actions!.x + actions!.width - panel!.x - panel!.width)
+    ]
+  }
+  await expect
+    .poll(async () => [await gapToDock(), ...(await actionEdgeOffsets())])
+    .toEqual([8, 0, 0])
   const resizeBanner = banner.getByRole('separator', { name: 'Resize attachments panel' })
   const initialBannerHeight = (await surface.boundingBox())!.height
   const transcriptPosition = (): Promise<number[]> =>
@@ -1791,6 +1804,7 @@ test('commits supplemental files and Markdown only after confirming the package 
   await expect.poll(categoryColumnCount).toBeGreaterThan(1)
   await page.setViewportSize({ width: 480, height: 800 })
   await expect.poll(categoryColumnCount).toBe(1)
+  await expect.poll(actionEdgeOffsets).toEqual([0, 0])
   await expect
     .poll(() => list.evaluate((element) => element.scrollWidth - element.clientWidth))
     .toBe(0)
@@ -1804,10 +1818,11 @@ test('commits supplemental files and Markdown only after confirming the package 
   await toggle.click()
   await expect(async () => {
     await resizeBanner.press('ArrowDown')
-    expect(await gapToDock()).toBeLessThan(1)
+    expect(await gapToDock()).toBe(8)
   }).toPass({ timeout: 5000 })
   await page.setViewportSize({ width: 1200, height: 720 })
-  await expect.poll(gapToDock).toBeLessThan(1)
+  await expect.poll(gapToDock).toBe(8)
+  await expect.poll(actionEdgeOffsets).toEqual([0, 0])
   await noteFile.click()
   await expect(
     page.locator('#right-panel').getByText('Supplemental methods', { exact: true })

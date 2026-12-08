@@ -406,7 +406,9 @@ export function PackageAttachmentBannerView({
       aria-label={title}
       className={cn(
         'z-20 mx-auto w-full max-w-4xl shrink-0 px-4 pt-2',
-        overlay ? 'pointer-events-none absolute inset-0 flex flex-col' : 'relative',
+        overlay
+          ? 'pointer-events-none absolute inset-x-0 top-0 bottom-2 flex flex-col'
+          : 'relative',
         className
       )}
     >
