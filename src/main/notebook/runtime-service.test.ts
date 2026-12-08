@@ -19224,6 +19224,17 @@ describe('executeShell folder access approval', () => {
       command: 'xt auth login'
     })
     expect(skippedResult.stderr).not.toContain('FOLDER_ACCESS_')
+
+    requestShellFolderAccess.mockRejectedValueOnce(new Error('approval store unavailable'))
+    const preservedResult = await service.executeShell({
+      sessionId: 'folder-approval-session',
+      workspaceCwd: root,
+      command: 'xt auth login'
+    })
+    expect(preservedResult.exitCode).toBe(1)
+    expect(preservedResult.stderr).toContain('OPEN_SCIENCE_FILESYSTEM_ACCESS_BLOCKED')
+    expect(preservedResult.stderr).not.toContain('FOLDER_ACCESS_')
+    expect(preservedResult.sandboxViolationAnnotation).toBeUndefined()
   })
 
   it('routes executeShellBackground failures through requestShellFolderAccess without deadlocking shutdownAll, persists retry/deny markers, and delivers after approval', async () => {
@@ -19319,6 +19330,25 @@ describe('executeShell folder access approval', () => {
     )
     expect(onBackgroundRunTerminal).toHaveBeenCalledWith(
       expect.objectContaining({ sourceId: deniedReceipt.runId })
+    )
+
+    requestShellFolderAccess.mockRejectedValueOnce(new Error('approval store unavailable'))
+    const failedApprovalReceipt = await service.executeShellBackground({
+      sessionId: 'folder-approval-bg',
+      workspaceCwd: root,
+      command: 'xt auth login'
+    })
+    await expect(service.waitForBackgroundRun(failedApprovalReceipt.runId)).resolves.toBeUndefined()
+    const failedApprovalBg = await service.getBackgroundRun({
+      projectId: 'default-project',
+      sessionId: 'folder-approval-bg',
+      workspaceCwd: root,
+      runId: failedApprovalReceipt.runId
+    })
+    expect(failedApprovalBg.run.text.stderr).toContain('OPEN_SCIENCE_FILESYSTEM_ACCESS_BLOCKED')
+    expect(failedApprovalBg.run.text.stderr).not.toContain('FOLDER_ACCESS_')
+    expect(onBackgroundRunTerminal).toHaveBeenCalledWith(
+      expect.objectContaining({ sourceId: failedApprovalReceipt.runId })
     )
   })
 })

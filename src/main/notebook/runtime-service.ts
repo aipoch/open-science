@@ -2999,7 +2999,7 @@ class NotebookRuntimeService {
     if (!this.options.requestShellFolderAccess || signal?.aborted) {
       return stripPrivateShellEvidence(executed.result)
     }
-    const outcome = await this.options.requestShellFolderAccess({
+    const outcome = await this.requestShellFolderAccessSafely({
       projectId: executed.projectId,
       sessionId: executed.sessionId,
       runId: executed.result.runId,
@@ -3014,6 +3014,22 @@ class NotebookRuntimeService {
     return marker
       ? { ...publicResult, stderr: appendDiagnosticLine(publicResult.stderr, marker) }
       : publicResult
+  }
+
+  private async requestShellFolderAccessSafely(
+    input: ShellFolderAccessRequest
+  ): Promise<ShellFolderAccessOutcome> {
+    if (!this.options.requestShellFolderAccess) return { status: 'skipped' }
+    try {
+      return await this.options.requestShellFolderAccess(input)
+    } catch (error) {
+      this.runtimeLogger.warn('Shell folder access approval failed; preserving shell result', {
+        runId: input.runId,
+        sessionId: input.sessionId,
+        ...errorLogFields(error)
+      })
+      return { status: 'skipped' }
+    }
   }
 
   private async appendDiagnosticToPersistedRun(
@@ -3163,7 +3179,7 @@ class NotebookRuntimeService {
         ) {
           return stripPrivateShellEvidence(executed.result)
         }
-        const outcome = await this.options.requestShellFolderAccess({
+        const outcome = await this.requestShellFolderAccessSafely({
           projectId: executed.projectId,
           sessionId: executed.sessionId,
           runId,
