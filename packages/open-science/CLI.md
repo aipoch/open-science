@@ -227,7 +227,9 @@ open-science status --json
 open-science stop
 ```
 
-To open the Web UI later, request its authenticated URL explicitly:
+Run `open-science start` to open the system browser with a manual Literature search session, including when the service is already running. The service sends a one-time login link directly to the browser. Reopen it after restarting the service to renew manual search access. Paired remote browsers use their existing session.
+
+To print a local login URL with the standard Connector policy for Literature searches:
 
 ```bash
 open-science url
@@ -1682,6 +1684,7 @@ The returned data is limited to what Notebook retained and the call never starts
 | `get_literature_item`                   | Read one Literature record                                                 |
 | `list_citation_styles`                  | List citation styles available for formatting                              |
 | `format_references`                     | Format records as citations with BibTeX/RIS exports                        |
+| `search_literature_source`              | Search PubMed and return a page of item metadata for preview and import    |
 | `get_reference_metadata`                | Resolve DOI/PMID/PMCID/arXiv metadata without saving it                    |
 | `preview_literature_import`             | Preview a BibTeX/RIS/NBIB or item import without saving                    |
 | `import_literature`                     | Commit confirmed records and optionally link them to a Project             |
@@ -1691,6 +1694,11 @@ The returned data is limited to what Notebook retained and the call never starts
 | `update_collection_items`               | Add or remove records in a collection                                      |
 | `set_reading_status`                    | Set unread, reading, or read                                               |
 | `set_literature_lifecycle`              | Move records to the trash or restore them                                  |
+
+`search_literature_source` accepts `source: "pubmed"`, a PubMed `query`, optional `offset`
+(0–9,998) and `limit` (1–50). `total` retains the full match count; `searchableTotal` is capped at
+9,999. Follow `nextOffset` until it is `null`. Optional `unmatchedTerms` lists phrases and field names PubMed did not apply as entered,
+including ignored phrases and unmatched quoted phrases. The result still includes valid matches.
 
 `list_projects` and `list_sessions` hide archived objects by default. Pass
 `{"includeArchived": true}` when locating a Project or Session to restore. Archive and restore
@@ -1811,7 +1819,11 @@ version and revision. Notebook continuation and sensitive export each need a spe
 through the service, so they are marked open-world. Use `preview_literature_import` (or
 `open-science tools call preview_literature_import --json`) with reference text or item objects.
 After the user confirms, send the same source with `mode: "commit"` to `import_literature` and
-include `projectId` if they requested a Project link. Legacy `mode: "preview"` is also supported
+include `projectId` if they requested a Project link. Commit requests may include
+`onTrashedMatch: "reject"` to reject the entire batch before writing if a matching identity is in
+Trash, including records moved there after preview. The service reports `[literature-import:trashed-match]` (SDK/MCP code
+`literature_import_trashed_match`); refresh the preview before retrying. Omitting this policy retains restore-and-reuse behavior.
+This policy is available through the SDK, MCP, and `open-science tools call import_literature --json`. Legacy `mode: "preview"` is also supported
 without destination fields. If
 its Project link fails after commit, the error includes `itemIds`; link them with
 `update_project_literature` rather than repeating the import. Literature writes never delete

@@ -585,6 +585,56 @@ it.skipIf(process.platform === 'win32')(
   }
 )
 
+it('exposes external database search only in Literature and returns pages without importing', async () => {
+  const calls: unknown[] = []
+  const page = {
+    source: 'pubmed',
+    query: 'sleep',
+    total: 40_000,
+    searchableTotal: 9_999,
+    offset: 9998,
+    nextOffset: null,
+    items: [{ title: 'Example' }],
+    omittedPmids: [],
+    unmatchedTerms: ['unknownphrase']
+  }
+  const bookPage = { ...page, items: [], omittedPmids: ['2'], unsupportedBookPmids: ['2'] }
+  const pages = [page, bookPage]
+  const agent = await resourceAgents(async (request, response) => {
+    const chunks: Buffer[] = []
+    for await (const chunk of request) chunks.push(chunk)
+    calls.push([request.url, JSON.parse(Buffer.concat(chunks).toString()).args])
+    response.end(JSON.stringify({ ok: true, result: pages[calls.length - 1] }))
+  })
+  const literature = await connectMcp(agent.profile, undefined, cli, 'literature')
+  const core = await connectMcp(agent.profile, undefined, cli, 'core')
+  const research = await connectMcp(agent.profile, undefined, cli, 'research')
+  const name = 'search_literature_source'
+  expect((await research.listTools()).tools.map((tool) => tool.name)).not.toContain(name)
+  expect((await core.listTools()).tools.map((tool) => tool.name)).not.toContain(name)
+  const tool = (await literature.listTools()).tools.find((tool) => tool.name === name)
+  expect(tool?.annotations).toMatchObject({ readOnlyHint: true, openWorldHint: true })
+  expect(tool?.inputSchema.properties).toMatchObject({ offset: { maximum: 9998 } })
+  expect(
+    (await literature.callTool({ name, arguments: { source: 'other', query: 'sleep' } })).isError
+  ).toBe(true)
+  expect(
+    (
+      await literature.callTool({
+        name,
+        arguments: { source: 'pubmed', query: 'sleep', offset: 9999 }
+      })
+    ).isError
+  ).toBe(true)
+  const args = { source: 'pubmed', query: 'sleep', offset: 9998, limit: 1 }
+  for (const result of pages) {
+    expect((await literature.callTool({ name, arguments: args })).structuredContent).toEqual({
+      result
+    })
+  }
+  expect(calls).toEqual(pages.map(() => ['/rpc/literature%3Asearch-source', [args]]))
+})
+
 it('offers a destination-free Literature preview and links only the confirmed import', async () => {
   const commands: Array<{ url?: string; args: unknown }> = []
   const entry = { item: { title: 'Fixture' } }
@@ -594,6 +644,15 @@ it('offers a destination-free Literature preview and links only the confirmed im
     for await (const chunk of request) chunks.push(chunk)
     const body = JSON.parse(Buffer.concat(chunks).toString())
     commands.push({ url: request.url, args: body.args })
+    if (body.args[0].onTrashedMatch === 'reject' && body.args[0].content === 'trashed') {
+      response.writeHead(500).end(
+        JSON.stringify({
+          ok: false,
+          error: { code: 'command-failed', message: '[literature-import:trashed-match]' }
+        })
+      )
+      return
+    }
     const result =
       request.url === '/rpc/literature%3Aimport-records'
         ? {
@@ -631,16 +690,26 @@ it('offers a destination-free Literature preview and links only the confirmed im
   ])
   const committed = await literature.callTool({
     name: 'import_literature',
-    arguments: { mode: 'commit', content, projectId: 'p1' }
+    arguments: { mode: 'commit', content, projectId: 'p1', onTrashedMatch: 'reject' }
   })
   expect(committed.structuredContent).toMatchObject({ result: { imported: { itemIds: ['i1'] } } })
   expect(commands.slice(1)).toMatchObject([
     {
       url: '/rpc/literature%3Aimport-records',
-      args: [{ mode: 'commit', content, duplicatePolicy: 'reuse' }]
+      args: [{ mode: 'commit', content, duplicatePolicy: 'reuse', onTrashedMatch: 'reject' }]
     },
     { url: '/rpc/literature%3Atransact' }
   ])
+  const rejected = await literature.callTool({
+    name: 'import_literature',
+    arguments: { mode: 'commit', content: 'trashed', projectId: 'p1', onTrashedMatch: 'reject' }
+  })
+  expect(rejected.isError).toBe(true)
+  expect(rejected.structuredContent).toMatchObject({
+    error: { code: 'literature_import_trashed_match' }
+  })
+  expect(commands).toHaveLength(4)
+  expect(commands[3].url).toBe('/rpc/literature%3Aimport-records')
 })
 
 it('waits for grouped registration before the first setup call', async () => {

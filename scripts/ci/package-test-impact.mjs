@@ -53,6 +53,7 @@ export const verificationFamilies = [
       'pdf-structure',
       'pdf-translation',
       'research-film',
+      'research-sources',
       'literature-citations',
       'journal-catalog',
       'literature-discovery',

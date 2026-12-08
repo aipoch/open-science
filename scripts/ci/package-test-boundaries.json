@@ -3,11 +3,15 @@
   "packages": [
     {
       "root": "packages/connector-core",
+      "dependencies": ["packages/research-sources"]
+    },
+    {
+      "root": "packages/research-sources",
       "dependencies": []
     },
     {
       "root": "packages/connector-builtins",
-      "dependencies": ["packages/connector-core"]
+      "dependencies": ["packages/connector-core", "packages/research-sources"]
     },
     {
       "root": "packages/connector-mcp-client",
