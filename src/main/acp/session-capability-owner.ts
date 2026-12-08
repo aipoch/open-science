@@ -634,7 +634,10 @@ export class AcpSessionCapabilityOwner {
       providerServers: async (servers: McpServer[]) => {
         const route = this.options.mcpHttpHost?.desktopTools
         if (!route) return servers
-        await route.admit(request.sessionCwd, servers)
+        const desktopServers = servers.filter(
+          (server) => canonicalAppMcpServerName(server.name) !== NOTEBOOK_MCP_SERVER_NAME
+        )
+        await route.admit(request.sessionCwd, desktopServers)
         return []
       },
       prepareCommit: async (appSessionId: string): Promise<void> => {

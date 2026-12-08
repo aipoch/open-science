@@ -69,6 +69,9 @@ it('registers one shared catalog per directory and forwards admitted calls to th
     })
     await Promise.all([gateway.admit('/same', [a]), gateway.admit('/same', [b])])
     expect(registrations).toHaveLength(1)
+    await expect(
+      gateway.admit('/same', [{ ...a, name: 'open_science_notebook' }])
+    ).rejects.toBeInstanceOf(OpenCodeCatalogMismatch)
     await expect(gateway.admit('/same', [])).rejects.toBeInstanceOf(OpenCodeCatalogMismatch)
     await expect(
       gateway.admit('/same', [{ ...a, url: 'https://example.invalid/' }])
