@@ -13,11 +13,24 @@ describe('CLI help in notebook output', () => {
     'OPTIONS\n      --token=<value>    Token used for lookup; falls back to the stored token'
   const execution = (text: string): string => JSON.stringify({ outputs: [{ text, type: 'text' }] })
 
+  it('keeps nested help and later assignments distinct beyond the stream overlap', () => {
+    const rows = 'Options:\n' + '    --token=<value>  Lookup token\n'.repeat(1000)
+    for (const suffix of ['', 'password=synthetic-private-value']) {
+      const text = JSON.stringify({ content: execution(rows + suffix) })
+      expect(Boolean(findSensitivePackageText(text))).toBe(Boolean(suffix))
+      for (const size of [4096, 65536]) {
+        const scanner = new PackageTextScanner()
+        for (let i = 0; i < text.length; i += size) scanner.write(text.slice(i, i + size))
+        expect(Boolean(scanner.finish()), 'chunk size ' + size).toBe(Boolean(suffix))
+      }
+    }
+  })
+
   it.each([
     [help, false],
     [execution(help), false],
     [execution(help.replace('OPTIONS', 'OPTIONS\\')), false],
-    [JSON.stringify({ content: execution(help) }), false],
+    [JSON.stringify({ content: execution(help + '\n' + help) }), false],
     [execution('Options:\n  -p, --password <PASSWORD>\tSet the password'), false],
     ['Options:\n  --api-key=<api-key>  Use this key', false],
     ['run --token=<value>  now', true],
