@@ -1,5 +1,4 @@
 {
-  "fullTestReason": "Responses stream conversion and upstream error classification expand the reviewed provider sources and host consumers. Retain full validation until the expanded boundary is reviewed.",
   "ownerPaths": [
     "packages/providers/LICENSE",
     "packages/providers/README.md",
@@ -7,8 +6,6 @@
     "packages/providers/src/client.ts",
     "packages/providers/src/errors.test.ts",
     "packages/providers/src/errors.ts",
-    "packages/providers/src/errors/normalize-upstream-error.ts",
-    "packages/providers/src/errors/normalize-upstream-error.test.ts",
     "packages/providers/src/protocol.ts",
     "packages/providers/src/protocols/messages/text.ts",
     "packages/providers/src/protocols/endpoints.test.ts",
@@ -70,9 +67,7 @@
     "packages/providers/src/protocols/messages/conversion.ts",
     "packages/providers/src/protocols/messages/conversion.test.ts",
     "packages/providers/src/protocols/chat-completions/stream.ts",
-    "packages/providers/src/protocols/responses/stream.ts",
     "packages/providers/src/protocols/chat-completions/stream.test.ts",
-    "packages/providers/src/protocols/responses/stream.test.ts",
     "packages/providers/build.mjs",
     "packages/providers/THIRD-PARTY-NOTICES",
     "packages/providers/src/transport/request.test.ts"
@@ -87,7 +82,6 @@
   "consumerModules": [
     "acp_runtime",
     "desktop_composition",
-    "harness_acp",
     "main_agent_framework",
     "main_pdf_translation",
     "main_session_details",
@@ -97,7 +91,6 @@
     "renderer_model_selection",
     "renderer_settings_state",
     "reviewer_tool_contracts",
-    "session_diagnostics",
     "settings_backend_resolution",
     "settings_model_owners",
     "settings_model_presentation",
@@ -109,7 +102,6 @@
     "settings_record_contracts",
     "settings_repository",
     "settings_service_facade",
-    "shared_agent_runtime_policy",
     "shared_application_contracts",
     "shared_conversation_contracts",
     "workspace_conversation",
@@ -121,7 +113,6 @@
     "owner": [
       "packages/providers/src/boundaries.test.ts",
       "packages/providers/src/errors.test.ts",
-      "packages/providers/src/errors/normalize-upstream-error.test.ts",
       "packages/providers/src/protocols/endpoints.test.ts",
       "packages/providers/src/providers/lookup.test.ts",
       "packages/providers/src/responses/adapter.test.ts",
@@ -140,7 +131,6 @@
       "packages/providers/src/providers/create.test.ts",
       "packages/providers/src/protocols/messages/conversion.test.ts",
       "packages/providers/src/protocols/chat-completions/stream.test.ts",
-      "packages/providers/src/protocols/responses/stream.test.ts",
       "packages/providers/src/transport/request.test.ts"
     ],
     "contract": [
@@ -154,10 +144,6 @@
       "src/main/host-layer-dependencies.architecture.test.ts"
     ],
     "consumer": [
-      "src/main/acp/prompt-error.test.ts",
-      "src/main/harness-acp/agent.integration.test.ts",
-      "src/main/session-diagnostics/projection.test.ts",
-      "src/shared/failure/classify.test.ts",
       "src/main/application-command-wiring.test.ts",
       "src/main/composition/project-lifecycle.test.ts",
       "src/main/acp/agent-connection-adapter.test.ts",
