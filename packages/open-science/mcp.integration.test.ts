@@ -549,16 +549,18 @@ it('reports only the grouped MCP processes whose actual tool lists the host has 
   })
 })
 
-it('verifies each grouped read-only call against the current backend before reporting full readiness', async () => {
+it.each(['win32', undefined])('verifies MCP groups on platform %s', async (platform) => {
   const ownerGeneration = '042a3798-beda-4e60-9d8a-179223668d45'
   let generation = 'd1ed69cd-9883-452a-9ddd-e67c4a530a1e'
   const requiredCapabilities = [
     ...new Set(
-      (['core', 'research', 'literature'] as const).flatMap((group) =>
-        listMcpCapabilities(group)
-          .map(({ serviceCapability }) => serviceCapability)
-          .filter((name): name is string => typeof name === 'string')
-      )
+      (['core', 'research', 'literature'] as const)
+        .flatMap((group) =>
+          listMcpCapabilities(group)
+            .map(({ serviceCapability }) => serviceCapability)
+            .filter((name): name is string => typeof name === 'string')
+        )
+        .filter((name) => platform === 'win32' || name !== 'notebook-network-protection-setup')
     )
   ]
   const agent = await resourceAgents(
@@ -601,7 +603,7 @@ it('verifies each grouped read-only call against the current backend before repo
     requiredCapabilities,
     undefined,
     undefined,
-    'win32'
+    platform
   )
   const { version } = JSON.parse((await runCli(['version', '--json'])).stdout)
   const { port } = JSON.parse(await readFile(join(agent.profile, 'web-service.json'), 'utf8'))

@@ -46,12 +46,20 @@ const toolResult = (structuredContent, isError = false) => ({
 })
 
 const sameServiceInstance = (left, right) =>
-  left?.pid === right?.pid && left?.port === right?.port && left?.generation === right?.generation
+  Boolean(
+    left &&
+    right &&
+    left.pid === right.pid &&
+    left.port === right.port &&
+    left.generation === right.generation
+  )
 
 const clientMatchesService = (client, service) =>
   !client ||
-  (sameServiceInstance(client.serviceInstance, service?.verifiedInstance) &&
-    resolve(client.configRoot) === resolve(service?.profile))
+  (typeof client.configRoot === 'string' &&
+    typeof service?.profile === 'string' &&
+    sameServiceInstance(client.serviceInstance, service.verifiedInstance) &&
+    resolve(client.configRoot) === resolve(service.profile))
 
 export const createResearchMcpServer = ({
   configRoot,

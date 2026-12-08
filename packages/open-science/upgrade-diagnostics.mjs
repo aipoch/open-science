@@ -113,7 +113,7 @@ const missingFor = (requirements, available) => {
 
 const missingForBackend = (requirements, backend) => {
   const applicable =
-    (backend?.platform ?? 'win32') === 'win32'
+    backend?.platform === 'win32'
       ? requirements
       : requirements?.filter((name) => name !== 'notebook-network-protection-setup')
   return missingFor(applicable, backend?.capabilities ?? backend?.authenticatedCapabilities)

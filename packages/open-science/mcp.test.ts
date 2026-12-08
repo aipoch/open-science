@@ -1386,6 +1386,34 @@ it('does not record evidence when the backend changes during a read-only call', 
   expect(onReadOnlyCallSucceeded).not.toHaveBeenCalled()
 })
 
+it('returns a successful read-only result even when the service cannot be observed', async () => {
+  const onReadOnlyCallSucceeded = vi.fn()
+  const observeService = vi.fn().mockRejectedValue(new Error('Service observation unavailable'))
+  const listProjects = vi.fn().mockResolvedValue([{ id: 'project-1' }])
+  const server = createResearchMcpServer({
+    configRoot: '/test-profile',
+    version: '1.0.3',
+    connect: vi.fn(async () => ({ configRoot: '/test-profile', listProjects })),
+    onReadOnlyCallSucceeded,
+    observeService
+  })
+  const client = new Client({ name: 'test-agent', version: '1.0.0' })
+  const [clientTransport, serverTransport] = InMemoryTransport.createLinkedPair()
+  await server.connect(serverTransport)
+  await client.connect(clientTransport)
+  cleanup.push(async () => {
+    await client.close()
+    await server.close()
+  })
+
+  const result = await client.callTool({ name: 'list_projects' })
+
+  expect(listProjects).toHaveBeenCalledOnce()
+  expect(result.isError).not.toBe(true)
+  expect(result.structuredContent).toEqual({ result: [{ id: 'project-1' }] })
+  expect(onReadOnlyCallSucceeded).not.toHaveBeenCalled()
+})
+
 it('does not record an unavailable service probe even when the instance is observed', async () => {
   const onReadOnlyCallSucceeded = vi.fn()
   const observeService = vi.fn(async () => ({
