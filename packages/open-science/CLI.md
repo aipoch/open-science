@@ -129,21 +129,6 @@ Replace `open-science` in the examples below with:
 node packages/open-science/cli.mjs
 ```
 
-## Session Film
-
-Generate a Film from one Session branch. The default mode is `research-explanation`. Select `operation-replay` for a recorded workflow or `scene-video` for a branch with a film-ready scene. Use the returned branch and mode when checking progress. A previous publication may remain available during a new generation.
-
-```bash
-open-science session film generate S --mode scene-video --json
-open-science session film status S --branch B --mode scene-video --json
-open-science session film cancel S --branch B --mode scene-video
-open-science session film export S --branch B --mode scene-video --film-id F --output ./scene.html
-```
-
-Use a new `.mp4` destination to render video. MP4 defaults to 720p and accepts `--resolution 1080p` or `4k`. The host must have the Film components available. It encodes one MP4 at a time. After a lost generate response, query the original scope before attempting another generation. Automation can pin `--branch` at submission.
-
-The delivery tools in `open-science-core` are `generate_session_film`, `get_session_film`, `cancel_session_film` and `export_session_film`. They also work with `open-science tools call NAME --json`. Cancellation takes the observed progress timestamp as `expectedStartedAt`. Export takes `filmId`, `format` and an optional absolute `outputPath`. The SDK exposes `generateSessionFilm`, `getSessionFilm`, `cancelSessionFilm` and `exportSessionFilm`. SDK export returns a streaming Response with Content-Length and X-Open-Science-Sha256 for the finished file. CLI and MCP verify both before publishing the destination. When exporting long MP4s over MCP, configure the calling client’s tool timeout to allow the render to finish.
-
 ## Local information and help
 
 These commands work without starting or connecting to the service:
