@@ -898,6 +898,8 @@ export type PackageOperation = {
       | 'content-changed'
       | 'export-review-expired'
       | 'invalid-archive'
+      | 'invalid-member-name'
+      | 'ro-crate-mismatch'
       | 'source-unavailable'
       | 'requires-update'
       | 'import-unconfirmed'
