@@ -1,3 +1,4 @@
+import { createHash } from 'node:crypto'
 import { execFile, spawn } from 'node:child_process'
 import { once } from 'node:events'
 import { createServer, type IncomingMessage, type ServerResponse } from 'node:http'
@@ -236,12 +237,90 @@ it('exposes filtered tools through each real stdio MCP group', async () => {
     expect.arrayContaining(['search_literature', 'get_literature_item'])
   )
   expect(names[2]).not.toContain('list_projects')
+  for (const name of [
+    'generate_session_film',
+    'get_session_film',
+    'cancel_session_film',
+    'export_session_film'
+  ]) {
+    expect(names[0]).toContain(name)
+    expect(names[1]).not.toContain(name)
+    expect(names[2]).not.toContain(name)
+  }
   expect(names[0]).toContain('open_session')
   expect(names[1]).not.toContain('open_session')
   expect(names[2]).not.toContain('open_session')
   expect(names[1]).toContain('upload_project_file')
   expect(names[0]).not.toContain('upload_project_file')
   expect(names[2]).not.toContain('upload_project_file')
+})
+
+it('pins Film cancellation and verifies published bytes through CLI and stdio MCP', async () => {
+  const scope = { projectId: 'p', sessionId: 's', branchId: 'b', mode: 'scene-video' }
+  const view = { ...scope, progress: { phase: 'writing', startedAt: 42 }, result: { filmId: 'f' } }
+  const received: Array<[string, unknown]> = []
+  const film = Buffer.from('<html>published Film</html>')
+  const sha256 = createHash('sha256').update(film).digest('hex')
+  let sendWrongDigest = false
+  const agent = await resourceAgents(
+    async (req, res) => {
+      let body = ''
+      for await (const chunk of req) body += chunk
+      const action = req.url?.split('/').pop() ?? ''
+      received.push([action, JSON.parse(body)])
+      if (action === 'export') {
+        res
+          .writeHead(200, {
+            'content-type': 'text/html',
+            'content-length': film.length,
+            'x-open-science-sha256': sendWrongDigest ? '0'.repeat(64) : sha256
+          })
+          .end(film)
+      } else res.end(JSON.stringify({ data: view }))
+    },
+    ['session-films']
+  )
+  const core = await connectMcp(agent.profile, undefined, cli, 'core')
+  const args = { sessionId: 's', mode: 'scene-video' }
+  for (const name of ['generate_session_film', 'get_session_film', 'cancel_session_film']) {
+    const result = await core.callTool({
+      name,
+      arguments: name === 'cancel_session_film' ? { ...scope, expectedStartedAt: 42 } : args
+    })
+    expect(result.structuredContent).toEqual({ result: view })
+  }
+  expect(await agent.cli('get_session_film', args)).toEqual({ result: view })
+  const command = (action: string, ...extra: string[]): ReturnType<typeof runCli> =>
+    runCli([
+      'session',
+      'film',
+      action,
+      's',
+      '--profile',
+      agent.profile,
+      '--mode',
+      'scene-video',
+      '--json',
+      ...extra
+    ])
+  await command('cancel')
+  expect(received.slice(-2)).toEqual([
+    ['status', { mode: 'scene-video' }],
+    ['cancel', { projectId: 'p', branchId: 'b', mode: 'scene-video', expectedStartedAt: 42 }]
+  ])
+  const outputPath = join(agent.profile, 'film.html')
+  const exported = await core.callTool({
+    name: 'export_session_film',
+    arguments: { ...scope, filmId: 'f', format: 'html', outputPath }
+  })
+  expect(exported.structuredContent).toMatchObject({
+    result: { path: outputPath, bytes: film.length, sha256, verified: true }
+  })
+  expect(await readFile(outputPath)).toEqual(film)
+  sendWrongDigest = true
+  const destination = join(agent.profile, 'corrupt.html')
+  await expect(command('export', '--film-id', 'f', '--output', destination)).rejects.toThrow()
+  await expect(lstat(destination)).rejects.toMatchObject({ code: 'ENOENT' })
 })
 
 it('calls file, browser URL and Notebook capabilities through their stdio groups and CLI', async () => {

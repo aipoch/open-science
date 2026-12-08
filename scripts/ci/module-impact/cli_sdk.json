@@ -6,6 +6,7 @@
     "packages/open-science/README.md",
     "packages/open-science/agent-adapter.mjs",
     "packages/open-science/agent-artifacts.mjs",
+    "packages/open-science/agent-session-films.mjs",
     "packages/open-science/agent-capabilities.mjs",
     "packages/open-science/agent-delivery-directory.mjs",
     "packages/open-science/agent-model-handoff.mjs",
@@ -65,6 +66,7 @@
   "interfacePaths": [
     "packages/open-science/agent-adapter.mjs",
     "packages/open-science/agent-artifacts.mjs",
+    "packages/open-science/agent-session-films.mjs",
     "packages/open-science/agent-capabilities.mjs",
     "packages/open-science/agent-package-capabilities.mjs",
     "packages/open-science/cli.mjs",

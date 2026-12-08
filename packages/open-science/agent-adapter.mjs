@@ -4,6 +4,7 @@ import { isAbsolute } from 'node:path'
 import { setTimeout as delay } from 'node:timers/promises'
 import { fileURLToPath } from 'node:url'
 import { z } from 'zod'
+import { sessionFilmCapabilities } from './agent-session-films.mjs'
 import { artifactCapabilities } from './agent-artifacts.mjs'
 import { existingMcpCapabilities } from './agent-capabilities.mjs'
 import { inspectAgentDeliveryDirectory } from './agent-delivery-directory.mjs'
@@ -75,6 +76,8 @@ For direct Notebook code, first read the current Session and active branch, then
 If execute_notebook or get_notebook_run returns waiting_for_user, call get_interaction with the same Project, Session and interactionId. Show the selected runtime or the code risks and the one-time choices to the user. Relay their decision with respond_permission and source user_relay, then query get_notebook_run with the original requestId. This review belongs to the Notebook submission and has no research Run ID.
 
 When the user asks to use an existing interpreter, call list_notebook_runtimes for the chosen language. Its runnable and enabled fields describe the interpreter independently of app-managed setup. For an interpreter not listed, use register_notebook_interpreter only with the absolute path the user selected and trusts; this runs a readiness probe. Then enable only the chosen runnable environment with enable_notebook_runtime. Supply notebookLanguage and its exact notebookRuntimeId to start_run; do not put the interpreter path in the research prompt. The Run may still need the Notebook runtime review. Read execution.runtimeId and execution.runtimeSource to verify which runtime handled a Notebook cell. Registering, enabling and binding do not grant permission to install dependencies.
+
+For a Film, use generate_session_film, then poll get_session_film with the returned projectId, sessionId, branchId and mode. Pin an explicit branch before starting when recovery after a disconnect matters. A published result can remain available while a replacement is in progress. Cancel only the observed attempt with cancel_session_film and progress.startedAt as expectedStartedAt. Export the selected result.filmId with export_session_film and format html or mp4. Check the verified delivery receipt before reporting success.
 
 To reclaim local Notebook memory for one Session, call get_notebook_resources with its Project and Session IDs. It returns the current resource and activity revisions, active work IDs, release blockers, and prior operation results without starting a kernel. Show the observed active work to the user before interrupting it. Call release_notebook_resources with the observed revision, activityRevision, and active resource IDs, and request a fresh confirmation when work changes. Keep the returned operationId and query get_notebook_resources with that ID after a timeout or disconnect. A released operation reports only confirmed cleanup; partial or unavailable results must be reported and must not be repeated automatically. This does not cancel a research Run, shut down the backend, or affect other Sessions or remote Compute jobs.
 
@@ -444,6 +447,26 @@ const policies = {
     'service',
     'The receipt store is unavailable. Check the original request after the service becomes available.',
     { action: 'get_submission' }
+  ],
+  film_busy: [
+    'agent',
+    'Another Film operation is already using the generator or MP4 encoder. Wait for it to finish before retrying.',
+    { action: 'get_session_film' }
+  ],
+  film_generation_changed: [
+    'agent',
+    'The observed Film generation has changed. Read its status again.',
+    { action: 'get_session_film' }
+  ],
+  film_not_found: [
+    'agent',
+    'The selected Film is no longer published in this scope. Check the current filmId.',
+    { action: 'get_session_film' }
+  ],
+  film_export_setup_required: [
+    'user',
+    'Check that the Film host has Chromium Headless Shell and working FFmpeg and ffprobe tools.',
+    { action: 'inspect_state' }
   ],
   artifact_not_found: [
     'agent',
@@ -2647,6 +2670,7 @@ const definitions = [
   },
   ...existingMcpCapabilities,
   ...artifactCapabilities,
+  ...sessionFilmCapabilities,
   ...getAgentPackageCapabilities(AgentError)
 ]
 const capabilities = new Map(definitions.map((entry) => [entry.name, entry]))

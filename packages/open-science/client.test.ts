@@ -254,6 +254,25 @@ describe('OpenScienceClient', () => {
     }
   )
 
+  it('distinguishes an older Film service from an expired publication', async () => {
+    const fetch = vi
+      .fn()
+      .mockResolvedValueOnce(
+        response(404, { error: { code: 'not_found', message: 'Missing route' } })
+      )
+      .mockResolvedValueOnce(
+        response(404, { error: { code: 'film_not_found', message: 'Expired' } })
+      )
+    const client = new OpenScienceClient({ baseUrl: 'http://localhost', token: 'test', fetch })
+    await expect(client.generateSessionFilm({ sessionId: 'a/b' })).rejects.toMatchObject({
+      code: 'unsupported_capability'
+    })
+    expect(fetch.mock.calls[0][0]).toBe('http://localhost/api/v1/sessions/a%2Fb/film/generate')
+    await expect(
+      client.exportSessionFilm({ sessionId: 's', filmId: 'f', format: 'html' })
+    ).rejects.toMatchObject({ code: 'film_not_found' })
+  })
+
   it('pins the SDK method inventory including Connector management', () => {
     expect(Object.getOwnPropertyNames(OpenScienceClient.prototype).sort()).toEqual(
       [
@@ -314,6 +333,10 @@ describe('OpenScienceClient', () => {
         'updateSessionArchive',
         'updateSessionConfiguration',
         'callRpc',
+        'generateSessionFilm',
+        'getSessionFilm',
+        'cancelSessionFilm',
+        'exportSessionFilm',
         'exportSessionPackage',
         'startAgentPackageExport',
         'startAgentPackageFork',

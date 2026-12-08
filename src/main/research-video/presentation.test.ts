@@ -437,7 +437,10 @@ it('cancels the background authoring operation and releases the model lease', as
   await vi.waitFor(() => expect(f.options.writeScreenplay).toHaveBeenCalled())
   owner.cancel({ ...request, sessionId: 'other' })
   expect((await owner.status(request)).progress?.phase).toBe('writing')
-  owner.cancel(request)
+  const startedAt = (await owner.status(request)).progress!.startedAt
+  expect(owner.cancelObserved({ ...request, branchId: 'other-branch' }, startedAt)).toBe(false)
+  expect(owner.cancelObserved(request, startedAt - 1)).toBe(false)
+  expect(owner.cancelObserved(request, startedAt)).toBe(true)
   await vi.waitFor(async () =>
     expect((await owner.status(request)).progress?.phase).toBe('cancelled')
   )

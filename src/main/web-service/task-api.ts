@@ -529,6 +529,7 @@ type TaskNotebookRuntimes = Pick<
 >
 
 type TaskApiPorts = {
+  sessionFilms?: import('./session-film').SessionFilmPorts
   commands: ApplicationCommandByNameDispatcher
   agent: TaskAgentPort
   compute?: Pick<
@@ -1831,6 +1832,29 @@ class HeadlessTaskApi {
 
   updateSessionArchive(request: UpdateSessionArchiveRequest): Promise<TaskSessionSummary> {
     return this.runner.updateSessionArchive(request)
+  }
+
+  supportsSessionFilms(): boolean {
+    return Boolean(this.ports.sessionFilms)
+  }
+
+  async sessionFilm(
+    sessionId: string,
+    action: import('./session-film').FilmAction,
+    raw: unknown,
+    signal: AbortSignal
+  ): Promise<import('./session-film').FilmResponse> {
+    if (!this.ports.sessionFilms)
+      throw new TaskRunnerError('invalid_request', 'Film service unavailable.')
+    const { sessionFilm } = await import('./session-film')
+    return sessionFilm(
+      this.ports.sessionFilms,
+      (id, project) => this.runner.findSession(id, project),
+      sessionId,
+      action,
+      raw,
+      signal
+    )
   }
 
   async getSession(sessionId: string, projectId?: string): Promise<TaskSessionSummary> {

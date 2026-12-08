@@ -26,7 +26,7 @@ const integrityMismatch = () =>
 export async function deliverLocalFile(
   fetchContent,
   outputPath,
-  { signal, expectedBytes, expectedSha256 } = {}
+  { signal, expectedBytes, expectedSha256, verifyResponseDigest = false } = {}
 ) {
   const path = resolve(outputPath)
   const temporary = join(dirname(path), `.open-science-${randomUUID()}.tmp`)
@@ -47,6 +47,14 @@ export async function deliverLocalFile(
       !response.headers.has('content-encoding') && /^\d+$/u.test(contentLength ?? '')
         ? Number(contentLength)
         : undefined
+    if (verifyResponseDigest) {
+      const checksum = response.headers.get('x-open-science-sha256')
+      if (!Number.isSafeInteger(length) || !/^[a-f0-9]{64}$/u.test(checksum ?? '')) {
+        throw integrityMismatch()
+      }
+      expectedBytes = length
+      expectedSha256 = checksum
+    }
     if (expectedBytes !== undefined && length !== undefined && expectedBytes !== length) {
       throw integrityMismatch()
     }

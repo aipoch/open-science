@@ -86,6 +86,7 @@ const createWebServiceController = (
     taskAgent,
     computeHosts,
     taskNotebook,
+    sessionFilms,
     taskNotebookEnvironment,
     taskNotebookRuntimes,
     taskControls,
@@ -101,6 +102,7 @@ const createWebServiceController = (
     taskAgent: TaskAgentPort
     computeHosts?: TaskApiPorts['compute']
     taskNotebook?: TaskApiPorts['notebook']
+    sessionFilms?: TaskApiPorts['sessionFilms']
     taskNotebookEnvironment?: ManagedNotebookSetup
     taskNotebookRuntimes?: import('./task-api').TaskNotebookRuntimes
     taskControls?: TaskControlPorts
@@ -134,6 +136,7 @@ const createWebServiceController = (
       agent: taskAgent,
       compute: computeHosts,
       notebook: taskNotebook,
+      sessionFilms,
       notebookEnvironment: taskNotebookEnvironment,
       notebookRuntimes: taskNotebookRuntimes,
       controls: taskControls,
