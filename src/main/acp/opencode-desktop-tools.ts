@@ -8,7 +8,10 @@ import type { McpServer } from '@agentclientprotocol/sdk'
 import type { Client } from '@modelcontextprotocol/sdk/client/index.js'
 import type { StreamableHTTPServerTransport } from '@modelcontextprotocol/sdk/server/streamableHttp.js'
 import type { Tool } from '@modelcontextprotocol/sdk/types.js'
-import { appMcpServerNames } from '../agent-framework/app-mcp-names'
+import {
+  appMcpServerAliases,
+  appMcpServerNames
+} from '../agent-framework/app-mcp-names'
 import type { ResolvedAgentBackend } from '../agent-framework'
 import { LOCAL_RESOURCE_BUDGETS, readBoundedJsonBody } from '../resource-budget'
 
@@ -68,17 +71,20 @@ export class OpenCodeDesktopTools {
 
   private mounts(servers: readonly McpServer[]): Mount[] {
     return servers.map((server) => {
+      const modelFacingName = appMcpServerNames('opencode').find((name) =>
+        appMcpServerAliases(name).includes(server.name)
+      )
       if (
         !('type' in server) ||
         server.type !== 'http' ||
-        !appMcpServerNames('opencode').includes(server.name) ||
+        !modelFacingName ||
         !server.url.startsWith(new URL(this.endpoint).origin + '/mcp/') ||
         !server.headers.some(
           (h) => h.name.toLowerCase() === 'authorization' && h.value === this.hostAuthorization
         )
       )
         throw new OpenCodeCatalogMismatch()
-      return server
+      return { ...server, name: modelFacingName }
     })
   }
 

@@ -60,7 +60,7 @@ it('registers one shared catalog per directory and forwards admitted calls to th
       host.registerWeb('session-' + i, { fetchPage })
       return {
         type: 'http' as const,
-        name: 'open_science_web',
+        name: i === 0 ? 'open-science-web' : 'open_science_web',
         url: host.urlFor('web', 'session-' + i),
         headers: [{ name: 'Authorization', value: 'Bearer ' + token }]
       }
@@ -76,7 +76,7 @@ it('registers one shared catalog per directory and forwards admitted calls to th
     gateway.bind('B', [b], new AbortController().signal)
     const headers = { authorization: 'Bearer ' + gateway.token }
     await client.connect(
-      new StreamableHTTPClientTransport(new URL(gateway.endpoint + '/' + a.name), {
+      new StreamableHTTPClientTransport(new URL(gateway.endpoint + '/open_science_web'), {
         requestInit: { headers }
       })
     )
