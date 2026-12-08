@@ -30,6 +30,13 @@ let cleanupRoot: string | undefined
 const mkdtemp = async (prefix: string): Promise<string> =>
   realpath(await createTemporaryDirectory(prefix))
 
+// Check the state visible to the replay at its first file open while keeping both operations real.
+const openAfterContents = (path: string, contents: Buffer): typeof openFile =>
+  vi.fn(openFile).mockImplementationOnce(async (...args) => {
+    expect(await readFile(path)).toEqual(contents)
+    return openFile(...args)
+  })
+
 // NTFS refuses to rename a directory while a descendant file handle is still open, so parent-swap
 // cases that depend on that TOCTOU stay POSIX-only. Windows still fail-closes at the OS rename.
 const posixIt = process.platform === 'win32' ? it.skip : it
@@ -438,30 +445,32 @@ describe('NodeVersionFileOperator', () => {
     const module = await import('./version-file-operator')
     cleanupRoot = await mkdtemp(join(tmpdir(), 'open-science-version-file-'))
     const firstOperator = new module.NodeVersionFileOperator({ storageRoot: cleanupRoot })
-    const secondOperator = new module.NodeVersionFileOperator({ storageRoot: cleanupRoot })
 
-    for (let iteration = 0; iteration < 100; iteration += 1) {
-      const planInput = {
-        operationId: `operation-concurrent-publish-${iteration}`,
-        scope: {
-          source: 'artifact' as const,
-          projectId: 'project-1',
-          sessionId: 'session-1',
-          logicalFileId: `artifact-${iteration}`
-        },
-        logicalFilename: 'README.md',
-        candidateIndex: 0
-      }
-      const plannedFile = firstOperator.planImmutable(planInput)
-      const content = Buffer.from(`publish concurrently ${iteration}`)
-
-      const [first, second] = await Promise.all([
-        firstOperator.publishImmutable({ ...planInput, plannedFile, content }),
-        secondOperator.publishImmutable({ ...planInput, plannedFile, content })
-      ])
-
-      expect(second).toEqual(first)
+    const planInput = {
+      operationId: 'operation-concurrent-publish',
+      scope: {
+        source: 'artifact' as const,
+        projectId: 'project-1',
+        sessionId: 'session-1',
+        logicalFileId: 'artifact-1'
+      },
+      logicalFilename: 'README.md',
+      candidateIndex: 0
     }
+    const plannedFile = firstOperator.planImmutable(planInput)
+    const content = Buffer.from('publish concurrently')
+
+    const localPath = join(cleanupRoot, plannedFile.storageRef)
+    const secondOperator = new module.NodeVersionFileOperator({
+      storageRoot: cleanupRoot,
+      fileSystem: { open: openAfterContents(localPath, content) }
+    })
+    const [first, second] = await Promise.all([
+      firstOperator.publishImmutable({ ...planInput, plannedFile, content }),
+      secondOperator.publishImmutable({ ...planInput, plannedFile, content })
+    ])
+
+    expect(second).toEqual(first)
   })
 
   it('waits for an active publication before inspecting its recovery state', async () => {
@@ -806,34 +815,36 @@ describe('NodeVersionFileOperator', () => {
     const module = await import('./version-file-operator')
     cleanupRoot = await mkdtemp(join(tmpdir(), 'open-science-version-file-'))
     const firstOperator = new module.NodeVersionFileOperator({ storageRoot: cleanupRoot })
-    const secondOperator = new module.NodeVersionFileOperator({ storageRoot: cleanupRoot })
 
-    for (let iteration = 0; iteration < 100; iteration += 1) {
-      const planInput = {
-        operationId: `operation-concurrent-remove-${iteration}`,
-        scope: {
-          source: 'upload' as const,
-          projectId: 'project-1',
-          sessionId: 'session-1',
-          logicalFileId: `upload-${iteration}`
-        },
-        logicalFilename: 'notes.txt',
-        candidateIndex: 0
-      }
-      const plannedFile = firstOperator.planImmutable(planInput)
-      const stored = await firstOperator.publishImmutable({
-        ...planInput,
-        plannedFile,
-        content: Buffer.from(`remove concurrently ${iteration}`)
-      })
-
-      await expect(
-        Promise.all([
-          firstOperator.removeImmutable(stored.storageRef, stored),
-          secondOperator.removeImmutable(stored.storageRef, stored)
-        ])
-      ).resolves.toEqual([undefined, undefined])
+    const planInput = {
+      operationId: 'operation-concurrent-remove',
+      scope: {
+        source: 'upload' as const,
+        projectId: 'project-1',
+        sessionId: 'session-1',
+        logicalFileId: 'upload-1'
+      },
+      logicalFilename: 'notes.txt',
+      candidateIndex: 0
     }
+    const plannedFile = firstOperator.planImmutable(planInput)
+    const stored = await firstOperator.publishImmutable({
+      ...planInput,
+      plannedFile,
+      content: Buffer.from('remove concurrently')
+    })
+
+    const localPath = join(cleanupRoot, plannedFile.storageRef)
+    const secondOperator = new module.NodeVersionFileOperator({
+      storageRoot: cleanupRoot,
+      fileSystem: { open: openAfterContents(localPath, Buffer.alloc(0)) }
+    })
+    await expect(
+      Promise.all([
+        firstOperator.removeImmutable(stored.storageRef, stored),
+        secondOperator.removeImmutable(stored.storageRef, stored)
+      ])
+    ).resolves.toEqual([undefined, undefined])
   })
 
   it('normalizes a disk-full publication failure', async () => {
