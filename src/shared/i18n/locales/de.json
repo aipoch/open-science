@@ -9331,6 +9331,7 @@
     "Up to {{limit}} characters per line.": "Bis zu {{limit}} Zeichen pro Zeile.",
     "Find references": "Referenzen suchen",
     "Completed {{completed}}/{{total}} · {{remaining}} remaining": "Abgeschlossen: {{completed}}/{{total}} · Verbleibend: {{remaining}}",
+    "Start a new batch": "Neue Stapelsuche starten",
     "Checking selected references…": "Ausgewählte Referenzen werden überprüft…",
     "Could not check selected references.": "Ausgewählte Referenzen konnten nicht überprüft werden.",
     "Search results could not be checked against your library. Please try again.": "Die Suchergebnisse konnten nicht mit Ihrer Bibliothek abgeglichen werden. Bitte versuchen Sie es erneut.",

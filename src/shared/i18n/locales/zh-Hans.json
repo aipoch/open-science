@@ -9155,6 +9155,7 @@
     "Up to {{limit}} characters per line.": "每行最多 {{limit}} 个字符。",
     "Find references": "查找文献",
     "Completed {{completed}}/{{total}} · {{remaining}} remaining": "已完成 {{completed}}/{{total}} · 剩余 {{remaining}} 条",
+    "Start a new batch": "开始新一批",
     "Checking selected references…": "正在检查所选文献…",
     "Could not check selected references.": "无法检查所选文献。",
     "Search results could not be checked against your library. Please try again.": "无法将搜索结果与文献库比对。请重试。",

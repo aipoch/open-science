@@ -91,7 +91,7 @@ it('rejects unsupported URLs locally and permits correction', async () => {
   expect(lookupMetadata).toHaveBeenCalledExactlyOnceWith('arxiv:2401.12345')
 })
 
-it('keeps input after a lookup failure and allows retry', async () => {
+it('shows the failed identifier in the results and allows retry', async () => {
   lookupMetadata.mockRejectedValueOnce(new Error('Offline')).mockResolvedValue(item)
   const onResolved = vi.fn()
   render(
@@ -104,9 +104,8 @@ it('keeps input after a lookup failure and allows retry', async () => {
   enter('10.1234/paper')
   fireEvent.click(screen.getByRole('button', { name: 'Find references' }))
   expect((await screen.findByRole('alert')).textContent).toContain('could not be retrieved')
-  expect(
-    (screen.getByLabelText('DOI, arXiv, PMID, PMCID or links') as HTMLInputElement).value
-  ).toBe('10.1234/paper')
+  expect(screen.queryByRole('textbox')).toBeNull()
+  expect(screen.getByRole('rowheader', { name: '10.1234/paper' })).not.toBeNull()
   fireEvent.click(screen.getByRole('button', { name: 'Retry' }))
   await waitFor(() => expect(onResolved).toHaveBeenCalledWith(item, 'DOI'))
 })
@@ -130,10 +129,7 @@ it('deduplicates submissions and ignores late results after cancellation', async
   )
   enter('10.1234/paper')
   fireEvent.click(screen.getByRole('button', { name: 'Find references' }))
-  fireEvent.keyDown(screen.getByLabelText('DOI, arXiv, PMID, PMCID or links'), {
-    key: 'Enter',
-    ctrlKey: true
-  })
+  fireEvent.keyDown(screen.getByRole('dialog'), { key: 'Enter', ctrlKey: true })
   expect(document.activeElement).toBe(screen.getByRole('button', { name: 'Cancel' }))
   expect(screen.queryByRole('textbox')).toBeNull()
   expect(screen.queryByRole('button', { name: 'Find references' })).toBeNull()
@@ -376,15 +372,19 @@ it('allows retry when every lookup fails and never offers an empty import', asyn
   expect(retries).toHaveLength(2)
   expect(screen.queryByRole('button', { name: 'Find references' })).toBeNull()
   expect(screen.queryByRole('button', { name: 'Review references' })).toBeNull()
-  expect(
-    (screen.getByLabelText('DOI, arXiv, PMID, PMCID or links') as HTMLTextAreaElement).value
-  ).toBe('10.1234/a\n10.1234/b')
+  expect(screen.queryByRole('textbox')).toBeNull()
   lookupMetadata.mockResolvedValue(item)
   fireEvent.click(retries[1])
   expect(await screen.findByRole('button', { name: 'Review references' })).not.toBeNull()
   expect(lookupMetadata.mock.calls.flat()).toEqual(['10.1234/a', '10.1234/b', '10.1234/b'])
   expect(screen.getByRole('status').textContent).toBe('Failed: 1')
-  fireEvent.keyDown(screen.getByRole('textbox'), { key: 'Enter', ctrlKey: true })
+  expect(screen.queryByRole('textbox')).toBeNull()
+  fireEvent.click(screen.getByRole('button', { name: 'Start a new batch' }))
+  const freshInput = screen.getByRole('textbox') as HTMLTextAreaElement
+  expect(freshInput.value).toBe('')
+  expect(document.activeElement).toBe(freshInput)
+  expect(screen.queryByRole('table')).toBeNull()
+  expect(screen.queryByRole('button', { name: 'Review references' })).toBeNull()
   expect(lookupMetadata).toHaveBeenCalledTimes(3)
   enter('10.1234/c')
   expect(screen.getByRole('button', { name: 'Find references' })).not.toBeNull()
@@ -410,7 +410,7 @@ it('ignores a single-row retry that resolves after cancellation', async () => {
   enter('10.1234/paper')
   fireEvent.click(screen.getByRole('button', { name: 'Find references' }))
   fireEvent.click(await screen.findByRole('button', { name: 'Retry' }))
-  expect((screen.getByRole('textbox') as HTMLTextAreaElement).disabled).toBe(true)
+  expect(screen.queryByRole('textbox')).toBeNull()
   fireEvent.click(screen.getByRole('button', { name: 'Cancel' }))
   await act(async () => finish(item))
   expect(onClose).toHaveBeenCalledOnce()

@@ -9672,6 +9672,7 @@
     "Up to {{limit}} characters per line.": "До {{limit}} символов в строке.",
     "Find references": "Найти публикации",
     "Completed {{completed}}/{{total}} · {{remaining}} remaining": "Обработано {{completed}}/{{total}} · Осталось: {{remaining}}",
+    "Start a new batch": "Начать новую партию",
     "Checking selected references…": "Проверка выбранных публикаций…",
     "Could not check selected references.": "Не удалось проверить выбранные публикации.",
     "Search results could not be checked against your library. Please try again.": "Не удалось проверить результаты поиска по вашей библиотеке. Повторите попытку.",

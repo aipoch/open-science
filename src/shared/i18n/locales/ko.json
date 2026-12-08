@@ -9153,6 +9153,7 @@
     "Up to {{limit}} characters per line.": "한 줄에 최대 {{limit}}자까지 입력할 수 있습니다.",
     "Find references": "참고문헌 찾기",
     "Completed {{completed}}/{{total}} · {{remaining}} remaining": "완료 {{completed}}/{{total}}건 · 남은 항목 {{remaining}}건",
+    "Start a new batch": "새 일괄 검색 시작",
     "Checking selected references…": "선택한 참고문헌을 확인하는 중…",
     "Could not check selected references.": "선택한 참고문헌을 확인할 수 없습니다.",
     "Search results could not be checked against your library. Please try again.": "검색 결과를 라이브러리와 대조할 수 없습니다. 다시 시도하세요.",

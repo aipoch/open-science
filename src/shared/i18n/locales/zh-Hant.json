@@ -9155,6 +9155,7 @@
     "Up to {{limit}} characters per line.": "每行最多 {{limit}} 個字元。",
     "Find references": "尋找文獻",
     "Completed {{completed}}/{{total}} · {{remaining}} remaining": "已完成 {{completed}}/{{total}} · 剩餘 {{remaining}} 筆",
+    "Start a new batch": "開始新一批",
     "Checking selected references…": "正在檢查所選文獻…",
     "Could not check selected references.": "無法檢查所選文獻。",
     "Search results could not be checked against your library. Please try again.": "無法將搜尋結果與文獻庫比對。請重試。",

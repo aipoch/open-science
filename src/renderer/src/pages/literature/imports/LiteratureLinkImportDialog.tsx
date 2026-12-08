@@ -60,7 +60,8 @@ export function LiteratureLinkImportDialog({
   const [retryingKey, setRetryingKey] = useState<string>()
   const [error, setError] = useState<string>()
   const [results, setResults] = useState<LookupResult[]>([])
-  const inputRef = useRef<HTMLTextAreaElement>(null)
+  const newBatchRef = useRef<HTMLButtonElement>(null)
+  const reviewRef = useRef<HTMLButtonElement>(null)
   const cancelRef = useRef<HTMLButtonElement>(null)
   const wasBusy = useRef(false)
   const lines = input
@@ -88,7 +89,7 @@ export function LiteratureLinkImportDialog({
       phase.current !== 'closed' &&
       (document.activeElement === cancelRef.current || document.activeElement === document.body)
     ) {
-      inputRef.current?.focus()
+      ;(reviewRef.current ?? newBatchRef.current)?.focus()
     }
     wasBusy.current = busy
   }, [busy, retryingKey])
@@ -229,6 +230,7 @@ export function LiteratureLinkImportDialog({
           ) : null}
           {hasReview && (!busy || retryingKey) ? (
             <Button
+              ref={reviewRef}
               disabled={!canReview}
               onClick={() => {
                 if (phase.current !== 'idle') return
@@ -243,75 +245,75 @@ export function LiteratureLinkImportDialog({
       }
     >
       <div className={cn(dialogBodyClassName, 'min-h-0 space-y-4 overflow-y-auto')}>
-        <div hidden={busy && !retryingKey}>
-          <label htmlFor={id} className={dialogFormLabelClassName}>
-            {t('DOI, arXiv, PMID, PMCID or links')}
-          </label>
-          <Textarea
-            ref={inputRef}
-            className={cn(
-              dialogFormTextareaClassName,
-              'field-sizing-fixed min-h-24 max-h-52 resize-y overflow-y-auto'
-            )}
-            rows={6}
-            id={id}
-            placeholder={t('Paste one identifier or link per line')}
-            value={input}
-            disabled={busy}
-            autoFocus
-            autoCapitalize="none"
-            autoCorrect="off"
-            spellCheck={false}
-            aria-invalid={Boolean(inputError)}
-            aria-describedby={`${id}-lines ${id}-limit${inputError ? ` ${id}-error` : ''}`}
-            onChange={(event) => {
-              if (phase.current !== 'idle') return
-              setInput(event.currentTarget.value)
-              setError(undefined)
-              setResults([])
-            }}
-            onKeyDown={(event) => {
-              if (
-                event.key === 'Enter' &&
-                (event.ctrlKey || event.metaKey) &&
-                !event.nativeEvent.isComposing
-              ) {
-                event.preventDefault()
-                void search()
-              }
-            }}
-          />
-          <div className="mt-2 flex flex-wrap items-center gap-x-3 gap-y-1 text-xs text-muted-foreground">
-            <span id={`${id}-lines`}>
-              {t('Lines: {{entered}} / {{limit}}', {
-                entered: lines.length,
-                limit: MAX_REFERENCES
-              })}
-            </span>
-            <span id={`${id}-limit`}>
-              {t('Up to {{limit}} characters per line.', { limit: MAX_LITERATURE_LINK_LENGTH })}
-            </span>
-            <Button
-              type="button"
-              variant="link"
-              size="xs"
-              className="px-0"
+        {!results.length ? (
+          <div>
+            <label htmlFor={id} className={dialogFormLabelClassName}>
+              {t('DOI, arXiv, PMID, PMCID or links')}
+            </label>
+            <Textarea
+              className={cn(
+                dialogFormTextareaClassName,
+                'field-sizing-fixed min-h-24 max-h-52 resize-y overflow-y-auto'
+              )}
+              rows={6}
+              id={id}
+              placeholder={t('Paste one identifier or link per line')}
+              value={input}
               disabled={busy}
-              aria-expanded={examplesOpen}
-              aria-controls={`${id}-examples`}
-              onClick={() => setExamplesOpen((open) => !open)}
+              autoFocus
+              autoCapitalize="none"
+              autoCorrect="off"
+              spellCheck={false}
+              aria-invalid={Boolean(inputError)}
+              aria-describedby={`${id}-lines ${id}-limit${inputError ? ` ${id}-error` : ''}`}
+              onChange={(event) => {
+                if (phase.current !== 'idle') return
+                setInput(event.currentTarget.value)
+                setError(undefined)
+              }}
+              onKeyDown={(event) => {
+                if (
+                  event.key === 'Enter' &&
+                  (event.ctrlKey || event.metaKey) &&
+                  !event.nativeEvent.isComposing
+                ) {
+                  event.preventDefault()
+                  void search()
+                }
+              }}
+            />
+            <div className="mt-2 flex flex-wrap items-center gap-x-3 gap-y-1 text-xs text-muted-foreground">
+              <span id={`${id}-lines`}>
+                {t('Lines: {{entered}} / {{limit}}', {
+                  entered: lines.length,
+                  limit: MAX_REFERENCES
+                })}
+              </span>
+              <span id={`${id}-limit`}>
+                {t('Up to {{limit}} characters per line.', { limit: MAX_LITERATURE_LINK_LENGTH })}
+              </span>
+              <Button
+                type="button"
+                variant="link"
+                size="xs"
+                className="px-0"
+                disabled={busy}
+                aria-expanded={examplesOpen}
+                aria-controls={`${id}-examples`}
+                onClick={() => setExamplesOpen((open) => !open)}
+              >
+                {examplesOpen ? t('Hide examples') : t('View examples')}
+              </Button>
+            </div>
+            <pre
+              id={`${id}-examples`}
+              hidden={!examplesOpen}
+              className="mt-1 rounded-md bg-muted px-3 py-2 font-mono text-xs leading-relaxed whitespace-pre-wrap break-all"
             >
-              {examplesOpen ? t('Hide examples') : t('View examples')}
-            </Button>
+              {referenceExamples}
+            </pre>
           </div>
-          <pre
-            id={`${id}-examples`}
-            hidden={!examplesOpen}
-            className="mt-1 rounded-md bg-muted px-3 py-2 font-mono text-xs leading-relaxed whitespace-pre-wrap break-all"
-          >
-            {referenceExamples}
-          </pre>
-        </div>
+        ) : null}
         {results.length ? (
           <LiteratureTable
             className="w-full table-fixed text-left text-sm"
@@ -373,6 +375,23 @@ export function LiteratureLinkImportDialog({
               ))}
             </tbody>
           </LiteratureTable>
+        ) : null}
+        {results.length > 0 && !busy ? (
+          <Button
+            ref={newBatchRef}
+            variant="link"
+            size="sm"
+            className="px-0"
+            onClick={() => {
+              if (phase.current !== 'idle') return
+              setInput('')
+              setExamplesOpen(false)
+              setError(undefined)
+              setResults([])
+            }}
+          >
+            {t('Start a new batch')}
+          </Button>
         ) : null}
         {inputError ? (
           <div id={`${id}-error`}>

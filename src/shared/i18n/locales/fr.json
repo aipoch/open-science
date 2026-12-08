@@ -9515,6 +9515,7 @@
     "Up to {{limit}} characters per line.": "Jusqu’à {{limit}} caractères par ligne.",
     "Find references": "Rechercher des références",
     "Completed {{completed}}/{{total}} · {{remaining}} remaining": "Terminé : {{completed}}/{{total}} · Restant : {{remaining}}",
+    "Start a new batch": "Commencer un nouveau lot",
     "Checking selected references…": "Vérification des références sélectionnées…",
     "Could not check selected references.": "Impossible de vérifier les références sélectionnées.",
     "Search results could not be checked against your library. Please try again.": "Impossible de vérifier les résultats de recherche dans votre bibliothèque. Réessayez.",

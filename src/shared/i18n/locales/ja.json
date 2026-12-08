@@ -9155,6 +9155,7 @@
     "Up to {{limit}} characters per line.": "1行あたり{{limit}}文字までです。",
     "Find references": "文献を検索",
     "Completed {{completed}}/{{total}} · {{remaining}} remaining": "完了 {{completed}}/{{total}} 件 · 残り {{remaining}} 件",
+    "Start a new batch": "新しいバッチを開始",
     "Checking selected references…": "選択した文献を確認しています…",
     "Could not check selected references.": "選択した文献を確認できませんでした。",
     "Search results could not be checked against your library. Please try again.": "検索結果をライブラリと照合できませんでした。もう一度お試しください。",
