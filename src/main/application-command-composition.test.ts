@@ -277,6 +277,7 @@ describe('application command composition', () => {
       'literature:publication-check',
       'literature:related',
       'literature:search',
+      'literature:search-source',
       'literature:sources',
       'literature:study-snapshot',
       'literature:supplement-attachment',

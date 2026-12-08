@@ -671,6 +671,9 @@ vi.mock('./composition/connectors', () => ({
   composeConnectorRecovery: vi.fn(() => rootFixture.owners),
   composeConnectors: vi.fn(() => rootFixture.owners)
 }))
+vi.mock('./composition/research-sources', () => ({
+  composeResearchSources: vi.fn(() => rootFixture.owners)
+}))
 vi.mock('./composition/delegation', () => ({ composeDelegation: vi.fn(() => rootFixture.owners) }))
 vi.mock('./composition/desktop-utilities', () => ({
   composeDesktopUtilities: vi.fn(() => rootFixture.owners)
@@ -768,6 +771,7 @@ import { composeSessionAuthority } from './composition/session-authority'
 import { composeSessionPackages } from './composition/session-packages'
 import { composeAgentControls } from './composition/agent-controls'
 import { composeConnectors } from './composition/connectors'
+import { composeResearchSources } from './composition/research-sources'
 import { createConnectorApprovalElectronSurface } from './desktop-surface-declarations'
 import { CredentialRequestBroker } from './connectors/credential-request-broker'
 import { composeDocumentReading } from './composition/document-reading'
@@ -932,6 +936,10 @@ it('connects committed deletion to the same credential broker used by approval s
   expect(lifecycle.getNotebookService()).toBe(owners.notebookService)
 
   const settings = vi.mocked(composeSettingsBootstrap).mock.calls.at(-1)![0]
+  expect(composeResearchSources).toHaveBeenLastCalledWith(rootFixture.owners)
+  expect(vi.mocked(composeCommandDependencies).mock.lastCall![0].researchSources).toBe(
+    rootFixture.owners
+  )
   expect(settings.getSpecialistDomain()).toBe(owners.specialistDomain)
   expect(settings.getSpecialistService()).toBe(owners.specialistService)
   expect(settings.getRuntimeRef()).toBe(lifecycle.runtimeRef)

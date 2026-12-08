@@ -10,6 +10,7 @@
     "src/main/settings/provider-validation-state.ts",
     "src/main/settings/types.ts",
     "src/shared/model-protocol-storage.ts",
+    "src/main/settings/research-source-credentials.ts",
     "src/shared/connector-template.ts"
   ],
   "interfacePaths": [
@@ -22,6 +23,7 @@
     "src/main/settings/provider-validation-state.ts",
     "src/main/settings/types.ts",
     "src/shared/model-protocol-storage.ts",
+    "src/main/settings/research-source-credentials.ts",
     "src/shared/connector-template.ts"
   ],
   "testFiles": {

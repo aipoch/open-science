@@ -1,12 +1,12 @@
 import { mediaCapabilities, nativeMedia, requestBody, type InputCapabilities } from './media'
 import { ChatCompletionsError, dataEvents } from './chat-completions'
 import {
-  normalizeProviderError,
-  type SummarizeProviderError,
-  normalizeUpstreamError,
+  classifyStandardProviderError,
+  isProviderResponseTimeout,
   responseErrorDiagnostics,
+  type ProviderErrorOptions,
   type UpstreamErrorDiagnostics
-} from './errors/normalize-upstream-error'
+} from './errors/adapter-error'
 import { frozen, json } from './session-state'
 import type {
   AgentModel,
@@ -17,13 +17,12 @@ import type {
   ToolCall
 } from './session-types'
 
-export type MessagesModelOptions = {
+export type MessagesModelOptions = ProviderErrorOptions & {
   endpoint: string
   model: string
   id?: string
   apiKey(signal: AbortSignal): string | Promise<string>
   fetch?: typeof globalThis.fetch
-  summarizeProviderError?: SummarizeProviderError
   anthropicVersion?: string
   /** Provider-approved prompt caching on this route. Mutually exclusive with parameters.cache_control. */
   promptCachePlacement?: 'top-level' | 'last-eligible-block'
@@ -161,6 +160,7 @@ export function createMessagesModel(input: MessagesModelOptions): AgentModel {
   for (const key of ['model', 'tools', 'tool_choice', 'stream', 'messages', 'system', 'max_tokens'])
     if (key in parameters) throw new Error('Reserved messages parameter')
   const limit = input.maxResponseBytes ?? 16 * 1024 * 1024
+  const classifyProviderError = input.classifyProviderError ?? classifyStandardProviderError
   if (!Number.isSafeInteger(limit) || limit < 1) throw new Error('Invalid response limit')
   const requestLimit = input.maxRequestBytes ?? 32 * 1024 * 1024
   if (!Number.isSafeInteger(requestLimit) || requestLimit < 1)
@@ -211,17 +211,20 @@ export function createMessagesModel(input: MessagesModelOptions): AgentModel {
           },
           body
         })
-      } catch {
+      } catch (error) {
         signal.throwIfAborted()
-        throw new MessagesError('network')
+        throw new MessagesError(
+          'network',
+          undefined,
+          isProviderResponseTimeout(error) ? { reason: 'request_timeout' } : {}
+        )
       }
       if (
         !response.ok ||
         !response.headers.get('content-type')?.toLowerCase().includes('text/event-stream')
       ) {
-        const diagnostics = await normalizeUpstreamError(
-          response,
-          signal,
+        const diagnostics = await classifyProviderError(
+          { kind: 'http', response, signal },
           input.summarizeProviderError
         )
         throw new MessagesError(response.ok ? 'protocol' : 'http', response.status, {
@@ -341,15 +344,18 @@ export function createMessagesModel(input: MessagesModelOptions): AgentModel {
           }
           if (type === 'message_delta') {
             const delta = object(event.delta)
+            if (delta.stop_reason === 'refusal') {
+              phase = 'provider'
+              throw new MessagesError('protocol', response.status, { reason: 'content_filtered' })
+            }
             if (typeof delta.stop_reason === 'string') stop = delta.stop_reason
             if (event.usage) updateUsage(event.usage)
             continue
           }
           if (type === 'message_stop') break
           if (type === 'error') {
-            const diagnostics = normalizeProviderError(
-              event,
-              undefined,
+            const diagnostics = await classifyProviderError(
+              { kind: 'event', error: event },
               input.summarizeProviderError
             )
             throw new MessagesError('protocol', response.status, diagnostics)
@@ -386,6 +392,7 @@ export function createMessagesModel(input: MessagesModelOptions): AgentModel {
         if (error instanceof ChatCompletionsError)
           throw new MessagesError(error.code, error.status, {
             ...responseErrorDiagnostics(response),
+            reason: error.diagnostics?.reason,
             phase: error.diagnostics?.phase ?? phase
           })
         throw new MessagesError('protocol', undefined, {

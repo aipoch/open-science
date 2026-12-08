@@ -24,6 +24,7 @@ export function LiteratureLibraryHeader({
   importRecordsInputRef,
   beginManualImport,
   onImportZotero,
+  onSearchSource,
   beginLinkImport,
   query,
   searchResetRevision,
@@ -52,6 +53,7 @@ export function LiteratureLibraryHeader({
   importRecordsInputRef: React.RefObject<HTMLInputElement | null>
   beginManualImport: (resetDraft?: boolean) => void
   onImportZotero: () => void
+  onSearchSource: (trigger: HTMLButtonElement | null) => void
   beginLinkImport: (trigger: HTMLButtonElement | null) => void
   query: string
   searchResetRevision: number
@@ -182,6 +184,7 @@ export function LiteratureLibraryHeader({
               }}
             />
             <LiteratureAddMenu
+              onSearchSource={onSearchSource}
               onImportZotero={onImportZotero}
               onAddLink={beginLinkImport}
               onAddReference={() => beginManualImport(true)}

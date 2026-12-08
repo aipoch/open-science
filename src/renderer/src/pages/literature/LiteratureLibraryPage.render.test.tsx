@@ -442,6 +442,7 @@ describe('LiteratureLibraryPage', () => {
         platform: 'darwin',
         saveBlobFile,
         literature: {
+          searchSource: vi.fn(),
           overviewBatch: vi.fn().mockResolvedValue(null),
           studySnapshot: vi.fn(async (request: { expectedSourceKey: string }) => ({
             sourceKey: request.expectedSourceKey,
@@ -11783,6 +11784,98 @@ describe('LiteratureLibraryPage', () => {
       })
       expect(screen.queryByRole('dialog')).toBeNull()
       expect(importRecords.mock.calls.some(([request]) => request.mode === 'commit')).toBe(false)
+    }
+  )
+
+  it('returns to Add without reloading the library after cancelling a read-only database search', async () => {
+    render(<LiteratureLibraryPage />)
+    fireEvent.click(screen.getByRole('button', { name: 'All references' }))
+    const add = screen.getByRole('button', { name: 'Add' })
+    await openMenu(add)
+    fireEvent.click(screen.getByRole('menuitem', { name: 'Search databases and import' }))
+    const cancel = within(await screen.findByRole('dialog')).getByText('Close', {
+      selector: 'button'
+    })
+    const callsBeforeClose = search.mock.calls.length
+    fireEvent.click(cancel)
+    await waitFor(() => expect(document.activeElement).toBe(add))
+    expect(search.mock.calls).toHaveLength(callsBeforeClose)
+  })
+
+  it.each([
+    { createdCount: 1, reusedCount: 0, notice: '1 reference imported' },
+    {
+      createdCount: 1,
+      reusedCount: 0,
+      target: 'Retrieval research',
+      notice: '1 reference imported · Destination: Retrieval research'
+    },
+    {
+      createdCount: 0,
+      reusedCount: 1,
+      notice: '0 references imported · 1 existing reference reused'
+    }
+  ])(
+    'searches databases from Add and reports the write receipt: $notice',
+    async ({ createdCount, reusedCount, notice, target }) => {
+      const defaultImport = importRecords.getMockImplementation()!
+      importRecords.mockImplementation(async (request) => {
+        const result = await defaultImport(request)
+        return request.mode === 'commit'
+          ? { ...result, imported: { itemIds: [libraryItem.id], createdCount, reusedCount } }
+          : result
+      })
+      window.api.literature.searchSource = vi.fn().mockResolvedValue({
+        source: 'pubmed',
+        query: 'retrieval',
+        total: 1,
+        searchableTotal: 1,
+        offset: 0,
+        nextOffset: null,
+        items: [libraryItem.item],
+        omittedPmids: []
+      })
+      render(<LiteratureLibraryPage />)
+      fireEvent.click(screen.getByRole('button', { name: 'All references' }))
+      const add = screen.getByRole('button', { name: 'Add' })
+      await openMenu(add)
+      fireEvent.click(screen.getByRole('menuitem', { name: 'Search databases and import' }))
+      fireEvent.change(screen.getByLabelText('Search query'), { target: { value: 'retrieval' } })
+      fireEvent.click(screen.getByRole('button', { name: 'Search' }))
+      const checkbox = await screen.findByRole('checkbox', { name: libraryItem.item.title })
+      expect(screen.getAllByRole('dialog')).toHaveLength(1)
+      fireEvent.click(checkbox)
+      if (target) {
+        const dialog = screen.getByRole('dialog')
+        await openMenu(within(dialog).getByRole('button', { name: /Import to/ }))
+        fireEvent.click(await screen.findByRole('menuitemradio', { name: target }))
+        expect(checkbox).toHaveProperty('checked', true)
+        expect(importRecords.mock.calls.some(([request]) => request.mode === 'commit')).toBe(false)
+      }
+      const callsBeforeImport = search.mock.calls.length
+      search.mockImplementation(async (request: LiteratureCatalogSearchRequest) =>
+        request.scope === 'library' ? { entries: [libraryItem] } : { entries: [] }
+      )
+      fireEvent.click(screen.getByRole('button', { name: 'Import 1 reference' }))
+      const dialog = screen.getByRole('dialog')
+      await within(dialog).findByText(notice)
+      expect(checkbox).toMatchObject({ disabled: true, checked: false })
+      fireEvent.click(within(dialog).getByText('Close', { selector: 'button' }))
+      if (target)
+        expect(transact).toHaveBeenCalledWith(
+          expect.objectContaining({ kind: 'set-project-items', itemIds: [libraryItem.id] })
+        )
+      await waitFor(() => expect(screen.queryByRole('dialog')).toBeNull())
+      expect(search.mock.calls.length).toBeGreaterThan(callsBeforeImport)
+      expect(await screen.findByRole('button', { name: libraryItem.item.title })).not.toBeNull()
+      await waitFor(() => expect(document.activeElement).toBe(add))
+      expect(
+        importRecords.mock.calls.filter(([request]) => request.mode === 'commit')
+      ).toHaveLength(1)
+      fireEvent.click(screen.getByRole('button', { name: 'Trash' }))
+      expect(screen.queryByText(notice)).toBeNull()
+      fireEvent.click(screen.getByRole('button', { name: 'All references' }))
+      expect(screen.queryByText(notice)).toBeNull()
     }
   )
 

@@ -24,6 +24,8 @@ import { createAcpRuntime } from '../acp/runtime-composition'
 import { type ApplicationCommandCompositionDependencies } from '../application-command-composition'
 import { createCliCommandOwner } from '../cli-install/ipc'
 import { createGithubCommandOwner } from '../github-ipc'
+import { LiteratureSourceSearch } from '../literature/source-search'
+import { connectorPubmedSearchProvider } from '../connectors/pubmed-search-provider'
 import { createLiteratureCommandOwner } from '../literature/command-owner'
 import { createLogger, diagnosticErrorFields, errorLogFields } from '@aipoch/diagnostics/node'
 import { createLogsCommandOwner } from '../logs-ipc'
@@ -46,6 +48,7 @@ import type { composeAgentRuntime } from './agent-runtime'
 import type { composeArtifactSurfaces } from './artifact-surfaces'
 import type { composeComputeAdmission, composeComputeServices } from './compute'
 import type { composeConnectors } from './connectors'
+import type { composeResearchSources } from './research-sources'
 import type { composeDelegation } from './delegation'
 import type { composeDocumentReading } from './document-reading'
 import type { composeHandoff, composeStorageHandoff } from './handoff'
@@ -89,6 +92,7 @@ export function composeCommandDependencies({
   taskNotifications,
   notificationDelivery,
   connectors,
+  researchSources,
   computeServices,
   computeAdmission,
   delegation,
@@ -137,6 +141,7 @@ export function composeCommandDependencies({
   taskNotifications: TaskNotificationService
   notificationDelivery: import('../notifications/desktop-delivery').DesktopNotificationDelivery
   connectors: Awaited<ReturnType<typeof composeConnectors>>
+  researchSources: ReturnType<typeof composeResearchSources>
   computeServices: ReturnType<typeof composeComputeServices>
   computeAdmission: Awaited<ReturnType<typeof composeComputeAdmission>>
   delegation: ReturnType<typeof composeDelegation>
@@ -253,6 +258,10 @@ export function composeCommandDependencies({
     permissionGrants: settingsEffects.permissionGrantProjection,
     tags: researchCatalog.tagService,
     literature: createLiteratureCommandOwner({
+      literatureSourceSearch: new LiteratureSourceSearch(
+        connectorPubmedSearchProvider(connectors.connectorService)
+      ),
+      manualLiteratureSourceSearch: researchSources.manualLiteratureSourceSearch,
       literatureOverview: researchCatalog.literatureOverview,
       literatureOverviewBatch: researchCatalog.literatureOverviewBatch,
       journalAttributes: researchCatalog.journalAttributes,

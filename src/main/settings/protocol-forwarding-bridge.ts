@@ -1,4 +1,5 @@
 import { resolveProviderHttpAccess } from './provider-http-access'
+import { normalizeProviderError, providerRequestIdHeaders } from '@aipoch/providers/errors'
 import {
   observeProviderFailure,
   type ProviderFailureObserver
@@ -346,6 +347,8 @@ export class ProtocolForwardingBridge {
     }
     if (connection && !upstream.ok) {
       recordTeamReceipt?.()
+      for (const [name, id] of Object.entries(providerRequestIdHeaders(upstream.headers)))
+        response.setHeader(name, id)
       const upstreamBody = await readBoundedProviderErrorBody(upstream, { signal: request.signal })
       let code = 'provider_error'
       let message = target.privateCredentialsErrorMessage ?? 'Codex provider request failed.'
@@ -374,6 +377,14 @@ export class ProtocolForwardingBridge {
           ]
           if (typeof error?.error?.code === 'string' && allowed.includes(error.error.code)) {
             code = error.error.code
+          } else {
+            const { reason } = normalizeProviderError(parsed, upstream.status)
+            if (
+              reason === 'permission_denied' ||
+              reason === 'request_timeout' ||
+              reason === 'content_filtered'
+            )
+              code = reason
           }
         }
       }

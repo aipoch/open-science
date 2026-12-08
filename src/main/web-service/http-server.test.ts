@@ -3546,6 +3546,77 @@ describe('startWebHttpServer', () => {
     }
   )
 
+  it('grants manual source search to launched and paired browsers while preserving the RPC credential boundary', async () => {
+    const channel = 'literature:search-source'
+    const openLoginBrowser = vi.fn<(url: string) => Promise<void>>().mockResolvedValue(undefined)
+    const invoke = vi.fn().mockResolvedValue({})
+    const authorizeHttp = vi
+      .fn()
+      .mockResolvedValueOnce(accessOnlyExternalAccess())
+      .mockResolvedValue({ ...accessOnlyExternalAccess(), pairedBrowser: true })
+    const server = await startTestWebHttpServer({
+      host: '127.0.0.1',
+      port: 0,
+      token: 'local-token',
+      openLoginBrowser,
+      staticRoot: '/unused',
+      rpc: { channels: () => [channel], invoke },
+      externalAccess: { authorizeHttp, authorizeWebSocket: async () => undefined },
+      bootstrap: {
+        appName: 'Open-Science',
+        appVersion: 'test',
+        configRoot: '/fake/root',
+        platform: 'test',
+        versions: { node: 'test' }
+      }
+    })
+    servers.push(server)
+    const base = `http://127.0.0.1:${server.port}`
+    const launch = await fetch(base + '/api/open-local-browser', {
+      method: 'POST',
+      headers: { authorization: 'Bearer local-token' }
+    })
+    expect(await launch.json()).toEqual({ opened: true })
+    const ticketUrl = openLoginBrowser.mock.calls[0][0]
+    const login = await fetch(ticketUrl, { redirect: 'manual' })
+    expect(login.status).toBe(302)
+    expect(login.headers.get('location')).toBe('/')
+    expect(login.headers.getSetCookie()).toContainEqual(
+      expect.stringContaining('Path=/rpc/' + encodeURIComponent(channel))
+    )
+    const cookie = login.headers
+      .getSetCookie()
+      .map((value) => value.split(';')[0])
+      .join('; ')
+    expect((await fetch(ticketUrl, { redirect: 'manual' })).status).toBe(403)
+    for (const [headers, authorities] of [
+      [{ authorization: 'Bearer local-token' }, []],
+      [{ cookie: 'open_science_web_token=local-token' }, []],
+      [{ cookie }, ['manual-literature-search']],
+      [{ authorization: 'Bearer local-token', cookie }, []],
+      [{}, []],
+      [{}, ['manual-literature-search']]
+    ] as const) {
+      const response = await fetch(
+        `http://127.0.0.1:${server.port}/rpc/${encodeURIComponent(channel)}`,
+        {
+          method: 'POST',
+          headers: { 'content-type': 'application/json', ...headers },
+          body: JSON.stringify({
+            protocolVersion: WEB_RPC_PROTOCOL_VERSION,
+            args: [{ source: 'pubmed', query: 'sleep' }]
+          })
+        }
+      )
+      expect(response.status).toBe(200)
+      expect(invoke).toHaveBeenLastCalledWith(
+        channel,
+        expect.objectContaining({ authorities }),
+        expect.any(Array)
+      )
+    }
+  })
+
   it('keeps host-management RPC local while preserving the local Web client', async () => {
     const staticRoot = await mkdtemp(join(tmpdir(), 'open-science-web-static-'))
     roots.push(staticRoot)

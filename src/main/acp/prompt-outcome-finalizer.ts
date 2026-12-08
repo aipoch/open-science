@@ -397,8 +397,7 @@ export class AcpPromptOutcomeFinalizer {
       const text =
         (failure.reason === 'internal/model-request-stack-overflow'
           ? failure.diagnostics.raw
-          : (failure.responseMessage ?? excerpt)) ??
-        describePromptError(error, { model: handles.model })
+          : (failure.responseMessage ?? excerpt)) ?? describePromptError(error, handles, facts)
       const recoverable =
         failure.category === 'session'
           ? 'session-lost'

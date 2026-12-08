@@ -1,9 +1,7 @@
 {
   "ownerPaths": [
-    "packages/connector-core/src/abortable-delay.ts",
     "packages/connector-core/src/registry.test.ts",
     "packages/connector-core/src/registry.ts",
-    "packages/connector-core/src/request-policy.ts",
     "packages/connector-core/src/types.ts",
     "packages/connector-core/src/engine.ts",
     "packages/connector-core/LICENSE",
@@ -18,9 +16,7 @@
     "packages/connector-core/tsc.cjs"
   ],
   "interfacePaths": [
-    "packages/connector-core/src/abortable-delay.ts",
     "packages/connector-core/src/registry.ts",
-    "packages/connector-core/src/request-policy.ts",
     "packages/connector-core/src/types.ts",
     "packages/connector-core/src/engine.ts",
     "packages/connector-core/package.json",
@@ -298,5 +294,6 @@
     ]
   },
   "capabilityOverlays": ["e2e_regressions", "e2e_delegation", "windows_sensitive"],
-  "fallbackCapability": "main_runtime"
+  "fallbackCapability": "main_runtime",
+  "fullTestReason": "Moving request policy and abortable delay into research-sources changes the reviewed connector-core dependency boundary; retain complete validation until the new package dependency and behavioral contracts are reviewed and reclassified."
 }

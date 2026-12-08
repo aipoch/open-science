@@ -428,7 +428,8 @@
         "src/main/agent-framework/harness.ts",
         "src/main/harness-acp/tool-receipts.ts",
         "src/main/harness-acp/storage-cleanup.ts",
-        "src/main/web/invocation-store.ts"
+        "src/main/web/invocation-store.ts",
+        "src/main/web-service/http-server.ts"
       ],
       "capabilities": ["windows_sensitive"]
     },

@@ -3271,7 +3271,9 @@ for (const protocol of ['chat-completions', 'responses', 'messages'] as const) {
     [400, 'invalid_request_error', 'Maximum call stack size exceeded', 'service/provider-error'],
     [400, 'model_unavailable', 'Model is unavailable', 'configuration/model-unavailable'],
     [401, 'authentication_error', 'Invalid API key', 'configuration/auth-failed'],
-    [403, 'permission_denied', 'Access denied', 'configuration/auth-failed'],
+    [403, 'permission_denied', 'Access denied', 'configuration/access-denied'],
+    [504, 'request_timeout', 'Waited for model response', 'service/timeout'],
+    [400, 'content_filtered', 'Prompt blocked by policy', 'input/content-filtered'],
     [429, 'rate_limit_exceeded', 'Too many requests', 'service/rate-limited'],
     [503, 'server_error', 'Model service unavailable', 'service/unavailable']
   ] as const)(
@@ -3312,12 +3314,7 @@ for (const protocol of ['chat-completions', 'responses', 'messages'] as const) {
           protocol,
           model: 'test',
           status,
-          code:
-            status === 401 || status === 403
-              ? 'authentication_error'
-              : code === 'model_unavailable'
-                ? 'model_not_found'
-                : code,
+          code: code === 'model_unavailable' ? 'model_not_found' : code,
           requestId: 'provider-request-123',
           phase: 'response'
         }

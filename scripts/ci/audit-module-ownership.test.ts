@@ -188,8 +188,8 @@ describe('complete module ownership', () => {
   })
 
   it('keeps source consumers in mixed source and test changes', () => {
-    const test = 'src/main/reviewer/correction-owner.test.ts'
-    const path = 'packages/connector-core/src/engine.ts'
+    const test = 'src/main/update/downloader.test.ts'
+    const path = 'src/shared/i18n/core.ts'
     const sourcePlan = createAffectedTestPlan([{ path, status: 'modified' }], graph)
     const mixed = createAffectedTestPlan(
       [
@@ -199,6 +199,8 @@ describe('complete module ownership', () => {
       graph
     )
     expect(sourcePlan.mode).toBe('selective')
+    expect(sourcePlan.testFiles).toContain('src/main/locale/owner.test.ts')
+    expect(sourcePlan.testFiles).not.toContain(test)
     expect(mixed.mode).toBe('selective')
     expect(mixed.testFiles).toEqual([...new Set([...sourcePlan.testFiles, test])].sort())
   })

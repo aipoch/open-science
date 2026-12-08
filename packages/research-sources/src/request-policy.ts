@@ -1,9 +1,9 @@
-export const CONNECTOR_RETRYABLE_STATUS = new Set([429, 500, 502, 503, 504])
+export const RETRYABLE_HTTP_STATUS = new Set([429, 500, 502, 503, 504])
 
 export const boundedExponentialBackoff = (attempt: number, baseMs = 400, maxMs = 4_000): number =>
   Math.min(baseMs * 2 ** attempt, maxMs)
 
-export const connectorRetryDelay = (
+export const httpRetryDelay = (
   attempt: number,
   retryAfter: string | null,
   baseMs = 400
