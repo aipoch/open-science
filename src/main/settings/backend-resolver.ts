@@ -39,7 +39,7 @@ import { renderConnectorInstructions } from '../connectors/skill-document-render
 import { harnessEntryPath } from '../harness-acp/config'
 import { OPEN_SCIENCE_SKILL_RUNTIME_SESSION_OPTION } from '../skills/runtime-mcp-constants'
 import type { AgentRuntimeManager } from './agent-runtime-manager'
-import { BackendRoutePlanner } from './backend-route-planner'
+import { BackendRoutePlanner, supportedReasoningValues } from './backend-route-planner'
 import {
   BackendSelectionOwner,
   type AgentBackendSelection,
@@ -555,7 +555,8 @@ export class AgentBackendResolver {
           storageRoot: this.storageRoot,
           executablePath,
           responsesConnection: lease.connection,
-          reasoningEffort: effort === 'default' ? undefined : effort
+          reasoningEffort: effort === 'default' ? undefined : effort,
+          reasoningEfforts: supportedReasoningValues(target.reasoningEffortProfile)
         })
         return {
           framework,

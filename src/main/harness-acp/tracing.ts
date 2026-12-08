@@ -1,5 +1,11 @@
 import { randomBytes } from 'node:crypto'
-import type { AgentModel, AgentTool, ModelEvent, ModelUsage } from '@aipoch/agent-harness'
+import type {
+  AgentModel,
+  AgentTool,
+  CompactionFallback,
+  ModelEvent,
+  ModelUsage
+} from '@aipoch/agent-harness'
 import { HARNESS_USER_TEXT_RANGE } from './config'
 import {
   MAX_REQUEST_BYTES,
@@ -129,6 +135,7 @@ export type HarnessSessionTracing = {
     prompt: readonly TextBlock[]
   ): ((outcome: string, requestCount?: number) => void) | undefined
   markCompaction(requestId: string): void
+  markCompactionFallback(fallback: CompactionFallback): void
   captureModelRequest(body: RequestInit['body']): void
   wrapModel(model: AgentModel): AgentModel
   wrapTool(tool: AgentTool): AgentTool
@@ -145,6 +152,7 @@ type Turn = {
   compactionRequests: number
   toolExecutions: number
   compactionRequestId?: string
+  compactionFallback?: CompactionFallback
 }
 
 type SessionMetadata = {
@@ -207,6 +215,8 @@ function traceSession(
             'harness.reply.excerpt_truncated': turn.response?.truncated,
             'harness.request.count': requestCount ?? turn.modelRequests,
             'harness.compaction.request_count': turn.compactionRequests,
+            'harness.compaction.fallback': turn.compactionFallback?.kind,
+            'harness.compaction.fallback_reason': turn.compactionFallback?.reason,
             'harness.tool.execution_count': turn.toolExecutions
           },
           { input: input?.text, output: turn.response?.text }
@@ -215,6 +225,9 @@ function traceSession(
     },
     markCompaction(requestId) {
       if (active) active.compactionRequestId = requestId
+    },
+    markCompactionFallback(fallback) {
+      if (active) active.compactionFallback = fallback
     },
     captureModelRequest(body) {
       if (!modelRequest || !captureOptions()) return

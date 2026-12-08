@@ -195,13 +195,12 @@ it.each(['messages', 'responses'] as const)(
       phase = 'tools'
       expect(await session.prompt([{ type: 'text', text: 'Read both records.' }])).toBe('complete')
       expect(summaries).toBe(1)
-      // The summarizer receives native media; the durable transcript retains the original bytes.
-      expect(JSON.stringify(bodies[1])).toContain(
-        protocol === 'messages' ? 'document' : 'input_file'
-      )
-      expect(JSON.stringify(bodies[1])).toContain(
-        protocol === 'messages' ? '"type":"video"' : 'input_video'
-      )
+      // The summarizer receives text placeholders while the durable transcript retains the bytes.
+      const summary = JSON.stringify(bodies[1])
+      expect(summary).toContain('[Historical file omitted]')
+      expect(summary).toContain('[Historical video omitted]')
+      expect(summary).not.toContain(protocol === 'messages' ? '"type":"document"' : 'input_file')
+      expect(summary).not.toContain(protocol === 'messages' ? '"type":"video"' : 'input_video')
       expect((await session.snapshot()).messages[0].content.slice(1)).toEqual(media)
       expect(effects).toEqual(['3', '5'])
       const finalBody = bodies.at(-1)!

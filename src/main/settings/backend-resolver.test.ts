@@ -2606,7 +2606,8 @@ describe('independent built-in harness route', () => {
     expect(backend.modelRoute).toBe('open-science-agent')
     expect(backend.authentication?._meta?.['open-science-agent']).toMatchObject({
       model: 'model-a',
-      modelIdentity: JSON.stringify(['open-science-agent', 'provider-a', 1, 'model-a'])
+      modelIdentity: JSON.stringify(['open-science-agent', 'provider-a', 1, 'model-a']),
+      compactionParameters: { reasoning: { effort: 'low' } }
     })
     expect(JSON.stringify(backend.env)).not.toContain('plain:')
     expect(backend.providerTransportLease?.setTarget('other')).toBe(false)
