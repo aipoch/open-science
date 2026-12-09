@@ -53,17 +53,17 @@
 
 > Ce document est une traduction de `README.md` en anglais. En cas de divergence, la [version anglaise](../../README.md) fait foi.
 
-### 💡 AIPOCH Open-Science v1.4.2 — Nouveautés
+### 💡 AIPOCH Open-Science v1.4.3 — Nouveautés
 
-_4 décembre 2026_
+_9 décembre 2026_
 
-- **Corriger l'Agent pendant son exécution** : « Envoyer maintenant » transmet un suivi à l'Agent intégré alors qu'un tour est encore en cours, si bien qu'une correction arrive avant la poursuite du tour.
-- **Réessayer un tour échoué sans nouvelle branche** : réessayer le dernier tour en échec poursuit la conversation et le message d'origine, en conservant les sorties précédentes, le diagnostic de l'échec et le brouillon non envoyé.
-- **Une place de marché de compétences du team** : parcourez, prévisualisez, installez et mettez à jour les compétences publiées par votre team, et partagez une compétence locale en retour.
-- **Les points de l'équipe dans l'historique des appels** : lorsqu'un modèle est servi par un serveur Team, les points consommés par chaque appel — et par le tour entier — s'affichent au pied du message et dans la boîte de dialogue de la fenêtre de contexte.
-- **Lab devient Team** : la fonctionnalité d'équipe est renommée dans la navigation, les sélecteurs de modèles et les paramètres ; les serveurs, cas et compétences existants continuent de fonctionner.
+- **Dicter hors ligne** : sur macOS et Windows, un microphone se trouve à côté de « Envoyer maintenant ». Le moteur vocal et son modèle sont téléchargés une fois, puis votre enregistrement est reconnu sur votre propre machine — les mots restent dans la conversation où vous avez commencé.
+- **Rechercher dans PubMed et importer** : requérez PubMed depuis la bibliothèque de littérature, examinez les résultats et importez les articles de votre choix dans une collection.
+- **Faire de la recherche dans le navigateur** : l'application web locale propose désormais les compétences, les spécialistes, la connexion à Team, les transferts et les téléchargements — les parcours qui exigeaient auparavant l'application de bureau.
+- **Les fichiers circulent par référence** : une pièce jointe n'est plus renvoyée à chaque tour, et le modèle lit exactement la version que vous avez jointe.
+- **Une application plus rapide et plus légère** : un démarrage plus rapide, un seul environnement d'exécution partagé pour les tâches déléguées qui demandent la même configuration et un installeur plus léger.
 
-[Notes complètes v1.4.2](https://github.com/aipoch/open-science/releases/tag/v1.4.2)
+[Notes complètes v1.4.3](https://github.com/aipoch/open-science/releases/tag/v1.4.3)
 
 <a id="share-your-research"></a>
 

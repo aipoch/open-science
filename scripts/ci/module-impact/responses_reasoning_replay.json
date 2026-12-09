@@ -1,5 +1,8 @@
 {
-  "ownerPaths": ["src/main/settings/responses-reasoning-replay-store.ts"],
+  "ownerPaths": [
+    "src/main/settings/reasoning-replay-schema.ts",
+    "src/main/settings/responses-reasoning-replay-store.ts"
+  ],
   "interfacePaths": ["src/main/settings/responses-reasoning-replay-store.ts"],
   "consumerModules": [
     "desktop_composition",

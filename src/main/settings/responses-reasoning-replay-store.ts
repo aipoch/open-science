@@ -3,24 +3,15 @@ import { closeSync, existsSync, mkdirSync, openSync } from 'node:fs'
 import { dirname, join } from 'node:path'
 import { DatabaseSync } from 'node:sqlite'
 import type { ResponsesReasoningSnapshot } from '@aipoch/providers/protocol'
+import {
+  REASONING_REPLAY_SCHEMA_VERSION,
+  reasoningReplaySchemaObjects,
+  reasoningReplaySchemaStatements
+} from './reasoning-replay-schema'
 import type { ResponsesReplayOwner } from './responses-transport-contract'
 
 const MAX_ENTRIES = 4096
 const MAX_BYTES = 8 * 1024 * 1024
-const SCHEMA = `
-  CREATE TABLE IF NOT EXISTS reasoning_checkpoint_v1 (
-    scope TEXT PRIMARY KEY,
-    project_id TEXT NOT NULL,
-    session_id TEXT NOT NULL,
-    target TEXT NOT NULL,
-    write_id TEXT NOT NULL,
-    snapshot TEXT,
-    checksum TEXT,
-    entries INTEGER NOT NULL DEFAULT 1,
-    size INTEGER NOT NULL DEFAULT 0,
-    touched INTEGER NOT NULL
-  )
-`
 
 const checksum = (value: string): string => createHash('sha256').update(value).digest('hex')
 
@@ -192,6 +183,28 @@ export class ResponsesReasoningReplayStore {
     ).run(MAX_ENTRIES, MAX_BYTES)
   }
 
+  private applySchema(db: DatabaseSync): boolean {
+    const row = db.prepare('PRAGMA user_version').get() as { user_version?: number } | undefined
+    const version = Number(row?.user_version ?? 0)
+    if (version > REASONING_REPLAY_SCHEMA_VERSION) return false
+    for (const statement of reasoningReplaySchemaStatements) db.exec(statement)
+    if (version < REASONING_REPLAY_SCHEMA_VERSION) {
+      db.exec(`PRAGMA user_version = ${REASONING_REPLAY_SCHEMA_VERSION}`)
+    }
+    const present = new Set(
+      (
+        db
+          .prepare(
+            `SELECT name FROM sqlite_schema WHERE name IN (${reasoningReplaySchemaObjects
+              .map(() => '?')
+              .join(', ')})`
+          )
+          .all(...reasoningReplaySchemaObjects) as Array<{ name: string }>
+      ).map(({ name }) => name)
+    )
+    return reasoningReplaySchemaObjects.every((name) => present.has(name))
+  }
+
   private use<T>(create: boolean, operation: (db: DatabaseSync) => T): T | undefined {
     if (!existsSync(this.path)) {
       if (!create) return undefined
@@ -206,7 +219,7 @@ export class ResponsesReasoningReplayStore {
     try {
       db = new DatabaseSync(this.path)
       db.exec('PRAGMA busy_timeout = 250; PRAGMA secure_delete = ON')
-      db.exec(SCHEMA)
+      if (!this.applySchema(db)) return undefined
       return operation(db)
     } catch (error) {
       if (isUnusableDatabase(error)) return undefined

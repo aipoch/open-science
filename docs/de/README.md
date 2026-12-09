@@ -53,17 +53,17 @@
 
 > Dieses Dokument ist eine Übersetzung der englischen `README.md`. Bei Abweichungen ist die [englische Version](../../README.md) maßgeblich.
 
-### 💡 AIPOCH Open-Science v1.4.2 — Neuerungen
+### 💡 AIPOCH Open-Science v1.4.3 — Neuerungen
 
-_4. Dezember 2026_
+_9. Dezember 2026_
 
-- **Den Agenten während der Ausführung korrigieren**: „Jetzt senden" übergibt einen Nachtrag an den integrierten Agenten, während eine Interaktion noch läuft, sodass eine Korrektur ankommt, bevor die Interaktion weiterläuft.
-- **Fehlgeschlagene Interaktion ohne neuen Branch erneut versuchen**: Ein erneuter Versuch der letzten fehlgeschlagenen Interaktion setzt die ursprüngliche Unterhaltung und Nachricht fort und behält die bisherigen Ausgaben, die Fehlerdiagnose und den nicht gesendeten Entwurf.
-- **Ein Fähigkeiten-Marktplatz für Ihr Team**: Die von Ihrem Team veröffentlichten Fähigkeiten lassen sich ansehen, in der Vorschau prüfen, installieren und aktualisieren; lokale Fähigkeiten lassen sich zurück an Ihr Team teilen.
-- **Teampunkte im Aufrufverlauf**: Wird ein Modell von einem Team-Server bereitgestellt, zeigen die Nachrichtenfußzeile und der Dialog zum Kontextfenster die Punkte, die jeder Aufruf und die gesamte Interaktion verbraucht haben.
-- **Lab heißt jetzt Team**: Die Funktion Team ist in Navigation, Modellauswahl und Einstellungen umbenannt; bestehende Server, Fälle und Fähigkeiten funktionieren weiterhin.
+- **Offline diktieren**: Auf macOS und Windows sitzt neben „Jetzt senden" ein Mikrofon. Die Sprach-Engine und ihr Modell werden einmal heruntergeladen, danach wird Ihre Aufnahme auf Ihrem eigenen Rechner erkannt — die Wörter bleiben in der Unterhaltung, in der Sie begonnen haben.
+- **PubMed durchsuchen und importieren**: Durchsuchen Sie PubMed aus der Literaturbibliothek, prüfen Sie die Treffer und importieren Sie die gewünschten Papiere in eine Sammlung.
+- **Recherche im Browser**: Die lokale Weboberfläche bietet nun Fähigkeiten, Spezialisten, die Team-Anmeldung, Übergaben und Downloads — also die Abläufe, die zuvor den Desktop erforderten.
+- **Dateien werden per Verweis übertragen**: Ein Anhang wird nicht bei jeder Interaktion erneut gesendet, und das Modell liest genau die Version, die Sie angehängt haben.
+- **Eine schnellere, kleinere App**: Ein schnellerer Start, eine gemeinsame Laufzeitumgebung für delegierte Aufgaben mit gleicher Einrichtung und ein kleineres Installationspaket.
 
-[Vollständige Versionshinweise v1.4.2](https://github.com/aipoch/open-science/releases/tag/v1.4.2)
+[Vollständige Versionshinweise v1.4.3](https://github.com/aipoch/open-science/releases/tag/v1.4.3)
 
 <a id="share-your-research"></a>
 
