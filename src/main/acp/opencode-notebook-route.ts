@@ -19,6 +19,8 @@ const invocation = z
   .object({
     sessionID: z.string().min(1),
     callID: z.string().min(1),
+    tool: z.string().min(1).optional(),
+    arguments: z.record(z.string(), z.unknown()).optional(),
     turn: z.string().optional()
   })
   .strict()
@@ -28,19 +30,20 @@ type Turn = {
   sessionId: string
   promptMessageId: string
   client: Pick<Client, 'callTool' | 'listTools'>
-  catalog?: Promise<boolean>
-  pending: Map<string, z.infer<typeof replInput> | 'waiting' | 'spent'>
+  catalog?: Promise<Set<string>>
+  pending: Map<string, { tool: string; arguments: z.infer<typeof replInput> } | 'waiting' | 'spent'>
   lifetime: AbortController
 }
 
-async function hasNotebookTool(turn: Turn): Promise<boolean> {
+async function notebookToolCatalog(turn: Turn): Promise<Set<string>> {
+  const names = new Set<string>()
   let cursor: string | undefined
   do {
     const page = await turn.client.listTools({ cursor }, { signal: turn.lifetime.signal })
-    if (page.tools.some((tool) => tool.name === 'repl_execute')) return true
+    for (const tool of page.tools) names.add(tool.name)
     cursor = page.nextCursor
   } while (cursor)
-  return false
+  return names
 }
 
 function reply(response: ServerResponse, status: number, body: unknown): void {
@@ -160,7 +163,8 @@ export class OpenCodeNotebookRoute {
     )
       return
     const input = replInput.safeParse(approval.executionInput)
-    if (input.success) turn.pending.set(approval.toolCallId, input.data)
+    if (input.success)
+      turn.pending.set(approval.toolCallId, { tool: 'repl_execute', arguments: input.data })
   }
 
   close(): void {
@@ -181,23 +185,37 @@ export class OpenCodeNotebookRoute {
     }
     const parsed = invocation.safeParse(body)
     if (!parsed.success) return reply(response, 400, { error: 'Invalid invocation.' })
-    const { sessionID, callID, turn: expectedTurn } = parsed.data
+    const {
+      sessionID,
+      callID,
+      tool = 'repl_execute',
+      arguments: input = {},
+      turn: expectedTurn
+    } = parsed.data
     const turn = this.turns.get(sessionID)
     if (!turn) return reply(response, 404, { error: 'Notebook turn unavailable.' })
     if (expectedTurn === undefined) {
       // Only a tool actually mounted for this Session can enter desktop approval.
-      turn.catalog ??= hasNotebookTool(turn).catch(() => {
+      turn.catalog ??= notebookToolCatalog(turn).catch(() => {
         turn.catalog = undefined
-        return false
+        return new Set<string>()
       })
-      if (!(await turn.catalog) || this.turns.get(sessionID) !== turn || response.destroyed)
+      if (
+        !(await turn.catalog).has(tool) ||
+        this.turns.get(sessionID) !== turn ||
+        response.destroyed
+      )
         return reply(response, 404, { error: 'Notebook tool unavailable.' })
-      if (turn.pending.has(callID)) return reply(response, 409, { error: 'Call already pending.' })
-      turn.pending.set(callID, 'waiting')
-      return reply(response, 200, { turn: turn.id })
+      if (tool === 'repl_execute') {
+        if (turn.pending.has(callID))
+          return reply(response, 409, { error: 'Call already pending.' })
+        turn.pending.set(callID, 'waiting')
+        return reply(response, 200, { turn: turn.id })
+      }
+      return this.callTool(turn, response, callID, tool, input)
     }
     const approved = turn.pending.get(callID)
-    if (expectedTurn !== turn.id || typeof approved !== 'object')
+    if (expectedTurn !== turn.id || typeof approved !== 'object' || approved.tool !== tool)
       return reply(response, 403, { error: 'No current approval for this call.' })
     turn.pending.set(callID, 'spent')
     const disconnected = new AbortController()
@@ -205,20 +223,47 @@ export class OpenCodeNotebookRoute {
     response.once('close', onClose)
     try {
       if (response.destroyed) return
-      const result = await turn.client.callTool(
-        { name: 'repl_execute', arguments: approved },
-        undefined,
-        {
-          signal: AbortSignal.any([disconnected.signal, turn.lifetime.signal]),
-          onprogress: () => {
-            /* Keep a live Notebook request active while its host reports progress. */
-          },
-          resetTimeoutOnProgress: true
-        }
+      return this.callTool(
+        turn,
+        response,
+        callID,
+        approved.tool,
+        approved.arguments,
+        disconnected.signal
       )
-      reply(response, 200, { content: result.content, isError: result.isError === true })
     } finally {
       response.off('close', onClose)
     }
+  }
+
+  private async callTool(
+    turn: Turn,
+    response: ServerResponse,
+    callId: string,
+    name: string,
+    arguments_: Record<string, unknown>,
+    disconnectedSignal?: AbortSignal
+  ): Promise<void> {
+    if (response.destroyed) return
+    const result = await turn.client.callTool(
+      {
+        name,
+        arguments:
+          name === 'ask_user_question' ? { ...arguments_, _appToolRequestId: callId } : arguments_
+      },
+      undefined,
+      {
+        signal: AbortSignal.any(
+          [disconnectedSignal, turn.lifetime.signal].filter(
+            (signal): signal is AbortSignal => !!signal
+          )
+        ),
+        onprogress: () => {
+          /* Keep a live Notebook request active while its host reports progress. */
+        },
+        resetTimeoutOnProgress: true
+      }
+    )
+    reply(response, 200, { content: result.content, isError: result.isError === true })
   }
 }

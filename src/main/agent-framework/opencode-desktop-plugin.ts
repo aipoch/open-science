@@ -14,8 +14,11 @@ export const desktopTokenEnv = 'OPEN_SCIENCE_OPENCODE_DESKTOP_TOKEN'
 // OpenCode validates model arguments before this hook, then asks its native permission
 // question before actually issuing tools/call. Only the gateway consumes the one-use ticket.
 export function desktopToolsPlugin(): string {
+  const prefixes = appMcpServerNames('opencode')
+    .filter((name) => name !== 'open_science_notebook')
+    .map((name) => name + '_')
   return `import { createHash } from 'node:crypto'
-  const prefixes = ${JSON.stringify(appMcpServerNames('opencode').map((name) => name + '_'))}
+  const prefixes = ${JSON.stringify(prefixes)}
   export const desktopTools = async () => ({
     "tool.execute.before": async ({tool,sessionID,callID}, {args}) => {
       if (!prefixes.some(prefix => tool.startsWith(prefix))) return

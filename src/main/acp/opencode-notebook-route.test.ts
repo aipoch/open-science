@@ -112,3 +112,36 @@ it('aborts only the released Session during an in-flight Notebook call', async (
   await running
   expect(await (await post('B', b.turn)).json()).toMatchObject({ content: [{ text: 'survived' }] })
 })
+
+it('proxies non-REPL Notebook tools through the same Session route', async () => {
+  const route = await host.createOpenCodeNotebookRoute()
+  const client = {
+    listTools: async () => ({
+      tools: [
+        { name: 'repl_execute', inputSchema: { type: 'object' as const } },
+        { name: 'notebook_state', inputSchema: { type: 'object' as const } }
+      ]
+    }),
+    callTool: vi.fn(async () => ({ content: [{ type: 'text' as const, text: 'state' }] }))
+  }
+  route.bindTurn('provider-A', 'app-A', 'one', client)
+  const response = await fetch(route.connection.endpoint, {
+    method: 'POST',
+    headers: {
+      authorization: 'Bearer ' + route.connection.token,
+      'content-type': 'application/json'
+    },
+    body: JSON.stringify({
+      sessionID: 'provider-A',
+      callID: 'state-call',
+      tool: 'notebook_state',
+      arguments: { runIds: ['run-1'] }
+    })
+  })
+  expect(response.status).toBe(200)
+  expect(client.callTool).toHaveBeenCalledWith(
+    { name: 'notebook_state', arguments: { runIds: ['run-1'] } },
+    undefined,
+    expect.objectContaining({ signal: expect.any(AbortSignal) })
+  )
+})
