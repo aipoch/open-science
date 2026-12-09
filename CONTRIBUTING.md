@@ -206,6 +206,11 @@ ci(review): unify automated AI reviews
 - Add `!` before the colon and a `BREAKING CHANGE:` footer for breaking changes,
   for example `feat(api)!: remove legacy session endpoint`.
 
+Local git hooks enforce these conventions before they reach CI. Install them once with
+`node scripts/install-git-hooks.mjs`. The `commit-msg` hook validates the subject, and the
+`pre-commit` hook runs the i18n catalog guard when `src/shared/i18n/locales/` files are staged.
+Bypass a hook with `git commit --no-verify` only when the check is a false positive.
+
 ## Pull Requests
 
 - Use the same `<type>(<scope>): <description>` format for the pull request

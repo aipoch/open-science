@@ -1,0 +1,9 @@
+#!/bin/sh
+set -e
+
+if [ -f "$(git rev-parse --git-path MERGE_HEAD)" ]; then
+  exit 0
+fi
+
+repo_root=$(git rev-parse --show-toplevel)
+node "$repo_root/scripts/ci/commit-conventions.mjs" "$1"

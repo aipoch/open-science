@@ -1,0 +1,12 @@
+#!/bin/sh
+set -e
+
+locale_path="src/shared/i18n/locales/"
+staged=$(git diff --cached --name-only --diff-filter=ACMR -- "$locale_path")
+if [ -z "$staged" ]; then
+  exit 0
+fi
+
+repo_root=$(git rev-parse --show-toplevel)
+cd "$repo_root"
+npx --no-install vitest run src/renderer/src/i18n/resources.test.ts

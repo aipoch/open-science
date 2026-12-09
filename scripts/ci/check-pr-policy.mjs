@@ -6,24 +6,7 @@ import { resolve } from 'node:path'
 import { fileURLToPath } from 'node:url'
 
 import { parseNameStatus } from './classify-pr-changes.mjs'
-
-const allowedTypes = [
-  'feat',
-  'fix',
-  'docs',
-  'style',
-  'refactor',
-  'perf',
-  'test',
-  'build',
-  'ci',
-  'chore',
-  'revert'
-]
-
-const subjectPattern = new RegExp(
-  `^(${allowedTypes.join('|')})\\([a-z][A-Za-z0-9-]*\\)!?: [a-z][^\\r\\n]*$`
-)
+import { subjectPattern, validateCommitSubject } from './commit-conventions.mjs'
 
 const databaseSchemaPaths = new Set([
   'prisma/schema.prisma',
@@ -336,10 +319,7 @@ export function checkPrPolicy({
   }
   if (scope !== 'title' && eventName === 'pull_request') {
     for (const [index, subject] of commitSubjects.entries()) {
-      if (!subjectPattern.test(subject)) violations.push({ kind: 'commit', subject })
-      if (/\)!:/.test(subject) && !/^BREAKING CHANGE:\s+\S.*$/m.test(commitMessages[index] ?? '')) {
-        violations.push({ kind: 'breaking-change-footer', subject })
-      }
+      violations.push(...validateCommitSubject(subject, commitMessages[index] ?? ''))
     }
   }
 
