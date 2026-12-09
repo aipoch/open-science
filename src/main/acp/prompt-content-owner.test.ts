@@ -590,27 +590,25 @@ describe('AcpPromptContentOwner', () => {
         codexSkillInputs: [],
         skillImportEnabled: false
       })
-      if (kind === 'empty') {
-        await expect(preparation).rejects.toMatchObject({
-          code: 'IMAGE_PROCESSING_FAILED',
-          sourceBytes: 0,
-          message: expect.stringContaining(`Image "${name}" is empty (0 bytes).`),
-          cause: expect.objectContaining({
-            code: 'IMAGE_PROCESSING_FAILED',
-            message: 'Failed to safely process 0-byte image.'
-          })
-        })
-        await expect(preparation).rejects.toThrow(
-          source === 'history-upload'
-            ? 'Start a new conversation and upload a non-empty image.'
-            : 'Remove this attachment or select a non-empty image.'
-        )
-      } else if (kind === 'corrupt') {
-        await expect(preparation).rejects.toMatchObject({
-          code: 'IMAGE_PROCESSING_FAILED',
-          sourceBytes: bytes.length,
-          message: `Failed to safely process ${bytes.length}-byte image.`
-        })
+      if (kind === 'empty' || kind === 'corrupt') {
+        const prepared = await preparation
+        try {
+          const blocks = contentBlocks(prepared.content)
+          expect(blocks.filter((block) => block.type === 'image')).toEqual([])
+          const notice = blocks.find(
+            (block) => block.type === 'text' && block.text.includes(`"${name}"`)
+          )
+          if (notice?.type !== 'text') throw new Error('Expected an unreadable-image notice.')
+          expect(notice.text).toContain(
+            kind === 'empty' ? 'it is empty' : 'the file is damaged or is not a supported image'
+          )
+          expect(notice.text).toContain(`Tell the user that "${name}" could not be read`)
+          if (source === 'current-upload') {
+            expect(prepared.turnInputs?.uploads.map((upload) => upload.name)).toEqual([name])
+          }
+        } finally {
+          prepared.close()
+        }
       } else {
         const prepared = await preparation
         try {
@@ -630,6 +628,66 @@ describe('AcpPromptContentOwner', () => {
       expect(await readFile(path)).toEqual(bytes)
     }
   )
+
+  it('keeps the readable images when one attachment in the same message is corrupt', async () => {
+    const root = await createRoot()
+    // A headless-but-truncated PNG decodes its metadata and then fails inside sharp, which is the
+    // reported failure shape ("vipspng: libpng read error"), not an early header rejection.
+    const truncatedPng = imageBytes.subarray(0, 62)
+    const uploads = new UploadRepository(root)
+    const staged = await stageUploadFixtures(uploads, {
+      files: [
+        { name: 'q.jpg', mimeType: 'image/jpeg', content: imageBytes.toString('base64') },
+        {
+          name: 'p.png',
+          mimeType: 'image/png',
+          content: truncatedPng.toString('base64')
+        },
+        { name: 'r.png', mimeType: 'image/png', content: imageBytes.toString('base64') }
+      ]
+    })
+    const owner = new AcpPromptContentOwner({
+      uploadRepository: uploads,
+      fileReferenceResolver: createManagedFileReferenceResolver({ uploads })
+    })
+
+    const prepared = await owner.prepare({
+      appSessionId: 'target-session',
+      projectId: 'default-project',
+      text: 'Compare q.jpg, r.png, and p.png.',
+      historyImages: [],
+      historyUploads: [],
+      currentUploads: staged,
+      references: [],
+      codexSkillInputs: [],
+      skillImportEnabled: false
+    })
+
+    try {
+      const blocks = contentBlocks(prepared.content)
+      // The two readable images still reach the model.
+      expect(blocks.filter((block) => block.type === 'image')).toHaveLength(2)
+      const notices = blocks.filter(
+        (block) => block.type === 'text' && block.text.includes('could not be read')
+      )
+      expect(notices).toHaveLength(1)
+      const notice = notices[0]
+      if (notice?.type !== 'text') throw new Error('Expected an unreadable-image notice.')
+      expect(notice.text).toContain('"p.png"')
+      expect(notice.text).toContain('62 B')
+      expect(notice.text).not.toContain('"q.jpg"')
+      expect(notice.text).not.toContain('"r.png"')
+      expect(prepared.unreadableUploadIds).toEqual([staged[1]!.id])
+      // The broken upload stays in the turn inputs for reference, but not as an image.
+      expect(prepared.turnInputs?.uploads.map((upload) => upload.name)).toEqual([
+        'q.jpg',
+        'p.png',
+        'r.png'
+      ])
+    } finally {
+      prepared.close()
+    }
+  })
 
   it('injects the send-time PDF page snapshot instead of a document-prefix preview', async () => {
     const root = await createRoot()

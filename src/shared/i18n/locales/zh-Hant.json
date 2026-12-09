@@ -2489,6 +2489,7 @@
     "Preview of {{name}}": "{{name}} 的預覽",
     "Preview unavailable": "無法預覽",
     "Preview uploaded attachment {{name}}": "預覽上傳的附件 {{name}}",
+    "Image could not be read": "無法讀取圖片",
     "Preview {{name}}": "預覽 {{name}}",
     "Preview {{title}}": "預覽 {{title}}",
     "Preview — matches the list and picker.": "預覽 — 與清單和選擇器一致。",

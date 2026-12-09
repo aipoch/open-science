@@ -2113,6 +2113,35 @@ describe('WorkspaceMessageScroller loading render', () => {
     expect(html).toContain('aria-label="Preview uploaded attachment report.pdf"')
   })
 
+  it('marks an unreadable image upload with a warning and an accessible explanation', async () => {
+    const html = await renderScroller(
+      createSession({
+        status: 'idle',
+        messages: [
+          createMessage({
+            id: 'prompt-1',
+            content: 'Look at p.png',
+            uploads: [
+              createUpload({
+                id: 'upload-1',
+                name: 'p.png',
+                originalName: 'p.png',
+                imageUnreadable: true
+              })
+            ]
+          })
+        ]
+      })
+    )
+
+    expect(html).toContain(
+      'aria-label="Preview uploaded attachment p.png. Image could not be read"'
+    )
+    expect(html).toContain('lucide-triangle-alert')
+    expect(html).toContain('text-status-warning-foreground')
+    expect(html).toContain('title="Image could not be read"')
+  })
+
   it('renders search activities as compact chips with details collapsed by default', async () => {
     const html = await renderExpandedScroller(
       createSession({

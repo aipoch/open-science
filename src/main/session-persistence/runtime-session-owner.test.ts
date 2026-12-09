@@ -500,6 +500,47 @@ const parentMessageSession = (): PersistedChatSession => {
 }
 
 describe('RuntimeSessionOwner', () => {
+  it('marks only the named prompt uploads as unreadable in both transcript copies', async () => {
+    const turn = scope()
+    const initial = session(turn)
+    const broken = {
+      id: 'upload-broken',
+      sessionId: turn.sessionId,
+      name: 'p.png',
+      originalName: 'p.png',
+      mimeType: 'image/png',
+      size: 47,
+      versionId: 'version-broken',
+      versionNumber: 1,
+      sha256: 'a'.repeat(64)
+    }
+    const healthy = { ...broken, id: 'upload-healthy', name: 'q.jpg', originalName: 'q.jpg' }
+    initial.messages[0]!.uploads = [broken, healthy]
+    initial.conversationGraph!.messages[0]!.uploads = [broken, healthy]
+    const { owner, sessions, mutateSession } = harness([initial])
+
+    await owner.markPromptUploadsUnreadable({
+      projectId: turn.projectId,
+      sessionId: turn.sessionId,
+      promptMessageId: turn.promptMessageId,
+      uploadIds: [broken.id]
+    })
+
+    const durable = sessions.get(turn.sessionId)!
+    const expected = [{ ...broken, imageUnreadable: true }, healthy]
+    expect(durable.messages[0]!.uploads).toEqual(expected)
+    expect(durable.conversationGraph!.messages[0]!.uploads).toEqual(expected)
+    expect(mutateSession).toHaveBeenCalledOnce()
+
+    await owner.markPromptUploadsUnreadable({
+      projectId: turn.projectId,
+      sessionId: turn.sessionId,
+      promptMessageId: turn.promptMessageId,
+      uploadIds: []
+    })
+    expect(mutateSession).toHaveBeenCalledOnce()
+  })
+
   it('does not queue private thought chunks for durable runtime persistence', async () => {
     const turn = scope()
     const { owner, mutateSession } = harness()

@@ -6,6 +6,7 @@ import {
   buildDeferredMediaNotice,
   buildLocalFileAttachmentNotice,
   buildOversizedAttachmentNotice,
+  buildUnreadableImageNotice,
   formatBytes,
   imageAttachmentMimeType,
   isDatasetAttachment,
@@ -200,6 +201,28 @@ describe('buildDeferredMediaNotice', () => {
     expect(notice).toContain('3.0 GB')
     expect(notice).toContain('too large for automatic in-memory processing')
     expect(notice).toContain('available on disk via the linked resource below')
+  })
+})
+
+describe('buildUnreadableImageNotice', () => {
+  it('names the broken image so the agent can report it', () => {
+    const notice = buildUnreadableImageNotice({ name: 'p.png', size: 47 })
+
+    expect(notice).toContain('"p.png"')
+    expect(notice).toContain('47 B')
+    expect(notice).toContain('could not be read')
+    expect(notice).toContain('damaged or is not a supported image')
+    expect(notice).toContain('The other attachments were processed normally')
+    expect(notice).toContain('Tell the user that "p.png" could not be read')
+  })
+
+  it('describes an empty file as empty', () => {
+    const notice = buildUnreadableImageNotice({ name: 'scan.png', size: 0 })
+
+    expect(notice).toContain('"scan.png"')
+    expect(notice).toContain('0 B')
+    expect(notice).toContain('it is empty')
+    expect(notice).not.toContain('damaged')
   })
 })
 

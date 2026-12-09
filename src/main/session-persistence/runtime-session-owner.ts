@@ -747,6 +747,51 @@ export class RuntimeSessionOwner {
     }
   }
 
+  // Prompt preparation proves which uploaded images could not be decoded. Persist that fact on the
+  // containing Message so every renderer shows the same warning, including after a reload. A failed
+  // marker write is logged by the caller and never changes the prompt outcome.
+  async markPromptUploadsUnreadable(input: {
+    projectId: string
+    sessionId: string
+    promptMessageId: string
+    uploadIds: readonly string[]
+  }): Promise<void> {
+    const uploadIds = new Set(input.uploadIds)
+    if (uploadIds.size === 0) return
+    const scope: RuntimeSessionTurnScope = {
+      projectId: input.projectId,
+      sessionId: input.sessionId,
+      promptMessageId: input.promptMessageId,
+      agentFrameId: '',
+      messageBranchId: '',
+      runtimeSegmentId: '',
+      executionId: `attachment-integrity:${input.promptMessageId}`
+    }
+    const markMessage = <Message extends { uploads?: Array<{ id: string }> }>(
+      message: Message
+    ): Message => {
+      if (!message.uploads?.some((upload) => uploadIds.has(upload.id))) return message
+      return {
+        ...message,
+        uploads: message.uploads.map((upload) =>
+          uploadIds.has(upload.id) ? { ...upload, imageUnreadable: true as const } : upload
+        )
+      }
+    }
+    await this.dependencies.mutateSession(scope, (latest) => ({
+      ...latest,
+      messages: latest.messages.map(markMessage),
+      ...(latest.conversationGraph
+        ? {
+            conversationGraph: {
+              ...latest.conversationGraph,
+              messages: latest.conversationGraph.messages.map(markMessage)
+            }
+          }
+        : {})
+    }))
+  }
+
   async begin(
     scope: RuntimeSessionTurnScope,
     admission: RuntimeSessionAdmission = {},

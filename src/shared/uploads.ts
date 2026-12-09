@@ -109,6 +109,9 @@ export type UploadedAttachment = {
   size: number
   checksum?: string
   createdAt?: string
+  // Set after prompt preparation proves this image cannot be decoded. The message bubble shows a
+  // warning so the user can replace the file instead of relying on the Agent's reply alone.
+  imageUnreadable?: true
 }
 
 const uploadedAttachmentSchema = z
@@ -124,7 +127,8 @@ const uploadedAttachmentSchema = z
     mimeType: z.string().optional(),
     size: z.number().finite().nonnegative(),
     checksum: z.string().optional(),
-    createdAt: z.string().optional()
+    createdAt: z.string().optional(),
+    imageUnreadable: z.literal(true).optional()
   })
   .strict() satisfies z.ZodType<UploadedAttachment>
 
@@ -146,6 +150,9 @@ export type PersistedUploadedAttachment = {
   // every newly written Session JSON remains path-free and uses sha256 as its checksum name.
   path?: string
   checksum?: string
+  // Durable proof that prompt preparation could not decode this image. It survives reload so the
+  // message bubble can keep warning the user to replace the file.
+  imageUnreadable?: true
 }
 
 export const toPersistedUploadedAttachment = (
@@ -160,7 +167,8 @@ export const toPersistedUploadedAttachment = (
   originalName: attachment.originalName,
   ...(attachment.mimeType ? { mimeType: attachment.mimeType } : {}),
   size: attachment.size,
-  ...(attachment.checksum ? { sha256: attachment.checksum } : {})
+  ...(attachment.checksum ? { sha256: attachment.checksum } : {}),
+  ...(attachment.imageUnreadable ? { imageUnreadable: true as const } : {})
 })
 
 const UPLOAD_VERSION_REFERENCE_PREFIX = 'upload-version:'
@@ -231,7 +239,8 @@ export const toRuntimeUploadedAttachment = (
   size: attachment.size,
   ...(attachment.sha256 || attachment.checksum
     ? { checksum: attachment.sha256 ?? attachment.checksum }
-    : {})
+    : {}),
+  ...(attachment.imageUnreadable ? { imageUnreadable: true as const } : {})
 })
 
 export type DeleteUploadRequest = {

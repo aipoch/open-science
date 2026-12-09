@@ -2471,6 +2471,7 @@
     "Preview of {{name}}": "Предпросмотр {{name}}",
     "Preview unavailable": "Предпросмотр недоступен",
     "Preview uploaded attachment {{name}}": "Предпросмотр загруженного вложения {{name}}",
+    "Image could not be read": "Не удалось прочитать изображение",
     "Preview {{name}}": "Предпросмотр {{name}}",
     "Preview {{title}}": "Предпросмотр {{title}}",
     "Preview — matches the list and picker.": "Предпросмотр соответствует списку и средству выбора.",

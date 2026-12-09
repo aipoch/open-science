@@ -47,6 +47,7 @@ import {
   buildDeferredMediaNotice,
   buildLocalFileAttachmentNotice,
   buildOversizedAttachmentNotice,
+  buildUnreadableImageNotice,
   isDatasetAttachment,
   isTabularAttachment,
   isTextLikeAttachment,
@@ -111,6 +112,9 @@ type PreparedAcpPromptContent = {
   commitImageBudget?: () => void
   uploadReferences?: UploadedAttachment[]
   imageSources?: ReadonlyArray<VisionEvidenceSource | undefined>
+  // Uploads whose image bytes could not be decoded. The runtime marks these Message attachments so
+  // the user sees which file to replace after the turn proceeds with the remaining media.
+  unreadableUploadIds?: readonly string[]
   turnInputs?: AcpPromptTurnInputs
   close: () => void
 }
@@ -289,6 +293,7 @@ class AcpPromptContentOwner {
     const resolvedReferences: FileReference[] = []
     let historyImageCount = 0
     const imageSources: Array<VisionEvidenceSource | undefined> = []
+    const unreadableUploadIds = new Set<string>()
 
     let content: string | ContentBlock[]
     if (
@@ -428,7 +433,8 @@ class AcpPromptContentOwner {
             index < input.historyUploads.length,
             fileTextBudget,
             snapshots,
-            nativeImage
+            nativeImage,
+            () => unreadableUploadIds.add(upload.id)
           ).catch((error: unknown) => {
             if (!nativeImage) throw error
             return undefined
@@ -529,6 +535,7 @@ class AcpPromptContentOwner {
         ? { uploadReferences: promptUploads }
         : {}),
       ...(imageSources.length > 0 ? { imageSources } : {}),
+      ...(unreadableUploadIds.size > 0 ? { unreadableUploadIds: [...unreadableUploadIds] } : {}),
       ...(hasTurnInputs
         ? {
             turnInputs: {
@@ -670,7 +677,8 @@ class AcpPromptContentOwner {
     isHistoryUpload: boolean,
     fileTextBudget: PromptFileTextBudget,
     snapshots: TurnResourceSnapshotStore,
-    nativeImage = false
+    nativeImage = false,
+    onUnreadableImage?: () => void
   ): Promise<{ attachment: UploadedAttachment; blocks: ContentBlock[] }> {
     if (!this.options.uploadRepository) throw new Error('Upload storage is not configured.')
 
@@ -702,7 +710,8 @@ class AcpPromptContentOwner {
           ...(lease.version.contentType ? { mimeType: lease.version.contentType } : {}),
           size: lease.size,
           checksum: lease.version.checksum,
-          createdAt: lease.version.createdAt.toISOString()
+          createdAt: lease.version.createdAt.toISOString(),
+          ...(attachment.imageUnreadable ? { imageUnreadable: true as const } : {})
         }
         if (
           nativeImage &&
@@ -754,7 +763,11 @@ class AcpPromptContentOwner {
             },
             fileTextBudget,
             isHistoryUpload,
-            isHistoryUpload ? 'history-upload' : 'current-upload'
+            isHistoryUpload ? 'history-upload' : 'current-upload',
+            undefined,
+            undefined,
+            undefined,
+            onUnreadableImage
           )
         }
       } catch (error) {
@@ -805,7 +818,11 @@ class AcpPromptContentOwner {
         },
         fileTextBudget,
         isHistoryUpload,
-        isHistoryUpload ? 'history-upload' : 'current-upload'
+        isHistoryUpload ? 'history-upload' : 'current-upload',
+        undefined,
+        undefined,
+        undefined,
+        onUnreadableImage
       )
     }
   }
@@ -950,7 +967,8 @@ class AcpPromptContentOwner {
     source: PromptFileSource,
     pdfReadingPosition?: PdfReadingPosition,
     linkedPdfContext?: LinkedPdfContext,
-    pdfPreparationScope?: Extract<PdfPreparationScope, 'full-document'>
+    pdfPreparationScope?: Extract<PdfPreparationScope, 'full-document'>,
+    onUnreadableImage?: () => void
   ): Promise<ContentBlock[]> {
     const { absolutePath, uri, skillImportUri, name, mimeType, size, allowSkillImportReference } =
       descriptor
@@ -1048,28 +1066,38 @@ class AcpPromptContentOwner {
           resourceLink
         ]
       }
-      const { data, mimeType: outMimeType } = await buildImageContentData(
-        absolutePath,
-        imageMimeType,
-        size,
-        descriptor.trustedLease ? () => this.readPromptFileBytes(descriptor) : undefined
-      ).catch((error: unknown) => {
-        if (
-          error instanceof ImageContentError &&
-          error.code === 'IMAGE_PROCESSING_FAILED' &&
-          error.sourceBytes === 0
-        ) {
-          const recovery = isHistoryUpload
-            ? 'Start a new conversation and upload a non-empty image.'
-            : 'Remove this attachment or select a non-empty image.'
-          throw new ImageContentError(
-            error.code,
-            `Image "${name}" is empty (0 bytes). ${recovery}`,
-            { sourceBytes: 0, limitBytes: error.limitBytes, cause: error }
-          )
+      let imageData: { data: string; mimeType: string }
+      try {
+        imageData = await buildImageContentData(
+          absolutePath,
+          imageMimeType,
+          size,
+          descriptor.trustedLease ? () => this.readPromptFileBytes(descriptor) : undefined
+        )
+      } catch (error) {
+        // A single unreadable image (empty, truncated, or undecodable) must not discard the rest of
+        // the turn. Replace only that image with a notice that names the file, so the other
+        // attachments still reach the model and the user can be told exactly what to replace.
+        if (error instanceof ImageContentError) {
+          const brokenBytes = error.sourceBytes ?? size ?? 0
+          log.warn('image attachment could not be read; continuing without it', {
+            name,
+            size: brokenBytes,
+            source,
+            code: error.code,
+            ...errorLogFields(error)
+          })
+          onUnreadableImage?.()
+          return [
+            {
+              type: 'text',
+              text: buildUnreadableImageNotice({ name, size: brokenBytes })
+            }
+          ]
         }
         throw error
-      })
+      }
+      const { data, mimeType: outMimeType } = imageData
 
       // Preserve the early charge on existing image paths. Native upload admission charges only
       // after the exact lease has closed and the image fits the request.

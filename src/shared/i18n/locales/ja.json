@@ -2398,6 +2398,7 @@
     "Preview of {{name}}": "{{name}} のプレビュー",
     "Preview unavailable": "プレビューは利用できません",
     "Preview uploaded attachment {{name}}": "アップロードした添付ファイル {{name}} をプレビュー",
+    "Image could not be read": "画像を読み取れませんでした",
     "Preview {{name}}": "{{name}} をプレビュー",
     "Preview {{title}}": "{{title}} をプレビュー",
     "Preview — matches the list and picker.": "プレビュー — リストとピッカーの表示と一致します。",
