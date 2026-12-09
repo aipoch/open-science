@@ -13,6 +13,7 @@
     "src/main/dictation/owner.ts",
     "src/main/dictation/decoder.ts",
     "src/main/dictation/models.ts",
+    "src/main/dictation/model-assets.json",
     "src/main/dictation/windows.ts",
     "src/main/dictation/owner.test.ts",
     "resources/dictation.cjs",
