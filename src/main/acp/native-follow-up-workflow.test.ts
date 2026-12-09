@@ -1038,6 +1038,57 @@ describe('AcpNativeFollowUpWorkflow', () => {
     expect(commit).toHaveBeenCalledOnce()
   })
 
+  it.each(['opencode', 'open-science-agent'] as const)(
+    'appends upload inputs to the live %s turn with version-distinct paths',
+    async (frameworkId) => {
+      const commit = vi.fn()
+      const requestCalled = vi.fn()
+      const prepareTurnInputs = vi.fn(async () => ({ inputs: [], commit }))
+      const { workflow } = createWorkflow({
+        frameworkId,
+        request: vi.fn(async () => {
+          requestCalled()
+          return { outcome: 'injected' }
+        }),
+        prepareTurnInputs,
+        prepareFollowUp: async () => ({
+          prompt: [{ type: 'text' as const, text: 'see file' }],
+          notebookTurnInputs: {
+            projectId: 'project-1',
+            sessionId: 'app-1',
+            livePromptMessageId: 'prompt-live',
+            uploads: [],
+            references: []
+          }
+        })
+      })
+      const sending = workflow.steerFollowUp({ sessionId: 'app-1', text: 'see file' })
+      await vi.waitFor(() => expect(requestCalled).toHaveBeenCalledOnce())
+      // Open Science Agent steering is confirmed by the ordered built-in receipt.
+      workflow.acceptBuiltInReceipt('app-1', {
+        sessionId: 'provider-1',
+        update: {
+          sessionUpdate: 'user_message_chunk',
+          messageId: 'message-steer-1',
+          content: { type: 'text', text: '' },
+          _meta: { [HARNESS_STEERING_RECEIPT]: true }
+        }
+      })
+      await expect(sending).resolves.toMatchObject({ injected: true })
+      expect(prepareTurnInputs).toHaveBeenCalledOnce()
+      expect(prepareTurnInputs).toHaveBeenCalledWith({
+        projectId: 'project-1',
+        appSessionId: 'app-1',
+        promptMessageId: 'prompt-live',
+        uploads: [],
+        references: [],
+        appendToTurn: true,
+        versionDistinctUploadPaths: true
+      })
+      expect(commit).toHaveBeenCalledOnce()
+    }
+  )
+
   it('keeps a confirmed inject if the live prompt ends before notebook commit', async () => {
     const commit = vi.fn()
     const discard = vi.fn()

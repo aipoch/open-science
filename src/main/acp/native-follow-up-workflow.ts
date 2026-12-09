@@ -24,6 +24,7 @@ import {
 } from '../harness-acp/config'
 import {
   toPersistedUploadedAttachment,
+  usesUploadReferences,
   type PersistedUploadedAttachment,
   type UploadedAttachment
 } from '../../shared/uploads'
@@ -523,7 +524,7 @@ class AcpNativeFollowUpWorkflow {
               promptMessageId: inputs.livePromptMessageId,
               uploads: [...inputs.uploads],
               references: [...inputs.references],
-              ...(frameworkId === 'opencode'
+              ...(usesUploadReferences(frameworkId)
                 ? { appendToTurn: true, versionDistinctUploadPaths: true }
                 : {})
             }),
