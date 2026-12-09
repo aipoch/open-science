@@ -1,4 +1,4 @@
-import { Prisma, type PrismaClient } from '@prisma/client'
+import { Prisma, type PdfAnnotation, type PrismaClient } from '@prisma/client'
 import type { LiteratureItemView } from '@aipoch/literature-library/contracts'
 import { preferredLiteratureIdentifier } from '@aipoch/literature-citations/contracts'
 import type { PdfAnnotationRepository } from '../pdf-annotations/repository'
@@ -141,20 +141,31 @@ export class LiteratureSynthesisSources implements SynthesisSources {
         sourceKind: 'literature-attachment-version',
         versionId: { in: versions.map((version) => version.id) }
       },
-      select: { documentId: true, versionId: true },
+      select: { documentId: true, versionId: true, sourceFileId: true },
       orderBy: { versionId: 'asc' },
       take: 2001
     })
     if (bindings.length > 2000)
       throw new Error('Too many annotation sources. Select fewer references.')
-    const documentIds = [...new Set(bindings.map((binding) => binding.documentId))]
+    const byDocument = Map.groupBy(bindings, (binding) => binding.documentId)
+    const documentIds = [...byDocument.keys()]
     if (!documentIds.length) return { candidates: [] }
     // An EXISTS predicate avoids materializing every assignment for a popular library tag,
     // and keeps the SQL parameter count bounded by the selected source versions.
     const rows = await client.$queryRaw<
-      { id: string; documentId: string; createdAt: Date }[]
+      Pick<
+        PdfAnnotation,
+        'id' | 'documentId' | 'sourceFileId' | 'versionId' | 'sourceKind' | 'createdAt'
+      >[]
     >(Prisma.sql`
-      SELECT annotation.id, annotation.documentId, annotation.createdAt FROM PdfAnnotation annotation
+      SELECT
+        annotation.id,
+        annotation.documentId,
+        annotation.sourceKind,
+        annotation.sourceFileId,
+        annotation.versionId,
+        annotation.createdAt
+      FROM PdfAnnotation annotation
       WHERE annotation.documentId IN (${Prisma.join(documentIds)})
       ${
         cursor
@@ -177,7 +188,16 @@ export class LiteratureSynthesisSources implements SynthesisSources {
     let bytes = 0
     let nextCursor: SynthesisCandidateCursor | undefined
     for (const [index, row] of rows.slice(0, limit).entries()) {
-      const binding = bindings.find((value) => value.documentId === row.documentId)
+      // Prefer the recorded literature source; a shared annotation remains visible
+      // through a selected binding even when its original source is outside the selection.
+      const selected = byDocument.get(row.documentId)
+      const binding =
+        (row.sourceKind === 'literature-attachment-version' &&
+          selected?.find(
+            (source) =>
+              source.versionId === row.versionId && source.sourceFileId === row.sourceFileId
+          )) ||
+        selected?.[0]
       const version = binding && versions.find((value) => value.id === binding.versionId)
       // The source rows are read in separate queries. A concurrent cleanup can remove the
       // binding/version between them; skip that stale row and let the next page continue.

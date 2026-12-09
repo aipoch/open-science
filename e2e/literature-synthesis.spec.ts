@@ -116,7 +116,7 @@ test('creates, arranges, reopens and exports a cross-paper note with a real PDF 
     .click()
   await expect(candidateSourceButton).toBeFocused()
   await workspace.getByRole('button', { name: 'Select current results', exact: true }).click()
-  await workspace.getByRole('button', { name: /^Create synthesis note/ }).click()
+  await workspace.getByRole('button', { name: /^Create note/ }).click()
   workspace = page.getByRole('dialog', { name: 'Synthesis notes', exact: true })
   const proseInput = workspace.getByRole('textbox', {
     name: /^(Overall analysis|Excerpt analysis)$/,
@@ -206,7 +206,8 @@ interface ChineseWorkspace {
 
 async function prepareChineseCandidates(
   app: ElectronApp,
-  testInfo: TestInfo
+  testInfo: TestInfo,
+  fromNotes = false
 ): Promise<
   ChineseWorkspace & {
     directory: string
@@ -329,15 +330,6 @@ async function prepareChineseCandidates(
     const window = BrowserWindow.getAllWindows()[0]
     window.setMinimumSize(375, 200)
   })
-  for (const title of titles)
-    await page.getByRole('checkbox', { name: `选择 ${title}`, exact: true }).check()
-  await page.getByRole('button', { name: '创建综合笔记', exact: true }).click()
-  const workspace = page.getByRole('dialog', { name: '选择摘录。', exact: true })
-  await expect(workspace.getByRole('heading', { name: '选择摘录。', exact: true })).toBeVisible()
-  await expect(workspace.locator('[aria-busy="true"]')).toHaveCount(0)
-  await workspace.getByRole('button', { name: '选择当前结果', exact: true }).click()
-  await expect(workspace.getByRole('status')).toContainText('已选择 2 项')
-
   const capture = async (name: string): Promise<void> => {
     if (process.env.SYNTHESIS_GALLERY !== '1') return
     const directory = join(process.cwd(), '.scratch', 'synthesis-zh-tight-review')
@@ -346,6 +338,52 @@ async function prepareChineseCandidates(
     await page.screenshot({ path })
     await testInfo.attach(name, { path, contentType: 'image/png' })
   }
+
+  if (fromNotes) {
+    await page.getByRole('button', { name: '综合笔记', exact: true }).click()
+    await page.getByRole('button', { name: '新建笔记', exact: true }).click()
+    const heading = page.getByRole('heading', { name: '为综合笔记选择文献', exact: true })
+    const proceed = page.getByRole('button', { name: '下一步：选择摘录', exact: true })
+    const first = page.getByRole('checkbox', { name: `选择 ${titles[0]}`, exact: true })
+    const second = page.getByRole('checkbox', { name: `选择 ${titles[1]}`, exact: true })
+    await expect(heading).toBeVisible()
+    await first.check()
+    await proceed.click()
+    const candidates = page.getByRole('dialog', { name: '选择摘录。', exact: true })
+    const title = candidates.getByRole('textbox', { name: '笔记标题' })
+    const change = candidates.getByRole('button', { name: '修改所选文献', exact: true })
+    await candidates.getByRole('button', { name: '选择当前结果', exact: true }).click()
+    await title.fill('补选前的草稿')
+    await change.click()
+    await expect(first).toBeChecked()
+    await second.check()
+    await page.getByRole('button', { name: '取消', exact: true }).click()
+    await expect(title).toHaveValue('补选前的草稿')
+    await expect(candidates.getByRole('checkbox')).toHaveCount(1)
+    await change.click()
+    await expect(second).not.toBeChecked()
+    const referenceSearch = page.getByRole('textbox', { name: '搜索文献', exact: true })
+    await referenceSearch.fill(titles[1])
+    await expect(first).toHaveCount(0)
+    await second.check()
+    await capture('zh-synthesis-library-picker')
+    await proceed.click()
+    await expect(candidates.getByRole('checkbox')).toHaveCount(2)
+    await expect(candidates.getByRole('checkbox').first()).toBeChecked()
+    await expect(candidates.getByRole('checkbox').last()).not.toBeChecked()
+    await expect(title).toHaveValue('补选前的草稿')
+    await title.clear()
+  } else {
+    for (const title of titles)
+      await page.getByRole('checkbox', { name: `选择 ${title}`, exact: true }).check()
+    await page.getByRole('button', { name: '创建综合笔记', exact: true }).click()
+  }
+  const workspace = page.getByRole('dialog', { name: '选择摘录。', exact: true })
+  await expect(workspace.getByRole('heading', { name: '选择摘录。', exact: true })).toBeVisible()
+  await expect(workspace.locator('[aria-busy="true"]')).toHaveCount(0)
+  await workspace.getByRole('button', { name: '选择当前结果', exact: true }).click()
+  await expect(workspace.getByRole('status')).toContainText('已选择 2 项')
+
   return { page, application, directory, excerptLines, longExcerpt, workspace, capture }
 }
 
@@ -355,7 +393,7 @@ async function createChineseEditor(
 ): Promise<ChineseWorkspace> {
   const { page, workspace: candidates, capture } = await prepareChineseCandidates(app, testInfo)
   await candidates.getByRole('textbox', { name: '笔记标题' }).fill('中文键盘综合笔记')
-  await candidates.getByRole('button', { name: /^创建综合笔记/ }).click()
+  await candidates.getByRole('button', { name: /^创建笔记/ }).click()
   const workspace = page.getByRole('dialog', { name: '综合笔记', exact: true })
   return { page, workspace, capture }
 }
@@ -371,7 +409,7 @@ test('zh-Hans selects excerpts at 375px, writes, returns from the PDF and export
     longExcerpt,
     workspace: candidates,
     capture
-  } = await prepareChineseCandidates(app, testInfo)
+  } = await prepareChineseCandidates(app, testInfo, true)
   let workspace = candidates
   const candidateSourceButton = workspace.getByRole('button', {
     name: '打开来源: 中文综合来源一',
@@ -390,10 +428,18 @@ test('zh-Hans selects excerpts at 375px, writes, returns from the PDF and export
   await capture('zh-desktop-candidates')
   await app.setMainWindowSizeAndViewport(375, 812)
   await expect(workspace.getByRole('heading', { name: '选择摘录。', exact: true })).toBeVisible()
-  await expect(workspace.getByRole('button', { name: '关闭', exact: true })).toBeVisible()
+  await expect(workspace.getByRole('button', { name: '取消', exact: true })).toBeInViewport()
   await expect(workspace.locator('[aria-busy="true"]')).toHaveCount(0)
   const titleInput = workspace.getByRole('textbox', { name: '笔记标题', exact: true })
-  const confirmCandidates = workspace.getByRole('button', { name: /^创建综合笔记/ })
+  const confirmCandidates = workspace.getByRole('button', { name: /^创建笔记/ })
+  await workspace.getByRole('button', { name: '清除选择', exact: true }).click()
+  await confirmCandidates.click()
+  await expect(workspace.getByText('请至少选择一条摘录。')).toBeInViewport()
+  await expect(titleInput).toHaveAccessibleDescription('请输入笔记标题。')
+  await workspace.getByRole('button', { name: '选择当前结果', exact: true }).click()
+  await confirmCandidates.click()
+  await expect(titleInput).toBeFocused()
+  await expect(workspace.getByText('请至少选择一条摘录。')).toHaveCount(0)
   await workspace.getByRole('checkbox').last().focus()
   const lastCandidate = workspace.getByRole('checkbox').last()
   await lastCandidate.scrollIntoViewIfNeeded()
@@ -489,13 +535,9 @@ test('zh-Hans selects excerpts at 375px, writes, returns from the PDF and export
   await expect(workspace.getByText('中文证据批注 1', { exact: true })).toBeVisible()
   await expect(workspace.getByText('中文证据批注 2', { exact: true })).toBeVisible()
   await expect(workspace.locator('[aria-busy="true"]')).toHaveCount(0)
-  await expect
-    .poll(async () => Math.abs((await workspace.boundingBox())!.height - 720))
-    .toBeLessThanOrEqual(1)
   await expect(workspace.getByRole('textbox', { name: '笔记标题', exact: true })).toBeInViewport()
   await expect(workspace.getByRole('button', { name: '保存', exact: true })).toBeInViewport()
   await expect(workspace.getByRole('button', { name: '更多操作', exact: true })).toBeInViewport()
-  await expect.poll(async () => (await workspace.boundingBox())!.width).toBe(840)
   const quotation = workspace.locator('blockquote').first()
   await expect(quotation).toHaveText(longExcerpt)
   const desktopQuoteHeight = (await quotation.boundingBox())!.height
@@ -534,7 +576,9 @@ test('zh-Hans selects excerpts at 375px, writes, returns from the PDF and export
   await expect(workspace.getByRole('textbox', { name: '笔记标题', exact: true })).toBeInViewport()
   await expect(workspace.getByRole('button', { name: '保存', exact: true })).toBeInViewport()
   await expect(workspace.getByRole('button', { name: '更多操作', exact: true })).toBeInViewport()
-  await expect(workspace.getByRole('button', { name: '关闭', exact: true })).toBeVisible()
+  await expect(
+    workspace.getByRole('button', { name: '返回综合笔记', exact: true })
+  ).toBeInViewport()
   await expect(workspace.locator('[aria-busy="true"]')).toHaveCount(0)
   const narrowLayout = await workspace.evaluate((root) => ({
     documentWidth: document.documentElement.scrollWidth,
@@ -549,7 +593,7 @@ test('zh-Hans selects excerpts at 375px, writes, returns from the PDF and export
   expect(narrowLayout.left).toBeGreaterThanOrEqual(0)
   expect(narrowLayout.right).toBeLessThanOrEqual(narrowLayout.viewportWidth)
   await expect(prose).toHaveValue('我的跨文献分析')
-  expect(narrowLayout.right - narrowLayout.left).toBe(343)
+  expect(narrowLayout.viewportWidth).toBe(375)
   expect((await quotation.boundingBox())!.height).toBeGreaterThan(desktopQuoteHeight)
   expect(await quotation.evaluate((el) => el.scrollWidth <= el.clientWidth)).toBe(true)
   await checkAnalysisSizing('narrow')
@@ -564,6 +608,7 @@ test('zh-Hans selects excerpts at 375px, writes, returns from the PDF and export
 
   await workspace.getByRole('button', { name: '保存', exact: true }).click()
   await expect(workspace.getByText('已保存', { exact: true })).toBeVisible()
+  await capture('zh-narrow-saved')
   await app.setMainWindowSizeAndViewport(1440, 1000)
   const sourceButton = workspace.getByRole('button', { name: /中文综合来源一/ }).first()
   await expect(sourceButton).toContainText('中文综合来源一')
@@ -584,6 +629,15 @@ test('zh-Hans selects excerpts at 375px, writes, returns from the PDF and export
     workspace.getByRole('textbox', { name: /^(整篇分析|摘录分析)$/, exact: true })
   ).toHaveValue('我的跨文献分析')
   await capture('zh-editor-after-preview-close-focus')
+  await workspace.getByRole('button', { name: '返回综合笔记', exact: true }).click()
+  await page.getByRole('button', { name: '中文键盘综合笔记', exact: true }).click()
+  await expect(prose).toHaveValue('我的跨文献分析')
+  await expect(quotation).toHaveText(longExcerpt)
+  await expect(workspace.getByText('中文证据批注 2', { exact: true })).toBeVisible()
+  await capture('zh-desktop-reopened')
+  await app.setMainWindowSizeAndViewport(375, 812)
+  await capture('zh-narrow-reopened')
+  await app.setMainWindowSizeAndViewport(1440, 1000)
   const outputPath = testInfo.outputPath('中文综合笔记.md')
   await mkdir(testInfo.outputPath(), { recursive: true })
   await application.evaluate(({ dialog }, filePath) => {
@@ -600,8 +654,74 @@ test('zh-Hans selects excerpts at 375px, writes, returns from the PDF and export
   expect(markdown).toContain('中文键盘综合笔记')
   expect(markdown).toContain('中文综合来源一')
   expect(markdown).toContain('中文综合来源二')
+  const quotedExcerpt = '> ' + longExcerpt.replaceAll('.', '\\.')
+  expect(markdown.split('\n')).toContain(quotedExcerpt)
+  expect(markdown).toContain('中文证据批注 1')
+  expect(markdown).toContain('中文证据批注 2')
+  expect(markdown.indexOf('我的跨文献分析')).toBeLessThan(markdown.indexOf(quotedExcerpt))
+  expect(markdown.indexOf(quotedExcerpt)).toBeLessThan(markdown.indexOf('中文证据批注 2'))
   expect(markdown).not.toContain(directory)
   await testInfo.attach('zh-synthesis-markdown', { path: outputPath, contentType: 'text/markdown' })
+})
+
+test('zh-Hans sidebar switches library views and protects an unsaved synthesis draft', async ({
+  app
+}, testInfo) => {
+  const { page, workspace, capture } = await createChineseEditor(app, testInfo)
+  const notes = page.getByRole('button', { name: '综合笔记', exact: true })
+  const references = page.getByRole('button', { name: '全部文献', exact: true })
+  const duplicates = page.getByRole('button', { name: '重复题录', exact: true })
+  const analysis = workspace.getByRole('textbox', { name: '整篇分析', exact: true })
+
+  await expect(notes).toHaveAttribute('aria-current', 'page')
+  await expect(references).not.toHaveAttribute('aria-current', 'page')
+  await analysis.fill('这段综合分析尚未保存')
+  await duplicates.click()
+  const confirmation = page.getByRole('alertdialog')
+  await expect(confirmation).toBeVisible()
+  await capture('zh-sidebar-draft-confirmation')
+  await confirmation.getByRole('button', { name: '继续编辑', exact: true }).click()
+  await expect(duplicates).toBeFocused()
+  await expect(analysis).toHaveValue('这段综合分析尚未保存')
+  await expect(notes).toHaveAttribute('aria-current', 'page')
+
+  await duplicates.click()
+  await confirmation.getByRole('button', { name: '放弃更改', exact: true }).click()
+  await expect(page.getByRole('heading', { name: '重复题录', exact: true })).toBeVisible()
+  await expect(duplicates).toHaveAttribute('aria-current', 'page')
+
+  await notes.click()
+  await expect(page.getByRole('searchbox', { name: '搜索综合笔记' })).toBeVisible()
+  await expect(references).not.toHaveAttribute('aria-current', 'page')
+  await references.click()
+  await expect(page.getByRole('heading', { name: '全部文献', exact: true })).toBeVisible()
+  await expect(references).toHaveAttribute('aria-current', 'page')
+  await expect(notes).not.toHaveAttribute('aria-current', 'page')
+  await capture('zh-sidebar-all-references')
+})
+
+test('zh-Hans appends from an additional reference using the library table', async ({
+  app
+}, testInfo) => {
+  const { page, workspace: candidates } = await prepareChineseCandidates(app, testInfo)
+  await candidates.getByRole('checkbox').last().uncheck()
+  await candidates.getByRole('textbox', { name: '笔记标题' }).fill('补充来源的笔记')
+  await candidates.getByRole('button', { name: /^创建笔记/ }).click()
+  const editor = page.getByRole('dialog', { name: '综合笔记', exact: true })
+  await expect(editor.getByText('中文证据批注 1', { exact: true })).toBeVisible()
+  await editor.getByRole('button', { name: '追加摘录', exact: true }).click()
+  await expect(candidates.getByRole('checkbox')).toHaveCount(1)
+  await candidates.getByRole('button', { name: '修改所选文献', exact: true }).click()
+  const first = page.getByRole('checkbox', { name: '选择 中文综合来源一', exact: true })
+  const second = page.getByRole('checkbox', { name: '选择 中文综合来源二', exact: true })
+  await expect(first).toBeChecked()
+  await second.check()
+  await page.getByRole('button', { name: '下一步：选择摘录', exact: true }).click()
+  await expect(candidates.getByRole('checkbox')).toHaveCount(2)
+  await candidates.getByRole('checkbox', { name: /中文证据批注 2/ }).check()
+  await candidates.getByRole('button', { name: '追加摘录 (1)', exact: true }).click()
+  await expect(editor.getByText('中文证据批注 1', { exact: true })).toBeVisible()
+  await expect(editor.getByText('中文证据批注 2', { exact: true })).toBeVisible()
 })
 
 test('zh-Hans reorders, undoes removal and finds saved notes by author and tag', async ({

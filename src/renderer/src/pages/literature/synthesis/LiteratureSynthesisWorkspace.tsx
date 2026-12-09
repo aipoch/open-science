@@ -1,4 +1,11 @@
-import { useCallback, useEffect, useLayoutEffect, useRef, useState } from 'react'
+import {
+  useCallback,
+  useEffect,
+  useImperativeHandle,
+  useLayoutEffect,
+  useRef,
+  useState
+} from 'react'
 import { useTranslation } from 'react-i18next'
 import { ArrowLeft, GripVertical, MoreHorizontal, X } from 'lucide-react'
 import * as Dialog from '@/components/ui/dialog'
@@ -33,7 +40,6 @@ import {
 } from '../../../../../shared/literature-synthesis'
 import { useLiteratureHost, type LiteraturePreviewItem } from '../renderer-host'
 import { SynthesisCandidates } from './SynthesisCandidates'
-import { SynthesisReferenceSearch } from './SynthesisReferenceSearch'
 import {
   createSynthesisMutationIdentity,
   editableBlocks,
@@ -87,6 +93,15 @@ type RemovedBlock = {
   previousId?: string
   nextId?: string
 }
+function SynthesisPortal({
+  embedded,
+  children
+}: {
+  embedded: boolean
+  children: React.ReactNode
+}): React.JSX.Element {
+  return embedded ? <>{children}</> : <Dialog.Portal>{children}</Dialog.Portal>
+}
 const blockDragType = 'application/x-open-science-synthesis-block'
 
 function renderExcerptQuote(snapshot: SynthesisCandidate): React.JSX.Element | null {
@@ -110,10 +125,18 @@ function overallAnalysisBlock(blocks: SynthesisBlock[]): SynthesisBlock | undefi
 
 export function LiteratureSynthesisWorkspace({
   createFromSelection = false,
+  embedded = false,
   resolveSelectedItemIds,
+  navigationRef,
+  selectingReferences = false,
+  onSelectReferences,
   onClose
 }: {
   createFromSelection?: boolean
+  embedded?: boolean
+  selectingReferences?: boolean
+  onSelectReferences?(ids: string[], confirm: (ids: string[]) => void): void
+  navigationRef?: React.Ref<{ requestLeave(action: () => void): void }>
   resolveSelectedItemIds(): Promise<string[]>
   onClose(): void
 }): React.JSX.Element {
@@ -263,22 +286,24 @@ export function LiteratureSynthesisWorkspace({
     return () => window.removeEventListener('beforeunload', guard)
   }, [hasUnsavedChanges])
   useEffect(() => {
+    if (selectingReferences) return
     if (mode !== 'editor') heading.current?.focus()
     else if (!busy && editorFocusPending.current) {
       editorFocusPending.current = false
       analysisInput.current?.focus()
     }
-  }, [mode, busy, note])
+  }, [mode, busy, note, selectingReferences])
 
   const escapeClose = useRef<(() => void) | undefined>(undefined)
   const requestLeave = (action: () => void): void => {
-    if (busy) return
+    if (busy || preview || leave || pendingDelete) return
     if (hasUnsavedChanges) {
       leaveInitiator.current =
         document.activeElement instanceof HTMLElement ? document.activeElement : null
       setLeave(() => action)
     } else action()
   }
+  useImperativeHandle(navigationRef, () => ({ requestLeave }))
   useLayoutEffect(() => {
     // Radix's native Escape listener can retain the first render's callback. Keep the current
     // owner guard available to that listener as busy and dirty state change.
@@ -375,25 +400,31 @@ export function LiteratureSynthesisWorkspace({
     setRetry(undefined)
     return false
   }
-  const beginCandidates = (append = false): void => {
+  const beginCandidates = (append = false, chosenIds?: string[]): void => {
     if (!requireSavedDraft()) return
     void operation(
       async () => {
         const currentNote = noteRef.current
-        const selected = await resolveSelectedItemIds()
-        let ids = [...new Set(selected)]
-        if (append && currentNote && !ids.length) {
-          const sources = currentNote.blocks.flatMap((block) =>
-            block.type === 'excerpt' ? [block.snapshot.itemId] : []
-          )
-          ids = [...new Set(sources)].slice(0, 50)
+        const sources = currentNote?.blocks.flatMap((block) =>
+          block.type === 'excerpt' ? [block.snapshot.itemId] : []
+        )
+        const selected =
+          chosenIds ??
+          (append && onSelectReferences ? (sources ?? []) : await resolveSelectedItemIds())
+        const ids = [...new Set(selected)]
+        if (append && !onSelectReferences && !ids.length) ids.push(...new Set(sources))
+        if ((!ids.length || (append && ids.length > 50)) && onSelectReferences) {
+          onSelectReferences(ids, (next) => beginCandidates(append, next))
+          return
         }
-        if (ids.length === 0 || ids.length > 50) {
+        if (ids.length > 50) {
           setRetry(undefined)
           setError(t('Select between 1 and 50 references to choose excerpts.'))
           return
         }
-        const state = await readCandidates(ids)
+        const state = ids.length
+          ? await readCandidates(ids)
+          : { itemIds: [], candidates: [], titles: {} }
         if (alive.current) {
           setCandidateState(state)
           setAppendTarget(append && currentNote ? currentNote.id : '')
@@ -402,7 +433,7 @@ export function LiteratureSynthesisWorkspace({
         }
       },
       t('Annotations could not be loaded. Your reference selection is kept.'),
-      () => beginCandidates(append)
+      () => beginCandidates(append, chosenIds)
     )
   }
   const initialized = useRef(false)
@@ -779,70 +810,64 @@ export function LiteratureSynthesisWorkspace({
       ]
     })
   }
-  const addReference = (id: string): void => {
-    if (!candidateState || candidateState.itemIds.includes(id)) return
-    if (candidateState.itemIds.length >= 50) {
-      setError(t('Select between 1 and 50 references to choose excerpts.'))
-      setRetry(undefined)
-      return
-    }
+  const applyReferences = (ids: string[]): void => {
     void operation(
       async () => {
-        const addition = await readCandidates([id])
-        if (alive.current)
-          setCandidateState((current) =>
-            current
-              ? {
-                  itemIds: [...current.itemIds, id],
-                  candidates: [
-                    ...current.candidates,
-                    ...addition.candidates.filter(
-                      (candidate) =>
-                        !current.candidates.some(
-                          (existing) => existing.annotationId === candidate.annotationId
-                        )
-                    )
-                  ],
-                  titles: { ...current.titles, ...addition.titles }
-                }
-              : current
-          )
+        const state = await readCandidates(ids)
+        if (alive.current) setCandidateState(state)
       },
       t('Annotations could not be loaded. Your reference selection is kept.'),
-      () => addReference(id)
+      () => applyReferences(ids)
     )
+  }
+  const changeReferences = (): void => {
+    if (candidateState) onSelectReferences?.(candidateState.itemIds, applyReferences)
   }
 
   return (
     <Dialog.Root
+      modal={!embedded}
       open
       onOpenChange={(open) => {
         if (!open && !preview) requestLeave(onClose)
       }}
     >
-      <Dialog.Portal>
-        <Dialog.Overlay className={dialogOverlayClassName} />
+      <SynthesisPortal embedded={embedded}>
+        {!embedded ? <Dialog.Overlay className={dialogOverlayClassName} /> : null}
         <Dialog.Content
           aria-describedby={undefined}
-          className={dialogPanelClassName(
-            'top-[var(--windows-content-center-y)] flex max-h-[calc(100dvh-4rem)] max-w-none -translate-y-1/2 flex-col overflow-hidden p-0 max-[640px]:top-4 max-[640px]:translate-y-0',
-            mode === 'editor'
-              ? 'w-[min(840px,calc(100vw-2rem))]'
-              : 'w-[min(960px,calc(100vw-2rem))]',
-            mode !== 'candidates' &&
-              'h-[min(720px,calc(100dvh-4rem))] max-[640px]:h-[min(800px,calc(100dvh-4rem))]'
-          )}
+          hidden={selectingReferences}
+          className={
+            selectingReferences
+              ? 'hidden'
+              : embedded
+                ? 'relative flex h-full min-h-0 w-full max-w-none flex-col overflow-hidden bg-transparent p-0 shadow-none'
+                : dialogPanelClassName(
+                    'top-[var(--windows-content-center-y)] flex max-h-[calc(100dvh-4rem)] max-w-none -translate-y-1/2 flex-col overflow-hidden p-0 max-[640px]:top-4 max-[640px]:translate-y-0',
+                    mode === 'editor'
+                      ? 'w-[min(840px,calc(100vw-2rem))]'
+                      : 'w-[min(960px,calc(100vw-2rem))]',
+                    mode !== 'candidates' &&
+                      'h-[min(720px,calc(100dvh-4rem))] max-[640px]:h-[min(800px,calc(100dvh-4rem))]'
+                  )
+          }
           onEscapeKeyDown={(event) => {
             event.preventDefault()
             if (blockDrag.current) {
               clearBlockDrag()
               return
             }
-            escapeClose.current?.()
+            if (!selectingReferences) escapeClose.current?.()
           }}
           onInteractOutside={(event) => event.preventDefault()}
         >
-          <div className={dialogHeaderClassName}>
+          <div
+            className={
+              embedded
+                ? 'flex shrink-0 items-center gap-3 border-b border-border-300/80 px-6 py-4'
+                : dialogHeaderClassName
+            }
+          >
             <Dialog.Title
               ref={heading}
               tabIndex={-1}
@@ -880,16 +905,18 @@ export function LiteratureSynthesisWorkspace({
                 />
               </>
             ) : null}
-            <Button
-              variant="ghost"
-              size="icon-sm"
-              className={dialogCloseButtonClassName}
-              aria-label={t('Close')}
-              disabled={busy}
-              onClick={() => requestLeave(onClose)}
-            >
-              <X className="size-4" aria-hidden="true" />
-            </Button>
+            {!embedded ? (
+              <Button
+                variant="ghost"
+                size="icon-sm"
+                className={dialogCloseButtonClassName}
+                aria-label={t('Close')}
+                disabled={busy}
+                onClick={() => requestLeave(onClose)}
+              >
+                <X className="size-4" aria-hidden="true" />
+              </Button>
+            ) : null}
           </div>
           {mode === 'editor' && note ? (
             <div className="flex shrink-0 flex-wrap items-center gap-2 border-b border-border/60 px-5 py-2">
@@ -977,8 +1004,15 @@ export function LiteratureSynthesisWorkspace({
                   {t('Arrange excerpts from several references with your own headings and text.')}
                 </p>
                 <div className="flex flex-wrap gap-2">
-                  <Button disabled={busy} onClick={() => beginCandidates()}>
-                    {t('Create from selected references')}
+                  <Button
+                    disabled={busy}
+                    onClick={() =>
+                      onSelectReferences
+                        ? onSelectReferences([], (ids) => beginCandidates(false, ids))
+                        : beginCandidates()
+                    }
+                  >
+                    {t('New note')}
                   </Button>
                   <Button variant="outline" disabled={busy} onClick={refresh}>
                     {t('Refresh')}
@@ -1077,20 +1111,7 @@ export function LiteratureSynthesisWorkspace({
                   append={Boolean(appendTarget)}
                   onOpenSource={showCandidateSource}
                   onDraftChange={setCandidateDirty}
-                  secondary={
-                    <details className="rounded-md border border-border/70 bg-background/40 p-2">
-                      <summary className="cursor-pointer list-none text-sm font-medium text-muted-foreground hover:text-foreground focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-ring [&::-webkit-details-marker]:hidden">
-                        {t('Add reference')}
-                      </summary>
-                      <div className="mt-3">
-                        <SynthesisReferenceSearch
-                          itemIds={candidateState.itemIds}
-                          disabled={busy}
-                          onAdd={addReference}
-                        />
-                      </div>
-                    </details>
-                  }
+                  onChangeReferences={onSelectReferences ? changeReferences : undefined}
                   onCancel={() => {
                     requestLeave(() => {
                       setMode(note ? 'editor' : 'list')
@@ -1498,7 +1519,7 @@ export function LiteratureSynthesisWorkspace({
             />
           ) : null}
         </Dialog.Content>
-      </Dialog.Portal>
+      </SynthesisPortal>
     </Dialog.Root>
   )
 }

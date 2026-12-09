@@ -230,6 +230,23 @@ const LiteratureLibraryPage = (): React.JSX.Element => {
   const tagRevision = useTagStore((state) => state.revision)
   const [relatedDirection, setRelatedDirection] = useState<'references' | 'citations'>('references')
   const [synthesisEntry, setSynthesisEntry] = useState<'list' | 'create'>()
+  const [synthesisReferenceSelection] = useState(createLiteratureSelectionStore)
+  const [confirmSynthesisReferences, setConfirmSynthesisReferences] =
+    useState<(ids: string[]) => void>()
+  const selectingSynthesisReferences = Boolean(confirmSynthesisReferences)
+  const synthesisPickerInitiator = useRef<HTMLElement | null>(null)
+  const synthesisNavigation = useRef<{ requestLeave(action: () => void): void }>(null)
+  const leaveSynthesis = (navigate: () => void): void => {
+    if (!synthesisEntry) {
+      navigate()
+      return
+    }
+    synthesisNavigation.current?.requestLeave(() => {
+      setConfirmSynthesisReferences(undefined)
+      setSynthesisEntry(undefined)
+      navigate()
+    })
+  }
   const [section, setSection] = useState<LibrarySection>('inbox')
   const [inboxState, setInboxState] = useState<'pending' | 'dismissed'>('pending')
   const [duplicatesOpen, setDuplicatesOpen] = useState(false)
@@ -866,6 +883,14 @@ const LiteratureLibraryPage = (): React.JSX.Element => {
     setCollectionId(nextCollectionId)
     setProjectId(undefined)
     clearSelection()
+  }
+
+  const selectSynthesisReferences = (ids: string[], confirm: (ids: string[]) => void): void => {
+    synthesisPickerInitiator.current =
+      document.activeElement instanceof HTMLElement ? document.activeElement : null
+    selectLibrary()
+    synthesisReferenceSelection.replace(ids)
+    setConfirmSynthesisReferences(() => confirm)
   }
 
   const consumePendingCollectionChange = useLiteratureChanges((event) => {
@@ -1665,34 +1690,45 @@ const LiteratureLibraryPage = (): React.JSX.Element => {
       >
         <LiteratureLibrarySidebar
           navigation={{
-            openSynthesisNotes: () => setSynthesisEntry('list'),
+            openSynthesisNotes: () => {
+              if (synthesisEntry) return
+              setCitationStylesOpen(false)
+              setJournalsOpen(false)
+              setDuplicatesOpen(false)
+              setSynthesisEntry('list')
+            },
             section,
             collectionId,
             projectId,
             citationStylesOpen,
             journalsOpen,
             duplicatesOpen,
-            selectSection,
-            selectLibrary,
-            selectProject,
-            openDuplicates: () => {
-              setCitationStylesOpen(false)
-              setJournalsOpen(false)
-              setDuplicatesOpen(true)
-              clearSelection()
-            },
-            openJournals: () => {
-              setCitationStylesOpen(false)
-              setJournalsVisited(true)
-              setJournalsOpen(true)
-              setDuplicatesOpen(false)
-              clearSelection()
-            },
-            openCitationStyles: () => {
-              setJournalsOpen(false)
-              setCitationStylesOpen(true)
-              setDuplicatesOpen(false)
-            }
+            synthesisOpen: Boolean(synthesisEntry),
+            selectSection: (next) => leaveSynthesis(() => selectSection(next)),
+            selectLibrary: (id) => leaveSynthesis(() => selectLibrary(id)),
+            selectProject: (id) => leaveSynthesis(() => selectProject(id)),
+            leaveSynthesis,
+            openDuplicates: () =>
+              leaveSynthesis(() => {
+                setCitationStylesOpen(false)
+                setJournalsOpen(false)
+                setDuplicatesOpen(true)
+                clearSelection()
+              }),
+            openJournals: () =>
+              leaveSynthesis(() => {
+                setCitationStylesOpen(false)
+                setJournalsVisited(true)
+                setJournalsOpen(true)
+                setDuplicatesOpen(false)
+                clearSelection()
+              }),
+            openCitationStyles: () =>
+              leaveSynthesis(() => {
+                setJournalsOpen(false)
+                setCitationStylesOpen(true)
+                setDuplicatesOpen(false)
+              })
           }}
           counts={{ inboxPendingCount, libraryCountRevision, projectItemCounts, duplicateCountRef }}
           activeProjects={activeProjects}
@@ -1747,6 +1783,17 @@ const LiteratureLibraryPage = (): React.JSX.Element => {
               onStylesChange={updateCitationStyles}
             />
           ) : null}
+          {synthesisEntry ? (
+            <LiteratureSynthesisWorkspace
+              embedded
+              navigationRef={synthesisNavigation}
+              selectingReferences={selectingSynthesisReferences}
+              onSelectReferences={selectSynthesisReferences}
+              createFromSelection={synthesisEntry === 'create'}
+              resolveSelectedItemIds={resolveSelectedItemIds}
+              onClose={() => setSynthesisEntry(undefined)}
+            />
+          ) : null}
           <FileDropZone
             data-slot="literature-import-drop-zone"
             onFiles={receiveImportFiles}
@@ -1758,6 +1805,7 @@ const LiteratureLibraryPage = (): React.JSX.Element => {
                 citationStylesOpen ||
                 journalsOpen ||
                 duplicatesOpen ||
+                Boolean(synthesisEntry) ||
                 isCreatingItem ||
                 recordImport ||
                 zoteroOpen ||
@@ -1767,10 +1815,15 @@ const LiteratureLibraryPage = (): React.JSX.Element => {
             }
             className={cn(
               'flex h-full min-h-0 w-full max-w-none flex-col px-4 py-6 lg:px-6 lg:py-8',
-              (citationStylesOpen || journalsOpen || duplicatesOpen) && 'hidden'
+              (citationStylesOpen ||
+                journalsOpen ||
+                duplicatesOpen ||
+                (synthesisEntry && !selectingSynthesisReferences)) &&
+                'hidden'
             )}
           >
             <LiteratureLibraryHeader
+              selectingSynthesisReferences={selectingSynthesisReferences}
               selectedCollection={selectedCollection}
               selectedProject={selectedProject}
               section={section}
@@ -2101,9 +2154,16 @@ const LiteratureLibraryPage = (): React.JSX.Element => {
                                     </Tabs.Root>
                                   </>
                                 )}
-                                {!hasSelection && section !== 'inbox' && overviewActions}
+                                {!selectingSynthesisReferences &&
+                                  !hasSelection &&
+                                  section !== 'inbox' &&
+                                  overviewActions}
                                 <LiteratureBackgroundTasks
-                                  hidden={hasSelection || section === 'inbox'}
+                                  hidden={
+                                    selectingSynthesisReferences ||
+                                    hasSelection ||
+                                    section === 'inbox'
+                                  }
                                   onOpen={(job) =>
                                     setBatchLookup({ mode: job.mode, jobId: job.id, itemIds: [] })
                                   }
@@ -2149,7 +2209,7 @@ const LiteratureLibraryPage = (): React.JSX.Element => {
                                         setVisibleTableColumns={setVisibleTableColumns}
                                       />
                                     )}
-                                    {hasSelection && (
+                                    {hasSelection && !selectingSynthesisReferences && (
                                       <LiteratureSelectionToolbar
                                         onCreateSynthesis={() => setSynthesisEntry('create')}
                                         overviewActions={overviewActions}
@@ -2502,7 +2562,10 @@ const LiteratureLibraryPage = (): React.JSX.Element => {
                       selectedCollection={selectedCollection}
                       smartTableBlocked={selectionBlocked}
                       items={items}
-                      selectionStore={selectionStore}
+                      selectionStore={
+                        selectingSynthesisReferences ? synthesisReferenceSelection : selectionStore
+                      }
+                      preserveSelectionAcrossPages={selectingSynthesisReferences}
                       visibleOrderedTableColumns={visibleOrderedTableColumns}
                       tableColumnLabels={tableColumnLabels}
                       rowNumbers={rowNumbers}
@@ -2597,16 +2660,43 @@ const LiteratureLibraryPage = (): React.JSX.Element => {
                 </div>
               </div>
             </div>
+            {confirmSynthesisReferences ? (
+              <LiteratureSelectionBoundary store={synthesisReferenceSelection}>
+                {({ selectedIds }) => (
+                  <div className="mt-3 flex shrink-0 flex-wrap items-center justify-end gap-2 border-t pt-3">
+                    <span role="status" className="mr-auto text-sm text-muted-foreground">
+                      {t('{{count}} selected', { count: selectedIds.size })}
+                    </span>
+                    {selectedIds.size > 50 ? (
+                      <p role="alert" className="text-sm text-destructive">
+                        {t('Select between 1 and 50 references to choose excerpts.')}
+                      </p>
+                    ) : null}
+                    <Button
+                      variant="ghost"
+                      onClick={() => {
+                        setConfirmSynthesisReferences(undefined)
+                        requestAnimationFrame(() => synthesisPickerInitiator.current?.focus())
+                      }}
+                    >
+                      {t('Cancel')}
+                    </Button>
+                    <Button
+                      disabled={!selectedIds.size || selectedIds.size > 50}
+                      onClick={() => {
+                        setConfirmSynthesisReferences(undefined)
+                        confirmSynthesisReferences([...selectedIds])
+                      }}
+                    >
+                      {t('Next: Choose excerpts')}
+                    </Button>
+                  </div>
+                )}
+              </LiteratureSelectionBoundary>
+            ) : null}
           </FileDropZone>
         </section>
 
-        {synthesisEntry ? (
-          <LiteratureSynthesisWorkspace
-            createFromSelection={synthesisEntry === 'create'}
-            resolveSelectedItemIds={resolveSelectedItemIds}
-            onClose={() => setSynthesisEntry(undefined)}
-          />
-        ) : null}
         <LiteratureMergeDialog
           mergeOpen={mergeOpen}
           isBatching={isBatching}

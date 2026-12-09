@@ -357,7 +357,9 @@ describe('KernelProcessLifecycleOwner', () => {
       posixBirthToken: 'unrelated-birth'
     })
 
-    const probe = vi.fn(async () => 'unknown' as const)
+    const probe = vi
+      .fn<(record: { laneKey: string }) => Promise<'unknown'>>()
+      .mockResolvedValue('unknown')
     const restarted = new KernelProcessLifecycleOwner({
       storageRoot: root,
       ownerInstanceId: 'owner-b',
@@ -367,7 +369,7 @@ describe('KernelProcessLifecycleOwner', () => {
     await restarted.ensureReadyForLane(target.laneKey)
 
     expect(probe).toHaveBeenCalledOnce()
-    expect(probe).toHaveBeenCalledWith(expect.objectContaining({ laneKey: target.laneKey }))
+    expect(probe.mock.calls[0][0].laneKey).toBe(target.laneKey)
     expect(() => restarted.beginSpawn(target)).toThrow('KERNEL_STARTUP_FENCE')
   })
 

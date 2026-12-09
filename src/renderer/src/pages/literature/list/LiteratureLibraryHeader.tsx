@@ -1,3 +1,4 @@
+import { useLayoutEffect, useRef } from 'react'
 import type { LiteratureProject, LiteratureNavigation } from '../renderer-host'
 import { Button } from '@/components/ui/button'
 import type { LiteratureCollectionView } from '@aipoch/literature-library/contracts'
@@ -9,6 +10,7 @@ import { type LibrarySection } from './LiteratureLibrarySidebar'
 import { LiteratureSearchInput } from './LiteratureSearchInput'
 
 export function LiteratureLibraryHeader({
+  selectingSynthesisReferences = false,
   selectedCollection,
   selectedProject,
   section,
@@ -37,6 +39,7 @@ export function LiteratureLibraryHeader({
   projectItemCounts,
   exportCurrentScope
 }: {
+  selectingSynthesisReferences?: boolean
   selectedCollection: LiteratureCollectionView | undefined
   selectedProject: LiteratureProject | undefined
   section: LibrarySection
@@ -68,6 +71,10 @@ export function LiteratureLibraryHeader({
   exportCurrentScope: (format: ReferenceExportRequest['format']) => Promise<boolean>
 }): React.JSX.Element {
   const { t } = useTranslation()
+  const heading = useRef<HTMLHeadingElement>(null)
+  useLayoutEffect(() => {
+    if (selectingSynthesisReferences) heading.current?.focus()
+  }, [selectingSynthesisReferences])
   return (
     <div
       className={
@@ -77,14 +84,18 @@ export function LiteratureLibraryHeader({
       <div className="min-w-0 flex-1">
         <div className="flex w-fit max-w-full min-w-0 items-center gap-1.5">
           <h2
+            ref={heading}
+            tabIndex={selectingSynthesisReferences ? -1 : undefined}
             className="min-w-0 truncate text-2xl font-semibold tracking-tight"
             title={selectedProject?.name ?? selectedCollection?.name}
           >
-            {section === 'inbox'
-              ? t('Inbox')
-              : section === 'trash'
-                ? t('Trash')
-                : (selectedProject?.name ?? selectedCollection?.name ?? t('All references'))}
+            {selectingSynthesisReferences
+              ? t('Select references for synthesis notes')
+              : section === 'inbox'
+                ? t('Inbox')
+                : section === 'trash'
+                  ? t('Trash')
+                  : (selectedProject?.name ?? selectedCollection?.name ?? t('All references'))}
           </h2>
           {section === 'library' && selectedProject ? (
             <Button
@@ -101,19 +112,22 @@ export function LiteratureLibraryHeader({
           ) : null}
         </div>
         <p className="mt-1 text-sm text-muted-foreground">
-          {section === 'inbox'
-            ? t('Review discovered references before they enter your library.')
-            : section === 'trash'
-              ? t(
-                  'Restore references to edit, preview, or export them, or delete them permanently.'
-                )
-              : selectedProject
-                ? t('References linked to this project.')
-                : selectedCollection
-                  ? (selectedCollection.smart
-                      ? t('Smart collection')
-                      : selectedCollection.description) || t('References saved in this collection.')
-                  : t('Search and organize the references you use across projects.')}
+          {selectingSynthesisReferences
+            ? null
+            : section === 'inbox'
+              ? t('Review discovered references before they enter your library.')
+              : section === 'trash'
+                ? t(
+                    'Restore references to edit, preview, or export them, or delete them permanently.'
+                  )
+                : selectedProject
+                  ? t('References linked to this project.')
+                  : selectedCollection
+                    ? (selectedCollection.smart
+                        ? t('Smart collection')
+                        : selectedCollection.description) ||
+                      t('References saved in this collection.')
+                    : t('Search and organize the references you use across projects.')}
         </p>
       </div>
       <div
@@ -123,7 +137,7 @@ export function LiteratureLibraryHeader({
             : 'flex w-full min-w-0 shrink-0 flex-wrap items-center gap-2 sm:w-auto'
         }
       >
-        {showLiteratureReviewAction && reviewProjectId ? (
+        {!selectingSynthesisReferences && showLiteratureReviewAction && reviewProjectId ? (
           <Button
             type="button"
             className="literature-review-cta h-8 shrink-0 px-1.5 pr-3 shadow-card hover:bg-primary/90 active:translate-y-px active:shadow-none dark:shadow-none [@media(pointer:coarse)]:h-11"
@@ -154,7 +168,7 @@ export function LiteratureLibraryHeader({
             </span>
           </Button>
         ) : null}
-        {section === 'library' && !selectedCollection?.smart ? (
+        {!selectingSynthesisReferences && section === 'library' && !selectedCollection?.smart ? (
           <div>
             <input
               ref={importPdfInputRef}

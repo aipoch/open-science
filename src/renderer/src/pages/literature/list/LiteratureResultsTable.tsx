@@ -30,6 +30,7 @@ export function LiteratureResultsTable({
   smartTableBlocked,
   items,
   selectionStore,
+  preserveSelectionAcrossPages,
   visibleOrderedTableColumns,
   tableColumnLabels,
   rowNumbers,
@@ -54,6 +55,7 @@ export function LiteratureResultsTable({
   smartTableBlocked: boolean
   items: LiteratureItemView[]
   selectionStore: LiteratureSelectionStore
+  preserveSelectionAcrossPages?: boolean
   visibleOrderedTableColumns: ReturnType<typeof useLiteratureTable>['visibleOrderedTableColumns']
   tableColumnLabels: ReturnType<typeof useLiteratureTable>['tableColumnLabels']
   rowNumbers: Map<string, number>
@@ -101,6 +103,7 @@ export function LiteratureResultsTable({
                     itemIds={items.map((item) => item.id)}
                     label={t('Select all references')}
                     store={selectionStore}
+                    preserveOtherPages={preserveSelectionAcrossPages}
                     className="size-4"
                   />
                 </th>

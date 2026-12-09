@@ -188,8 +188,7 @@
     "src/renderer/src/pages/literature/synthesis/LiteratureSynthesisWorkspace.tsx",
     "src/renderer/src/pages/literature/synthesis/SynthesisCandidates.tsx",
     "src/renderer/src/pages/literature/synthesis/synthesis-state.ts",
-    "src/renderer/src/pages/literature/synthesis/LiteratureSynthesisWorkspace.test.tsx",
-    "src/renderer/src/pages/literature/synthesis/SynthesisReferenceSearch.tsx"
+    "src/renderer/src/pages/literature/synthesis/LiteratureSynthesisWorkspace.test.tsx"
   ],
   "interfacePaths": [
     "src/renderer/src/pages/literature/workflows/LiteratureBatchLookupDialog.tsx",

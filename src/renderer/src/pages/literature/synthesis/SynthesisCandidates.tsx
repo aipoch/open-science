@@ -1,4 +1,4 @@
-import { useEffect, useMemo, useState, type ReactNode } from 'react'
+import { useEffect, useMemo, useRef, useState } from 'react'
 import { useTranslation } from 'react-i18next'
 import { ChevronDown } from 'lucide-react'
 import { Button } from '@/components/ui/button'
@@ -22,7 +22,7 @@ export function SynthesisCandidates({
   titles,
   busy,
   append,
-  secondary,
+  onChangeReferences,
   onOpenSource,
   onDraftChange,
   onCancel,
@@ -33,7 +33,7 @@ export function SynthesisCandidates({
   titles: Record<string, string>
   busy: boolean
   append: boolean
-  secondary?: ReactNode
+  onChangeReferences?(): void
   onOpenSource?(candidate: SynthesisCandidate, initiator: HTMLButtonElement): void
   onDraftChange?(dirty: boolean): void
   onCancel(): void
@@ -41,11 +41,21 @@ export function SynthesisCandidates({
 }): React.JSX.Element {
   const { t } = useTranslation()
   const [title, setTitle] = useState('')
+  const [attemptedCreate, setAttemptedCreate] = useState(false)
+  const titleInput = useRef<HTMLInputElement>(null)
+  const excerptList = useRef<HTMLDivElement>(null)
+  const missingTitle = attemptedCreate && !title.trim()
   const [tagIds, setTagIds] = useState<string[]>([])
   const [tagQuery, setTagQuery] = useState('')
   const [query, setQuery] = useState('')
   const [selected, setSelected] = useState(() => new Set<string>())
   const [selectionLimitHit, setSelectionLimitHit] = useState(false)
+  const [previousCandidates, setPreviousCandidates] = useState(candidates)
+  if (previousCandidates !== candidates) {
+    setPreviousCandidates(candidates)
+    const available = new Set(candidates.map(candidateKey))
+    setSelected(new Set([...selected].filter((key) => available.has(key))))
+  }
   const dirty = Boolean(title.trim() || selected.size)
   useEffect(() => {
     onDraftChange?.(dirty)
@@ -89,6 +99,7 @@ export function SynthesisCandidates({
       if (!shownKeys.has(key)) hiddenSelectedCount++
     }
   }
+  const missingExcerpts = attemptedCreate && selectedCandidates.length === 0
   const remaining = Math.max(0, 100 - selected.size)
   const exceedsCapacity = hiddenSelectedCount + shownKeys.size > 100
   const selectShown = (): void => {
@@ -260,7 +271,20 @@ export function SynthesisCandidates({
             />
           ) : null}
         </div>
-        <div className="space-y-4">
+        <div
+          ref={excerptList}
+          className="space-y-4 scroll-mt-48"
+          tabIndex={-1}
+          role="group"
+          aria-label={t('Choose excerpts.')}
+          aria-invalid={missingExcerpts || undefined}
+          aria-describedby={missingExcerpts ? 'synthesis-excerpts-error' : undefined}
+        >
+          {missingExcerpts && (
+            <p id="synthesis-excerpts-error" role="alert" className="text-sm text-destructive">
+              {t('Select at least one excerpt.')}
+            </p>
+          )}
           {itemIds.map((itemId) => {
             const group = groups.get(itemId)!
             const paperCandidates = group.candidates
@@ -380,6 +404,10 @@ export function SynthesisCandidates({
           <label className="block scroll-mt-48 space-y-1 text-sm">
             <span>{t('Note title')}</span>
             <Input
+              ref={titleInput}
+              aria-required="true"
+              aria-invalid={missingTitle || undefined}
+              aria-describedby={missingTitle ? 'synthesis-title-error' : undefined}
               value={title}
               maxLength={300}
               disabled={busy}
@@ -387,27 +415,50 @@ export function SynthesisCandidates({
             />
           </label>
         ) : null}
-        {secondary ? (
-          <div className="rounded-lg border border-border bg-muted/20 p-3">{secondary}</div>
-        ) : null}
+        {missingTitle && (
+          <p id="synthesis-title-error" role="alert" className="text-sm text-destructive">
+            {t('Enter a note title.')}
+          </p>
+        )}
       </div>
-      <div className="relative z-20 flex shrink-0 justify-end gap-2 border-t border-border bg-background py-3">
+      <div className="relative z-20 flex shrink-0 flex-wrap items-center justify-end gap-2 border-t border-border bg-background py-3">
+        {onChangeReferences ? (
+          <Button variant="ghost" className="mr-auto" disabled={busy} onClick={onChangeReferences}>
+            {t('Change selected references')}
+          </Button>
+        ) : null}
         <Button variant="ghost" disabled={busy} onClick={onCancel}>
           {t('Cancel')}
         </Button>
         <Button
           title={t('Use selected excerpts')}
           disabled={
-            busy ||
-            (!append && !title.trim()) ||
-            selectedCandidates.length === 0 ||
-            selectedCandidates.length > 100
+            append && (busy || !selectedCandidates.length || selectedCandidates.length > 100)
           }
-          onClick={() => onConfirm(title.trim(), selectedCandidates)}
+          onClick={() => {
+            if (busy) return
+            if (!append) {
+              setAttemptedCreate(true)
+              if (!selectedCandidates.length) {
+                excerptList.current?.focus()
+                return
+              }
+              if (!title.trim()) {
+                titleInput.current?.focus()
+                return
+              }
+            }
+            if (selectedCandidates.length <= 100) onConfirm(title.trim(), selectedCandidates)
+          }}
         >
           {busy
             ? t('Saving…')
-            : `${append ? t('Append excerpts') : t('Create synthesis note')} (${selectedCandidates.length})`}
+            : append
+              ? `${t('Append excerpts')} (${selectedCandidates.length})`
+              : t('Create note ({{count}} excerpts)', {
+                  count: selectedCandidates.length,
+                  defaultValue_one: 'Create note ({{count}} excerpt)'
+                })}
         </Button>
       </div>
     </div>

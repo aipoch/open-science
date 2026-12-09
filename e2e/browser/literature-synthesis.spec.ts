@@ -18,7 +18,7 @@ test('two-paper selection, hidden tags, editing, source UI preview and Markdown 
   await page.keyboard.press('Escape')
   await expect(candidates.getByText('1 selected excerpt hidden by the filter')).toBeVisible()
   await page.screenshot({ path: testInfo.outputPath('synthesis-desktop-candidates.png') })
-  await candidates.getByRole('button', { name: /Create synthesis note.*2/i }).click()
+  await candidates.getByRole('button', { name: /Create note.*2/i }).click()
   const workspace = page.getByRole('dialog', { name: 'Synthesis notes', exact: true })
   const prose = workspace.getByRole('textbox', {
     name: /^(Overall analysis|Excerpt analysis)$/,
@@ -150,7 +150,7 @@ test('narrow viewport keeps keyboard editing, block movement and dirty cancellat
   const select = candidates.getByRole('button', { name: 'Select current results' })
   await select.focus()
   await select.press('Enter')
-  const confirm = candidates.getByRole('button', { name: /Create synthesis note.*1/i })
+  const confirm = candidates.getByRole('button', { name: /Create note.*1/i })
   await confirm.focus()
   await confirm.press('Enter')
   const workspace = page.getByRole('dialog', { name: 'Synthesis notes', exact: true })

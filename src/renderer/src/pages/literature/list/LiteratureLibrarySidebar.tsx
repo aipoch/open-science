@@ -41,6 +41,8 @@ type SidebarNavigation = {
   citationStylesOpen: boolean
   journalsOpen: boolean
   duplicatesOpen: boolean
+  synthesisOpen: boolean
+  leaveSynthesis: (navigate: () => void) => void
   selectSection: (section: Exclude<LibrarySection, 'library'>) => void
   selectLibrary: (collectionId?: string) => void
   selectProject: (projectId: string) => void
@@ -85,6 +87,8 @@ export function LiteratureLibrarySidebar({
     citationStylesOpen,
     journalsOpen,
     duplicatesOpen,
+    synthesisOpen,
+    leaveSynthesis,
     selectSection,
     selectLibrary,
     selectProject,
@@ -93,6 +97,8 @@ export function LiteratureLibrarySidebar({
     openCitationStyles,
     openSynthesisNotes
   } = navigation
+  const showReferenceSelection =
+    !citationStylesOpen && !journalsOpen && !duplicatesOpen && !synthesisOpen
   const { inboxPendingCount, libraryCountRevision, projectItemCounts, duplicateCountRef } = counts
   return (
     <LiteratureSidebarState>
@@ -155,7 +161,7 @@ export function LiteratureLibrarySidebar({
                   type="button"
                   className={navButtonClassName}
                   aria-label={returnLabel}
-                  onClick={() => returnFromLibrary('user')}
+                  onClick={() => leaveSynthesis(() => returnFromLibrary('user'))}
                 >
                   <ArrowLeft className="size-4" aria-hidden="true" />
                   {!sidebarCollapsed ? <span>{returnLabel}</span> : null}
@@ -173,21 +179,10 @@ export function LiteratureLibrarySidebar({
                     type="button"
                     className={cn(
                       navButtonClassName,
-                      !citationStylesOpen &&
-                        !journalsOpen &&
-                        !duplicatesOpen &&
-                        section === 'inbox' &&
-                        'bg-bg-300 font-medium'
+                      showReferenceSelection && section === 'inbox' && 'bg-bg-300 font-medium'
                     )}
                     aria-current={
-                      !citationStylesOpen &&
-                      !journalsOpen &&
-                      !citationStylesOpen &&
-                      !journalsOpen &&
-                      !duplicatesOpen &&
-                      section === 'inbox'
-                        ? 'page'
-                        : undefined
+                      showReferenceSelection && section === 'inbox' ? 'page' : undefined
                     }
                     aria-label={t('Inbox')}
                     onClick={() => selectSection('inbox')}
@@ -216,9 +211,7 @@ export function LiteratureLibrarySidebar({
                     type="button"
                     className={cn(
                       navButtonClassName,
-                      !citationStylesOpen &&
-                        !journalsOpen &&
-                        !duplicatesOpen &&
+                      showReferenceSelection &&
                         section === 'library' &&
                         !collectionId &&
                         !projectId &&
@@ -226,12 +219,7 @@ export function LiteratureLibrarySidebar({
                     )}
                     ref={libraryEntryRef}
                     aria-current={
-                      !citationStylesOpen &&
-                      !journalsOpen &&
-                      !duplicatesOpen &&
-                      section === 'library' &&
-                      !collectionId &&
-                      !projectId
+                      showReferenceSelection && section === 'library' && !collectionId && !projectId
                         ? 'page'
                         : undefined
                     }
@@ -249,7 +237,8 @@ export function LiteratureLibrarySidebar({
                 <LiteratureSidebarHint label={t('Synthesis notes')} collapsed={sidebarCollapsed}>
                   <button
                     type="button"
-                    className={navButtonClassName}
+                    className={cn(navButtonClassName, synthesisOpen && 'bg-bg-300 font-medium')}
+                    aria-current={synthesisOpen ? 'page' : undefined}
                     aria-label={t('Synthesis notes')}
                     onClick={openSynthesisNotes}
                   >
@@ -277,16 +266,10 @@ export function LiteratureLibrarySidebar({
                     type="button"
                     className={cn(
                       navButtonClassName,
-                      !citationStylesOpen &&
-                        !journalsOpen &&
-                        !duplicatesOpen &&
-                        section === 'trash' &&
-                        'bg-bg-300 font-medium'
+                      showReferenceSelection && section === 'trash' && 'bg-bg-300 font-medium'
                     )}
                     aria-current={
-                      !citationStylesOpen && !journalsOpen && !duplicatesOpen && section === 'trash'
-                        ? 'page'
-                        : undefined
+                      showReferenceSelection && section === 'trash' ? 'page' : undefined
                     }
                     aria-label={t('Trash')}
                     onClick={() => selectSection('trash')}
@@ -330,18 +313,12 @@ export function LiteratureLibrarySidebar({
                         type="button"
                         className={cn(
                           navButtonClassName,
-                          !citationStylesOpen &&
-                            !journalsOpen &&
-                            !duplicatesOpen &&
+                          showReferenceSelection &&
                             projectId === project.id &&
                             'bg-bg-300 font-medium'
                         )}
                         aria-current={
-                          !citationStylesOpen &&
-                          !journalsOpen &&
-                          !citationStylesOpen &&
-                          !journalsOpen &&
-                          !duplicatesOpen &&
+                          showReferenceSelection &&
                           section === 'library' &&
                           projectId === project.id
                             ? 'page'
@@ -410,14 +387,12 @@ export function LiteratureLibrarySidebar({
                         type="button"
                         className={cn(
                           navButtonClassName,
-                          !duplicatesOpen &&
+                          showReferenceSelection &&
                             collectionId === collection.id &&
                             'bg-bg-300 font-medium'
                         )}
                         aria-current={
-                          !citationStylesOpen &&
-                          !journalsOpen &&
-                          !duplicatesOpen &&
+                          showReferenceSelection &&
                           section === 'library' &&
                           collectionId === collection.id
                             ? 'page'

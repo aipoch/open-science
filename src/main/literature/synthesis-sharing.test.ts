@@ -49,25 +49,18 @@ const draft: PdfNativeAnnotationDraft = {
     coordinateVersion: 1
   }
 }
-beforeEach(async () => {
-  root = await mkdtemp(join(tmpdir(), 'synthesis-sharing-'))
-  client = createProjectDbClient(root)
-  await migrateApplicationDatabase(client)
-  await client.project.create({ data: { id: 'project', name: 'Project' } })
-  await client.contentBlob.create({
-    data: { id: 'blob', checksum, storageKey: 'blob.pdf', sizeBytes: 100n, state: 'available' }
-  })
+async function createPaper(itemId: string, title: string, pdf: PdfAnnotationSource): Promise<void> {
   await client.literatureItem.create({
     data: {
-      id: 'paper',
+      id: itemId,
       itemType: 'journalArticle',
-      title: 'Paper',
+      title,
       attachments: {
         create: {
-          id: 'attachment',
+          id: pdf.sourceFileId,
           versions: {
             create: {
-              id: 'library-version',
+              id: pdf.versionId,
               contentBlobId: 'blob',
               versionNumber: 1,
               filename: 'paper.pdf',
@@ -80,6 +73,16 @@ beforeEach(async () => {
       }
     }
   })
+}
+beforeEach(async () => {
+  root = await mkdtemp(join(tmpdir(), 'synthesis-sharing-'))
+  client = createProjectDbClient(root)
+  await migrateApplicationDatabase(client)
+  await client.project.create({ data: { id: 'project', name: 'Project' } })
+  await client.contentBlob.create({
+    data: { id: 'blob', checksum, storageKey: 'blob.pdf', sizeBytes: 100n, state: 'available' }
+  })
+  await createPaper('paper', 'Paper', target)
   annotations = new PdfAnnotationRepository(async () => client)
 })
 afterEach(async () => {
@@ -194,4 +197,39 @@ it('keeps shared annotation aliases navigable without changing snapshots or admi
     sourceStatus: 'unavailable',
     snapshot: { annotationId: retired }
   })
+})
+
+it('uses the original literature binding when selected and a shared binding otherwise', async () => {
+  const other = {
+    ...target,
+    versionId: 'a-version',
+    sourceFileId: 'other-file',
+    path: 'literature-attachment-version:a-version'
+  }
+  await createPaper('other', 'Other paper', other)
+  const id = await importNative(target, 'a')
+  const preview = await annotations.previewSharing(target, other, [draft], 'other')
+  await client.$transaction((tx) =>
+    annotations.commitSharing(tx, target, other, 100, [draft], 'other', preview.token, [])
+  )
+  const sources = new LiteratureSynthesisSources(
+    async () => client,
+    annotations,
+    new LiteratureCatalog(async () => client)
+  )
+  for (const { selection, itemId, title, pdf } of [
+    { selection: ['other', 'paper'], itemId: 'paper', title: 'Paper', pdf: target },
+    { selection: ['other'], itemId: 'other', title: 'Other paper', pdf: other }
+  ]) {
+    const { candidates } = await sources.candidates(selection)
+    expect(candidates).toMatchObject([
+      {
+        annotationId: id,
+        itemId,
+        versionId: pdf.versionId,
+        bibliography: { itemId, title },
+        annotation: { target: { source: pdf } }
+      }
+    ])
+  }
 })

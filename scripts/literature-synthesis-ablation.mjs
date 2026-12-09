@@ -11,7 +11,6 @@ const store = 'src/main/literature/synthesis-store.ts'
 const workspace = 'src/renderer/src/pages/literature/synthesis/LiteratureSynthesisWorkspace.tsx'
 const pdf = 'src/renderer/src/pages/workspace/previews/renderers/PdfPreview.tsx'
 const contract = 'src/shared/literature-synthesis.ts'
-const referenceSearch = 'src/renderer/src/pages/literature/synthesis/SynthesisReferenceSearch.tsx'
 const variants = [
   { name: 'baseline', control: true },
   {
@@ -38,21 +37,6 @@ const variants = [
     to: 'authors: z.string().max(20000),\n    year:',
     witness: 'preserves a large collaboration author list within the existing byte budgets',
     witnessError: 'Too big: expected string to have <=20000 characters'
-  },
-  {
-    name: 'retain-search-state-after-candidate-cancel',
-    file: workspace,
-    replacements: [
-      {
-        from: '                        <SynthesisReferenceSearch\n                          itemIds={candidateState.itemIds}\n                          disabled={busy}\n                          onAdd={addReference}\n                        />',
-        to: ''
-      },
-      {
-        from: "            {mode === 'candidates' && candidateState ? (",
-        to: "            <div hidden={mode !== 'candidates'}><SynthesisReferenceSearch itemIds={candidateState?.itemIds ?? []} disabled={busy} onAdd={addReference} /></div>\n            {mode === 'candidates' && candidateState ? ("
-      }
-    ],
-    witness: 'discards an earlier reference search after canceling'
   },
   {
     name: 'without-export-revision-check',
@@ -262,7 +246,7 @@ const variants = [
     witnessError: '[]'
   }
 ]
-const files = [service, sources, store, workspace, pdf, contract, referenceSearch]
+const files = [service, sources, store, workspace, pdf, contract]
 const hash = (file) => createHash('sha256').update(readFileSync(file)).digest('hex')
 const tests = [
   'src/main/literature/synthesis.test.ts',

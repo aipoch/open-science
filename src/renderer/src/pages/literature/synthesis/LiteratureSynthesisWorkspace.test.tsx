@@ -13,7 +13,6 @@ import {
 } from '../../../../../shared/literature-synthesis'
 import { LiteratureSynthesisWorkspace } from './LiteratureSynthesisWorkspace'
 import { SynthesisCandidates } from './SynthesisCandidates'
-import { SynthesisReferenceSearch } from './SynthesisReferenceSearch'
 import { editableBlocks, readSynthesisCandidates } from './synthesis-state'
 
 vi.mock('react-i18next', () => ({
@@ -74,7 +73,6 @@ const baseNote = (): SynthesisNote => ({
 })
 const baseExcerpt = (): SynthesisExcerpt =>
   baseNote().blocks.find((block) => block.type === 'excerpt')!
-const search = vi.fn()
 const synthesis =
   vi.fn<(request: LiteratureSynthesisRequest) => Promise<LiteratureSynthesisResult>>()
 const preview = vi.fn<LiteratureRendererHost['PdfAnnotationPreviewDialog']>(() => null)
@@ -84,7 +82,7 @@ const saveBlobFile = vi.fn<LiteratureRendererHost['api']['saveBlobFile']>(async 
 }))
 const { render } = createLiteratureTestRenderer({
   api: {
-    literature: { synthesis, search },
+    literature: { synthesis },
     saveBlobFile
   } as unknown as LiteratureRendererHost['api'],
   createBookmarkPreviewItem: bookmark,
@@ -243,9 +241,7 @@ it('keeps an empty notes collection distinct from a search with no matches', asy
     target: { value: 'anything' }
   })
   expect(screen.queryByText('No synthesis notes match this search.')).toBeNull()
-  expect(
-    screen.getByRole('button', { name: 'Create from selected references' }).hasAttribute('disabled')
-  ).toBe(false)
+  expect(screen.getByRole('button', { name: 'New note' }).hasAttribute('disabled')).toBe(false)
 })
 it('searches note summaries by paper title, author and tag metadata', async () => {
   const note = baseNote()
@@ -474,6 +470,23 @@ it('checks current source availability before preview and never opens an unavail
     blockId: 'excerpt'
   })
   expect(synthesis.mock.calls.filter(([request]) => request.action === 'read')).toHaveLength(1)
+})
+it('opens the library picker from New note and loads the confirmed references', async () => {
+  const onSelectReferences = vi.fn<(ids: string[], confirm: (ids: string[]) => void) => void>()
+  render(
+    <LiteratureSynthesisWorkspace
+      onSelectReferences={onSelectReferences}
+      resolveSelectedItemIds={async () => []}
+      onClose={vi.fn()}
+    />
+  )
+  const start = await screen.findByRole('button', { name: 'New note' })
+  await vi.waitFor(() => expect(start.hasAttribute('disabled')).toBe(false))
+  fireEvent.click(start)
+  const [ids, confirm] = onSelectReferences.mock.calls[0]
+  expect(ids).toEqual([])
+  act(() => confirm(['paper-1']))
+  await screen.findByText('Quote annotation-1')
 })
 it('rejects more than 50 selected papers without truncating or requesting candidates', async () => {
   render(
@@ -1061,7 +1074,7 @@ it('creates a note from checked snapshots and exports saved Markdown through the
     target: { value: 'Cross-paper synthesis' }
   })
   fireEvent.click(screen.getByRole('checkbox'))
-  fireEvent.click(screen.getByRole('button', { name: 'Create synthesis note (1)' }))
+  fireEvent.click(screen.getByRole('button', { name: 'Create note (1 excerpts)' }))
   await screen.findByRole('textbox', { name: /^(Overall|Excerpt) analysis$/ })
   expect(synthesis).toHaveBeenCalledWith({
     action: 'create',
@@ -1115,18 +1128,14 @@ it('opens a clean direct analysis input for an excerpt-only note and drops empty
   await screen.findByText('Choose excerpts.')
   const quote = await screen.findByText('Quote annotation-1')
   const titleInput = screen.getByRole('textbox', { name: 'Note title' })
-  const searchToggle = screen.getByText('Add reference')
   expect(
     Boolean(quote.compareDocumentPosition(titleInput) & Node.DOCUMENT_POSITION_FOLLOWING)
-  ).toBe(true)
-  expect(
-    Boolean(titleInput.compareDocumentPosition(searchToggle) & Node.DOCUMENT_POSITION_FOLLOWING)
   ).toBe(true)
   fireEvent.change(titleInput, {
     target: { value: 'Direct analysis' }
   })
   fireEvent.click(screen.getByRole('checkbox'))
-  fireEvent.click(screen.getByRole('button', { name: 'Create synthesis note (1)' }))
+  fireEvent.click(screen.getByRole('button', { name: 'Create note (1 excerpts)' }))
   const analysis = await screen.findByRole('textbox', { name: /^(Overall|Excerpt) analysis$/ })
   expect((analysis as HTMLTextAreaElement).value).toBe('')
   await vi.waitFor(() => expect(document.activeElement).toBe(analysis))
@@ -1880,56 +1889,38 @@ it('submits an alias and new excerpt at 199 blocks so the durable canonical coun
   await screen.findByRole('textbox', { name: 'Overall analysis' })
   expect(screen.getByRole('button', { name: 'Save' })).not.toBeNull()
 })
-it('deduplicates shared annotations when adding another reference before selecting visible excerpts', async () => {
-  const shared = { ...candidate('paper-2'), versionId: 'another-version' }
-  search.mockResolvedValue({
-    entries: [{ id: 'paper-2', item: { title: 'Shared attachment owner' } }]
-  })
+it('keeps the title and surviving excerpts when updating the selected references', async () => {
+  const onSelectReferences = vi.fn<(ids: string[], confirm: (ids: string[]) => void) => void>()
   synthesis.mockImplementation(async (request) => {
     if (request.action === 'list') return { action: 'list', notes: [] }
     if (request.action === 'candidates')
       return {
         action: 'candidates',
-        candidates: request.itemIds[0] === 'paper-2' ? [shared] : [candidate()]
+        candidates: request.itemIds.map((id) => candidate(id, 'annotation-' + id))
       }
-    if (request.action === 'create') return { action: 'create', note: baseNote() }
     throw new Error('Unexpected test request')
   })
   render(
     <LiteratureSynthesisWorkspace
       createFromSelection
-      resolveSelectedItemIds={async () => ['paper-1']}
+      onSelectReferences={onSelectReferences}
+      resolveSelectedItemIds={async () => ['paper-1', 'paper-2']}
       onClose={vi.fn()}
     />
   )
-  const searchToggle = await screen.findByText('Add reference')
-  const searchSection = searchToggle.closest('details') as HTMLDetailsElement
-  expect(searchSection.open).toBe(false)
-  fireEvent.click(searchToggle)
-  expect(searchSection.open).toBe(true)
-  await screen.findByRole('button', { name: 'Find references' })
-  expect(
-    screen.getByText('Search your library for references to add to this synthesis note.')
-  ).not.toBeNull()
-  expect(
-    screen.getByRole('textbox', { name: 'Find references to add' }).getAttribute('aria-describedby')
-  ).toBe('synthesis-reference-search-help')
-  fireEvent.click(screen.getByRole('button', { name: 'Find references' }))
-  fireEvent.click(await screen.findByRole('button', { name: 'Shared attachment owner' }))
-  await screen.findByText(
-    'No unique annotations found for this reference. Shared PDF annotations appear once.'
-  )
-  expect(screen.getAllByRole('checkbox')).toHaveLength(1)
-  fireEvent.change(screen.getByRole('textbox', { name: 'Note title' }), {
-    target: { value: 'Shared source' }
-  })
+  await screen.findByText('Quote annotation-paper-1')
   fireEvent.click(screen.getByRole('button', { name: 'Select current results' }))
-  fireEvent.click(screen.getByRole('button', { name: 'Create synthesis note (1)' }))
-  await screen.findByRole('textbox', { name: /^(Overall|Excerpt) analysis$/ })
-  const createRequest = synthesis.mock.calls
-    .map(([request]) => request)
-    .find((request) => request.action === 'create')
-  expect(createRequest?.action === 'create' && createRequest.excerpts).toHaveLength(1)
+  const title = screen.getByRole('textbox', { name: 'Note title' }) as HTMLInputElement
+  fireEvent.change(title, { target: { value: 'Shared source' } })
+  fireEvent.click(screen.getByRole('button', { name: 'Change selected references' }))
+  const [ids, confirm] = onSelectReferences.mock.calls[0]
+  expect(ids).toEqual(['paper-1', 'paper-2'])
+  act(() => confirm(['paper-2', 'paper-3']))
+  await screen.findByText('Quote annotation-paper-3')
+  expect(title.value).toBe('Shared source')
+  const checkboxes = screen.getAllByRole<HTMLInputElement>('checkbox')
+  expect(checkboxes.map((checkbox) => checkbox.checked)).toEqual([true, false])
+  expect(screen.getByRole('button', { name: 'Create note (1 excerpts)' })).not.toBeNull()
 })
 it('shows region-selected source text as an immutable excerpt', () => {
   const region = candidate()
@@ -2186,16 +2177,15 @@ it('creates two distinct notes after two confirmed submissions with identical in
     />
   )
   for (let index = 0; index < 2; index++) {
-    await screen.findByRole('button', { name: 'Create synthesis note (0)' })
+    await screen.findByRole('button', { name: 'Create note (0 excerpts)' })
     fireEvent.change(screen.getByRole('textbox', { name: 'Note title' }), {
       target: { value: 'Identical requested title' }
     })
     fireEvent.click(screen.getByRole('checkbox'))
-    fireEvent.click(screen.getByRole('button', { name: 'Create synthesis note (1)' }))
+    fireEvent.click(screen.getByRole('button', { name: 'Create note (1 excerpts)' }))
     await screen.findByRole('textbox', { name: /^(Overall|Excerpt) analysis$/ })
     fireEvent.click(screen.getByRole('button', { name: 'Back to synthesis notes' }))
-    if (index === 0)
-      fireEvent.click(screen.getByRole('button', { name: 'Create from selected references' }))
+    if (index === 0) fireEvent.click(screen.getByRole('button', { name: 'New note' }))
   }
   expect(creates).toHaveLength(2)
   expect(creates[0].requestId).not.toBe(creates[1].requestId)
@@ -2240,7 +2230,7 @@ it('disables the candidate title while its create request is pending', async () 
   const title = await screen.findByRole('textbox', { name: 'Note title' })
   fireEvent.change(title, { target: { value: 'Submitted title' } })
   fireEvent.click(screen.getByRole('checkbox'))
-  fireEvent.click(screen.getByRole('button', { name: 'Create synthesis note (1)' }))
+  fireEvent.click(screen.getByRole('button', { name: 'Create note (1 excerpts)' }))
   await vi.waitFor(() => expect(completeCreate).toBeDefined())
   expect((title as HTMLInputElement).disabled).toBe(true)
   completeCreate!({ action: 'create', note: { ...baseNote(), title: 'Submitted title' } })
@@ -2512,12 +2502,12 @@ it('waits for the initial list before creating so a late empty list cannot remov
   })
   expect(completeList).toBeDefined()
   expect(candidateReads).toBe(0)
-  expect(screen.queryByRole('button', { name: 'Create synthesis note (0)' })).toBeNull()
+  expect(screen.queryByRole('button', { name: 'Create note (0 excerpts)' })).toBeNull()
   completeList!({ action: 'list', notes: [] })
   const title = await screen.findByRole('textbox', { name: 'Note title' })
   fireEvent.change(title, { target: { value: 'Newly created synthesis' } })
   fireEvent.click(screen.getByRole('checkbox'))
-  fireEvent.click(screen.getByRole('button', { name: 'Create synthesis note (1)' }))
+  fireEvent.click(screen.getByRole('button', { name: 'Create note (1 excerpts)' }))
   await screen.findByRole('textbox', { name: /^(Overall|Excerpt) analysis$/ })
   fireEvent.click(screen.getByRole('button', { name: 'Back to synthesis notes' }))
   expect(screen.getByRole('button', { name: 'Newly created synthesis' })).not.toBeNull()
@@ -2546,128 +2536,8 @@ it('keeps initial list failures in the notes view with a working refresh retry',
   )
   await screen.findByText('Synthesis notes could not be loaded.')
   expect(candidateReads).toBe(0)
-  expect(screen.queryByRole('button', { name: 'Create synthesis note (0)' })).toBeNull()
+  expect(screen.queryByRole('button', { name: 'Create note (0 excerpts)' })).toBeNull()
   fireEvent.click(screen.getByRole('button', { name: 'Retry' }))
   await screen.findByRole('button', { name: 'Synthesis draft' })
   expect(listReads).toBe(2)
 })
-
-it('discards an earlier reference search after canceling and reopening the candidate picker', async () => {
-  let completeSearch:
-    ((result: { entries: Array<{ id: string; item: { title: string } }> }) => void) | undefined
-  search.mockImplementationOnce(
-    () =>
-      new Promise((resolve) => {
-        completeSearch = resolve
-      })
-  )
-  render(
-    <LiteratureSynthesisWorkspace
-      createFromSelection
-      resolveSelectedItemIds={async () => ['paper-1']}
-      onClose={vi.fn()}
-    />
-  )
-  await screen.findByText('Add reference')
-  fireEvent.click(screen.getByText('Add reference'))
-  fireEvent.change(await screen.findByRole('textbox', { name: 'Find references to add' }), {
-    target: { value: 'Previous candidate session' }
-  })
-  fireEvent.click(screen.getByRole('button', { name: 'Find references' }))
-  await vi.waitFor(() => expect(completeSearch).toBeDefined())
-  expect((screen.getByRole('button', { name: 'Cancel' }) as HTMLButtonElement).disabled).toBe(false)
-  fireEvent.click(screen.getByRole('button', { name: 'Cancel' }))
-  fireEvent.click(screen.getByRole('button', { name: 'Create from selected references' }))
-  const nextQuery = await screen.findByRole('textbox', { name: 'Find references to add' })
-  expect((nextQuery as HTMLInputElement).value).toBe('')
-  await act(async () => {
-    completeSearch!({
-      entries: [{ id: 'stale-result', item: { title: 'Old session search result' } }]
-    })
-  })
-  expect(screen.queryByRole('button', { name: 'Old session search result' })).toBeNull()
-  expect(
-    (screen.getByRole('button', { name: 'Find references' }) as HTMLButtonElement).disabled
-  ).toBe(false)
-})
-
-it('clears an earlier reference result when a new query fails and retries only the current query', async () => {
-  const onAdd = vi.fn()
-  search.mockResolvedValueOnce({ entries: [{ id: 'a', item: { title: 'Result A' } }] })
-  search.mockRejectedValueOnce(new Error('Query B unavailable'))
-  search.mockResolvedValueOnce({ entries: [{ id: 'b', item: { title: 'Result B' } }] })
-  render(<SynthesisReferenceSearch itemIds={[]} disabled={false} onAdd={onAdd} />)
-  const query = screen.getByRole('textbox', { name: 'Find references to add' })
-  fireEvent.change(query, { target: { value: 'Query A' } })
-  fireEvent.click(screen.getByRole('button', { name: 'Find references' }))
-  await screen.findByRole('button', { name: 'Result A' })
-  fireEvent.change(query, { target: { value: 'Query B' } })
-  expect(screen.queryByRole('button', { name: 'Result A' })).toBeNull()
-  fireEvent.click(screen.getByRole('button', { name: 'Find references' }))
-  await screen.findByText('References could not be loaded.')
-  expect(screen.queryByRole('button', { name: 'Result A' })).toBeNull()
-  expect(screen.queryByText('No matching references')).toBeNull()
-  fireEvent.click(screen.getByRole('button', { name: 'Retry' }))
-  fireEvent.click(await screen.findByRole('button', { name: 'Result B' }))
-  expect(onAdd).toHaveBeenCalledExactlyOnceWith('b')
-  expect(search.mock.calls.slice(-3).map(([request]) => request.query)).toEqual([
-    'Query A',
-    'Query B',
-    'Query B'
-  ])
-})
-
-it('shows an empty reference search result only after the current query succeeds without matches', async () => {
-  search.mockResolvedValueOnce({ entries: [] })
-  render(<SynthesisReferenceSearch itemIds={[]} disabled={false} onAdd={vi.fn()} />)
-  expect(screen.queryByText('No matching references')).toBeNull()
-  const query = screen.getByRole('textbox', { name: 'Find references to add' })
-  fireEvent.change(query, { target: { value: 'No paper' } })
-  fireEvent.click(screen.getByRole('button', { name: 'Find references' }))
-  expect((await screen.findByRole('status')).textContent).toBe('No matching references')
-  fireEvent.change(query, { target: { value: 'Another query' } })
-  expect(screen.queryByText('No matching references')).toBeNull()
-})
-
-it.each(['success', 'failure'] as const)(
-  'ignores a late reference search %s after the query changes',
-  async (outcome) => {
-    let resolveEarlier!: (page: unknown) => void
-    let rejectEarlier!: (failure: Error) => void
-    search.mockImplementationOnce(
-      () =>
-        new Promise((resolve, reject) => {
-          resolveEarlier = resolve
-          rejectEarlier = reject
-        })
-    )
-    let resolveCurrent!: (page: unknown) => void
-    search.mockImplementationOnce(
-      () =>
-        new Promise((resolve) => {
-          resolveCurrent = resolve
-        })
-    )
-    render(<SynthesisReferenceSearch itemIds={[]} disabled={false} onAdd={vi.fn()} />)
-    const query = screen.getByRole('textbox', { name: 'Find references to add' })
-    fireEvent.change(query, { target: { value: 'Query A' } })
-    fireEvent.click(screen.getByRole('button', { name: 'Find references' }))
-    fireEvent.change(query, { target: { value: 'Query B' } })
-    fireEvent.click(screen.getByRole('button', { name: 'Find references' }))
-    const submit = screen.getByRole('button', { name: 'Find references' }) as HTMLButtonElement
-    expect(submit.disabled).toBe(true)
-    await act(async () => {
-      if (outcome === 'success')
-        resolveEarlier({ entries: [{ id: 'a', item: { title: 'Late result A' } }] })
-      else rejectEarlier(new Error('Late failure A'))
-    })
-    expect(screen.queryByRole('button', { name: 'Late result A' })).toBeNull()
-    expect(screen.queryByText('References could not be loaded.')).toBeNull()
-    expect(submit.disabled).toBe(true)
-    await act(async () => {
-      resolveCurrent({ entries: [{ id: 'b', item: { title: 'Current result B' } }] })
-    })
-    expect(screen.getByRole('button', { name: 'Current result B' })).not.toBeNull()
-    expect(submit.disabled).toBe(false)
-  }
-)

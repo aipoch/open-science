@@ -42,7 +42,7 @@ it('stages dynamically loaded connector providers in the desktop backend', () =>
 })
 
 it('bundles desktop JS while preserving incoming type references and ambient declarations', async () => {
-  const stage = await mkdtemp(join(tmpdir(), 'desktop-module-stage-'))
+  const stage = await mkdtemp(join(await realpath(tmpdir()), 'desktop-module-stage-'))
   const pkg = join(stage, 'node_modules/@aipoch/pdf-translation')
   const dist = join(pkg, 'dist')
   try {

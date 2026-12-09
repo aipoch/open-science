@@ -51,13 +51,15 @@ export const LiteratureSelectPageCheckbox = ({
   disabled,
   itemIds,
   label,
-  store
+  store,
+  preserveOtherPages = false
 }: Readonly<{
   className?: string
   disabled?: boolean
   itemIds: readonly string[]
   label: string
   store: LiteratureSelectionStore
+  preserveOtherPages?: boolean
 }>): React.JSX.Element => {
   const selectedCount = useSyncExternalStore(
     store.subscribe,
@@ -78,7 +80,15 @@ export const LiteratureSelectPageCheckbox = ({
       checked={allSelected}
       disabled={disabled}
       onChange={() => {
-        if (store.getSnapshot().allMatchingSelected || allSelected) store.clear()
+        const snapshot = store.getSnapshot()
+        if (preserveOtherPages && !snapshot.allMatchingSelected) {
+          const next = new Set(snapshot.selectedIds)
+          for (const id of itemIds) {
+            if (allSelected) next.delete(id)
+            else next.add(id)
+          }
+          store.replace(next)
+        } else if (snapshot.allMatchingSelected || allSelected) store.clear()
         else store.replace(itemIds)
       }}
       aria-label={label}

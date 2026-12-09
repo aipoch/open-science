@@ -221,7 +221,7 @@ for custom profiles, available tools and permissions.
 
 | Task              | How it works                                                                                                                                           |
 | ----------------- | ------------------------------------------------------------------------------------------------------------------------------------------------------ |
-| Review literature | Import references from Zotero, screen papers against your criteria, and open the source PDFs to check a finding.                                       |
+| Review literature | Import from Zotero, screen papers, check source PDFs, and organize excerpts in a synthesis note.                       |
 | Analyze data      | Run Python or R in a Notebook and inspect the resulting tables and figures alongside the source files.                                                 |
 | Trace a result    | Open a file version in **Provenance** to inspect its inputs, code, and execution history. Rerun it when the recipe, inputs, and runtime are available. |
 | Hand off a result | Share a [`.science` package](#share-your-research) so others can inspect the recorded steps and file versions behind a result.                         |
