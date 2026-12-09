@@ -57,6 +57,8 @@
 - Importing a package into a project without a preset no longer runs straight through: the destination can be chosen, the summary reviewed, and the import confirmed. The progress overlay can be closed and reopened, and a local browser import no longer times out while you are still choosing a project. (#4945)
 - A pasted `.science` package is now imported instead of being attached as an ordinary file. A drop and a paste take the same route, a clipboard file without a filesystem path is staged through the managed upload boundary, and an ordinary file paste still becomes an attachment. (#4977)
 - One unreadable image no longer cancels the whole turn. The image is replaced with a notice that names the file, the other attachments still reach the model, and the agent is asked to tell you which file to replace. The attachment chip carries a warning marker that survives a reload. (#4979)
+- An OpenCode conversation no longer loses its Notebook tools after switching specialists or resuming, so the model can still read and edit the draft it started with. When the Notebook cannot be reached, the existing **Retry** action checks it again and continues the same turn. (#4727)
+- A scheduled run's date and time can no longer be set to a value that cannot exist, such as a six-digit year or the 31st of February. The date and time fields now open a calendar with month navigation and a **Today** shortcut in the target time zone, and the minutes, run count and timeout fields no longer lose their value when you clear them. (#4981)
 
 ## 🙏 Acknowledgements
 
