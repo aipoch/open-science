@@ -10,6 +10,7 @@ import {
   agentGuideUri,
   agentInputSchema,
   invokeAgentCapability,
+  listAgentCapabilities,
   listMcpCapabilities
 } from './agent-adapter.mjs'
 import { mcpServerName } from './agent-mcp-groups.mjs'
@@ -20,6 +21,10 @@ import {
   registerMcpGroup
 } from './agent-mcp-readiness.mjs'
 import { connectToOpenScience, OpenScienceApiError } from './index.mjs'
+import { resolveConfigRoot } from './config-root.mjs'
+import { validateConnectedService } from './upgrade-diagnostics.mjs'
+import { getServiceStatus } from './service-control.mjs'
+import { resolve } from 'node:path'
 
 const logMcpDiagnostic = (message, error) => {
   const detail = error instanceof Error ? `${error.name}: ${error.message}` : String(error)
@@ -40,6 +45,22 @@ const toolResult = (structuredContent, isError = false) => ({
   structuredContent
 })
 
+const sameServiceInstance = (left, right) =>
+  Boolean(
+    left &&
+    right &&
+    left.pid === right.pid &&
+    left.port === right.port &&
+    left.generation === right.generation
+  )
+
+const clientMatchesService = (client, service) =>
+  !client ||
+  (typeof client.configRoot === 'string' &&
+    typeof service?.profile === 'string' &&
+    sameServiceInstance(client.serviceInstance, service.verifiedInstance) &&
+    resolve(client.configRoot) === resolve(service.profile))
+
 export const createResearchMcpServer = ({
   configRoot,
   version,
@@ -47,7 +68,13 @@ export const createResearchMcpServer = ({
   probe = connect,
   group,
   getRegistryRoot = () => configRoot,
-  beforeCall
+  beforeCall,
+  onToolsListed,
+  onReadOnlyCallSucceeded,
+  observeService = getServiceStatus,
+  startService,
+  stopService,
+  restartService
 }) => {
   const server = new McpServer({ name: mcpServerName(group), version })
   const lifetime = new AbortController()
@@ -64,10 +91,25 @@ export const createResearchMcpServer = ({
   }))
   // Validate in the adapter so invalid arguments get the same structured errors as CLI.
   server.server.registerCapabilities({ tools: {} })
-  server.server.setRequestHandler(ListToolsRequestSchema, () => ({ tools }))
+  server.server.setRequestHandler(ListToolsRequestSchema, async () => {
+    await onToolsListed?.({ names: tools.map(({ name }) => name) })
+    return { tools }
+  })
   server.server.setRequestHandler(CallToolRequestSchema, async ({ params }, extra) => {
     const signal = AbortSignal.any([lifetime.signal, extra.signal])
     try {
+      const capability = capabilities.find((entry) => entry.name === params.name)
+      const entry = listAgentCapabilities('mcp').find(({ name }) => name === params.name)
+      const observeReadOnlyCall =
+        capability?.annotations?.readOnlyHint === true &&
+        (entry?.local !== true ||
+          params.name === 'get_service_status' ||
+          (params.name === 'list_capabilities' && params.arguments?.checkService === true))
+      const before = observeReadOnlyCall
+        ? await observeService({ configRoot: getRegistryRoot() ?? configRoot, signal }).catch(
+            () => undefined
+          )
+        : undefined
       // Group registration happens asynchronously after the MCP handshake. Wait for it before
       // checking dependencies so the first real tool call cannot observe an old heartbeat.
       await beforeCall?.()
@@ -86,6 +128,7 @@ export const createResearchMcpServer = ({
           throw new AgentError('mcp_dependency_unavailable', dependency)
         }
       }
+      let invocationClient
       const result = await invokeAgentCapability(params.name, params.arguments ?? {}, {
         exposure: 'mcp',
         configRoot,
@@ -95,8 +138,34 @@ export const createResearchMcpServer = ({
         mcpGroup: group,
         registryRoot: getRegistryRoot(),
         mcpVersion: version,
-        mcpCapabilityDigests: capabilityDigests
+        mcpCapabilityDigests: capabilityDigests,
+        startService,
+        stopService,
+        restartService,
+        onClient: (client) => {
+          invocationClient = client
+        }
       })
+      if (
+        observeReadOnlyCall &&
+        onReadOnlyCallSucceeded &&
+        (params.name !== 'list_capabilities' || result?.service?.status === 'reachable') &&
+        (params.name !== 'get_service_status' || result?.status === 'running')
+      ) {
+        const after = await observeService({
+          configRoot: getRegistryRoot() ?? configRoot,
+          signal
+        }).catch(() => undefined)
+        if (
+          sameServiceInstance(before?.verifiedInstance, after?.verifiedInstance) &&
+          clientMatchesService(invocationClient, after) &&
+          (invocationClient || entry?.local === true)
+        )
+          await onReadOnlyCallSucceeded?.({
+            capability: params.name,
+            serviceInstance: after.verifiedInstance
+          })
+      }
       return toolResult({ result: result ?? null })
     } catch (error) {
       return toolResult({ error: agentErrorDetails(error) }, true)
@@ -120,10 +189,20 @@ export const createResearchMcpServer = ({
   return server
 }
 
-export const runResearchMcpServer = async ({ configRoot, version, startService, group }) => {
+export const runResearchMcpServer = async ({
+  configRoot,
+  version,
+  startService,
+  stopService,
+  restartService,
+  group,
+  configurationSource,
+  trustStatus
+}) => {
   // The handshake and tool catalog stay responsive while the standalone backend starts.
   const lifetime = new AbortController()
   let startup
+  let startupPending = false
   let registration
   let ready
   let heartbeat
@@ -135,7 +214,9 @@ export const runResearchMcpServer = async ({ configRoot, version, startService, 
       configRoot: root,
       group,
       version,
-      capabilityNames: listMcpCapabilities(group).map((entry) => entry.name)
+      capabilityNames: listMcpCapabilities(group).map((entry) => entry.name),
+      configurationSource,
+      trustStatus
     })
     heartbeat = setInterval(() => {
       void registration
@@ -152,17 +233,43 @@ export const runResearchMcpServer = async ({ configRoot, version, startService, 
     heartbeat.unref?.()
     await registration.setState('connected')
   }
-  const serviceRoot = () =>
-    (startup ??= startService(lifetime.signal).catch((error) => {
-      startup = undefined
-      throw error
-    }))
+  const serviceRoot = (refresh) => {
+    lifetime.signal.throwIfAborted()
+    if (refresh && !startupPending) startup = undefined
+    if (!startup) {
+      startupPending = true
+      startup = Promise.resolve()
+        .then(() => startService(lifetime.signal))
+        .catch((error) => {
+          startup = undefined
+          throw error
+        })
+        .finally(() => {
+          startupPending = false
+        })
+    }
+    return startup
+  }
+  const waitForService = async (signal, refresh = false) => {
+    signal?.throwIfAborted()
+    const attempt = serviceRoot(refresh)
+    if (!signal) return attempt
+    const cancelled = Promise.withResolvers()
+    const listener = addAbortListener(signal, () => cancelled.reject(signal.reason))
+    try {
+      return await Promise.race([attempt, cancelled.promise])
+    } finally {
+      listener[Symbol.dispose]()
+    }
+  }
   const ensureReady = () => {
     if (!ready) {
       // An explicit profile is enough to register this MCP process. Do not wait for backend
       // startup here; the capability handler will start or reuse the service after dependency
       // checks. A profile-less legacy server still has to resolve its root first.
-      const root = configRoot ? Promise.resolve(configRoot) : serviceRoot()
+      // Registration and local lifecycle tools must remain available while the backend is
+      // stopped. A non-local capability still starts it through `connect` when explicitly called.
+      const root = configRoot ? Promise.resolve(configRoot) : Promise.resolve(resolveConfigRoot())
       ready = root
         .then((root) => ensureRegistration(root))
         .catch((error) => {
@@ -172,40 +279,78 @@ export const runResearchMcpServer = async ({ configRoot, version, startService, 
     }
     return ready
   }
+  const connect = async ({ signal }) => {
+    let runningRoot
+    try {
+      const started = await waitForService(signal)
+      runningRoot = typeof started === 'string' ? started : started?.configRoot
+      if (typeof runningRoot !== 'string' || !runningRoot)
+        throw new OpenScienceApiError('Could not confirm startup.', {
+          code: 'startup_unconfirmed'
+        })
+    } catch (error) {
+      signal.throwIfAborted()
+      if (
+        [
+          'service_version_mismatch',
+          'service_port_conflict',
+          'service_status_unconfirmed',
+          'profile_read_failed',
+          'service_start_blocked',
+          'service_process_exit',
+          'service_cleanup_blocked',
+          'host_service_start_requires_handoff'
+        ].includes(error?.code)
+      )
+        throw error
+      // A later call may retry startup. No business operation has been submitted yet.
+      throw new OpenScienceApiError('Could not confirm startup.', { code: 'startup_unconfirmed' })
+    }
+    signal.throwIfAborted()
+    await ensureRegistration(runningRoot)
+    return connectToOpenScience({
+      configRoot: runningRoot,
+      signal,
+      validateService: (bootstrap, profile) => validateConnectedService(bootstrap, profile, version)
+    })
+  }
   const server = createResearchMcpServer({
     configRoot,
     version,
     group,
     getRegistryRoot,
     beforeCall: group ? ensureReady : undefined,
+    onToolsListed: group
+      ? async (evidence) => {
+          try {
+            await ensureReady()
+            await registration?.recordToolsListed(evidence)
+          } catch (error) {
+            logMcpDiagnostic(`MCP ${group} tools/list observation failed`, error)
+          }
+        }
+      : undefined,
+    onReadOnlyCallSucceeded: group
+      ? async (evidence) => {
+          try {
+            await registration?.recordReadOnlyCallSucceeded(evidence)
+          } catch (error) {
+            logMcpDiagnostic(`MCP ${group} read-only call observation failed`, error)
+          }
+        }
+      : undefined,
+    startService: (signal) => waitForService(signal, true),
+    stopService,
+    restartService,
     probe: connectToOpenScience,
-    connect: async ({ signal }) => {
-      const attempt = serviceRoot()
-      const cancelled = Promise.withResolvers()
-      const listener = addAbortListener(signal, () => cancelled.reject(signal.reason))
-      let runningRoot
-      try {
-        runningRoot = await Promise.race([attempt, cancelled.promise])
-      } catch {
-        signal.throwIfAborted()
-        // A later call may retry startup. No business operation has been submitted yet.
-        throw new OpenScienceApiError('Could not confirm startup.', { code: 'startup_unconfirmed' })
-      } finally {
-        listener[Symbol.dispose]()
-      }
-      signal.throwIfAborted()
-      await ensureRegistration(runningRoot)
-      return connectToOpenScience({ configRoot: runningRoot, signal })
-    }
+    connect
   })
   server.server.oninitialized = () => {
-    // Start the backend in the background, while sharing the registration promise with the
-    // first grouped tool call.
-    void serviceRoot()
-      .then(() => ensureReady())
-      .catch((error) =>
-        logMcpDiagnostic(`MCP ${group ?? 'legacy'} startup or registration failed`, error)
-      )
+    // Keep the handshake and grouped heartbeat independent from backend startup. The external
+    // Agent must call start_service explicitly when the selected Profile is stopped.
+    void ensureReady().catch((error) =>
+      logMcpDiagnostic(`MCP ${group ?? 'legacy'} registration failed`, error)
+    )
   }
   const transport = new StdioServerTransport()
   let closing

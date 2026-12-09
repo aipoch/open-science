@@ -1,3 +1,5 @@
+import { providerNetworkDestination } from '../../shared/provider-network-authorization'
+import { modelHttpDestinationDenied } from './provider-http-access'
 import { resolveConfiguredProviderTarget } from './manual-provider-target'
 import { codeBuddyBaseModels, codeBuddySiteForId } from '../../shared/codebuddy-subscription'
 import {
@@ -14,6 +16,7 @@ import {
   getOfficialVendor,
   configuredProviderConnectionKind,
   isVendorModelMultimodal,
+  resolveLocalModelCapabilities,
   resolveVendorBaseUrl,
   resolveVendorChatCompletionsBaseUrl,
   resolveVendorResponsesBaseUrl,
@@ -29,7 +32,7 @@ import {
   getCustomProviderBaseUrlError,
   kiloModelSupportsAnonymousAccess
 } from '../../shared/provider-url-policy'
-import { labModelWireId, readLabModelCapabilities } from '../../shared/lab'
+import { TEAM_PROVIDER_TYPE, teamModelWireId, readTeamModelCapabilities } from '../../shared/team'
 import { isModelBridgeSupported } from '../../shared/provider-bridge-policy'
 import {
   reasoningProfileFromCapability,
@@ -41,13 +44,16 @@ import {
   resolveProviderReasoningEffortProfile
 } from '../../shared/provider-reasoning-effort'
 
-import { buildConfiguredModelUnavailableMessage } from '../../shared/failure/messages'
+import {
+  buildConfiguredModelUnavailableMessage,
+  TEAM_NO_COMPATIBLE_MODEL_MESSAGE
+} from '../../shared/failure/messages'
 import type { ProviderView } from '../../shared/settings'
 import {
   isClaudeSubscriptionProvider,
   isCodexSubscriptionProvider,
   isProviderUsableByFramework,
-  isLabProvider,
+  isTeamProvider,
   isXaiSubscriptionProvider,
   providerEndpoints,
   requiresChatCompletionsBridge
@@ -101,11 +107,8 @@ class ProviderRuntimeProjectionOwner {
     if (isCodexSubscriptionProvider(provider.type)) return ['responses']
     if (isXaiSubscriptionProvider(provider.type))
       return ['messages', 'chat-completions', 'responses']
-    if (isLabProvider(provider.type)) {
-      return providerEndpoints(
-        provider,
-        activeModel ?? provider.model ?? provider.fetchedModels?.[0]
-      )
+    if (isTeamProvider(provider.type)) {
+      return providerEndpoints(provider, activeModel ?? this.resolveActiveModel(provider))
     }
     if (provider.type === 'official' && provider.vendorId) {
       const catalog = resolveOfficialModelCatalog(provider)
@@ -151,6 +154,9 @@ class ProviderRuntimeProjectionOwner {
       ...(provider.manualConnection && { manualConnection: provider.manualConnection }),
       ...(provider.localPresetId && { localPresetId: provider.localPresetId }),
       ...(provider.localModels && { localModels: provider.localModels }),
+      ...(provider.localPresetId &&
+        !provider.modelCatalog &&
+        provider.fetchedModels && { syncedLocalModelIds: provider.fetchedModels }),
       ...(provider.manualModels && { manualModels: provider.manualModels }),
       models: this.availableModels(
         needsKey && provider.vendorId === 'kilo' ? { ...provider, keyRef: undefined } : provider
@@ -159,7 +165,7 @@ class ProviderRuntimeProjectionOwner {
       modelCatalogStatus: bundled ? undefined : provider.modelCatalogStatus,
       catalogParameters: provider.catalogParameters,
       ...(provider.modelProtocols ? { modelProtocols: provider.modelProtocols } : {}),
-      ...(provider.labServerUrl ? { labServerUrl: provider.labServerUrl } : {}),
+      ...(provider.teamServerUrl ? { labServerUrl: provider.teamServerUrl } : {}),
       ...(provider.modelCapabilities ? { modelCapabilities: provider.modelCapabilities } : {}),
       ...(provider.modelReasoningEfforts
         ? { modelReasoningEfforts: provider.modelReasoningEfforts }
@@ -189,20 +195,45 @@ class ProviderRuntimeProjectionOwner {
   resolveRuntimeTarget(
     storedProvider: StoredProvider,
     selection: RuntimeProviderModelSelection,
-    framework: { id: AgentFrameworkId; supportedApiTypes: readonly ModelProtocol[] }
+    framework: { id: AgentFrameworkId; supportedApiTypes: readonly ModelProtocol[] },
+    options: Readonly<{ allowInsecureHttp?: boolean }> = {}
   ): ProviderRuntimeTarget {
+    const implicitModel =
+      selection.kind !== 'required' &&
+      (selection.kind !== 'configured' || !selection.requestedModel)
+    if (isTeamProvider(storedProvider.type) && implicitModel && !storedProvider.model) {
+      const model = this.availableModels(storedProvider).find(
+        (candidate) =>
+          isModelStreamingCompatible(framework.id, storedProvider.modelStreaming?.[candidate]) &&
+          isProviderUsableByFramework(
+            {
+              type: TEAM_PROVIDER_TYPE,
+              apiEndpoints: providerEndpoints(storedProvider, candidate)
+            },
+            framework
+          )
+      )
+      if (!model) throw new Error(TEAM_NO_COMPATIBLE_MODEL_MESSAGE)
+      return this.withFramework(
+        this.resolveProviderTarget(storedProvider, { kind: 'required', model }),
+        framework
+      )
+    }
     // Native Codex owns an omitted default; the built-in Agent must pin its model before launch.
     const modelSelection =
       framework.id === 'open-science-agent' &&
       isCodexSubscriptionProvider(storedProvider.type) &&
-      selection.kind !== 'required' &&
-      (selection.kind !== 'configured' || !selection.requestedModel)
+      implicitModel
         ? {
             kind: 'configured' as const,
             requestedModel: storedProvider.model ?? defaultVendorModel('openai')
           }
         : selection
-    const target = this.resolveProviderTarget(storedProvider, modelSelection)
+    const target = this.resolveProviderTarget(
+      storedProvider,
+      modelSelection,
+      options.allowInsecureHttp
+    )
     return this.withFramework(target, framework)
   }
 
@@ -232,7 +263,8 @@ class ProviderRuntimeProjectionOwner {
 
   resolveProviderTarget(
     storedProvider: StoredProvider,
-    selection: RuntimeProviderModelSelection
+    selection: RuntimeProviderModelSelection,
+    allowInsecureHttp = false
   ): ProviderRuntimeTarget {
     const availableModels = this.availableModels(storedProvider)
     // Preserve pinned IDs for history; reject continuation rather than silently selecting another model.
@@ -244,7 +276,8 @@ class ProviderRuntimeProjectionOwner {
           : undefined
     if (
       (storedProvider.modelCatalog && pinned && !availableModels.includes(pinned)) ||
-      (storedProvider.type === 'lab' && availableModels.length === 0)
+      (storedProvider.type === 'custom' && storedProvider.localModels?.length === 0) ||
+      (storedProvider.type === TEAM_PROVIDER_TYPE && availableModels.length === 0)
     ) {
       throw new Error(
         buildConfiguredModelUnavailableMessage(pinned ?? storedProvider.name, storedProvider.name)
@@ -284,7 +317,7 @@ class ProviderRuntimeProjectionOwner {
       )
     }
 
-    const provider = this.resolveProvider(storedProvider, effectiveModel)
+    const provider = this.resolveProvider(storedProvider, effectiveModel, allowInsecureHttp)
 
     return this.providerTarget(
       storedProvider,
@@ -321,7 +354,8 @@ class ProviderRuntimeProjectionOwner {
 
   resolveRuntimeModelCatalog(
     storedProvider: StoredProvider,
-    framework: { id: AgentFrameworkId; supportedApiTypes: readonly ModelProtocol[] }
+    framework: { id: AgentFrameworkId; supportedApiTypes: readonly ModelProtocol[] },
+    options: Readonly<{ allowInsecureHttp?: boolean }> = {}
   ): ProviderRuntimeTarget[] {
     const { vendorId } = storedProvider
     if (storedProvider.type === 'official' && vendorId) {
@@ -352,7 +386,7 @@ class ProviderRuntimeProjectionOwner {
         isModelStreamingCompatible(framework.id, storedProvider.modelStreaming?.[model])
       )
       .map((model) =>
-        this.resolveRuntimeTarget(storedProvider, { kind: 'required', model }, framework)
+        this.resolveRuntimeTarget(storedProvider, { kind: 'required', model }, framework, options)
       )
   }
 
@@ -366,7 +400,11 @@ class ProviderRuntimeProjectionOwner {
     )
   }
 
-  resolveProvider(provider: StoredProvider, modelOverride?: string): ResolvedProvider {
+  resolveProvider(
+    provider: StoredProvider,
+    modelOverride?: string,
+    allowInsecureHttp = false
+  ): ResolvedProvider {
     if (provider.type === 'codebuddy-subscription') {
       const codeBuddySite = codeBuddySiteForId(provider.id)
       if (!codeBuddySite) throw new Error('Invalid CodeBuddy provider ID.')
@@ -379,15 +417,20 @@ class ProviderRuntimeProjectionOwner {
       }
     }
     if (provider.type === 'custom' && provider.baseUrl) {
-      const error = getCustomProviderBaseUrlError(provider.baseUrl)
-      if (error) throw new Error(error)
+      const error = getCustomProviderBaseUrlError(provider.baseUrl, { allowInsecureHttp })
+      if (error) {
+        if (!allowInsecureHttp && providerNetworkDestination(provider.baseUrl))
+          throw modelHttpDestinationDenied()
+        throw new Error(error)
+      }
     }
-    const key =
+    const storedKey =
       provider.type === 'xai-subscription'
         ? undefined
         : provider.keyRef
           ? tryDecryptKey(provider.keyRef)
           : undefined
+    const key = provider.localPresetId ? storedKey?.trim() || undefined : storedKey
     if (isXaiSubscriptionProvider(provider.type)) {
       const model = modelOverride ?? provider.model ?? defaultVendorModel('xai')
       return {
@@ -401,15 +444,15 @@ class ProviderRuntimeProjectionOwner {
         supportsImageInput: isVendorModelMultimodal('xai', model)
       }
     }
-    if (isLabProvider(provider.type)) {
-      const model = modelOverride ?? provider.model ?? provider.fetchedModels?.[0]
-      if (!provider.baseUrl) throw new Error('The Lab provider has no server address.')
-      const capabilities = readLabModelCapabilities(provider.modelCapabilities?.[model ?? ''])
+    if (isTeamProvider(provider.type)) {
+      const model = modelOverride ?? this.resolveActiveModel(provider)
+      if (!provider.baseUrl) throw new Error('The team provider has no server address.')
+      const capabilities = readTeamModelCapabilities(provider.modelCapabilities?.[model ?? ''])
       return {
-        type: 'lab',
+        type: TEAM_PROVIDER_TYPE,
         baseUrl: provider.baseUrl,
-        ...(provider.labServerUrl ? { labServerUrl: provider.labServerUrl } : {}),
-        ...(model ? { model: labModelWireId(model) } : {}),
+        ...(provider.teamServerUrl ? { teamServerUrl: provider.teamServerUrl } : {}),
+        ...(model ? { model: teamModelWireId(model) } : {}),
         ...(capabilities?.contextWindow !== undefined
           ? { contextWindow: capabilities.contextWindow }
           : {}),
@@ -434,13 +477,18 @@ class ProviderRuntimeProjectionOwner {
     }
 
     const model = modelOverride ?? provider.model
+    const localCapabilities =
+      provider.type === 'custom' && provider.localModels
+        ? resolveLocalModelCapabilities(
+            provider.localModels.find(({ id }) => id === model),
+            provider.modelCatalog?.models.find(({ id }) => id === model)
+          )
+        : undefined
     // Hand-entered Claude subscription overrides retain their engine-specific context syntax.
     const contextWindow =
       provider.type === 'custom'
         ? resolveCustomModelContextWindow(
-            provider.localModels
-              ? provider.localModels.find(({ id }) => id === model)?.contextWindow
-              : provider.contextWindow
+            localCapabilities ? localCapabilities.contextWindow : provider.contextWindow
           )
         : isClaudeSubscriptionProvider(provider.type)
           ? /\[1m\]$/i.test(model ?? '')
@@ -449,6 +497,14 @@ class ProviderRuntimeProjectionOwner {
           : isCodexSubscriptionProvider(provider.type)
             ? getOfficialVendor('openai')?.models.find((entry) => entry.id === model)?.contextWindow
             : undefined
+    const maxInputTokens =
+      provider.type === 'custom'
+        ? (localCapabilities?.maxInputTokens ?? provider.maxInputTokens)
+        : undefined
+    const maxOutputTokens =
+      provider.type === 'custom'
+        ? (localCapabilities?.maxOutputTokens ?? provider.maxOutputTokens)
+        : undefined
     return {
       type: provider.type,
       ...(provider.codexAuthMode === undefined ? {} : { codexAuthMode: provider.codexAuthMode }),
@@ -457,17 +513,14 @@ class ProviderRuntimeProjectionOwner {
         ? {}
         : { codexAutoUseHttps: provider.codexAutoUseHttps }),
       baseUrl: provider.baseUrl,
+      ...(allowInsecureHttp ? { allowInsecureHttp: true } : {}),
       model,
       ...(contextWindow === undefined ? {} : { contextWindow }),
-      ...(provider.type === 'custom' && provider.maxInputTokens !== undefined
-        ? { maxInputTokens: provider.maxInputTokens }
-        : {}),
-      ...(provider.type === 'custom' && provider.maxOutputTokens !== undefined
-        ? { maxOutputTokens: provider.maxOutputTokens }
-        : {}),
+      ...(maxInputTokens === undefined ? {} : { maxInputTokens }),
+      ...(maxOutputTokens === undefined ? {} : { maxOutputTokens }),
       key,
       apiEndpoints: this.resolveProviderApiEndpoints(provider, model),
-      supportsImageInput: this.providerSupportsImageInput(provider, modelOverride),
+      supportsImageInput: this.providerSupportsImageInput(provider, model),
       ...(provider.type === 'custom'
         ? { reasoningEffortTransport: provider.reasoningEffortTransport }
         : {})
@@ -527,11 +580,11 @@ class ProviderRuntimeProjectionOwner {
   }
 
   private providerSupportsImageInput(provider: StoredProvider, activeModel?: string): boolean {
-    if (isLabProvider(provider.type)) {
-      // Lab has a heterogeneous catalog; without a selected model there is no single image
+    if (isTeamProvider(provider.type)) {
+      // Team has a heterogeneous catalog; without a selected model there is no single image
       // capability to advertise. Do not guess from the first catalog entry.
       return activeModel
-        ? (readLabModelCapabilities(
+        ? (readTeamModelCapabilities(
             provider.modelCapabilities?.[activeModel]
           )?.inputModalities.includes('image') ?? false)
         : false
@@ -539,7 +592,19 @@ class ProviderRuntimeProjectionOwner {
     if (isCodexSubscriptionProvider(provider.type)) return true
     if (isClaudeSubscriptionProvider(provider.type)) return true
     if (isXaiSubscriptionProvider(provider.type)) return true
-    if (provider.type === 'custom') return provider.supportsImageInput === true
+    if (provider.type === 'custom') {
+      if (provider.localModels) {
+        const selectedModel = activeModel ?? provider.model
+        if (!selectedModel) return false
+        return (
+          resolveLocalModelCapabilities(
+            provider.localModels.find(({ id }) => id === selectedModel),
+            provider.modelCatalog?.models.find(({ id }) => id === selectedModel)
+          ).supportsImageInput === true
+        )
+      }
+      return provider.supportsImageInput === true
+    }
     if (provider.type === 'official' && provider.vendorId) {
       const catalog = resolveOfficialModelCatalog(provider)
       const model =
@@ -567,7 +632,7 @@ class ProviderRuntimeProjectionOwner {
         ? provider.fetchedModels
         : getOfficialVendorModelIds('xai')
     }
-    if (isLabProvider(provider.type))
+    if (isTeamProvider(provider.type))
       return provider.fetchedModels ? [...provider.fetchedModels] : []
     if (provider.type === 'official' && provider.vendorId)
       return availableOfficialModelIds(provider)

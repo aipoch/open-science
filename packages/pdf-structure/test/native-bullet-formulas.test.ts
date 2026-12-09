@@ -3,10 +3,10 @@ import { expect, it } from 'vitest'
 import { resolve } from './paths'
 
 const { hasNativeBulletFormulaList } = await import(
-  pathToFileURL(resolve('resources/literature-pdf-native-bullet-formulas.mjs')).href
+  pathToFileURL(resolve('resources/display/native-bullet-formulas.mjs')).href
 )
 const { hasTableEvidence } = await import(
-  pathToFileURL(resolve('resources/literature-pdf-table-evidence.mjs')).href
+  pathToFileURL(resolve('resources/table/evidence.mjs')).href
 )
 
 // eslint-disable-next-line @typescript-eslint/explicit-function-return-type -- inferred native fixture

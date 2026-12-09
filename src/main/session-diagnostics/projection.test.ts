@@ -1,8 +1,114 @@
 import { describe, expect, it } from 'vitest'
 
+import { OPENCODE_CLASSIFICATION_FAILURE_EVENT } from '../diagnostics/opencode-classification'
 import { projectDiagnosticLog, projectDiagnosticSession } from './projection'
 
 describe('diagnostic log projection', () => {
+  it('exports only checked xAI bridge failure evidence', () => {
+    const data = {
+      operationId: 'attempt-1',
+      phase: 'response',
+      status: 502,
+      upstreamStatus: 200,
+      requestId: 'gateway-1',
+      connectionFailure: true,
+      errorCode: 'UND_ERR_SOCKET'
+    }
+    const event = { scope: 'xai-oauth-bridge', msg: 'loopback request failed' }
+    expect(
+      projectDiagnosticLog({
+        ...event,
+        data: { ...data, body: 'private', authorization: 'private' }
+      }).diagnostics
+    ).toEqual(data)
+    expect(
+      projectDiagnosticLog({
+        ...event,
+        data: {
+          phase: 'private',
+          status: 900,
+          requestId: 'invalid value',
+          errorCode: 'private',
+          reason: 'private'
+        }
+      }).diagnostics
+    ).toEqual({})
+  })
+  it.each(['response_failed', 'missing_terminal', 'invalid_response', 'request_timeout'])(
+    'retains the allowlisted xAI stream error code %s',
+    (errorCode) => {
+      expect(
+        projectDiagnosticLog({
+          scope: 'xai-oauth-bridge',
+          msg: 'loopback request failed',
+          data: {
+            phase: 'stream',
+            status: 200,
+            requestId: 'stream-attempt',
+            errorCode,
+            reason: 'request_timeout',
+            message: 'private upstream detail'
+          }
+        }).diagnostics
+      ).toEqual({
+        phase: 'stream',
+        status: 200,
+        requestId: 'stream-attempt',
+        errorCode,
+        reason: 'request_timeout'
+      })
+    }
+  )
+  it('exports only allowlisted OpenCode classification failure details', () => {
+    const event = {
+      scope: 'acp-connection',
+      msg: OPENCODE_CLASSIFICATION_FAILURE_EVENT,
+      data: {
+        stage: 'chunk',
+        reason: 'http-status',
+        endpoint: 'message',
+        attempt: 2,
+        status: 503,
+        elapsedMs: 910,
+        messageId: 'provider-message',
+        error: { message: 'metadata response body' }
+      }
+    }
+    expect(projectDiagnosticLog(event).diagnostics).toEqual({
+      stage: 'chunk',
+      reason: 'http-status',
+      endpoint: 'message',
+      attempt: 2,
+      status: 503,
+      elapsedMs: 910
+    })
+    expect(
+      projectDiagnosticLog({
+        ...event,
+        data: {
+          stage: 'chunk',
+          reason: 'part-not-found',
+          endpoint: 'history',
+          attempt: 4,
+          messageCount: 580,
+          elapsedMs: 1431,
+          directory: '/private/workspace'
+        }
+      }).diagnostics
+    ).toEqual({
+      stage: 'chunk',
+      reason: 'part-not-found',
+      endpoint: 'history',
+      attempt: 4,
+      messageCount: 580,
+      elapsedMs: 1431
+    })
+    expect(
+      projectDiagnosticLog({ ...event, data: { ...event.data, reason: 'raw response' } })
+        .diagnostics
+    ).toBeUndefined()
+  })
+
   it.each(['never-started', 'started-and-reaped', 'termination-unknown'])(
     'preserves the recorded Notebook process state %s',
     (processState) => {
@@ -350,6 +456,7 @@ describe('diagnostic session projection', () => {
         activities: [
           {
             providerToolName: 'Bash',
+            toolDisposition: 'cancelled',
             promptMessageId: 'msg-1',
             rawInput: 'PRIVATE',
             rawOutput: 'PRIVATE'
@@ -366,6 +473,7 @@ describe('diagnostic session projection', () => {
     expect(projected).toHaveProperty('session.resumeRecovery.promptMessageId', 'msg-1')
     expect(projected).toHaveProperty('session.messages.0.attribution.deliveryKey', 'delivery-1')
     expect(projected).toHaveProperty('session.messages.0.attribution.jobIds', ['job-1'])
+    expect(projected).toHaveProperty('session.activities.0.toolDisposition', 'cancelled')
     expect(projected).toHaveProperty('session.activities.0.providerToolName', 'Bash')
     expect(projected).toHaveProperty('session.activities.0.promptMessageId', 'msg-1')
     expect(projected).toHaveProperty(

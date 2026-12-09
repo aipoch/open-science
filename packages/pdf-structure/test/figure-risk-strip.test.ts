@@ -7,7 +7,7 @@ const {
   isFigureOwnedCaptionLeakTable,
   isFigureOwnedCaptionlessPanelTable,
   isNativeFigureOwnedClippedTable
-} = await import(pathToFileURL(resolve('resources/literature-pdf-table-evidence.mjs')).href)
+} = await import(pathToFileURL(resolve('resources/table/evidence.mjs')).href)
 it('rejects a risk strip even when detector padding captures adjacent prose', () => {
   const cells = Array.from({ length: 8 }, (_, i) => ({
     row: Math.floor(i / 4),

@@ -1,6 +1,7 @@
 import { expect, it } from 'vitest'
 import { readPdfTranslationCases } from '../fixtures/read-cases'
-import { groupPdfTranslationPages, type PdfLayoutPage } from '../../src/reader/layout.js'
+import { groupPdfTranslationPages } from '../../src/reader/layout/layout.js'
+import { type PdfLayoutPage } from '../../src/reader/layout/types.js'
 
 it.each(
   readPdfTranslationCases<{

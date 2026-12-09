@@ -29,6 +29,7 @@ import { createLinearConversationGraph } from '../../../../shared/conversation-g
 import type { UploadStagingApi } from './composer-upload-transfer'
 import {
   docToText,
+  docFromText,
   emptyDoc,
   type ComposerDoc,
   type ComposerPastedTextNode
@@ -36,7 +37,10 @@ import {
 import type { ComposerHistoryEntry } from './composer/composer-history'
 import { createSessionDiscussionAnnotation } from './session-discussion-annotation'
 import { useWorkspaceComposerController } from './workspace-composer-controller'
-import { WorkspaceComposerDraftsProvider } from './workspace-composer-drafts'
+import {
+  WorkspaceComposerDraftsProvider,
+  useWorkspaceComposerDrafts
+} from './workspace-composer-drafts'
 ;(globalThis as { IS_REACT_ACT_ENVIRONMENT?: boolean }).IS_REACT_ACT_ENVIRONMENT = true
 
 const textDoc = (text: string): ComposerDoc => ({ nodes: [{ type: 'text', text }] })
@@ -88,6 +92,7 @@ const uploads = (
 })
 
 type ControllerHook = {
+  owner: () => ReturnType<typeof useWorkspaceComposerDrafts>
   result: { current: ReturnType<typeof useWorkspaceComposerController> }
   selectProject: (projectId: string) => void
   selectDraft: (draftKey: string) => void
@@ -128,7 +133,9 @@ const renderController = (
   const result = {
     current: undefined as unknown as ReturnType<typeof useWorkspaceComposerController>
   }
+  let owner!: ReturnType<typeof useWorkspaceComposerDrafts>
   const Harness = (): null => {
+    owner = useWorkspaceComposerDrafts()
     result.current = useWorkspaceComposerController({
       currentDraftKey,
       newConversationDraftKey: 'new:project',
@@ -168,6 +175,7 @@ const renderController = (
   render()
   return {
     result,
+    owner: () => owner,
     selectProject: (projectId: string): void => {
       activeProjectId = projectId
       render()
@@ -214,6 +222,28 @@ afterEach(() => {
 })
 
 describe('workspace composer controller', () => {
+  it('undoes only the parked dictation edit and redoes it without changing the other draft', () => {
+    const hook = renderController()
+    mounted.push(hook)
+    const a = docFromText('Before.  After.'),
+      next = docFromText('Before. speech After.'),
+      b = docFromText('only B')
+    act(() => hook.result.current.actions.changeDoc(a))
+    hook.selectDraft('session-b')
+    act(() => hook.result.current.actions.changeDoc(b))
+    const owner = hook.owner(),
+      parked = owner.draftsRef.current['session-a']
+    owner.dictation.parkedUndo.set(next, { before: parked.doc, caret: { nodeIndex: 0, offset: 8 } })
+    owner.draftsRef.current['session-a'] = { ...parked, doc: next }
+    hook.selectDraft('session-a')
+    expect(hook.result.current.view.doc).toEqual(next)
+    act(() => expect(hook.result.current.actions.undo()).toBe(true))
+    expect(hook.result.current.view.doc).toEqual(a)
+    act(() => expect(hook.result.current.actions.redo()).toBe(true))
+    expect(hook.result.current.view.doc).toEqual(next)
+    hook.selectDraft('session-b')
+    expect(hook.result.current.view.doc).toEqual(b)
+  })
   it('retains the failed validation baseline across draft switches and captures repeated failures', () => {
     const hook = renderController(uploads(), undefined, [], null)
     mounted.push(hook)

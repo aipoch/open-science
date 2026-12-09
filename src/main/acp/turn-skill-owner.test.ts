@@ -42,6 +42,38 @@ const reloadTestScope = {
 }
 
 describe('AcpTurnSkillOwner', () => {
+  it.each(['opencode', 'open-science-agent'] as const)(
+    'does not invoke preflight Skill classification for %s',
+    async (frameworkId) => {
+      const candidate = { name: 'Research', description: 'Research', path: '/skills/SKILL.md' }
+      const catalogForCodexHome = vi.fn(async () => [candidate])
+      const catalogForCodeBuddyRoot = vi.fn(async () => [candidate])
+      const selectSkills = vi.fn(async () => [candidate])
+      const owner = new AcpTurnSkillOwner({
+        requestSkillsReload: vi.fn(),
+        skills: {
+          needForceLoad: async () => [],
+          namesForIds: async () => [],
+          catalogForCodexHome,
+          catalogForCodeBuddyRoot
+        }
+      })
+      const turn = await owner.authorize({ frameworkId })
+      const prepared = await turn.prepareProvider({
+        frameworkId,
+        selectionText: 'Name the two uploaded images.',
+        promptText: 'Name the two uploaded images.',
+        codex: { home: '/skills', bridgeSkillsAvailable: true, selectSkills },
+        codebuddy: { root: '/skills', selectorAvailable: true, selectSkills }
+      })
+
+      expect(prepared.text).toBe('Name the two uploaded images.')
+      expect(catalogForCodexHome).not.toHaveBeenCalled()
+      expect(catalogForCodeBuddyRoot).not.toHaveBeenCalled()
+      expect(selectSkills).not.toHaveBeenCalled()
+    }
+  )
+
   it('leaves a tool-less CodeBuddy prompt free of Skill routing instructions', async () => {
     const owner = new AcpTurnSkillOwner({ requestSkillsReload: vi.fn() })
     const turn = await owner.authorize({ role: 'restricted-inference' })
@@ -215,7 +247,7 @@ describe('AcpTurnSkillOwner', () => {
   })
 
   it.each([codexFramework, opencodeFramework])(
-    'revokes earlier Specialist scope on every Main %s turn without reloading',
+    'revokes earlier Specialist scope on %s for unconfirmed context and steering',
     async (framework) => {
       const requestSkillsReload = vi.fn()
       const owner = new AcpTurnSkillOwner({ requestSkillsReload })
@@ -232,6 +264,12 @@ describe('AcpTurnSkillOwner', () => {
       expect(prepared.skillScopeGuidance).toContain(
         'earlier Specialist identity and Specialist-specific Skill or Connector scope'
       )
+      const followUp = await owner.presentFollowUp({
+        frameworkId: framework.id,
+        text: 'also check the figures',
+        selectedSkillIds: []
+      })
+      expect(followUpPromptText(followUp)).toContain('<open_science_main_agent_scope>')
       expect(requestSkillsReload).not.toHaveBeenCalled()
     }
   )
@@ -824,6 +862,7 @@ describe('AcpTurnSkillOwner', () => {
       frameworkId: codeBuddyFramework.id,
       selectionText: requestText,
       promptText: requestText,
+      omitMainScopeGuidance: () => true,
       codebuddy: {
         root,
         selectorAvailable: true,
@@ -836,6 +875,8 @@ describe('AcpTurnSkillOwner', () => {
     expect(prepared.skillRuntimeAllowlist).toEqual([])
     expect(prepared.codexSkillInputs).toEqual([])
     expect(prepared.skillActivityInputs).toEqual([{ name: 'mcp-pubmed', path: pubmedPath }])
+    expect(prepared.skillScopeGuidance).toContain('<open_science_codebuddy_skill_route>')
+    expect(prepared.skillScopeGuidance).not.toContain('<open_science_main_agent_scope>')
     expect(prepared.skillScopeGuidance).toContain('mcp-pubmed')
     expect(prepared.skillScopeGuidance).toContain('already loaded by Open-Science')
     expect(prepared.skillScopeGuidance).toContain('PUBMED_ROUTE_SENTINEL')

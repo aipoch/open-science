@@ -132,47 +132,29 @@ const SourceWebPreviewContent = ({
   const webviewRef = useRef<WebviewTag | null>(null)
   const [guestStartUrl, setGuestStartUrl] = useState(sourceUrl.href)
   const [frameAttempt, setFrameAttempt] = useState(0)
-  const [progressRun, setProgressRun] = useState(0)
   const [loadState, setLoadState] = useState<SourcePreviewLoadState>({
     navigationId: 0,
     sourceUrl: sourceUrl.href,
     currentUrl: sourceUrl.href,
     phase: 'loading'
   })
-  const [progress, setProgress] = useState(INITIAL_PROGRESS)
-  const [isProgressVisible, setIsProgressVisible] = useState(true)
-  const progressTimerRef = useRef<number | undefined>(undefined)
-  const completionTimerRef = useRef<number | undefined>(undefined)
-  const finishProgress = useCallback((): void => {
-    window.clearTimeout(progressTimerRef.current)
-    window.clearTimeout(completionTimerRef.current)
-    setProgress(1)
-    completionTimerRef.current = window.setTimeout(() => {
-      setIsProgressVisible(false)
-    }, COMPLETION_DELAY_MS)
+  const [progress, setProgress] = useState<number | null>(INITIAL_PROGRESS)
+  const handleState = useCallback((state: SourcePreviewLoadState) => {
+    setLoadState(state)
+    if (state.phase === 'loading') setProgress(INITIAL_PROGRESS)
+    else if (state.phase === 'loaded') setProgress((current) => (current === null ? null : 1))
+    else setProgress(null)
   }, [])
-
-  const stopProgress = useCallback((): void => {
-    window.clearTimeout(progressTimerRef.current)
-    window.clearTimeout(completionTimerRef.current)
-    setIsProgressVisible(false)
-  }, [])
-
-  const handleState = useCallback(
-    (state: SourcePreviewLoadState): void => {
-      setLoadState(state)
-      if (state.phase === 'loading') {
-        setProgress(INITIAL_PROGRESS)
-        setIsProgressVisible(true)
-        setProgressRun((current) => current + 1)
-      } else if (state.phase === 'loaded') finishProgress()
-      else stopProgress()
-    },
-    [finishProgress, stopProgress]
-  )
 
   useEffect(() => {
+    if (loadState.phase === 'failed') return
+    if (loadState.phase === 'loaded') {
+      const timer = window.setTimeout(() => setProgress(null), COMPLETION_DELAY_MS)
+      return () => window.clearTimeout(timer)
+    }
+
     let currentProgress = INITIAL_PROGRESS
+    let timer: number
     const advanceProgress = (): void => {
       currentProgress = Math.min(
         MAX_LOADING_PROGRESS,
@@ -180,26 +162,22 @@ const SourceWebPreviewContent = ({
       )
       setProgress(currentProgress)
       if (currentProgress < MAX_LOADING_PROGRESS) {
-        progressTimerRef.current = window.setTimeout(advanceProgress, PROGRESS_TICK_MS)
+        timer = window.setTimeout(advanceProgress, PROGRESS_TICK_MS)
       }
     }
-    progressTimerRef.current = window.setTimeout(advanceProgress, PROGRESS_TICK_MS)
+    timer = window.setTimeout(advanceProgress, PROGRESS_TICK_MS)
 
-    return () => {
-      window.clearTimeout(progressTimerRef.current)
-      window.clearTimeout(completionTimerRef.current)
-    }
-  }, [progressRun])
+    return () => window.clearTimeout(timer)
+  }, [loadState])
 
   const handleFrameLoad = (): void => {
     // Cross-origin iframe load events do not expose the HTTP response.
-    setLoadState({
+    handleState({
       navigationId: 0,
       sourceUrl: sourceUrl.href,
       currentUrl: sourceUrl.href,
       phase: 'loaded'
     })
-    finishProgress()
   }
 
   const displayedUrl =
@@ -208,10 +186,7 @@ const SourceWebPreviewContent = ({
       : sourceUrl.href
 
   const retry = (): void => {
-    setLoadState((current) => ({ ...current, phase: 'loading' }))
-    setProgress(INITIAL_PROGRESS)
-    setIsProgressVisible(true)
-    setProgressRun((current) => current + 1)
+    handleState({ ...loadState, phase: 'loading' })
     if (nativeView && !(loadState.phase === 'failed' && loadState.failure === 'process-gone'))
       webviewRef.current?.reload()
     else {
@@ -316,7 +291,7 @@ const SourceWebPreviewContent = ({
               </Tooltip>
             ) : null}
           </TooltipProvider>
-          {isActive && isProgressVisible && loadState.phase !== 'failed' ? (
+          {isActive && progress !== null && loadState.phase !== 'failed' ? (
             <div
               data-source-preview-progress=""
               role="progressbar"

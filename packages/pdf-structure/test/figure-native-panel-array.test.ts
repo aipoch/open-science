@@ -3,10 +3,10 @@ import { resolve } from './paths'
 import { pathToFileURL } from 'node:url'
 import { readPdfFixture } from './read-fixture'
 const { associateFigures } = await import(
-  pathToFileURL(resolve('resources/literature-pdf-association.mjs')).href
+  pathToFileURL(resolve('resources/figure/association.mjs')).href
 )
 const { nativeFramedPanelArray } = await import(
-  pathToFileURL(resolve('resources/literature-pdf-figure-connectivity.mjs')).href
+  pathToFileURL(resolve('resources/paint/connectivity.mjs')).href
 )
 it('retains both complete native panel groups despite their fused heading runs', () => {
   const f = readPdfFixture(

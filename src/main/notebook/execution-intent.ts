@@ -1,9 +1,13 @@
 import { randomUUID } from 'node:crypto'
+import { createLogger } from '@aipoch/diagnostics/node'
 
+import type { NotebookExecutionRefusal } from '../../shared/execution-recovery'
 import { NotebookExecutionAdmissionError, type NotebookMemoryRecheck } from './execution-admission'
 import type { notebookExecutionIntentReference } from './execution-model-contract'
 
 export const ABANDONED_NOTEBOOK_PREPARATION = 'user-execution-preparation-not-committed'
+const log = createLogger('notebook:execution-intent')
+let nextRefusalOrder = 0
 
 export type NotebookExecutionIntentScope = Readonly<{
   projectId: string
@@ -11,7 +15,10 @@ export type NotebookExecutionIntentScope = Readonly<{
   messageBranchId?: string
   promptMessageId?: string
   continuedFromRefusalId?: string
+  source?: 'reproduction'
 }>
+export type NotebookExecutionOriginScope = NotebookExecutionIntentScope &
+  Readonly<{ restrictToMessageBranch?: true }>
 export type NotebookExecutionContinuation = NotebookExecutionIntentScope &
   Readonly<{ refusalId: string; kind?: 'memory' }>
 export type NotebookExecutionIntentDeletion =
@@ -25,19 +32,31 @@ export class NotebookExecutionIntent {
     id: string
     reason: string
     blockedAt: number
+    order: number
+    abandonedFreshPreparation: boolean
     recheckMemory?: NotebookMemoryRecheck
   }>
   private continuationClaimed = false
+  private priorRefusal?: NotebookExecutionIntent
+  private continuedRefusal = false
+  private continuingRefusal?: NotebookExecutionIntent
   private userPreparationPending = false
-  private freshUserRetryAllowed = false
-  private desktopContinuation?: { recheckMemory?: NotebookMemoryRecheck }
+  private notebookDiscoveryFailed = false
   private userMemoryRecheck?: () => void
   private readonly branches = new Map<
     string,
     { onViolation?: () => void; providerStopRequested: boolean; cancellation: AbortController }
   >()
 
-  constructor(readonly scope: NotebookExecutionIntentScope) {}
+  constructor(
+    readonly scope: NotebookExecutionIntentScope,
+    private readonly onRefused?: (intent: NotebookExecutionIntent) => void,
+    readonly refusalScope: 'session' | 'turn' = 'session'
+  ) {}
+
+  get canInheritForBackgroundResult(): boolean {
+    return !this.refusal && !this.userPreparationPending && !this.hasPendingUserMemoryRecheck
+  }
 
   get refusalId(): string | undefined {
     return this.refusal?.id
@@ -47,29 +66,16 @@ export class NotebookExecutionIntent {
     return this.refusal?.blockedAt
   }
 
+  get refusalOrder(): number | undefined {
+    return this.refusal?.order
+  }
+
   get refusalReason(): string | undefined {
     return this.refusal?.reason
   }
 
-  get canRetryAbandonedPreparation(): boolean {
-    return (
-      this.freshUserRetryAllowed &&
-      !this.scope.continuedFromRefusalId &&
-      this.refusalReason === ABANDONED_NOTEBOOK_PREPARATION
-    )
-  }
-
-  get retryableDesktopContinuation():
-    { refusalId: string; recheckMemory?: NotebookMemoryRecheck } | undefined {
-    const refusalId = this.scope.continuedFromRefusalId
-    if (
-      !refusalId ||
-      !this.desktopContinuation ||
-      !this.freshUserRetryAllowed ||
-      this.refusalReason !== ABANDONED_NOTEBOOK_PREPARATION
-    )
-      return
-    return { refusalId, recheckMemory: this.desktopContinuation.recheckMemory }
+  get canRetryNotebookDiscovery(): boolean {
+    return this.notebookDiscoveryFailed && this.refusalReason === ABANDONED_NOTEBOOK_PREPARATION
   }
 
   get recheckMemory(): NotebookMemoryRecheck | undefined {
@@ -82,6 +88,33 @@ export class NotebookExecutionIntent {
 
   claimContinuation(): void {
     this.continuationClaimed = true
+  }
+
+  get latestRefusal(): NotebookExecutionIntent | undefined {
+    if (!this.refusal || (this.priorRefusal?.refusal?.order ?? 0) > this.refusal.order)
+      return this.priorRefusal
+    return this
+  }
+
+  get refusalWasContinued(): boolean {
+    return this.continuedRefusal
+  }
+
+  acceptsHumanSubmissionFrom(messageBranchId: string | undefined): boolean {
+    return (
+      this.scope.messageBranchId === messageBranchId ||
+      this.refusal?.abandonedFreshPreparation === true
+    )
+  }
+
+  inheritRefusalHistory(intent: NotebookExecutionIntent | undefined): void {
+    const refusal = intent?.latestRefusal
+    if (
+      refusal &&
+      refusal !== this &&
+      (refusal.refusal?.order ?? 0) > (this.latestRefusal?.refusal?.order ?? 0)
+    )
+      this.priorRefusal = refusal
   }
 
   // A missing origin can inherit only when its admitted conversation contains this grant.
@@ -97,31 +130,71 @@ export class NotebookExecutionIntent {
     )
       return this
     const stopped = new NotebookExecutionIntent(this.scope)
-    stopped.block('originating-execution-context-unavailable')
+    stopped.block('originating-execution-context-unavailable', { phase: 'descendant-inheritance' })
     return stopped
   }
 
-  block(reason: string, recheckMemory?: NotebookMemoryRecheck): string {
-    this.refusal ??= Object.freeze({
+  block(
+    reason: string,
+    options: {
+      recheckMemory?: NotebookMemoryRecheck
+      phase?: string
+      mode?: string
+      originMessageId?: string
+      errorCategory?: string
+    } = {}
+  ): string {
+    // A later resource or user stop must invalidate the abandoned preparation's composer marker.
+    if (
+      this.refusal &&
+      (!this.refusal.abandonedFreshPreparation || reason === ABANDONED_NOTEBOOK_PREPARATION)
+    )
+      return this.refusal.id
+    this.continuedRefusal = false
+    this.refusal = Object.freeze({
       id: randomUUID(),
       reason,
-      blockedAt: Date.now(),
-      recheckMemory
+      // Failing to resume a real stop must retain its originating-branch restriction.
+      abandonedFreshPreparation:
+        reason === ABANDONED_NOTEBOOK_PREPARATION &&
+        (!this.continuingRefusal ||
+          this.continuingRefusal.refusal?.abandonedFreshPreparation === true),
+      blockedAt: performance.timeOrigin + performance.now(),
+      order: ++nextRefusalOrder,
+      recheckMemory: options.recheckMemory
     })
+    if (this.latestRefusal === this) this.priorRefusal = undefined
+    log.info('Notebook execution context stopped', {
+      projectId: this.scope.projectId,
+      sessionId: this.scope.sessionId,
+      messageBranchId: this.scope.messageBranchId,
+      promptMessageId: this.scope.promptMessageId,
+      operationId: this.refusal.id,
+      reason,
+      phase: options.phase,
+      mode: options.mode,
+      originMessageId: options.originMessageId,
+      errorCategory: options.errorCategory
+    })
+    this.onRefused?.(this)
     return this.refusal.id
   }
 
   prepareUserExecution(
     assertUserCurrent?: () => void,
-    desktopContinuation?: { recheckMemory?: NotebookMemoryRecheck }
+    continuingRefusal?: NotebookExecutionIntent
   ): void {
     this.userPreparationPending = true
     this.userMemoryRecheck = assertUserCurrent
-    this.desktopContinuation = desktopContinuation
+    this.continuingRefusal = continuingRefusal
   }
 
   // Provider dispatch commits preparation before tools run. Keep the one-shot human recheck
   // separate so neither a Task preparation nor a later Agent call gains a cache bypass.
+  get hasPendingUserMemoryRecheck(): boolean {
+    return Boolean(this.userMemoryRecheck)
+  }
+
   consumeUserMemoryRecheck(): (() => void) | undefined {
     const assertCurrent = this.userMemoryRecheck
     this.userMemoryRecheck = undefined
@@ -130,29 +203,42 @@ export class NotebookExecutionIntent {
 
   commitUserExecution(): void {
     this.userPreparationPending = false
-    this.desktopContinuation = undefined
+    // Keep the original intent blocked. The history still fences submissions made before its
+    // refusal, while a dispatched human turn lifts the branch restriction for fresh submissions.
+    if (this.continuingRefusal && !this.refusal) this.continuingRefusal.continuedRefusal = true
+    this.continuingRefusal = undefined
   }
 
-  abandonUserExecution(options?: { allowFreshUserRetry?: boolean }): void {
+  abandonUserExecution(options?: { notebookDiscoveryFailed: boolean }): void {
     this.userMemoryRecheck = undefined
-    if (!this.userPreparationPending) return
-    this.userPreparationPending = false
-    this.freshUserRetryAllowed = options?.allowFreshUserRetry === true && !this.refusal
-    if (!this.freshUserRetryAllowed) this.desktopContinuation = undefined
-    this.block(ABANDONED_NOTEBOOK_PREPARATION)
+    if (this.userPreparationPending) {
+      this.userPreparationPending = false
+      this.notebookDiscoveryFailed = options?.notebookDiscoveryFailed === true && !this.refusal
+      this.block(ABANDONED_NOTEBOOK_PREPARATION)
+    }
+    this.continuingRefusal = undefined
   }
 
   assertExecutable(): void {
     if (this.refusal)
       throw new NotebookExecutionAdmissionError(
         'NOTEBOOK_EXECUTION_REQUIRES_USER_ACTION',
-        'Execution was not started. This user execution context was stopped. Explain the result or inspect existing outputs, then wait for the user to explicitly continue execution. Do not retry, change tools, language, environment or Session, or delegate the rejected work.'
+        'Execution was not started. This user execution context was stopped. Explain the result or inspect existing outputs, then wait for the user to send a new message in the originating conversation. Do not retry, change tools, language, environment or Session, or delegate the rejected work.'
       )
   }
 
   // Only an authenticated transport entry counts as another execution attempt. Boundary
   // rechecks of a single admitted request must not turn the first refusal into cancellation.
-  assertDispatch(credential: string | undefined): void {
+  assertDispatch(credential: string | undefined, operation: string): void {
+    if (this.refusal) {
+      log.warn('Notebook execution request refused', {
+        sessionId: this.scope.sessionId,
+        operation,
+        operationId: this.refusal.id,
+        reason: this.refusal.reason,
+        startedAt: this.refusal.blockedAt
+      })
+    }
     if (this.refusal && credential) {
       const branch = this.branches.get(credential)
       if (branch?.onViolation && !branch.providerStopRequested) {
@@ -231,8 +317,7 @@ export type NotebookTaskContinuationOperation = Readonly<{
 type NotebookUserOperation = Readonly<{
   refusalId?: string
   projectId?: string
-  desktopContinuation?: true
-  retryDesktopContinuationOf?: string
+  retryNotStartedPrompt?: true
   admissionSignal?: AbortSignal
   task?: NotebookTaskContinuationOperation['task']
   assertCurrent(): void
@@ -249,11 +334,37 @@ export const notebookUserOperation = (request: object): NotebookUserOperation | 
 export class NotebookExecutionIntentOwner {
   private readonly scopes = new Map<string, Set<WeakRef<NotebookExecutionIntent>>>()
   private readonly currentIntents = new Map<string, NotebookExecutionIntent>()
-  private readonly origins = new Map<string, WeakRef<NotebookExecutionIntent>>()
+  private readonly origins = new Map<
+    string,
+    { intent: WeakRef<NotebookExecutionIntent>; messageBranchId?: string }
+  >()
+  private readonly generation = randomUUID()
 
   private readonly collectedOrigins = new FinalizationRegistry<string>((key) => {
-    if (!this.origins.get(key)?.deref()) this.origins.delete(key)
+    const origin = this.origins.get(key)
+    // Keep a feedback message's branch restriction until its Session is deleted, even
+    // after the grant is collected. Only the identity is retained strongly.
+    if (!origin?.messageBranchId && !origin?.intent.deref()) this.origins.delete(key)
   })
+
+  constructor(private readonly onRefused?: (refusal: NotebookExecutionRefusal) => void) {}
+
+  private projectRefusal(
+    key: string,
+    intent: NotebookExecutionIntent
+  ): NotebookExecutionRefusal | undefined {
+    const refusal = intent.latestRefusal
+    const refusalId = refusal?.refusalId
+    const order = refusal?.refusalOrder
+    if (!refusalId || order === undefined) return undefined
+    const [projectId, sessionId] = JSON.parse(key) as [string, string]
+    return { projectId, sessionId, refusalId, generation: this.generation, order }
+  }
+
+  private publishRefusal(key: string, intent: NotebookExecutionIntent): void {
+    const refusal = this.projectRefusal(key, intent)
+    if (refusal) this.onRefused?.(refusal)
+  }
 
   private live(scope: NotebookExecutionIntentScope): Set<WeakRef<NotebookExecutionIntent>> {
     const key = JSON.stringify([scope.projectId, scope.sessionId])
@@ -264,14 +375,27 @@ export class NotebookExecutionIntentOwner {
   }
 
   create(scope: NotebookExecutionIntentScope): NotebookExecutionIntent {
-    const intent = new NotebookExecutionIntent(Object.freeze({ ...scope }))
+    const intent = new NotebookExecutionIntent(Object.freeze({ ...scope }), (refused) => {
+      for (const [key, current] of this.currentIntents)
+        if (current === refused) this.publishRefusal(key, refused)
+    })
     this.bind(scope, intent)
+    const previous = intent.latestRefusal
+    if (scope.source === 'reproduction' && previous?.scope.source === 'reproduction')
+      intent.prepareUserExecution(undefined, previous)
     return intent
   }
 
   bind(scope: NotebookExecutionIntentScope, intent: NotebookExecutionIntent): void {
+    // A result delivery without live authority still needs a concrete denied credential.
+    // Binding that credential must not replace the user's Session execution state.
+    if (intent.refusalScope === 'turn') return
     this.register(scope, intent)
-    this.currentIntents.set(JSON.stringify([scope.projectId, scope.sessionId]), intent)
+    const key = JSON.stringify([scope.projectId, scope.sessionId])
+    const previous = this.currentIntents.get(key)
+    intent.inheritRefusalHistory(previous)
+    this.currentIntents.set(key, intent)
+    if (previous?.latestRefusal !== intent.latestRefusal) this.publishRefusal(key, intent)
   }
 
   adopt(scope: NotebookExecutionIntentScope, sessionId: string): void {
@@ -285,8 +409,7 @@ export class NotebookExecutionIntentOwner {
     }
     this.scopes.delete(previousKey)
     const previous = this.currentIntents.get(previousKey)
-    if (previous && !this.currentIntents.has(canonicalKey))
-      this.currentIntents.set(canonicalKey, previous)
+    if (previous && !this.currentIntents.has(canonicalKey)) this.bind(canonicalScope, previous)
     this.currentIntents.delete(previousKey)
   }
 
@@ -301,15 +424,22 @@ export class NotebookExecutionIntentOwner {
       this.scopes.delete(key)
       this.currentIntents.delete(key)
     }
-    for (const [key, ref] of this.origins) {
+    for (const [key, origin] of this.origins) {
       if (!matches(key)) continue
-      this.collectedOrigins.unregister(ref)
+      this.collectedOrigins.unregister(origin.intent)
       this.origins.delete(key)
     }
   }
 
   current(scope: NotebookExecutionIntentScope): NotebookExecutionIntent | undefined {
     return this.currentIntents.get(JSON.stringify([scope.projectId, scope.sessionId]))
+  }
+
+  submissionRefusals(projectId: string): NotebookExecutionRefusal[] {
+    return [...this.currentIntents].flatMap(([key, intent]) => {
+      const refusal = this.projectRefusal(key, intent)
+      return refusal?.projectId === projectId ? [refusal] : []
+    })
   }
 
   blockedContinuations(projectId: string): readonly NotebookExecutionContinuation[] {
@@ -335,17 +465,22 @@ export class NotebookExecutionIntentOwner {
   }
 
   remember(
-    scope: NotebookExecutionIntentScope,
+    scope: NotebookExecutionOriginScope,
     promptMessageId: string,
     intent: NotebookExecutionIntent
   ): void {
-    this.register(scope, intent)
     const key = JSON.stringify([scope.projectId, scope.sessionId, promptMessageId])
     const previous = this.origins.get(key)
-    if (previous?.deref() === intent) return
-    if (previous) this.collectedOrigins.unregister(previous)
+    if (scope.restrictToMessageBranch && !scope.messageBranchId) return
+    if (previous?.messageBranchId && previous.messageBranchId !== scope.messageBranchId) return
+    const messageBranchId =
+      previous?.messageBranchId ??
+      (scope.restrictToMessageBranch ? scope.messageBranchId : undefined)
+    if (previous?.intent.deref() === intent && previous.messageBranchId === messageBranchId) return
+    this.register(scope, intent)
+    if (previous) this.collectedOrigins.unregister(previous.intent)
     const ref = new WeakRef(intent)
-    this.origins.set(key, ref)
+    this.origins.set(key, { intent: ref, messageBranchId })
     this.collectedOrigins.register(intent, key, ref)
   }
 
@@ -353,9 +488,12 @@ export class NotebookExecutionIntentOwner {
     scope: NotebookExecutionIntentScope,
     promptMessageId: string
   ): NotebookExecutionIntent | undefined {
-    return this.origins
-      .get(JSON.stringify([scope.projectId, scope.sessionId, promptMessageId]))
-      ?.deref()
+    const origin = this.origins.get(
+      JSON.stringify([scope.projectId, scope.sessionId, promptMessageId])
+    )
+    if (origin?.messageBranchId && origin.messageBranchId !== scope.messageBranchId)
+      return undefined
+    return origin?.intent.deref()
   }
 
   refused(
@@ -373,18 +511,31 @@ export class NotebookExecutionIntentOwner {
     scope: NotebookExecutionIntentScope,
     reason: string
   ): readonly NotebookExecutionContinuation[] {
-    const affected = new Set<NotebookExecutionIntent>()
+    const affected = new Map<NotebookExecutionIntent, boolean>()
+    const newlyRefused = new Map<string, NotebookExecutionIntent>()
+    const originKey = (intent: NotebookExecutionIntent): string =>
+      JSON.stringify([intent.scope.projectId, intent.scope.sessionId, intent.scope.messageBranchId])
     for (const ref of this.live(scope)) {
       const intent = ref.deref()
       if (intent) {
-        intent.block(reason)
-        affected.add(intent)
+        const previousId = intent.refusalId
+        const alreadyRefused = intent.block(reason) === previousId
+        if (!alreadyRefused) newlyRefused.set(originKey(intent), intent)
+        affected.set(intent, alreadyRefused)
       }
     }
     // A resource scope may belong to another originating user Session. Offer continuation only
     // for that Session's current binding, never an obsolete intent retained by a late callback.
     return [...this.currentIntents.entries()].flatMap(([key, intent]) => {
-      if (!affected.has(intent) || !intent.refusalId) return []
+      const alreadyRefused = affected.get(intent)
+      if (alreadyRefused === undefined || !intent.refusalId) return []
+      // A late Task can rebind an older stopped intent. A new refusal in the same branch
+      // still invalidates earlier composer markers, while the Task keeps its own refusal ID.
+      if (alreadyRefused) {
+        const previous = intent.latestRefusal
+        intent.inheritRefusalHistory(newlyRefused.get(originKey(intent)))
+        if (intent.latestRefusal !== previous) this.publishRefusal(key, intent)
+      }
       const [projectId, sessionId] = JSON.parse(key) as [string, string]
       return [
         {

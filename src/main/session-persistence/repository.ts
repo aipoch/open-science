@@ -1,3 +1,5 @@
+import { traceMainSendWait } from '../send-attempt-diagnostics'
+import { removeCodeBuddyProfile } from '../settings/codebuddy-session-profile'
 import { ApplicationCommandError } from '../../shared/application-command-contract'
 import {
   loadSessionHistoryPageRequestSchema,
@@ -2267,6 +2269,7 @@ class SessionRepository {
     this.sessionRevisions.delete(revisionKey)
     await this.removeSessionLocator(safeSessionId)
     try {
+      await removeCodeBuddyProfile(this.storageDir, safeProjectId, safeSessionId)
       const detached = await this.detachDiscussionChildren(safeProjectId, safeSessionId)
       if (this.projectionWritesSuspended) {
         this.suspendedProjectionSessionWrites.set(revisionKey, {
@@ -2394,6 +2397,7 @@ class SessionRepository {
   async completeProjectSessionDeletion(projectId: string): Promise<void> {
     await this.operationScheduler.runProject(projectId, async () => {
       await this.projection?.deleteProjectHistory(assertSafeSegment(projectId))
+      await removeCodeBuddyProfile(this.storageDir, projectId)
       const safeProjectId = assertSafeSegment(projectId)
       const deletedSessionsBoundary = await this.inspectDirectoryBoundary(this.deletedSessionsDir)
       if (deletedSessionsBoundary === 'missing') return
@@ -2553,15 +2557,19 @@ class SessionRepository {
       if ((await this.inspectFileBoundary(sessionJournalPath(filePath))) !== 'missing')
         throw new SessionJournalCorruptionError('Session format changed before JSON replacement.')
       this.journal.invalidate(filePath)
-      await this.atomicWriteContents(filePath, preparedWrite.contents)
+      await traceMainSendWait('commit-session', () =>
+        this.atomicWriteContents(filePath, preparedWrite.contents!)
+      )
       return
     }
     try {
       const identity = { expectedRevision: sessionRevision(session) - 1 }
       await this.mutateCatalog(async () => {
-        if (preparedWrite.journalWrite)
-          await this.journal.writePrepared(filePath, preparedWrite.journalWrite, identity)
-        else await this.journal.write(filePath, { document, ...identity })
+        await traceMainSendWait('commit-session', () =>
+          preparedWrite.journalWrite
+            ? this.journal.writePrepared(filePath, preparedWrite.journalWrite, identity)
+            : this.journal.write(filePath, { document, ...identity })
+        )
       })
     } catch (error) {
       if (error instanceof SessionJournalSizeError)
@@ -3323,6 +3331,7 @@ class SessionRepository {
   ): { session: PersistedChatSession; bytes: number } {
     const decoded = decodeSessionFile(document, {
       preserveLegacyUploadPaths: true,
+      requireLegacyCodexReplayApproval: true,
       preserveRuntimeState:
         preserveRuntimeState !== undefined
           ? preserveRuntimeState

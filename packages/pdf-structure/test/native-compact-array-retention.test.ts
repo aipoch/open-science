@@ -2,10 +2,10 @@ import { expect, it } from 'vitest'
 import { pathToFileURL } from 'node:url'
 import { resolve } from './paths'
 const { compactNativePixelArrayBindings: bind } = await import(
-  pathToFileURL(resolve('resources/literature-pdf-native-compact-array-bindings.mjs')).href
+  pathToFileURL(resolve('resources/paint/native-compact-array-bindings.mjs')).href
 )
 const { retainNativeRecoveryInputs, retainNativeArrayPixelInputs } = await import(
-  pathToFileURL(resolve('resources/literature-pdf-native-figure-recovery-profile.mjs')).href
+  pathToFileURL(resolve('resources/paint/native-figure-recovery-profile.mjs')).href
 )
 
 it('packs many original tiny arrays while retaining all actual child roots', () => {
@@ -149,9 +149,7 @@ it('keeps array-bound pixel handles outside ordinary and numeric-tuple registrie
       nativeArrayBoundFigurePixelCertificateData,
       nativeFigurePaintCertificateData,
       nativeCompactFigurePixelCertificateData
-    } = await import(
-      pathToFileURL(resolve('resources/literature-pdf-figure-native-plot-labels.mjs')).href
-    ),
+    } = await import(pathToFileURL(resolve('resources/figure/native/plot-labels.mjs')).href),
     args = anonymousPhysicalStrokeFrame().args,
     page = args[0],
     tokens = args[4],

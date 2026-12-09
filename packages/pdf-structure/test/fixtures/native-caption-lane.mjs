@@ -2,7 +2,7 @@
 import { createHash } from 'node:crypto'
 import { createCanvas } from '@napi-rs/canvas'
 import { OPS } from 'pdfjs-dist/legacy/build/pdf.mjs'
-import { tableTextToken } from '../../resources/literature-pdf-orientation.mjs'
+import { tableTextToken } from '../../resources/shared/orientation.mjs'
 export function anonymousCaptionLane(rows) {
   const width = 400,
     height = 400,

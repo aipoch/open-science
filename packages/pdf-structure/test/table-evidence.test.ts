@@ -3,7 +3,7 @@ import { pathToFileURL } from 'node:url'
 import { resolve } from './paths'
 import { readPdfFixture } from './read-fixture'
 
-const moduleUrl = pathToFileURL(resolve('resources/literature-pdf-table-refine.mjs')).href
+const moduleUrl = pathToFileURL(resolve('resources/table/refine.mjs')).href
 const { hasTableEvidence } = await import(moduleUrl)
 
 function locallyRuledComparison(): ReturnType<typeof JSON.parse> {

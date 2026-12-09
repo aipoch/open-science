@@ -1,6 +1,5 @@
 import type { SettingsFileCommands } from './file-commands'
 import type { CredentialRequestBroker } from '../connectors/credential-request-broker'
-import { requireDesktopCaller } from '../caller-context'
 import type {
   ConversationSkillImportApprovalResponse,
   RespondConnectorCredentialRequest,
@@ -12,7 +11,11 @@ import {
   type ApplicationCommandInstallation,
   type ApplicationCommandRegistrar
 } from '../application-command-router'
-import { canSatisfyHumanApproval, type CallerContext } from '../caller-context'
+import {
+  canSatisfyHumanApproval,
+  requireLocalCaller,
+  requireLocalHumanCaller
+} from '../caller-context'
 import type { ApprovalBroker } from '../connectors/approval-broker'
 import type { SkillImportApprovalBroker } from '../skills/conversation-import'
 import { readConversationSkillImportEnabled } from './transport-validation'
@@ -31,6 +34,7 @@ type SkillIntegrationWorkflows = Pick<
   | 'importSkill'
   | 'importSkillZip'
   | 'installSkillMarketplace'
+  | 'executeTeamSkill'
   | 'startSkillMarketplaceBatch'
   | 'importSkillZipBatch'
   | 'importAgentHomeSkills'
@@ -74,12 +78,6 @@ type OwnerResult<Owner, Method extends keyof Owner> = Owner[Method] extends (
 ) => infer Result
   ? Awaited<Result>
   : never
-
-const requireLocalCaller = (context: CallerContext, channel: string): void => {
-  if (context.location !== 'local') {
-    throw new Error(`Channel only available from the local app: ${channel}`)
-  }
-}
 
 const settingsIntegrationApplicationCommands = Object.freeze({
   exportSkill: defineApplicationCommand<
@@ -198,6 +196,14 @@ const settingsIntegrationApplicationCommands = Object.freeze({
     OwnerArgs<SkillIntegrationWorkflows, 'installSkillMarketplace'>,
     OwnerResult<SkillIntegrationWorkflows, 'installSkillMarketplace'>
   >('settings:install-skill-marketplace'),
+  teamSkill: defineApplicationCommand<
+    'settings:organization-skill',
+    readonly [
+      Parameters<SkillIntegrationWorkflows['executeTeamSkill']>[0],
+      Parameters<SkillIntegrationWorkflows['executeTeamSkill']>[1]
+    ],
+    OwnerResult<SkillIntegrationWorkflows, 'executeTeamSkill'>
+  >('settings:organization-skill'),
   startSkillMarketplaceBatch: defineApplicationCommand<
     'settings:start-skill-marketplace-batch',
     OwnerArgs<SkillIntegrationWorkflows, 'startSkillMarketplaceBatch'>,
@@ -323,7 +329,8 @@ const settingsSkillApplicationCommandGroup = defineApplicationCommandGroup('sett
   settingsIntegrationApplicationCommands.startSkillMarketplaceBatch,
   settingsIntegrationApplicationCommands.importSkillZipBatch,
   settingsIntegrationApplicationCommands.importAgentHomeSkills,
-  settingsIntegrationApplicationCommands.exportSkill
+  settingsIntegrationApplicationCommands.exportSkill,
+  settingsIntegrationApplicationCommands.teamSkill
 ] as const)
 
 const settingsConnectorApplicationCommandGroup = defineApplicationCommandGroup(
@@ -389,8 +396,12 @@ const registerIntegrationSettingsApplicationCommands = (
   try {
     scope.registerGroup(settingsSkillApplicationCommandGroup, {
       'settings:export-skill': (invocation) => dependencies.files.exportSkill(invocation),
+      'settings:organization-skill': ({ args, callerContext, callerLease }) => {
+        requireLocalHumanCaller(callerContext)
+        return dependencies.skills.executeTeamSkill(args[0], args[1], callerLease.signal)
+      },
       'settings:import-agent-home-skills': ({ args, callerContext }) => {
-        requireDesktopCaller(callerContext)
+        requireLocalHumanCaller(callerContext)
         return dependencies.skills.importAgentHomeSkills(args[0])
       },
       'settings:set-conversation-skill-import-enabled': ({ args }) =>
@@ -505,18 +516,14 @@ const registerIntegrationSettingsApplicationCommands = (
     })
     scope.registerGroup(settingsApprovalApplicationCommandGroup, {
       'connectors:credential-respond': ({ args, callerContext }) => {
-        requireDesktopCaller(callerContext)
-        if (!canSatisfyHumanApproval(callerContext))
-          throw new Error('Only a current human caller can respond to credential requests.')
+        requireLocalHumanCaller(callerContext)
         const request = args[0]
         if (!request || typeof request.id !== 'string' || typeof request.configured !== 'boolean')
           throw new Error('Invalid Connector credential response.')
         return dependencies.connectorCredentials.respond(request.id, request.configured)
       },
       'connectors:credential-replay-pending': ({ callerContext }) => {
-        requireDesktopCaller(callerContext)
-        if (!canSatisfyHumanApproval(callerContext))
-          throw new Error('Only a current human caller can reopen credential requests.')
+        requireLocalHumanCaller(callerContext)
         return dependencies.connectorCredentials.replayPending()
       },
       'connectors:approval-respond': ({ args, callerContext }) => {

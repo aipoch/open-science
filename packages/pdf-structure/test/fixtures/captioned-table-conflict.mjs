@@ -1,5 +1,5 @@
 /* eslint-disable @typescript-eslint/explicit-function-return-type */
-import { tableTextToken } from '../../resources/literature-pdf-orientation.mjs'
+import { tableTextToken } from '../../resources/shared/orientation.mjs'
 import { OPS } from 'pdfjs-dist/legacy/build/pdf.mjs'
 
 export function captionedTableConflict() {

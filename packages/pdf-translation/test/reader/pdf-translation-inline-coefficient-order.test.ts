@@ -1,6 +1,6 @@
 import { expect, it, vi } from 'vitest'
 import type { PDFDocumentProxy } from 'pdfjs-dist'
-import { extractPdfTranslationSource } from './src/reader/extraction.js'
+import { extractPdfTranslationSource } from '../../src/reader/extraction/extraction.js'
 const runs = [
   ['Observe that the', 'prose', 11.96, 70.97, 128.41, 615.39, false],
   [' ', 'prose', 0, 4.44, 199.38, 615.39, false],

@@ -183,6 +183,15 @@
                       "maxLength": 120,
                       "description": "use | for line breaks, **x** for gold words"
                     },
+                    "context": {
+                      "type": "object",
+                      "properties": {
+                        "label": { "type": "string", "minLength": 1, "maxLength": 32 },
+                        "text": { "type": "string", "minLength": 1, "maxLength": 140 }
+                      },
+                      "required": ["text"],
+                      "additionalProperties": false
+                    },
                     "note": {
                       "type": "string",
                       "maxLength": 110,

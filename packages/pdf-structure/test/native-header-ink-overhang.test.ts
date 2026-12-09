@@ -4,7 +4,7 @@ import { resolve } from './paths'
 import { readPdfFixture } from './read-fixture'
 
 const { recoverRuledComparisonRecords } = await import(
-  pathToFileURL(resolve('resources/literature-pdf-native-header-grid.mjs')).href
+  pathToFileURL(resolve('resources/table/headers/native-header-grid.mjs')).href
 )
 
 it.each(['native', 'large-overhang', 'adjacent-prose'])(

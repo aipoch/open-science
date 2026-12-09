@@ -3,7 +3,7 @@ import { resolve } from './paths'
 import { pathToFileURL } from 'node:url'
 import { readPdfFixture } from './read-fixture'
 const { refineTable, hasTableEvidence } = await import(
-  pathToFileURL(resolve('resources/literature-pdf-table-refine.mjs')).href
+  pathToFileURL(resolve('resources/table/refine.mjs')).href
 )
 const fixture = (): ReturnType<typeof JSON.parse> =>
   readPdfFixture(
@@ -26,7 +26,7 @@ it('retains a bounded captionless count/percent continuation with independently 
   expect(r.unassigned).toEqual([])
 })
 const { recoverCohortDistributionRecords } = await import(
-  pathToFileURL(resolve('resources/literature-pdf-native-header-grid.mjs')).href
+  pathToFileURL(resolve('resources/table/headers/native-header-grid.mjs')).href
 )
 it('does not infer a captionless comparison from inconsistent count/percentage pairs or an open boundary', () => {
   for (const mutation of ['fraction', 'border']) {

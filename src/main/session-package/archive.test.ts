@@ -301,7 +301,28 @@ it('deduplicates identical content objects in a self-contained package', async (
   )
   const archive = join(directory, 'deduplicated.science')
 
-  await writePackageArchive(directory, archive)
+  const progress = vi.fn()
+  const digest = vi.fn()
+  await writePackageArchive(directory, archive, undefined, progress, undefined, digest)
+  const archiveBytes = await readFile(archive)
+  expect(archiveBytes[3]! & 0x10).toBe(0x10)
+  expect(archiveBytes.subarray(10, archiveBytes.indexOf(0, 10)).toString('latin1')).toBe(
+    'AIPOCH Open-Science session package. Guide: https://github.com/aipoch/open-science/blob/main/README.md#open-a-science-package-with-an-agent'
+  )
+  expect(digest).toHaveBeenCalledExactlyOnceWith({
+    sizeBytes: archiveBytes.length,
+    checksum: sha256(archiveBytes)
+  })
+  const totalBytes =
+    (await stat(join(directory, 'manifest.json'))).size +
+    Buffer.byteLength(session + records + readme) +
+    content.byteLength
+  const updates = progress.mock.calls.map(([update]) => update)
+  expect(updates[0]).toEqual({ phase: 'compressing', completedBytes: 0, totalBytes })
+  expect(updates.at(-1)).toEqual({ phase: 'compressing', completedBytes: totalBytes, totalBytes })
+  expect(
+    updates.some(({ completedBytes }) => completedBytes > 0 && completedBytes < totalBytes)
+  ).toBe(true)
   const extracted = join(directory, 'extracted')
   const manifest = await readPackageArchive(archive, extracted)
 
@@ -463,6 +484,7 @@ afterEach(async () => {
 })
 
 it.each([
+  { path: './manifest.json', type: 'File', size: 0 },
   { path: '../escaped', type: 'File', size: 0 },
   { path: '/absolute', type: 'File', size: 0 },
   { path: `objects/${'a'.repeat(64)}`, type: 'SymbolicLink', linkpath: '../../escaped', size: 0 },
@@ -485,9 +507,45 @@ it.each([
         throw new Error('Application database must not be reached')
       }
     })
-    await expect(service.inspect(archive)).rejects.toThrow('unsafe, duplicate or oversized entry')
+    await expect(service.inspect(archive)).rejects.toThrow(
+      entry.path.startsWith('./')
+        ? 'Session package archive members must not start with "./". Member: ./manifest.json'
+        : 'unsafe, duplicate or oversized entry'
+    )
   }
 )
+
+it('does not leave earlier extracted entries after a later unsafe ./ member', async () => {
+  const directory = await mkdtemp(join(tmpdir(), 'science-package-unsafe-order-'))
+  directories.push(directory)
+  const safe = Buffer.alloc(512)
+  const unsafe = Buffer.alloc(512)
+  new Header({ path: 'session.json', type: 'File', size: 0 }).encode(safe)
+  new Header({ path: './manifest.json', type: 'File', size: 0 }).encode(unsafe)
+  const archive = join(directory, 'unsafe-order.science')
+  await writeFile(archive, Buffer.concat([safe, unsafe, Buffer.alloc(1024)]))
+
+  const extracted = join(directory, 'extracted')
+  await expect(readPackageArchive(archive, extracted)).rejects.toThrow(
+    'Session package archive members must not start with "./". Member: ./manifest.json'
+  )
+  await expect(stat(join(extracted, 'session.json'))).rejects.toMatchObject({ code: 'ENOENT' })
+})
+
+it('reports a dot-slash member without echoing an unsafe member name', async () => {
+  const directory = await mkdtemp(join(tmpdir(), 'science-package-member-diagnostic-'))
+  directories.push(directory)
+  const buffer = Buffer.alloc(512)
+  new Header({ path: './private key=not-a-real-secret', type: 'File', size: 0 }).encode(buffer)
+  const archive = join(directory, 'unsafe-member.science')
+  await writeFile(archive, Buffer.concat([buffer, Buffer.alloc(1024)]))
+  const extracted = join(directory, 'extracted')
+  const result = expect(readPackageArchive(archive, extracted)).rejects
+  await result.toThrow(
+    'Session package archive members must not start with "./". Member: <unsafe archive member name; re-export the package>'
+  )
+  await result.not.toThrow('not-a-real-secret')
+})
 
 it('rejects duplicate archive entries', async () => {
   const directory = await mkdtemp(join(tmpdir(), 'science-package-duplicate-'))

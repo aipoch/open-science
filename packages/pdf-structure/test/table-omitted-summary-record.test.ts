@@ -2,9 +2,7 @@ import { readPdfFixture } from './read-fixture'
 import { resolve } from './paths'
 import { pathToFileURL } from 'node:url'
 import { expect, it } from 'vitest'
-const { refineTable } = await import(
-  pathToFileURL(resolve('resources/literature-pdf-table-refine.mjs')).href
-)
+const { refineTable } = await import(pathToFileURL(resolve('resources/table/refine.mjs')).href)
 const load = (): ReturnType<typeof JSON.parse> =>
   readPdfFixture(resolve('test/fixtures/source-grids/omitted-wrapped-median.jsonl'))
 it('recovers the omitted median record and its wrapped label without changing neighboring counts', () => {

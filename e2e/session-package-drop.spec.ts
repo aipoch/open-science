@@ -57,18 +57,20 @@ test('drops native packages into Workspace and Home and restores a child discuss
   await unlink(droppedArchive)
   await importing.getByRole('button', { name: 'Try again', exact: true }).click()
   // The configured picker points to the valid original archive. Accidentally opening it
-  // would show a confirmation instead of this missing-source error.
+  // would import the wrong Session.
   await expect(importing.getByRole('alert')).toContainText('The original package is unavailable.')
   await page.screenshot({ path: testInfo.outputPath('package-retry-missing.png') })
   await writeFile(droppedArchive, await readFile(archive))
   await importing.getByRole('button', { name: 'Try again', exact: true }).click()
-  await expect(importing.getByRole('button', { name: 'Import', exact: true })).toBeVisible()
   await expect(page.getByLabel('Destination project')).toHaveCount(0)
   await expect(page.getByRole('button', { name: 'Remove attachment dropped.science' })).toHaveCount(
     0
   )
+  const confirmDrop = importing.getByRole('button', { name: 'Import', exact: true })
+  await expect(confirmDrop).toBeVisible()
+  await expect(importing.locator('dd').filter({ hasText: /^Research exchange$/ })).toBeVisible()
   await page.screenshot({ path: testInfo.outputPath('project-package-drop-confirm.png') })
-  await importing.getByRole('button', { name: 'Import', exact: true }).click()
+  await confirmDrop.click()
   await expect(
     importing.getByRole('status').filter({ hasText: /^Session imported$/ })
   ).toBeVisible()

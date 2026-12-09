@@ -1,9 +1,7 @@
 import { expect, it } from 'vitest'
 import { pathToFileURL } from 'node:url'
 import { resolve } from './paths'
-const { refineTable } = await import(
-  pathToFileURL(resolve('resources/literature-pdf-table-refine.mjs')).href
-)
+const { refineTable } = await import(pathToFileURL(resolve('resources/table/refine.mjs')).href)
 
 it('recovers duplicated centered columns and shared ratios from repeated ruled numeric rows', () => {
   const item = (text: string, x: number, y: number, w = 20): object => ({

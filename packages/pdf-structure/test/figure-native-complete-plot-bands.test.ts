@@ -100,15 +100,15 @@ async function withLeadingType3Forms(
       recordPaintedOperationBounds,
       captureNativeFigureRenderContext,
       matchNativeFigureRenderContext
-    } = await import(pathToFileURL(resolve('resources/literature-pdf-render-bounds.mjs')).href),
+    } = await import(pathToFileURL(resolve('resources/paint/render-bounds.mjs')).href),
     { collectGraphicsBounds } = await import(
-      pathToFileURL(resolve('resources/literature-pdf-graphics.mjs')).href
+      pathToFileURL(resolve('resources/paint/graphics.mjs')).href
     ),
     { tableTextToken } = await import(
-      pathToFileURL(resolve('resources/literature-pdf-orientation.mjs')).href
+      pathToFileURL(resolve('resources/shared/orientation.mjs')).href
     ),
     { nativeCertifiedFigurePixelCrop, nativeCertifiedFigurePixelPngSafe } = await import(
-      pathToFileURL(resolve('resources/literature-pdf-figure-native-whole-paint-scope.mjs')).href
+      pathToFileURL(resolve('resources/figure/native/whole-paint-scope.mjs')).href
     )
   const canvas = createCanvas(600, 600)
   let auxiliary: ReturnType<typeof getDocument> | undefined
@@ -240,7 +240,7 @@ it('preserves both raster rows and a sibling Form through complete Type3 preview
     expect(plan.sourceItems).toBeUndefined()
     expect(JSON.stringify([f.page, f.figure, f.tokens, f.context])).toBe(before)
     const { renderPdfCrop } = await import(
-        pathToFileURL(resolve('resources/literature-pdf-crop.mjs')).href
+        pathToFileURL(resolve('resources/shared/crop.mjs')).href
       ),
       png = await renderPdfCrop(f.live.nativePage, plan.rect)
     expect(f.nativeCertifiedFigurePixelPngSafe(plan, png, plan.rect, f.page)).toBe(true)
@@ -261,7 +261,7 @@ it('restores a single closed Type3 Form with its complete outer labels', async (
       expect(plan.sourceItems).toBeUndefined()
       expect(JSON.stringify([f.page, f.figure, f.tokens, f.context])).toBe(before)
       const { renderPdfCrop } = await import(
-          pathToFileURL(resolve('resources/literature-pdf-crop.mjs')).href
+          pathToFileURL(resolve('resources/shared/crop.mjs')).href
         ),
         png = await renderPdfCrop(f.live.nativePage, plan.rect)
       expect(f.nativeCertifiedFigurePixelPngSafe(plan, png, plan.rect, f.page)).toBe(true)
@@ -278,7 +278,7 @@ it('proves a curved Type3 glyph through its exact native tight cache while retai
       const plan = f.fresh()
       expect(plan).toBeDefined()
       const { renderPdfCrop } = await import(
-        pathToFileURL(resolve('resources/literature-pdf-crop.mjs')).href
+        pathToFileURL(resolve('resources/shared/crop.mjs')).href
       )
       const png = await renderPdfCrop(f.live.nativePage, plan.rect)
       expect(f.nativeCertifiedFigurePixelPngSafe(plan, png, plan.rect, f.page)).toBe(true)
@@ -331,7 +331,7 @@ it('binds a raised caption digit to its native display before restoring the comp
       expect(f.tokens.some((t: ReturnType<typeof JSON.parse>) => t.text === '2')).toBe(true)
       expect(f.tokens.some((t: ReturnType<typeof JSON.parse>) => t.text.includes('²'))).toBe(false)
       const { renderPdfCrop } = await import(
-        pathToFileURL(resolve('resources/literature-pdf-crop.mjs')).href
+        pathToFileURL(resolve('resources/shared/crop.mjs')).href
       )
       const png = await renderPdfCrop(f.live.nativePage, plan.rect)
       expect(f.nativeCertifiedFigurePixelPngSafe(plan, png, plan.rect, f.page)).toBe(true)
@@ -456,7 +456,7 @@ it.each(['path-reference', 'path-value', 'source-reference', 'late-snapshot'])(
       const plan = f.fresh()
       expect(plan).toBeDefined()
       const { renderPdfCrop } = await import(
-          pathToFileURL(resolve('resources/literature-pdf-crop.mjs')).href
+          pathToFileURL(resolve('resources/shared/crop.mjs')).href
         ),
         { Path2D } = await import('@napi-rs/canvas'),
         png = await renderPdfCrop(f.live.nativePage, plan.rect),
@@ -498,7 +498,7 @@ it.each(['complete', 'wrong-font-map', 'raw-path-drift', 'raw-reversion'])(
       expect(plan).toBeDefined()
       if (mode === 'raw-path-drift') program.argsArray[1][1][0][1]++
       const { renderPdfCrop } = await import(
-          pathToFileURL(resolve('resources/literature-pdf-crop.mjs')).href
+          pathToFileURL(resolve('resources/shared/crop.mjs')).href
         ),
         { Path2D } = await import('@napi-rs/canvas'),
         png = await renderPdfCrop(f.live.nativePage, plan.rect)
@@ -536,10 +536,10 @@ const standardFontDataUrl =
     'standard_fonts'
   ) + '/'
 const { collectClosedFigureFrames } = await import(
-  pathToFileURL(resolve('resources/literature-pdf-graphics.mjs')).href
+  pathToFileURL(resolve('resources/paint/graphics.mjs')).href
 )
 const { associateFigures } = await import(
-  pathToFileURL(resolve('resources/literature-pdf-association.mjs')).href
+  pathToFileURL(resolve('resources/figure/association.mjs')).href
 )
 const {
   nativeCaptionedPlotBand,
@@ -549,9 +549,7 @@ const {
   nativeAlignedNodeFigure,
   nativeTopParagraphTail,
   nativeDisjointPlotColumn
-} = await import(
-  pathToFileURL(resolve('resources/literature-pdf-figure-native-plot-bands.mjs')).href
-)
+} = await import(pathToFileURL(resolve('resources/figure/native/plot-bands.mjs')).href)
 const input = (): ReturnType<typeof JSON.parse> => {
   const caption = { page: 1, lines: ['Figure 1: Paired curves.'], rect: [40, 280, 240, 292] }
   const page = {
@@ -1174,7 +1172,7 @@ it.each(['missing-font', 'missing-glyph', 'not-in-font', 'glyph-outside-clip', '
 )
 
 const { nativeInlinePolygonFigure, nativeSideBySideFormFigureCrops, nativeUncaptionedFormPlate } =
-  await import(pathToFileURL(resolve('resources/literature-pdf-figure-native-form-plate.mjs')).href)
+  await import(pathToFileURL(resolve('resources/figure/native/form-plate.mjs')).href)
 function textFreeFormPlate(): ReturnType<typeof JSON.parse> {
   const page = {
     pageNumber: 1,
@@ -2042,7 +2040,7 @@ it.each(['missing-ticks', 'missing-curves', 'no-disjoint-caption', 'foreign-pros
 
 it('keeps a decoded painted raster in its independent caption column despite caption scripts', async () => {
   const { nativeRasterCaptionColumn } = await import(
-    pathToFileURL(resolve('resources/literature-pdf-native-raster-column.mjs')).href
+    pathToFileURL(resolve('resources/figure/native-raster-column.mjs')).href
   )
   const f = input()
   f.caption.rect = [320, 280, 550, 300]
@@ -2913,7 +2911,7 @@ it('recovers the proved upper vector chart after rejecting a lower raster with i
   expect(f).toEqual(before)
 })
 const { nativeUpperVectorAfterRasterConflict } = await import(
-  pathToFileURL(resolve('resources/literature-pdf-figure-native-captioned-illustration.mjs')).href
+  pathToFileURL(resolve('resources/figure/native/captioned-illustration.mjs')).href
 )
 it.each([
   'missing-owner',
@@ -3074,7 +3072,7 @@ it.each([1, 1.5])('uses the complete renderer clip with native token scale=%s', 
   expect(before.context.content).toEqual(f.context.content)
 })
 const { nativeDisjointMixedFigureGroup, nativeSingleVectorGroupPng } = await import(
-  pathToFileURL(resolve('resources/literature-pdf-figure-native-group.mjs')).href
+  pathToFileURL(resolve('resources/figure/native/group.mjs')).href
 )
 
 // The numeric ticks can be vector paths. A complete renderer group, rather
@@ -3429,9 +3427,7 @@ it('validates the actual single-group PNG halo at both initial and retried scale
 })
 
 const { nativeCaptionedFormScope, nativeCaptionedFormPixelCrop, nativeCaptionedFormPixelPngSafe } =
-  await import(
-    pathToFileURL(resolve('resources/literature-pdf-figure-native-captioned-form.mjs')).href
-  )
+  await import(pathToFileURL(resolve('resources/figure/native/captioned-form.mjs')).href)
 
 // One native Form and one independent article rule reproduce a borrowed
 // paragraph. Its exact clip owns the picture, without claiming its labels.
@@ -3795,16 +3791,14 @@ it('rejects a real Type3 charproc that pops the surrounding Form clip', async ()
       recordPaintedOperationBounds,
       captureNativeFigureRenderContext,
       matchNativeFigureRenderContext
-    } = await import(pathToFileURL(resolve('resources/literature-pdf-render-bounds.mjs')).href),
+    } = await import(pathToFileURL(resolve('resources/paint/render-bounds.mjs')).href),
     { collectGraphicsBounds } = await import(
-      pathToFileURL(resolve('resources/literature-pdf-graphics.mjs')).href
+      pathToFileURL(resolve('resources/paint/graphics.mjs')).href
     ),
     { tableTextToken } = await import(
-      pathToFileURL(resolve('resources/literature-pdf-orientation.mjs')).href
+      pathToFileURL(resolve('resources/shared/orientation.mjs')).href
     ),
-    { renderPdfCrop } = await import(
-      pathToFileURL(resolve('resources/literature-pdf-crop.mjs')).href
-    ),
+    { renderPdfCrop } = await import(pathToFileURL(resolve('resources/shared/crop.mjs')).href),
     objects: string[] = [],
     add = (text: string): number => objects.push(text),
     stream = (text: string, dict = ''): number =>
@@ -4272,7 +4266,7 @@ it('isolates an independently closed balanced native drawing without claiming ne
 })
 
 const { nativeBalancedVectorFigureScope } = await import(
-  pathToFileURL(resolve('resources/literature-pdf-figure-native-balanced-scope.mjs')).href
+  pathToFileURL(resolve('resources/figure/native/balanced-scope.mjs')).href
 )
 const balancedScopeRefusals: [string, (f: ReturnType<typeof balancedNativeDrawing>) => void][] = [
   [
@@ -4529,7 +4523,7 @@ function shadedNativeDiffExample(): ReturnType<typeof JSON.parse> {
 }
 it('proves a whole shaded monospaced diff without changing its existing crop or image', async () => {
   const { proveNativeDiffCodeFigure } = await import(
-      pathToFileURL(resolve('resources/literature-pdf-native-diff-code.mjs')).href
+      pathToFileURL(resolve('resources/display/native-diff-code.mjs')).href
     ),
     f = shadedNativeDiffExample(),
     result = proveNativeDiffCodeFigure(f.page, f.candidate, f.context, f.options, f.facts)
@@ -4655,7 +4649,7 @@ it.each(diffCodeRefusals)(
   'retains the previous preview without complete diff evidence: %s',
   async (_name, mutate) => {
     const { proveNativeDiffCodeFigure } = await import(
-        pathToFileURL(resolve('resources/literature-pdf-native-diff-code.mjs')).href
+        pathToFileURL(resolve('resources/display/native-diff-code.mjs')).href
       ),
       f = shadedNativeDiffExample()
     mutate(f)
@@ -4666,7 +4660,7 @@ it.each(diffCodeRefusals)(
 )
 it('declines invalid diff PNG validation without mutating the old graphical preview', async () => {
   const { proveNativeDiffCodeFigure, acceptsNativeDiffCodePng } = await import(
-      pathToFileURL(resolve('resources/literature-pdf-native-diff-code.mjs')).href
+      pathToFileURL(resolve('resources/display/native-diff-code.mjs')).href
     ),
     f = shadedNativeDiffExample(),
     before = JSON.stringify(f.candidate),
@@ -4677,7 +4671,7 @@ it('declines invalid diff PNG validation without mutating the old graphical prev
 })
 it('proves the complete current diff program with independent font aliases and operation indices', async () => {
   const { proveNativeDiffCodeFigure } = await import(
-      pathToFileURL(resolve('resources/literature-pdf-native-diff-code.mjs')).href
+      pathToFileURL(resolve('resources/display/native-diff-code.mjs')).href
     ),
     f = shadedNativeDiffExample(),
     current = f.options.current
@@ -4779,9 +4773,7 @@ function repeatedHeaderNativeDrawing(): ReturnType<typeof JSON.parse> {
 }
 
 it('excludes only an independently repeated header from a complete native drawing scope', async () => {
-  const m = await import(
-      pathToFileURL(resolve('resources/literature-pdf-figure-native-balanced-scope.mjs')).href
-    ),
+  const m = await import(pathToFileURL(resolve('resources/figure/native/balanced-scope.mjs')).href),
     f = repeatedHeaderNativeDrawing(),
     result = m.nativeRepeatedHeaderVectorFigureScope?.(
       f.page,
@@ -4871,7 +4863,7 @@ it.each(repeatedHeaderRefusals)(
   'preserves the previous drawing without repeated-header evidence: %s',
   async (_name, mutate) => {
     const m = await import(
-        pathToFileURL(resolve('resources/literature-pdf-figure-native-balanced-scope.mjs')).href
+        pathToFileURL(resolve('resources/figure/native/balanced-scope.mjs')).href
       ),
       f = repeatedHeaderNativeDrawing()
     mutate(f)
@@ -4881,9 +4873,7 @@ it.each(repeatedHeaderRefusals)(
   }
 )
 it('checks the actual PNG halo beyond the independently repeated header drawing', async () => {
-  const m = await import(
-      pathToFileURL(resolve('resources/literature-pdf-figure-native-balanced-scope.mjs')).href
-    ),
+  const m = await import(pathToFileURL(resolve('resources/figure/native/balanced-scope.mjs')).href),
     f = repeatedHeaderNativeDrawing(),
     first = m.nativeRepeatedHeaderVectorFigureScope(
       f.page,
@@ -4945,26 +4935,22 @@ it('uses a real bounded transparency canvas without granting its labels Source o
       nativeRenderedGroupPixelCrop,
       nativeNonisolatedGroupPixelCrop,
       nativeRenderedGroupPixelPngSafe
-    } = await import(
-      pathToFileURL(resolve('resources/literature-pdf-figure-native-group.mjs')).href
-    ),
+    } = await import(pathToFileURL(resolve('resources/figure/native/group.mjs')).href),
     { createNativeNonisolatedGroupCropProfile } = await import(
-      pathToFileURL(resolve('resources/literature-pdf-native-figure-recovery-profile.mjs')).href
+      pathToFileURL(resolve('resources/paint/native-figure-recovery-profile.mjs')).href
     ),
     {
       recordPaintedOperationBounds,
       captureNativeFigureRenderContext,
       matchNativeFigureRenderContext
-    } = await import(pathToFileURL(resolve('resources/literature-pdf-render-bounds.mjs')).href),
+    } = await import(pathToFileURL(resolve('resources/paint/render-bounds.mjs')).href),
     { collectGraphicsBounds } = await import(
-      pathToFileURL(resolve('resources/literature-pdf-graphics.mjs')).href
+      pathToFileURL(resolve('resources/paint/graphics.mjs')).href
     ),
     { tableTextToken } = await import(
-      pathToFileURL(resolve('resources/literature-pdf-orientation.mjs')).href
+      pathToFileURL(resolve('resources/shared/orientation.mjs')).href
     ),
-    { renderPdfCrop } = await import(
-      pathToFileURL(resolve('resources/literature-pdf-crop.mjs')).href
-    ),
+    { renderPdfCrop } = await import(pathToFileURL(resolve('resources/shared/crop.mjs')).href),
     objects: string[] = [],
     add = (text: string): number => objects.push(text),
     stream = (text: string, dict = ''): number =>
@@ -5461,18 +5447,16 @@ it.each(['complete', 'removed-margin', 'missing-interior', 'zero-exterior'])(
       recordPaintedOperationBounds,
       captureNativeFigureRenderContext,
       matchNativeFigureRenderContext
-    } = await import(pathToFileURL(resolve('resources/literature-pdf-render-bounds.mjs')).href)
+    } = await import(pathToFileURL(resolve('resources/paint/render-bounds.mjs')).href)
     const { collectGraphicsBounds } = await import(
-      pathToFileURL(resolve('resources/literature-pdf-graphics.mjs')).href
+      pathToFileURL(resolve('resources/paint/graphics.mjs')).href
     )
     const { tableTextToken } = await import(
-      pathToFileURL(resolve('resources/literature-pdf-orientation.mjs')).href
+      pathToFileURL(resolve('resources/shared/orientation.mjs')).href
     )
-    const { renderPdfCrop } = await import(
-      pathToFileURL(resolve('resources/literature-pdf-crop.mjs')).href
-    )
+    const { renderPdfCrop } = await import(pathToFileURL(resolve('resources/shared/crop.mjs')).href)
     const { nativeRenderedGroupPixelCrop, nativeRenderedGroupPixelPngSafe } = await import(
-      pathToFileURL(resolve('resources/literature-pdf-figure-native-group.mjs')).href
+      pathToFileURL(resolve('resources/figure/native/group.mjs')).href
     )
     const bytes = anonymousClippedType3Pdf(mode === 'zero-exterior' ? 'outside' : 'inside'),
       checksum = createHash('sha256').update(bytes).digest('hex'),
@@ -5679,12 +5663,12 @@ async function withAnonymousPairedMicroFigure(
       captureNativeFigureRenderContext,
       matchNativeFigureRenderContext,
       attachNativeDualApiEvidence
-    } = await import(pathToFileURL(resolve('resources/literature-pdf-render-bounds.mjs')).href),
+    } = await import(pathToFileURL(resolve('resources/paint/render-bounds.mjs')).href),
     { collectGraphicsBounds } = await import(
-      pathToFileURL(resolve('resources/literature-pdf-graphics.mjs')).href
+      pathToFileURL(resolve('resources/paint/graphics.mjs')).href
     ),
     { tableTextToken } = await import(
-      pathToFileURL(resolve('resources/literature-pdf-orientation.mjs')).href
+      pathToFileURL(resolve('resources/shared/orientation.mjs')).href
     )
   let canvas: ReturnType<typeof createCanvas> | undefined
   try {
@@ -5762,9 +5746,7 @@ async function withAnonymousPairedMicroFigure(
 }
 
 it('keeps both native transparency groups and whole micro-sign descriptions pixel-only', async () => {
-  const m = await import(
-    pathToFileURL(resolve('resources/literature-pdf-figure-native-group.mjs')).href
-  )
+  const m = await import(pathToFileURL(resolve('resources/figure/native/group.mjs')).href)
   await withAnonymousPairedMicroFigure('complete', async (f) => {
     const before = JSON.stringify([f.content, f.raw, f.tokens]),
       plan = await m.nativePairedDescriptionGroupPixelCrop(
@@ -5821,9 +5803,7 @@ it('keeps both native transparency groups and whole micro-sign descriptions pixe
 it.each(['foreign', 'missing-marker'] as const)(
   'declines the paired crop with %s evidence',
   async (mode) => {
-    const m = await import(
-      pathToFileURL(resolve('resources/literature-pdf-figure-native-group.mjs')).href
-    )
+    const m = await import(pathToFileURL(resolve('resources/figure/native/group.mjs')).href)
     await withAnonymousPairedMicroFigure(mode, async (f) => {
       expect(
         await m.nativePairedDescriptionGroupPixelCrop(
@@ -5840,9 +5820,7 @@ it.each(['foreign', 'missing-marker'] as const)(
   }
 )
 it('requires the actual same-page micro cursor and independent foreign-table clearance', async () => {
-  const m = await import(
-    pathToFileURL(resolve('resources/literature-pdf-figure-native-group.mjs')).href
-  )
+  const m = await import(pathToFileURL(resolve('resources/figure/native/group.mjs')).href)
   await withAnonymousPairedMicroFigure('complete', async (f) => {
     expect(
       await m.nativePairedDescriptionGroupPixelCrop(
@@ -5895,9 +5873,7 @@ it('requires the actual same-page micro cursor and independent foreign-table cle
   })
 })
 it('does not treat other punctuation changes or an incomplete original micro cursor as normalization', async () => {
-  const m = await import(
-    pathToFileURL(resolve('resources/literature-pdf-figure-native-group.mjs')).href
-  )
+  const m = await import(pathToFileURL(resolve('resources/figure/native/group.mjs')).href)
   await withAnonymousPairedMicroFigure('complete', async (f) => {
     const old = f.live.nativePage.getTextContent
     Object.defineProperty(f.live.nativePage, 'getTextContent', {
@@ -5967,9 +5943,7 @@ it('does not treat other punctuation changes or an incomplete original micro cur
 })
 
 it('accepts an identical default and raw native relation without requiring a micro sign', async () => {
-  const m = await import(
-    pathToFileURL(resolve('resources/literature-pdf-figure-native-group.mjs')).href
-  )
+  const m = await import(pathToFileURL(resolve('resources/figure/native/group.mjs')).href)
   await withAnonymousPairedMicroFigure('identity', async (f) => {
     expect(f.content).toEqual(f.raw)
     const before = JSON.stringify([f.content, f.raw, f.tokens]),
@@ -5997,19 +5971,17 @@ async function withRepeatedPaintHeader(
     captureNativeFigureRenderContext,
     matchNativeFigureRenderContext,
     recordPaintedOperationBounds
-  } = await import(pathToFileURL(resolve('resources/literature-pdf-render-bounds.mjs')).href)
+  } = await import(pathToFileURL(resolve('resources/paint/render-bounds.mjs')).href)
   const { collectGraphicsBounds } = await import(
-    pathToFileURL(resolve('resources/literature-pdf-graphics.mjs')).href
+    pathToFileURL(resolve('resources/paint/graphics.mjs')).href
   )
   const { tableTextToken } = await import(
-    pathToFileURL(resolve('resources/literature-pdf-orientation.mjs')).href
+    pathToFileURL(resolve('resources/shared/orientation.mjs')).href
   )
   const { nativeCertifiedFigurePixelCrop, nativeCertifiedFigurePixelPngSafe } = await import(
-    pathToFileURL(resolve('resources/literature-pdf-figure-native-whole-paint-scope.mjs')).href
+    pathToFileURL(resolve('resources/figure/native/whole-paint-scope.mjs')).href
   )
-  const { renderPdfCrop } = await import(
-    pathToFileURL(resolve('resources/literature-pdf-crop.mjs')).href
-  )
+  const { renderPdfCrop } = await import(pathToFileURL(resolve('resources/shared/crop.mjs')).href)
   const objects: string[] = [],
     add = (s: string): number => objects.push(s),
     stream = (s: string, d = ''): number =>
@@ -6257,19 +6229,17 @@ async function withWrappedProof(
     captureNativeFigureRenderContext,
     matchNativeFigureRenderContext,
     recordPaintedOperationBounds
-  } = await import(pathToFileURL(resolve('resources/literature-pdf-render-bounds.mjs')).href)
+  } = await import(pathToFileURL(resolve('resources/paint/render-bounds.mjs')).href)
   const { collectGraphicsBounds } = await import(
-    pathToFileURL(resolve('resources/literature-pdf-graphics.mjs')).href
+    pathToFileURL(resolve('resources/paint/graphics.mjs')).href
   )
   const { tableTextToken } = await import(
-    pathToFileURL(resolve('resources/literature-pdf-orientation.mjs')).href
+    pathToFileURL(resolve('resources/shared/orientation.mjs')).href
   )
   const { nativeCertifiedFigurePixelCrop, nativeCertifiedFigurePixelPngSafe } = await import(
-    pathToFileURL(resolve('resources/literature-pdf-figure-native-whole-paint-scope.mjs')).href
+    pathToFileURL(resolve('resources/figure/native/whole-paint-scope.mjs')).href
   )
-  const { renderPdfCrop } = await import(
-    pathToFileURL(resolve('resources/literature-pdf-crop.mjs')).href
-  )
+  const { renderPdfCrop } = await import(pathToFileURL(resolve('resources/shared/crop.mjs')).href)
   const objects: string[] = [],
     add = (s: string): number => objects.push(s),
     stream = (s: string): number =>

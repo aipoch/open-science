@@ -3,7 +3,7 @@ import { useState } from 'react'
 import { useTranslation } from 'react-i18next'
 import { Button } from '@/components/ui/button'
 import { Textarea } from '@/components/ui/textarea'
-import { Popover, PopoverContent, PopoverTrigger } from '@/components/ui/popover'
+import { Popover, PopoverPanel, PopoverTrigger } from '@/components/ui/popover'
 import { useBookmarks } from './bookmark-context'
 
 export const BookmarkMarker = ({
@@ -48,10 +48,52 @@ export const BookmarkMarker = ({
           <BookmarkIcon className="h-2.5 w-2" strokeWidth={1.5} aria-hidden="true" />
         </button>
       </PopoverTrigger>
-      <PopoverContent
-        className="z-[110] w-80 space-y-2 border border-border bg-popover text-popover-foreground"
+      <PopoverPanel
+        aria-label={t('Edit bookmark note')}
+        className="z-[110] w-80"
+        bodyClassName="space-y-2 p-2"
         align="start"
         side="bottom"
+        footer={
+          <>
+            <Button
+              size="xs"
+              variant="ghost"
+              className="mr-auto text-destructive hover:text-destructive"
+              aria-label={t('Delete bookmark')}
+              disabled={!available || saving}
+              onClick={() => {
+                setSaving(true)
+                setDeleting(true)
+                setError(false)
+                void remove(id)
+                  .then(() => setOpen(false))
+                  .catch(() => setError(true))
+                  .finally(() => setSaving(false))
+              }}
+            >
+              <Trash2 className="size-4" aria-hidden="true" />
+            </Button>
+            <Button size="xs" variant="ghost" onClick={() => setOpen(false)}>
+              {t('Cancel')}
+            </Button>
+            <Button
+              size="xs"
+              disabled={!available || saving}
+              onClick={() => {
+                setSaving(true)
+                setDeleting(false)
+                setError(false)
+                void updateNote(id, draft.trim())
+                  .then(() => setOpen(false))
+                  .catch(() => setError(true))
+                  .finally(() => setSaving(false))
+              }}
+            >
+              {t('Save')}
+            </Button>
+          </>
+        }
       >
         <div className="text-[11px] font-semibold uppercase tracking-wide text-muted-foreground">
           {t('For me')}
@@ -74,45 +116,7 @@ export const BookmarkMarker = ({
               : t('Bookmark note could not be saved. Try again.')}
           </p>
         ) : null}
-        <div className="flex justify-end gap-2">
-          <Button
-            size="sm"
-            variant="ghost"
-            className="mr-auto text-destructive hover:text-destructive"
-            aria-label={t('Delete bookmark')}
-            disabled={!available || saving}
-            onClick={() => {
-              setSaving(true)
-              setDeleting(true)
-              setError(false)
-              void remove(id)
-                .then(() => setOpen(false))
-                .catch(() => setError(true))
-                .finally(() => setSaving(false))
-            }}
-          >
-            <Trash2 className="size-4" aria-hidden="true" />
-          </Button>
-          <Button size="sm" variant="ghost" onClick={() => setOpen(false)}>
-            {t('Cancel')}
-          </Button>
-          <Button
-            size="sm"
-            disabled={!available || saving}
-            onClick={() => {
-              setSaving(true)
-              setDeleting(false)
-              setError(false)
-              void updateNote(id, draft.trim())
-                .then(() => setOpen(false))
-                .catch(() => setError(true))
-                .finally(() => setSaving(false))
-            }}
-          >
-            {t('Save')}
-          </Button>
-        </div>
-      </PopoverContent>
+      </PopoverPanel>
     </Popover>
   )
 }

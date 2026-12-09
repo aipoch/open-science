@@ -4,11 +4,8 @@ import { readPdfTranslationCases } from '../fixtures/read-cases'
 /* eslint-disable @typescript-eslint/explicit-function-return-type -- infer synthetic fixture helpers */
 import { expect, it as test } from 'vitest'
 import assert from 'node:assert/strict'
-import {
-  groupPdfTranslationPages as extractDocument,
-  type PdfLayoutPage,
-  type PdfLayoutTextItem
-} from '../../src/reader/layout.js'
+import { groupPdfTranslationPages as extractDocument } from '../../src/reader/layout/layout.js'
+import { type PdfLayoutPage, type PdfLayoutTextItem } from '../../src/reader/layout/types.js'
 
 function interveningBulletPage(scale = 1): PdfLayoutPage {
   const item = (

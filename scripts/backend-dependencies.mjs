@@ -2,7 +2,7 @@
 import { builtinModules } from 'node:module'
 import { existsSync, readFileSync } from 'node:fs'
 import { readFile, readdir, unlink, writeFile } from 'node:fs/promises'
-import { dirname, isAbsolute, join, posix, relative as relativePath } from 'node:path'
+import { basename, dirname, isAbsolute, join, posix, relative as relativePath } from 'node:path'
 
 // Standard inline maps keep diagnostics while avoiding a second installed file per module.
 // Only rewrite audited desktop copies, retaining every executable byte and map byte.
@@ -56,6 +56,23 @@ export const isElectronPackage = (name) =>
   // Browserslist uses this data-only version map; it does not load the Electron runtime.
   !/^electron-to-chromium(?:$|\/)/.test(name) &&
   /^(?:electron(?:$|\/|-)|@electron(?:-toolkit)?\/)/.test(name)
+
+// A driver can have a lib/server/electron directory without installing Electron.
+export async function assertNoInstalledElectron(directory) {
+  const parent = basename(directory)
+  const scoped = parent.startsWith('@') && basename(dirname(directory)) === 'node_modules'
+  for (const entry of await readdir(directory, { withFileTypes: true })) {
+    if (!entry.isDirectory() && !entry.isSymbolicLink()) continue
+    const path = join(directory, entry.name)
+    if (
+      (parent === 'node_modules' || scoped) &&
+      isElectronPackage(scoped ? `${parent}/${entry.name}` : entry.name)
+    ) {
+      throw new Error(`Electron package in installed closure: ${path}`)
+    }
+    if (entry.isDirectory()) await assertNoInstalledElectron(path)
+  }
+}
 
 // Claude always uses the detected executable; Prisma's optional peers generate clients at build time.
 export const isBackendRuntimeDependency = (name, parentName) =>
@@ -268,6 +285,10 @@ export function createDesktopDependencyFilter(manifest) {
     'fast-uri@3.1.9': /^(?:\.github\/|benchmark\/|\.gitattributes$|eslint\.config\.js$)/,
     'is-url@1.2.4': /^\.travis\.yml$/,
     'json-schema-traverse@1.0.0': /^(?:\.github\/|spec\/|\.eslintrc\.yml$)/,
+    // Onboarding imports the default player. Keep its entry and omit alternate builds.
+    'lottie-web@5.13.0': /^build\/player\/(?!lottie\.js$).*\.js$/,
+    // The film scene renderer imports the Node ESM parser.
+    'marked@17.0.6': /^lib\/marked\.umd\.js(?:\.map)?$/,
     'papaparse@5.7.0': /^(?:\.github\/|player\/|\.eslintrc\.js$|bower\.json$|Gruntfile\.js$)/,
     'tesseract.js@6.0.1':
       /^(?:dist\/[^/]+\.js(?:\.map)?$|docs\/|scripts\/|src\/worker(?:-script)?\/browser\/|karma\.conf\.js$)/,
@@ -368,6 +389,8 @@ export const missingOptionalDependencies = (root, metafiles) => {
 // has been checked and listed here. Add an entry only after confirming the read is dead, resolves
 // through node_modules, or is served by a compiled file worker.
 const bundledSelfLocationAllowlist = new Map([
+  // The generated libFLAC loader embeds its WASM bytes in the JavaScript module.
+  ['node_modules/@audio/encode-flac/src/libflac.wasm.js', 'inlined WASM binary'],
   // registerFromNodejs() is never called; the live import.meta.url is only read if it is.
   ['node_modules/openchemlib/dist/openchemlib.js', 'dead registerFromNodejs branch'],
   // Worker is compiled beside index.cjs, so join(__dirname, name) still resolves.
@@ -532,6 +555,7 @@ export function backendDependencyIncludes(manifest, relativePath) {
       '@aipoch/notebook-syntax',
       '@aipoch/pdf-structure',
       '@aipoch/pdf-translation',
+      '@aipoch/research-sources',
       '@aipoch/literature-citations',
       '@aipoch/journal-catalog',
       '@aipoch/literature-discovery',

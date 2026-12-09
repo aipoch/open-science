@@ -15,6 +15,7 @@ import {
 
 type Owners = {
   sessionPackageService: SessionPackageService
+  exportReceiptProfile?: string
   translate: NativeTranslator
   archiveCoordinator: Pick<ArchiveCoordinator, 'reserveProjectImport'>
   applicationEvents: ApplicationEventPublisher
@@ -30,6 +31,7 @@ type Owners = {
 }
 export const createSessionPackageDesktop = ({
   sessionPackageService,
+  exportReceiptProfile,
   translate,
   archiveCoordinator,
   applicationEvents,
@@ -41,9 +43,12 @@ export const createSessionPackageDesktop = ({
 }: Owners): SessionPackageDesktop => {
   return new SessionPackageDesktop({
     service: sessionPackageService,
+    exportReceiptProfile,
     cancelBrowserTransfer,
     translate,
     withDataRootWrite,
+    withPackageCleanupWrite: (operationId, work) =>
+      withDataRootWrite(work, { owner: 'session-package-cleanup', operationId }),
     assertCanStart: () => {
       if (isPackageHandoffHeld() || isMigrationInProgress() || isMigrationPending())
         throw new Error('Wait for the application handoff to finish before transferring research.')

@@ -11,6 +11,7 @@ import {
   defaultCustomApiEndpoint,
   defaultProviderKindKey,
   getProviderFormErrors,
+  hasConfirmedEmptyLocalModelList,
   hasProviderFormErrors,
   localModelPresetPatch,
   providerFormApiEndpoints,
@@ -165,6 +166,23 @@ describe('getProviderFormErrors', () => {
     )
 
     expect(errors).toEqual({})
+  })
+
+  it('requires a model unless the editor explicitly allows a confirmed empty local catalog', () => {
+    const value = createEmptyProviderFormValue({
+      localPresetId: 'magpie',
+      baseUrl: 'http://127.0.0.1:3425/v1',
+      localModels: []
+    })
+    const modelCatalog = { fetchedAt: 1, models: [] }
+
+    expect(getProviderFormErrors(value, { modelCatalog }).model).toBe('Model is required.')
+    expect(hasConfirmedEmptyLocalModelList(value, undefined)).toBe(false)
+    expect(
+      hasConfirmedEmptyLocalModelList({ ...value, localPresetId: 'ollama' }, modelCatalog)
+    ).toBe(false)
+    expect(hasConfirmedEmptyLocalModelList(value, modelCatalog)).toBe(true)
+    expect(getProviderFormErrors(value, { modelCatalog, allowEmptyLocalModels: true })).toEqual({})
   })
 
   it.each([
@@ -361,7 +379,7 @@ describe('provider-kind helpers', () => {
       vendorId: 'minimax',
       region: 'global'
     })
-    expect(providerFormModelForFramework(minimax, ['chat-completions'])).toBe('MiniMax-M3.1-Flash')
+    expect(providerFormModelForFramework(minimax, ['chat-completions'])).toBe('MiniMax-M4')
   })
 
   it('defaults SenseNova to China and selects the Global model for every API path', () => {

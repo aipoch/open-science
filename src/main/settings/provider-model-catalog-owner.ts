@@ -2,6 +2,8 @@ import { createHash, randomUUID } from 'node:crypto'
 import { createLogger } from '@aipoch/diagnostics/node'
 import {
   isLocalProviderPresetId,
+  mergeLocalCatalogModels,
+  resolveLocalModelCatalogOptions,
   resolveLocalModelDiscoveryUrl,
   resolveVendorModelCatalog,
   sameProviderCredentialScope,
@@ -62,7 +64,10 @@ export class ProviderModelCatalogOwner {
   ) {}
 
   private fingerprint(
-    provider: Pick<StoredProvider, 'vendorId' | 'region' | 'catalogParameters'>,
+    provider: Pick<
+      StoredProvider,
+      'type' | 'vendorId' | 'region' | 'catalogParameters' | 'localPresetId' | 'baseUrl'
+    >,
     key: string | undefined,
     id?: string,
     revision?: number
@@ -72,8 +77,11 @@ export class ProviderModelCatalogOwner {
         JSON.stringify([
           id,
           revision ?? 0,
+          provider.type,
           provider.vendorId,
           provider.region,
+          provider.localPresetId,
+          provider.localPresetId ? provider.baseUrl?.trim() : undefined,
           Object.entries(provider.catalogParameters ?? {}).sort(),
           key ?? ''
         ])
@@ -127,12 +135,39 @@ export class ProviderModelCatalogOwner {
     if (!key && customProviderRequiresKey(baseUrl))
       return { ok: false, category: 'auth', code: 'missing-key' }
 
+    const localPresetId = isLocalProviderPresetId(draft.localPresetId)
+      ? draft.localPresetId
+      : undefined
+    const catalogOptions = resolveLocalModelCatalogOptions(localPresetId)
+    const draftTarget = { type: 'custom' as const, localPresetId, baseUrl }
+    const draftFingerprint = this.fingerprint(draftTarget, key, stored?.id, stored?.configRevision)
+    const identity = `draft:${draftFingerprint}`
+    const generation = ++this.sequence
+    this.generations.set(identity, generation)
+    const start = Date.now()
+    log.info('Refreshing local model catalog', {
+      providerId: stored?.id,
+      preset: localPresetId,
+      draft: true
+    })
+
     const result = await createProvider({
       id: 'custom',
       key,
       fetch: netFetchStandard,
-      discovery: { url: modelsUrl }
+      discovery: {
+        url: modelsUrl,
+        ...(catalogOptions ? { options: catalogOptions } : {})
+      }
     }).listModels({ limits: PROVIDER_RESOURCE_LIMITS })
+    if (this.generations.get(identity) !== generation) {
+      log.debug('Discarded superseded local model discovery result', {
+        providerId: stored?.id,
+        preset: localPresetId
+      })
+      return { ok: false, category: 'unknown', code: 'stale' }
+    }
+    this.generations.delete(identity)
     if (stored) {
       const { providers } = await this.repository.getSettings()
       const current = providers.find(({ id }) => id === stored.id)
@@ -140,6 +175,7 @@ export class ProviderModelCatalogOwner {
       const currentConfigRevision = current ? (current.configRevision ?? 0) : undefined
       if (currentConfigRevision !== configRevision) {
         log.debug('Discarded stale local model discovery result', {
+          providerId: stored.id,
           preset: draft.localPresetId,
           configRevision,
           currentConfigRevision
@@ -147,19 +183,174 @@ export class ProviderModelCatalogOwner {
         return { ok: false, category: 'unknown', code: 'stale' }
       }
     }
-    log.info('Local model discovery completed', {
-      preset: draft.localPresetId,
-      ok: result.ok,
-      code: result.code,
-      count: result.models?.length ?? 0
-    })
-    // Imported rows are part of the editable form and only persist when the provider is saved.
-    return {
-      ok: result.ok,
-      category: result.ok ? 'ok' : refreshErrorCategory(result.code),
-      models: result.models,
-      code: result.code
+    const entries = result.catalog ?? result.models?.map((id) => ({ id }))
+    const attemptedAt = Date.now()
+    const catalog = result.ok
+      ? decodeModelCatalog({ fetchedAt: attemptedAt, models: entries }, catalogOptions?.allowEmpty)
+      : undefined
+    const code = result.ok && !catalog ? 'invalid-response' : result.code
+    const catalogStatus: CatalogStatus = {
+      attemptedAt,
+      ok: Boolean(catalog),
+      code,
+      status: result.status
     }
+    log.info('Local model discovery completed', {
+      providerId: stored?.id,
+      preset: draft.localPresetId,
+      phase: 'catalog',
+      elapsedMs: Date.now() - start,
+      ok: catalogStatus.ok,
+      code,
+      status: result.status,
+      count: catalog?.models.length ?? 0
+    })
+    if (!catalog) {
+      const previousDraft = draft.catalogDraftToken
+        ? this.drafts.get(draft.catalogDraftToken)
+        : undefined
+      if (previousDraft && previousDraft.fingerprint === draftFingerprint)
+        previousDraft.catalogStatus = catalogStatus
+      return {
+        ok: false,
+        category: refreshErrorCategory(code),
+        code,
+        message: result.message,
+        catalogStatus
+      }
+    }
+    const models = catalog.models.map(({ id }) => id)
+    for (const [token, value] of this.drafts)
+      if (value.expiresAt < Date.now()) this.drafts.delete(token)
+    if (this.drafts.size >= 32) this.drafts.delete(this.drafts.keys().next().value!)
+    const draftToken = randomUUID()
+    const sameSavedTarget =
+      stored?.type === 'custom' &&
+      stored.localPresetId === localPresetId &&
+      stored.baseUrl?.trim() === baseUrl
+    this.drafts.set(draftToken, {
+      baseline:
+        stored &&
+        sameSavedTarget &&
+        draftFingerprint === this.fingerprint(stored, savedKey, stored.id, stored.configRevision)
+          ? providerCatalogState(stored)
+          : undefined,
+      fingerprint: draftFingerprint,
+      expiresAt: Date.now() + 15 * 60_000,
+      catalog,
+      catalogStatus
+    })
+    return { ok: true, category: 'ok', models, catalog, catalogStatus, draftToken }
+  }
+
+  private async refreshSavedLocal(stored: StoredProvider): Promise<RefreshProviderModelsResult> {
+    const baseUrl = stored.baseUrl?.trim()
+    if (!baseUrl || getCustomProviderBaseUrlError(baseUrl))
+      return { ok: false, category: 'bad-url', code: 'unsupported' }
+    const modelsUrl = resolveLocalModelDiscoveryUrl(baseUrl)
+    if (!modelsUrl) return { ok: false, category: 'bad-url', code: 'unsupported' }
+    const key = this.resolveProvider(stored).key
+    if (!key && customProviderRequiresKey(baseUrl))
+      return { ok: false, category: 'auth', code: 'missing-key' }
+
+    const catalogOptions = resolveLocalModelCatalogOptions(stored.localPresetId)
+    const identity = `saved:${stored.id}`
+    const generation = ++this.sequence
+    this.generations.set(identity, generation)
+    const start = Date.now()
+    log.info('Refreshing local model catalog', {
+      providerId: stored.id,
+      preset: stored.localPresetId,
+      draft: false
+    })
+
+    const result = await createProvider({
+      id: 'custom',
+      key,
+      fetch: netFetchStandard,
+      discovery: {
+        url: modelsUrl,
+        ...(catalogOptions ? { options: catalogOptions } : {})
+      }
+    }).listModels({ limits: PROVIDER_RESOURCE_LIMITS })
+    if (this.generations.get(identity) !== generation) {
+      log.debug('Discarded superseded saved local model catalog refresh', {
+        providerId: stored.id,
+        preset: stored.localPresetId
+      })
+      return { ok: false, category: 'unknown', code: 'stale' }
+    }
+    this.generations.delete(identity)
+
+    const entries = result.catalog ?? result.models?.map((id) => ({ id }))
+    const attemptedAt = Date.now()
+    const catalog = result.ok
+      ? decodeModelCatalog({ fetchedAt: attemptedAt, models: entries }, catalogOptions?.allowEmpty)
+      : undefined
+    const code = result.ok && !catalog ? 'invalid-response' : result.code
+    const catalogStatus: CatalogStatus = {
+      attemptedAt,
+      ok: Boolean(catalog),
+      code,
+      status: result.status
+    }
+    log.info('Saved local model catalog refresh completed', {
+      providerId: stored.id,
+      preset: stored.localPresetId,
+      phase: 'catalog',
+      elapsedMs: Date.now() - start,
+      ok: catalogStatus.ok,
+      code,
+      status: result.status,
+      count: catalog?.models.length ?? 0
+    })
+    if (!catalog) {
+      const applied = await this.repository.updateProviderModelCatalogIfTargetMatches(
+        stored,
+        undefined,
+        { modelCatalogStatus: catalogStatus }
+      )
+      if (!applied) {
+        log.debug('Discarded stale saved local model catalog refresh', {
+          providerId: stored.id,
+          preset: stored.localPresetId,
+          ok: false
+        })
+        return { ok: false, category: 'unknown', code: 'stale' }
+      }
+      return {
+        ok: false,
+        category: refreshErrorCategory(code),
+        code,
+        message: result.message,
+        catalogStatus
+      }
+    }
+    const models = catalog.models.map(({ id }) => id)
+    const existingLocalModels = stored.localModels ?? (stored.model ? [{ id: stored.model }] : [])
+    const mergedLocalModels = mergeLocalCatalogModels(existingLocalModels, catalog.models, {
+      previousCatalog: stored.modelCatalog?.models ?? stored.fetchedModels?.map((id) => ({ id })),
+      createModel: ({ id }) => ({ id }),
+      limit: PROVIDER_RESOURCE_LIMITS.fetchedModels
+    })
+    const applied = await this.repository.updateProviderModelCatalogIfTargetMatches(
+      stored,
+      models,
+      {
+        modelCatalog: catalog,
+        modelCatalogStatus: catalogStatus,
+        localModels: mergedLocalModels
+      }
+    )
+    if (!applied) {
+      log.debug('Discarded stale saved local model catalog refresh', {
+        providerId: stored.id,
+        preset: stored.localPresetId,
+        ok: true
+      })
+      return { ok: false, category: 'unknown', code: 'stale' }
+    }
+    return { ok: true, category: 'ok', models, catalog, catalogStatus }
   }
 
   async refresh(request: RefreshProviderModelsRequest): Promise<RefreshProviderModelsResult> {
@@ -184,6 +375,8 @@ export class ProviderModelCatalogOwner {
       return { ok: false, category: 'unknown', code: 'stale' }
     if (draft?.type === 'custom' && isLocalProviderPresetId(draft.localPresetId))
       return this.refreshLocalDraft(draft, stored)
+    if (!draft && stored?.type === 'custom' && isLocalProviderPresetId(stored.localPresetId))
+      return this.refreshSavedLocal(stored)
     if (draft && draft.type !== 'official')
       return { ok: false, category: 'unknown', code: 'unsupported' }
     const target = draft

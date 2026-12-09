@@ -1,3 +1,4 @@
+import { mixExplanationSound } from './explanation-sound.js'
 import type { ResearchVideoStep } from './progress.js'
 import { mkdir, readFile, writeFile, rm } from 'node:fs/promises'
 import { join } from 'node:path'
@@ -13,7 +14,9 @@ export type SpeechSynthesizer = {
   identity: string
   proportionalTiming?: boolean
   measureDuration?(text: string): Promise<number>
-  synthesize(text: string): Promise<{ samples: Float32Array; sampleRate: number }>
+  synthesize(
+    text: string
+  ): Promise<{ samples: Float32Array; sampleRate: number; wordEdges?: number[] }>
 }
 
 const pcm16WavBytes = (sampleCount: number): number => 44 + sampleCount * 2
@@ -372,5 +375,6 @@ export async function mixFilmNarration(
         mix[(start + i) * 2 + 1] += value
       }
     }
+  if ('profile' in spec && spec.profile === 'marketing') mixExplanationSound(mix, timeline, 48000)
   return encodeVideoWav(mix, 48000, 2)
 }

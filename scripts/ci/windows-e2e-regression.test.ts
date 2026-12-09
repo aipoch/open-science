@@ -135,7 +135,7 @@ it('budgets complete serial journeys and teardown within the shard job', () => {
     const run = execution.steps.find((candidate) => candidate.id === id)!.run!
     return Number(run.match(/--global-timeout=(\d+)/)![1])
   })
-  expect(budgets).toEqual([420000, 900000, 900000])
+  expect(budgets).toEqual([600000, 900000, 900000])
   // Include the one permitted browser resource-exhaustion retry, then reserve setup/teardown.
   expect(
     execution['timeout-minutes']! * 60000 - budgets.reduce((a, b) => a + b, 0) - budgets[0]
@@ -285,7 +285,10 @@ it('discovers the reviewed mainline subset and retains every other case in the f
       'electron-foundation.spec.ts: creates a project through the desktop stack and reloads it after relaunch'
     ],
     conversation: [
-      'workspace-conversation.spec.ts: expands the selected table across repeated portal lifecycles',
+      'composed-analysis.spec.ts: resumes an approved CSV analysis and publishes its chosen measurement',
+      'custom-provider-http.spec.ts: explains shared HTTP access in the provider form and grants it only on save',
+      'custom-provider-http.spec.ts: restores the blocked conversation across restart and resumes after reauthorization',
+      'custom-provider-http.spec.ts: starts a clean draft after the first message in a new session was blocked',
       'workspace-conversation.spec.ts: resolves Agent permission requests through both Allow and Deny decisions'
     ],
     files: [
@@ -293,7 +296,7 @@ it('discovers the reviewed mainline subset and retains every other case in the f
       'workspace-files.spec.ts: edits uploaded Markdown versions and keeps diff navigation coherent'
     ],
     notebook: [
-      'electron-foundation.spec.ts: analyzes uploaded data in Python and reopens the saved research'
+      'electron-foundation.spec.ts: plots uploaded measurements in Python and reopens the published chart'
     ],
     windows: [
       'windows-window-system.spec.ts: persists minimize-to-tray across titlebar close, relaunch, and Ctrl+W'

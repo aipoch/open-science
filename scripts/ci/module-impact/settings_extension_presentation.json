@@ -1,5 +1,9 @@
 {
   "ownerPaths": [
+    "src/renderer/src/pages/settings/team-skills/TeamSkillMarket.render.test.tsx",
+    "src/renderer/src/pages/settings/team-skills/TeamSkillMarket.tsx",
+    "src/renderer/src/pages/settings/team-skills/TeamSkillProvider.tsx",
+    "src/renderer/src/pages/settings/team-skills/team-skill-api.ts",
     "src/renderer/src/pages/settings/ConnectorAddForm.render.test.tsx",
     "src/renderer/src/pages/settings/ConnectorAddForm.tsx",
     "src/renderer/src/pages/settings/ConnectorApprovalDialog.render.test.tsx",
@@ -80,9 +84,12 @@
     "src/renderer/src/pages/settings/ConnectorResourcePanel.tsx",
     "src/renderer/src/pages/marketplace/ResourceCenterModeTabs.tsx",
     "src/renderer/src/pages/marketplace/ResourceMarketplaceIdentity.tsx",
-    "src/renderer/src/pages/marketplace/ResourceDetailLayout.tsx"
+    "src/renderer/src/pages/marketplace/ResourceDetailLayout.tsx",
+    "src/renderer/src/lib/download-specialist-template.ts",
+    "resources/specialists/template/v1/README.txt"
   ],
   "interfacePaths": [
+    "src/renderer/src/pages/settings/team-skills/TeamSkillProvider.tsx",
     "src/renderer/src/pages/settings/ConnectorAddForm.tsx",
     "src/renderer/src/pages/settings/ConnectorApprovalDialog.tsx",
     "src/renderer/src/pages/settings/ConnectorCredentialDialog.tsx",
@@ -147,11 +154,13 @@
     "src/renderer/src/pages/settings/ConnectorResourcePanel.tsx",
     "src/renderer/src/pages/marketplace/ResourceCenterModeTabs.tsx",
     "src/renderer/src/pages/marketplace/ResourceMarketplaceIdentity.tsx",
-    "src/renderer/src/pages/marketplace/ResourceDetailLayout.tsx"
+    "src/renderer/src/pages/marketplace/ResourceDetailLayout.tsx",
+    "src/renderer/src/lib/download-specialist-template.ts"
   ],
   "consumerModules": [],
   "testFiles": {
     "owner": [
+      "src/renderer/src/pages/settings/team-skills/TeamSkillMarket.render.test.tsx",
       "src/renderer/src/pages/settings/ConnectorAddForm.render.test.tsx",
       "src/renderer/src/pages/settings/ConnectorApprovalDialog.render.test.tsx",
       "src/renderer/src/pages/settings/ConnectorCredentialDialog.render.test.tsx",

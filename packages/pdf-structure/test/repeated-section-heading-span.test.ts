@@ -3,10 +3,10 @@ import { resolve } from './paths'
 import { pathToFileURL } from 'node:url'
 import { readPdfFixture } from './read-fixture'
 const { reconcileRepeatedSectionHeadings } = await import(
-  pathToFileURL(resolve('resources/literature-pdf-table-row-repair.mjs')).href
+  pathToFileURL(resolve('resources/table/row-repair.mjs')).href
 )
 const { recoverRuledInteriorSectionRows } = await import(
-  pathToFileURL(resolve('resources/literature-pdf-native-fenced-section.mjs')).href
+  pathToFileURL(resolve('resources/table/native-fenced-section.mjs')).href
 )
 const fixture = (): ReturnType<typeof readPdfFixture> =>
   readPdfFixture(

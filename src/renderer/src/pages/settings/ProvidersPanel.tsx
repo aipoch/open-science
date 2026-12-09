@@ -1,4 +1,4 @@
-import { isDesktopRenderer } from '@/lib/interface-scale'
+import { localSettingsCommandsAvailable } from '@/lib/session-package-capabilities'
 import { resolveProviderEffectiveModel } from '../../../../shared/provider-reasoning-effort'
 import { ErrorNotice } from '@/components/error-notice'
 import { useRetainedDialogValue } from '@/components/ui/use-retained-dialog-value'
@@ -34,7 +34,7 @@ import {
   CLAUDE_SHARED_PROVIDER_ID,
   isClaudeSubscriptionProvider,
   isCodexSubscriptionProvider,
-  isLabProvider
+  isTeamProvider
 } from '../../../../shared/settings-runtime'
 import { DiagnosticDetails } from '@/components/diagnostic-details'
 import { errorDetail } from '@/lib/error-detail'
@@ -50,6 +50,7 @@ import {
 } from './SettingsLayout'
 import { ClaudeIsolatedSignInModal } from './ClaudeIsolatedSignInModal'
 import { XaiOAuthSignInDialog } from './XaiOAuthSignInDialog'
+import { modelCatalogErrorMessage } from './model-catalog-feedback'
 import { localizeProviderResourceMessage } from './validation-message'
 
 type ProvidersPanelProps = {
@@ -141,6 +142,7 @@ const ProvidersPanel = ({
   const promptOptimizationModel = useSettingsStore((state) => state.promptOptimizationModel)
   const visionModel = useSettingsStore((state) => state.visionModel)
   const deleteProvider = useSettingsStore((state) => state.deleteProvider)
+  const refreshProviderModels = useSettingsStore((state) => state.refreshProviderModels)
   const saveProvider = useSettingsStore((state) => state.saveProvider)
   const validateProvider = useSettingsStore((state) => state.validateProvider)
   const cancelCodexLogin = useSettingsStore((state) => state.cancelCodexLogin)
@@ -229,11 +231,12 @@ const ProvidersPanel = ({
   }, [cancelXaiOAuthLogin])
 
   // Subscription accounts stay visible for the frameworks that own their authentication transport.
-  const showCodeBuddyAccounts = agentFrameworkId === 'codebuddy' && isDesktopRenderer()
+  const showCodeBuddyAccounts =
+    agentFrameworkId === 'codebuddy' && localSettingsCommandsAvailable('codeBuddyAccount')
   const visibleProviders = providers.filter((provider) => {
-    // Lab is a separate enterprise surface with its own Settings panel; it is never an editable
+    // Team is a separate enterprise surface with its own Settings panel; it is never an editable
     // personal provider and must not offer Add/Edit/Delete/Test controls here.
-    if (isLabProvider(provider.type)) return false
+    if (isTeamProvider(provider.type)) return false
     if (provider.type === 'codebuddy-subscription') return showCodeBuddyAccounts
     if (provider.type === 'claude-isolated' || provider.type === 'claude-shared')
       return agentFrameworkId === 'claude-code'
@@ -253,6 +256,25 @@ const ProvidersPanel = ({
       await validateProvider({ providerId: provider.id })
     } catch (error) {
       setProviderTestError({ action: 'test', detail: errorDetail(error) })
+    } finally {
+      onBusyProviderChange(undefined)
+    }
+  }
+
+  const handleRefreshModels = async (provider: ProviderView): Promise<void> => {
+    onBusyProviderChange(provider.id)
+    setProviderTestError(undefined)
+
+    try {
+      const result = await refreshProviderModels({
+        providerId: provider.id,
+        expectedConfigRevision: provider.configRevision ?? 0
+      })
+      if (!result.ok) {
+        setProviderTestError(modelCatalogErrorMessage(result.code, t))
+      }
+    } catch (error) {
+      setProviderTestError(modelCatalogErrorMessage(undefined, t) || errorDetail(error))
     } finally {
       onBusyProviderChange(undefined)
     }
@@ -522,7 +544,7 @@ const ProvidersPanel = ({
   }
 
   const recoveryProvider = providers.find(
-    (provider) => provider.id === recoveryProviderId && !isLabProvider(provider.type)
+    (provider) => provider.id === recoveryProviderId && !isTeamProvider(provider.type)
   )
   const [recoveryBaseline, setRecoveryBaseline] = useState({
     id: recoveryProviderId,
@@ -662,6 +684,7 @@ const ProvidersPanel = ({
           onEdit={onEditProvider}
           onDelete={setProviderPendingDeletion}
           onTest={(provider) => void handleTest(provider)}
+          onRefreshModels={(provider) => void handleRefreshModels(provider)}
           isCodexLoginPending={isCodexLoginPending}
           onCancelCodexLogin={() => void cancelCodexLogin()}
           onLoginIsolatedCodex={() => void handleCodexLogin()}

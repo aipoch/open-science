@@ -2,7 +2,21 @@ import type { DownloadProgress } from '@aipoch/resilient-download'
 import type { Locale } from './locale'
 
 export type LocalModelCapability =
-  'pdf-tables' | 'pdf-translation' | 'ocr' | 'research-narration' | 'video-export'
+  | 'pdf-tables'
+  | 'pdf-translation'
+  | 'ocr'
+  | 'research-narration'
+  | 'video-export'
+  | 'speech-recognition'
+  | 'speech-recognition-whisper'
+
+export const DICTATION_BUSY = 'Another dictation is in progress.'
+export const DICTATION_TIMEOUT = 'Speech recognition timed out.'
+
+export type DictationLanguage = 'auto' | 'fr' | 'es'
+
+export const isDictationLanguage = (value: unknown): value is DictationLanguage =>
+  value === 'auto' || value === 'fr' || value === 'es'
 
 export const OCR_LANGUAGES = [
   'eng',
@@ -54,6 +68,7 @@ export type LocalModelAvailability = 'notInstalled' | 'installing' | 'ready' | '
 export type LocalModelSnapshot = Readonly<{
   availability: LocalModelAvailability
   recommendedRevision: string
+  installAttemptId?: string
   installedRevision?: string
   downloadBytes: number
   installedBytes: number
@@ -95,7 +110,7 @@ export const PDF_MODEL_CHANGED =
 
 export type LocalModelApi = Readonly<{
   getSnapshot(capability?: LocalModelCapability): Promise<LocalModelSnapshot>
-  install(capability?: LocalModelCapability): Promise<LocalModelSnapshot>
+  install(capability?: LocalModelCapability, attemptId?: string): Promise<LocalModelSnapshot>
   cancel(capability?: LocalModelCapability): Promise<LocalModelSnapshot>
   remove(capability?: LocalModelCapability): Promise<LocalModelSnapshot>
   setOcrLanguages(languages: readonly OcrLanguage[]): Promise<LocalModelSnapshot>

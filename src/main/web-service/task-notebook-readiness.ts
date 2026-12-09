@@ -57,11 +57,12 @@ function environmentCheck(status?: ProvisionStatus): TaskNotebookReadiness['envi
 async function networkChecks(
   platform: NodeJS.Platform,
   network?: NotebookNetworkStatus
-): Promise<Pick<TaskNotebookReadiness, 'dependencies' | 'sandbox'>> {
+): Promise<Pick<TaskNotebookReadiness, 'dependencies' | 'sandbox' | 'executionMode'>> {
   switch (network?.kind) {
     case 'ready': {
       const probe = platform === 'linux' ? await probeLinuxIsolation() : 'ready'
       return {
+        ...(platform === 'win32' ? { executionMode: 'protected' as const } : {}),
         dependencies: ready,
         sandbox:
           probe === 'unconfirmed'
@@ -81,8 +82,13 @@ async function networkChecks(
     case 'setupRequired':
       if (platform === 'win32') {
         return {
-          dependencies: { status: 'blocked', reason: 'notebook_sandbox_unavailable' },
-          sandbox: { status: 'blocked', reason: 'notebook_sandbox_unavailable' }
+          executionMode: 'standard',
+          dependencies: ready,
+          sandbox: {
+            status: 'blocked',
+            reason: 'notebook_windows_protection_off',
+            diagnostics: network.reasons
+          }
         }
       }
       if (network.reasons.includes('linuxBubblewrapMissing')) {
@@ -93,19 +99,41 @@ async function networkChecks(
       }
       break
     case 'error':
+      if (network.reason === 'trustBundleInvalid') {
+        return {
+          dependencies: { status: 'blocked', reason: 'notebook_trust_bundle_invalid' },
+          sandbox: { status: 'unconfirmed' }
+        }
+      }
       if (platform === 'win32') {
+        if (network.reason === 'runtimeFailure') {
+          const blocked = {
+            status: 'blocked',
+            reason: 'notebook_sandbox_unavailable'
+          } as const
+          return {
+            executionMode: 'protected',
+            dependencies: blocked,
+            sandbox: { ...blocked, diagnostics: [network.reason] }
+          }
+        }
+        if (network.reason.startsWith('windows')) {
+          const blocked = {
+            status: 'blocked',
+            reason: 'notebook_windows_protection_repair_required'
+          } as const
+          return {
+            executionMode: 'protected',
+            dependencies: blocked,
+            sandbox: { ...blocked, diagnostics: [network.reason] }
+          }
+        }
         return {
           dependencies: {
             status: 'unconfirmed',
             reason: 'notebook_windows_isolation_unconfirmed'
           },
           sandbox: { status: 'unconfirmed', reason: 'notebook_windows_isolation_unconfirmed' }
-        }
-      }
-      if (network.reason === 'trustBundleInvalid') {
-        return {
-          dependencies: { status: 'blocked', reason: 'notebook_trust_bundle_invalid' },
-          sandbox: { status: 'unconfirmed' }
         }
       }
       break

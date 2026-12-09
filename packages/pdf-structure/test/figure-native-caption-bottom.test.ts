@@ -3,11 +3,9 @@ import { pathToFileURL } from 'node:url'
 import { OPS } from 'pdfjs-dist/legacy/build/pdf.mjs'
 import { resolve } from './paths'
 
-const geometry = await import(
-  pathToFileURL(resolve('resources/literature-pdf-figure-crop-geometry.mjs')).href
-)
+const geometry = await import(pathToFileURL(resolve('resources/figure/crop-geometry.mjs')).href)
 const { tableTextToken } = await import(
-  pathToFileURL(resolve('resources/literature-pdf-orientation.mjs')).href
+  pathToFileURL(resolve('resources/shared/orientation.mjs')).href
 )
 const proof = (...args: ReturnType<typeof JSON.parse>[]): ReturnType<typeof JSON.parse> =>
   geometry.nativeGroupedRasterCaptionBottom?.(...args)

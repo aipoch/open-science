@@ -102,7 +102,7 @@ await writeFile(observation, JSON.stringify({ records, expectedPixels, sourceIte
     )
     await promisify(execFile)(
       process.execPath,
-      [runner, resolve('resources/literature-pdf-structure.mjs'), input, output, observation],
+      [runner, resolve('resources/runtime/structure.mjs'), input, output, observation],
       { timeout: 30000, windowsHide: true, env: { ...process.env, NODE_OPTIONS: '' } }
     )
     const result = JSON.parse(await readFile(join(output, 'probe.json'), 'utf8'))

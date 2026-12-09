@@ -3,9 +3,7 @@ import { resolve } from './paths'
 import { pathToFileURL } from 'node:url'
 import { expect, it } from 'vitest'
 
-const { refineTable } = await import(
-  pathToFileURL(resolve('resources/literature-pdf-table-refine.mjs')).href
-)
+const { refineTable } = await import(pathToFileURL(resolve('resources/table/refine.mjs')).href)
 const load = (name: string): ReturnType<typeof JSON.parse> =>
   readPdfFixture(resolve(`test/fixtures/source-grids/${name}.jsonl`))
 const refine = (x: ReturnType<typeof load>): ReturnType<typeof refineTable> =>

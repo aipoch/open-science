@@ -238,7 +238,8 @@ const ResizableBottomPanel = ({
     )
   }
 
-  const resizeHandle = !collapsed ? (
+  const canResize = !collapsed && (!constrainGrowthToOverflow || size.max > size.min)
+  const resizeHandle = canResize ? (
     <div
       role="separator"
       tabIndex={0}
@@ -276,7 +277,7 @@ const ResizableBottomPanel = ({
           ? 'max-h-[min(max(70dvh,min(18rem,calc(100dvh-2rem))),44rem)]'
           : 'max-h-[min(70dvh,44rem)]'
       } ${
-        collapsed && !collapseControl
+        !canResize && !collapseControl
           ? 'pt-0'
           : variant === 'integrated'
             ? 'h-[min(70dvh,44rem)] pt-0'

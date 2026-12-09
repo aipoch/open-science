@@ -1,5 +1,10 @@
 import { patchCodexAcpAuthenticationStatusSource } from './codex-authentication-status'
 import { nodeRuntimeEnvironment } from '../node-process-host'
+import {
+  LEGACY_TEMPORARY_MAX_AGE_MS,
+  createOwnedTemporaryDirectory,
+  sweepOwnedTemporaryDirectories
+} from '../owned-temporary-directory'
 import { randomUUID } from 'node:crypto'
 import { spawn, type ChildProcess } from 'node:child_process'
 import { createReadStream, type Dirent } from 'node:fs'
@@ -7,7 +12,6 @@ import {
   chmod,
   cp,
   mkdir,
-  mkdtemp,
   open,
   readFile,
   readdir,
@@ -1563,6 +1567,7 @@ export const verifyManagedCodexPair: PairVerifier = async (
   let stdoutBuffer = ''
   let stderrOutput = ''
   let spawnError: Error | undefined
+  let initializeWriteError: Error | undefined
 
   // Reap the adapter AND its Codex app-server grandchild exactly once. Both the initialize handler (which
   // reaps early, while the parent is still alive so the descendant walk — taskkill /T on Windows, a ps
@@ -1668,17 +1673,15 @@ export const verifyManagedCodexPair: PairVerifier = async (
         spawnError = error
         finish(child.exitCode, child.signalCode)
       })
-      child.once('exit', finish)
-      // The write callback does not consume the stream's separate EPIPE/error event.
-      child.stdin.once('error', (error) => {
-        spawnError = error
-        finish(child.exitCode, child.signalCode)
-      })
-      child.stdin.write(`${initialize}\n`, (error) => {
-        if (!error) return
-        spawnError = error
-        finish(child.exitCode, child.signalCode)
-      })
+      // Reap promptly on exit, but wait for the pipes to close before judging the response.
+      child.once('exit', () => void reapTree())
+      child.once('close', finish)
+      // The adapter can close its input after answering. Drain stdout even when the write fails.
+      const recordWriteError = (error: Error | null | undefined): void => {
+        if (error) initializeWriteError ??= error
+      }
+      child.stdin.once('error', recordWriteError)
+      child.stdin.write(`${initialize}\n`, recordWriteError)
     }
   )
 
@@ -1686,9 +1689,8 @@ export const verifyManagedCodexPair: PairVerifier = async (
   // child's exit status/signal now reflect the kill, not a failure. spawnError also covers the timeout.
   if (spawnError || !initialized) {
     const stderr = sanitizeManagedCodexDiagnostic(stderrOutput)
-    const safeSpawnError = spawnError
-      ? sanitizeManagedCodexDiagnostic(spawnError.message)
-      : undefined
+    const failure = spawnError ?? initializeWriteError
+    const safeSpawnError = failure ? sanitizeManagedCodexDiagnostic(failure.message) : undefined
     log.error('ACP initialize check failed', {
       status: result.status,
       signal: result.signal,
@@ -1698,8 +1700,8 @@ export const verifyManagedCodexPair: PairVerifier = async (
       stderrTruncated: stderr.truncated,
       spawnError: safeSpawnError
         ? {
-            name: spawnError?.name,
-            code: errorCode(spawnError),
+            name: failure?.name,
+            code: errorCode(failure),
             message: safeSpawnError.text,
             truncated: safeSpawnError.truncated
           }
@@ -1823,7 +1825,7 @@ const installManagedCodexFiles = async (
   let lastError = 'no registries configured'
 
   for (const registry of registries) {
-    const scratch = await mkdtemp(join(dataRoot, '.codex-install-'))
+    const scratch = await createOwnedTemporaryDirectory(dataRoot, MANAGED_CODEX_INSTALL_PREFIX)
     const stagedRoot = join(scratch, 'runtime')
     const adapterTgz = join(scratch, 'adapter.tgz')
     const codexTgz = join(scratch, 'codex.tgz')
@@ -1981,6 +1983,18 @@ const installManagedCodexFiles = async (
 
   return { result: { installId, ok: false, error: lastError } }
 }
+
+const MANAGED_CODEX_INSTALL_PREFIX = '.codex-install-'
+
+// Install scratch is `<dataRoot>/.codex-install-<pid>-XXXXXX`; its runtime is renamed out before
+// use, so nothing outside the installing process ever reads it. Startup reaps scratch whose owner
+// is gone; the current process and any live owner keep theirs. `codex-managed.backup-*` is NOT
+// swept: a crash between the two renames in replaceDirectory leaves it as the only copy of the
+// previous install, and failed restores retain it for manual recovery (uninstall removes it).
+export const sweepAbandonedManagedCodexInstalls = (dataRoot: string): Promise<string[]> =>
+  sweepOwnedTemporaryDirectories(dataRoot, [MANAGED_CODEX_INSTALL_PREFIX], {
+    legacyMaxAgeMs: LEGACY_TEMPORARY_MAX_AGE_MS
+  })
 
 // Backups are always directories named `codex-managed.backup-<uuid>` (see replaceDirectory) —
 // match that exact shape so uninstall never deletes look-alike entries sharing the prefix.

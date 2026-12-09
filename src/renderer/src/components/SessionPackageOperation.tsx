@@ -64,7 +64,7 @@ import { useProjectStore } from '@/stores/project-store'
 import { useSessionStore } from '@/stores/session-store'
 import { useSettingsStore } from '@/stores/settings-store'
 import { usePreviewWorkbenchStore } from '@/stores/preview-workbench-store'
-import { useOrgCaseStore } from '@/stores/org-cases-store'
+import { useTeamCaseStore } from '@/stores/team-cases-store'
 import { createSessionReplayItem } from '@/pages/workspace/workspace-session-actions'
 import { drainWorkspaceRuntimeEventsForPersistence } from '@/lib/acp/useWorkspaceAgentRuntime'
 import { forkSession } from '@/lib/session-fork'
@@ -150,7 +150,9 @@ const operationStatus = (
             ? t('Session imported')
             : operation.result?.uploadedCase
               ? t('Session package uploaded')
-              : t('Session package exported')
+              : operation.sensitiveContent?.length
+                ? t('Package saved. Review sensitive content before sharing.')
+                : t('Session package exported')
       : operation.state === 'failed'
         ? operation.kind === 'fork'
           ? t('Fork failed')
@@ -198,7 +200,7 @@ const importStageLabel = (
   ({
     'read-archive': t('Reading package…'),
     'verify-archive': t('Verifying package files…'),
-    'prepare-preview': t('Preparing package preview…'),
+    'prepare-preview': t('Validating package…'),
     'validate-preview': t('Checking package relationships…'),
     'import-files': t('Importing files…'),
     'verify-files': t('Verifying imported files…'),
@@ -592,7 +594,11 @@ const WebPackageDownloadButton = ({ filePath }: { filePath: string }): React.JSX
   )
 }
 
-export const SessionPackageOperation = (): React.JSX.Element | null => {
+export const SessionPackageOperation = ({
+  deferImports = false
+}: {
+  deferImports?: boolean
+}): React.JSX.Element | null => {
   const { t } = useTranslation()
   const speedId = useId()
   const riskId = useId()
@@ -601,14 +607,14 @@ export const SessionPackageOperation = (): React.JSX.Element | null => {
     useCaseSlug,
     browserReceipt,
     open,
-    orgCaseDraft,
-    retryOrgCaseUpload,
-    setOrgCaseDraft,
+    teamCaseDraft,
+    retryTeamCaseUpload,
+    setTeamCaseDraft,
     receive,
     setOpen,
     dismiss: dismissLocal
   } = usePackageOperationStore()
-  const lab = useSettingsStore((state) => state.lab)
+  const team = useSettingsStore((state) => state.team)
   const awayFromHome = useNavigationStore((state) => state.view !== 'home')
   const currentProjectId = useNavigationStore((state) => state.activeProjectId)
   const operation = packageOperationPresentation(
@@ -659,10 +665,10 @@ export const SessionPackageOperation = (): React.JSX.Element | null => {
       return
     refreshedUploadId.current = sourceOperation.id
     if (
-      useSettingsStore.getState().lab?.state === 'authenticated' &&
+      useSettingsStore.getState().team?.state === 'authenticated' &&
       typeof window.api?.sessions?.orgCasesList === 'function'
     ) {
-      void useOrgCaseStore.getState().loadCases({ page: 1 })
+      void useTeamCaseStore.getState().loadCases({ page: 1 })
     }
   }, [sourceOperation])
   const isWeb = document.documentElement.getAttribute(WEB_EVENT_SURFACE_ATTRIBUTE) === 'true'
@@ -698,6 +704,21 @@ export const SessionPackageOperation = (): React.JSX.Element | null => {
   useEffect(() => {
     if (
       isWeb ||
+      sourceOperation?.kind !== 'import' ||
+      sourceOperation.agent ||
+      sourceOperation.browserReceiptOnly
+    )
+      return
+    if (
+      sourceOperation.state === 'running' &&
+      navigationIntent.current?.operationId !== sourceOperation.id
+    ) {
+      navigationIntent.current = {
+        operationId: sourceOperation.id,
+        revision: useNavigationStore.getState().explicitNavigationRevision
+      }
+    }
+    if (
       navigationIntent.current?.operationId !== sourceOperation?.id ||
       sourceOperation?.state !== 'succeeded' ||
       !sourceOperation.result?.imported ||
@@ -716,6 +737,17 @@ export const SessionPackageOperation = (): React.JSX.Element | null => {
       })
       .catch(() => undefined)
   }, [sourceOperation, isWeb])
+  const presentationOpen = Boolean(
+    operation && open && !(operation.kind === 'import' && deferImports)
+  )
+  const [dialog, setDialog] = useState({ open: presentationOpen, revision: 0 })
+  if (dialog.open !== presentationOpen) {
+    // Replace any exiting overlay when reopening, but keep the dialog across receipt handoff.
+    setDialog({
+      open: presentationOpen,
+      revision: dialog.revision + (presentationOpen ? 1 : 0)
+    })
+  }
   if (isRemoteWeb || !operation) return null
   const errorId = operation.browserReceiptOnly
     ? (primaryBrowserTransfer(operation)?.id ?? operation.id)
@@ -734,8 +766,8 @@ export const SessionPackageOperation = (): React.JSX.Element | null => {
     operation.kind === 'export' &&
     operation.state === 'awaiting-selection' &&
     Boolean(operation.session && operation.sensitiveExportReview && !operation.cleanupPending)
-  const canUploadToOrg =
-    lab?.state === 'authenticated' && !isRemoteWeb && !operation.browserReceiptOnly
+  const canUploadToTeam =
+    team?.state === 'authenticated' && !isRemoteWeb && !operation.browserReceiptOnly
   const copiedUploadCode = copiedUploadOperationId === operation.id
   const copyUploadCode = (code: string): void => {
     const targetOperationId = operation.id
@@ -1040,7 +1072,7 @@ export const SessionPackageOperation = (): React.JSX.Element | null => {
   )
   return (
     <>
-      <Dialog.Root open={open} onOpenChange={setOpen}>
+      <Dialog.Root key={dialog.revision} open={presentationOpen} onOpenChange={setOpen}>
         <Dialog.Portal>
           <Dialog.Overlay className={dialogOverlayClassName} />
           <Dialog.Content
@@ -1179,9 +1211,7 @@ export const SessionPackageOperation = (): React.JSX.Element | null => {
                             {operation.state === 'succeeded' && operation.result?.uploadedCase ? (
                               <div className="flex flex-wrap items-center justify-between gap-3 rounded-lg border border-border bg-muted/30 p-3">
                                 <div className="min-w-0 flex-1 space-y-0.5">
-                                  <p className="text-xs text-muted-foreground">
-                                    {t('Organization case')}
-                                  </p>
+                                  <p className="text-xs text-muted-foreground">{t('team case')}</p>
                                   <p className="break-words text-sm font-medium text-foreground">
                                     {operation.result.uploadedCase.name}
                                   </p>
@@ -1191,7 +1221,7 @@ export const SessionPackageOperation = (): React.JSX.Element | null => {
                                     {t('Share code')}
                                   </span>
                                   <code
-                                    data-testid="uploaded-org-case-code"
+                                    data-testid="uploaded-team-case-code"
                                     className="font-mono text-sm font-semibold tracking-wider text-foreground"
                                   >
                                     {operation.result.uploadedCase.code}
@@ -1341,9 +1371,9 @@ export const SessionPackageOperation = (): React.JSX.Element | null => {
                   files={operation.files ?? []}
                   summary={operation.summary}
                   defaultTitle={operation.sessionTitle ?? fallbackSessionTitle}
-                  canUploadToOrg={canUploadToOrg}
-                  initialOrgCase={orgCaseDraft}
-                  openOrgCaseByDefault={retryOrgCaseUpload}
+                  canUploadToTeam={canUploadToTeam}
+                  initialTeamCase={teamCaseDraft}
+                  openTeamCaseByDefault={retryTeamCaseUpload}
                   notice={
                     <>
                       {notices}
@@ -1364,7 +1394,7 @@ export const SessionPackageOperation = (): React.JSX.Element | null => {
                     includeResearchFilms,
                     uploadTarget
                   ) => {
-                    setOrgCaseDraft(
+                    setTeamCaseDraft(
                       uploadTarget
                         ? { name: uploadTarget.name, description: uploadTarget.description }
                         : null

@@ -5,7 +5,7 @@ import { useState } from 'react'
 import { useTranslation } from 'react-i18next'
 import { Button } from '@/components/ui/button'
 import { Textarea } from '@/components/ui/textarea'
-import { Popover, PopoverContent, PopoverTrigger } from '@/components/ui/popover'
+import { Popover, PopoverPanel, PopoverTrigger } from '@/components/ui/popover'
 import { Tooltip, TooltipContent, TooltipProvider, TooltipTrigger } from '@/components/ui/tooltip'
 import { cn } from '@/lib/utils'
 import { usePdfAnnotations } from './pdf-annotations-context'
@@ -114,8 +114,9 @@ export const PdfAnnotationMarker = ({
             </p>
           </TooltipContent>
         </Tooltip>
-        <PopoverContent
-          className="annotation-popover z-[110] max-h-[var(--radix-popover-content-available-height)] w-96 max-w-[calc(100vw-1rem)] space-y-2 overflow-y-auto border border-border bg-popover p-3 text-popover-foreground"
+        <PopoverPanel
+          className="annotation-popover z-[110] max-h-[var(--radix-popover-content-available-height)] w-96 max-w-[calc(100vw-1rem)]"
+          bodyClassName="space-y-2 p-3"
           collisionPadding={8}
           aria-label={t('Annotation note')}
           align="start"
@@ -135,6 +136,52 @@ export const PdfAnnotationMarker = ({
             event.stopPropagation()
             deleteAnnotation()
           }}
+          footer={
+            <>
+              <Button
+                size="xs"
+                variant="ghost"
+                className="mr-auto shrink-0 text-destructive hover:bg-destructive/10 hover:text-destructive"
+                disabled={!available || saving}
+                onClick={deleteAnnotation}
+              >
+                <Trash2 className="mr-1.5 size-3.5" aria-hidden="true" />
+                {t('Delete annotation')}
+              </Button>
+              {!editing ? (
+                <Button
+                  size="xs"
+                  variant="ghost"
+                  disabled={!available || saving}
+                  onClick={() => setEditing(true)}
+                >
+                  <Pencil className="mr-1.5 size-3.5" aria-hidden="true" />
+                  {t('Edit annotation note')}
+                </Button>
+              ) : (
+                <div className="flex items-center gap-2">
+                  <Button size="xs" variant="ghost" onClick={() => setOpen(false)}>
+                    {t('Cancel')}
+                  </Button>
+                  <Button
+                    size="xs"
+                    disabled={!available || saving}
+                    onClick={() => {
+                      setSaving(true)
+                      setDeleting(false)
+                      setError(false)
+                      void update(id, { note: draft.trim() })
+                        .then(() => setOpen(false))
+                        .catch(() => setError(true))
+                        .finally(() => setSaving(false))
+                    }}
+                  >
+                    {t('Save')}
+                  </Button>
+                </div>
+              )}
+            </>
+          }
         >
           <div className="text-[11px] font-semibold uppercase tracking-wide text-muted-foreground">
             {t('Annotation note')}
@@ -168,51 +215,7 @@ export const PdfAnnotationMarker = ({
                 : t('Annotation note could not be saved. Try again.')}
             </p>
           ) : null}
-          <div className="flex flex-wrap items-center justify-between gap-4 border-t border-border pt-3">
-            <Button
-              size="sm"
-              variant="ghost"
-              className="shrink-0 text-destructive hover:bg-destructive/10 hover:text-destructive"
-              disabled={!available || saving}
-              onClick={deleteAnnotation}
-            >
-              <Trash2 className="mr-1.5 size-3.5" aria-hidden="true" />
-              {t('Delete annotation')}
-            </Button>
-            {!editing ? (
-              <Button
-                size="sm"
-                variant="ghost"
-                disabled={!available || saving}
-                onClick={() => setEditing(true)}
-              >
-                <Pencil className="mr-1.5 size-3.5" aria-hidden="true" />
-                {t('Edit annotation note')}
-              </Button>
-            ) : (
-              <div className="flex items-center gap-2">
-                <Button size="sm" variant="ghost" onClick={() => setOpen(false)}>
-                  {t('Cancel')}
-                </Button>
-                <Button
-                  size="sm"
-                  disabled={!available || saving}
-                  onClick={() => {
-                    setSaving(true)
-                    setDeleting(false)
-                    setError(false)
-                    void update(id, { note: draft.trim() })
-                      .then(() => setOpen(false))
-                      .catch(() => setError(true))
-                      .finally(() => setSaving(false))
-                  }}
-                >
-                  {t('Save')}
-                </Button>
-              </div>
-            )}
-          </div>
-        </PopoverContent>
+        </PopoverPanel>
       </Popover>
     </TooltipProvider>
   )

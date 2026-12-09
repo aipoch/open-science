@@ -110,6 +110,10 @@ export class TaskSubmissions {
     return (this.initialization ??= this.restore())
   }
 
+  hasPendingPreparation(): boolean {
+    return [...this.entries.values()].some(({ status }) => status === 'pending')
+  }
+
   private async restore(): Promise<void> {
     const result = await readDurableJsonFile(this.path, (contents) => {
       const value = JSON.parse(contents)

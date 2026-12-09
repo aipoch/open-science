@@ -1,8 +1,10 @@
 import { acquirePdfStructureOcr, pdfStructureOcrFingerprint, type PdfStructureOcrUse } from './ocr'
 import { PDF_CLEANUP_PENDING } from '../../../shared/pdf-structure'
 import { createHash, randomUUID } from 'node:crypto'
-import { lstat, mkdir, mkdtemp, rmdir } from 'node:fs/promises'
+import { lstat, mkdir, readdir, rmdir } from 'node:fs/promises'
 import { join } from 'node:path'
+
+import { createLogger } from '@aipoch/diagnostics/node'
 
 import type { LocalModelOwner } from '../../local-models/owner'
 import { acquireDataRootWriter } from '../../storage/migration-state'
@@ -16,6 +18,15 @@ import {
 import { isPdfStructureResourceLimitError, type PdfStructureEngine } from '@aipoch/pdf-structure'
 import { PdfStructureSourceAuthority, type PdfStructureSourceRequest } from './source'
 import { PdfStructureCache, type PdfStructureCacheClearResult } from './cache'
+import {
+  createPdfStagingDirectory,
+  currentPdfStagingIdentity,
+  PDF_STAGING_RECEIPT,
+  type PdfStagingDirectory,
+  type PdfStagingIdentity
+} from './staging'
+
+const log = createLogger('pdf-structure')
 
 export type PdfStructureProgress = Readonly<{
   state: 'queued' | 'running'
@@ -31,6 +42,10 @@ type Dependencies = {
   ocrModels?: Pick<LocalModelOwner, 'getSnapshot' | 'acquireUse'>
   dataRoot?: () => string
   acquireWriter?: () => () => void
+  /** Receipt identity and liveness rule for staging recovery; defaults to this process. */
+  staging?: PdfStagingIdentity
+  /** Sweep staging left by dead owners as soon as the owner is created (default true). */
+  recoverStagingOnStart?: boolean
 }
 type Consumer = {
   request: PdfStructureSourceRequest
@@ -84,7 +99,8 @@ export type PdfStructureOwner = {
 export const createPdfStructureOwner = (dependencies: Dependencies): PdfStructureOwner => {
   const acquireWriter = dependencies.acquireWriter ?? acquireDataRootWriter
   const root = dependencies.dataRoot ?? resolveDataRoot
-  const cache = new PdfStructureCache({ dataRoot: root })
+  const staging = dependencies.staging ?? currentPdfStagingIdentity()
+  const cache = new PdfStructureCache({ dataRoot: root, staging })
   const jobs = new Map<string, Job>()
   const queue: Job[] = []
   const requests = new Map<AbortController, Promise<void>>()
@@ -94,6 +110,35 @@ export const createPdfStructureOwner = (dependencies: Dependencies): PdfStructur
   let closed = false
   let closing: Promise<void> | undefined
   let clearing: Promise<PdfStructureCacheClearResult> | undefined
+  // Crash recovery of staging from previous host processes. It never touches this process's own
+  // directories, so jobs may run beside it; they only join an in-flight sweep, or retry a sweep
+  // that could not start (for example during a data-root migration) under their own writer.
+  let stagingRecovered = false
+  let stagingRecovery: Promise<void> | undefined
+  const recoverStaging = (holdsWriter: boolean): Promise<void> => {
+    if (stagingRecovered) return Promise.resolve()
+    stagingRecovery ??= (async () => {
+      const release = holdsWriter ? undefined : acquireWriter()
+      try {
+        const report = await cache.recoverStaging()
+        stagingRecovered = true
+        if (report.retained.length || report.removedBytes)
+          log.warn('PDF staging recovery finished', {
+            removedBytes: report.removedBytes,
+            retained: report.retained.length
+          })
+      } finally {
+        release?.()
+      }
+    })().finally(() => {
+      stagingRecovery = undefined
+    })
+    return stagingRecovery
+  }
+  if (dependencies.recoverStagingOnStart !== false)
+    setImmediate(() => {
+      if (!closed) void recoverStaging(false).catch(() => undefined)
+    })
 
   const admit = (): void => {
     if (closed) throw new Error('PDF structure owner is closed.')
@@ -144,7 +189,7 @@ export const createPdfStructureOwner = (dependencies: Dependencies): PdfStructur
       job.finish()
     }
   }
-  const stagingDirectory = async (): Promise<string> => {
+  const stagingDirectory = async (): Promise<PdfStagingDirectory> => {
     let directory = root()
     for (const part of ['pdf-structure', 'v1', 'staging']) {
       directory = join(directory, part)
@@ -155,7 +200,7 @@ export const createPdfStructureOwner = (dependencies: Dependencies): PdfStructur
       if (!entry.isDirectory() || entry.isSymbolicLink())
         throw new Error('Unsafe PDF staging directory.')
     }
-    return mkdtemp(join(directory, 'job-'))
+    return createPdfStagingDirectory(directory, 'job', staging)
   }
   const execute = async (job: Job): Promise<void> => {
     job.controller.signal.throwIfAborted()
@@ -163,6 +208,7 @@ export const createPdfStructureOwner = (dependencies: Dependencies): PdfStructur
     const model = await dependencies.models.acquireUse()
     job.ocrInExecution = Boolean(job.ocr)
     let directory: string | undefined
+    let owned: PdfStagingDirectory | undefined
     let copy: ReturnType<PdfStructureSourceAuthority['stage']> | undefined
     let worker: ReturnType<PdfStructureEngine['start']> | undefined
     let stopped = false
@@ -175,7 +221,11 @@ export const createPdfStructureOwner = (dependencies: Dependencies): PdfStructur
     const cleanupFiles = async (): Promise<void> => {
       if (directory) {
         await copy?.dispose()
-        // Never recursively delete files an unexpected worker/user may have added.
+        // Never recursively delete files an unexpected worker/user may have added. The receipt
+        // goes only once nothing else remains, so a retained directory stays recoverable.
+        if ((await readdir(directory)).some((name) => !name.startsWith(PDF_STAGING_RECEIPT)))
+          throw new Error('PDF staging directory is not empty.')
+        await owned?.release()
         await rmdir(directory)
         directory = undefined
       }
@@ -192,7 +242,10 @@ export const createPdfStructureOwner = (dependencies: Dependencies): PdfStructur
       if (model.revision !== job.modelRevision) {
         throw new Error(PDF_MODEL_CHANGED)
       }
-      directory = await stagingDirectory()
+      await recoverStaging(true).catch(() => undefined)
+      job.controller.signal.throwIfAborted()
+      owned = await stagingDirectory()
+      directory = owned.path
       const inputPath = join(directory, 'input.pdf')
       let copied = false
       let sourceError: unknown = new Error('No authorized PDF consumer remains.')
@@ -220,6 +273,9 @@ export const createPdfStructureOwner = (dependencies: Dependencies): PdfStructur
         identity: PdfStructureIdentity,
         withOcr: boolean
       ): Promise<unknown> => {
+        // Record that a spawn is in flight: a crash before the pid is known stays unprovable.
+        await owned!.recordWorker('starting')
+        job.controller.signal.throwIfAborted()
         worker = dependencies.engine.start({
           inputPath,
           model: { revision: model.revision, assets: model.assets.map((asset) => ({ ...asset })) },
@@ -244,6 +300,9 @@ export const createPdfStructureOwner = (dependencies: Dependencies): PdfStructur
           }
         })
         stopped = false
+        const started = worker
+        // An engine that cannot report its pid leaves the worker unprovable (kept on recovery).
+        await owned!.recordWorker(started.pid === undefined ? 'starting' : { pid: started.pid })
         let abortListener!: () => void
         const aborted = new Promise<never>((_, reject) => {
           abortListener = () => reject(job.controller.signal.reason)
@@ -628,7 +687,11 @@ export const createPdfStructureOwner = (dependencies: Dependencies): PdfStructur
     if (closing) return closing
     stopJobs()
     closing = (async () => {
-      const results = await Promise.allSettled([drain(), ...(clearing ? [clearing] : [])])
+      const results = await Promise.allSettled([
+        drain(),
+        ...(clearing ? [clearing] : []),
+        ...(stagingRecovery ? [stagingRecovery.catch(() => undefined)] : [])
+      ])
       const errors = results.flatMap((result) =>
         result.status === 'rejected' ? [result.reason] : []
       )

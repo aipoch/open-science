@@ -4,6 +4,22 @@ import { runInNewContext } from 'node:vm'
 import { expect, it, vi } from 'vitest'
 import { researchFilmResources } from './resources.js'
 import { filmVisualCheckSchema } from './visual-review.js'
+import sharp from 'sharp'
+import { verifySceneOpeningBrand } from './opening-brand-review.js'
+
+it('loads the desktop opening review before its native decoder is available', async () => {
+  vi.resetModules()
+  vi.doMock('sharp', () => {
+    throw new Error('No sharp in the Electron application archive')
+  })
+  try {
+    const review = await import('./opening-brand-review.js')
+    expect(typeof review.verifySceneOpeningBrand).toBe('function')
+  } finally {
+    vi.doUnmock('sharp')
+    vi.resetModules()
+  }
+})
 
 it('checks canvas content independently of its panel and requires a visible end card', async () => {
   const visible = { checkVisibility: () => true, getBoundingClientRect: () => ({ width: 200 }) }
@@ -15,9 +31,10 @@ it('checks canvas content independently of its panel and requires a visible end 
     box: visible,
     signature,
     diag: {
+      opaqueOutline: false,
       errors: [] as string[],
       textHits: [] as { key: string; t: number }[],
-      outside: [],
+      outside: [] as { what: string; by: number; t: number }[],
       cardSpill: []
     }
   }
@@ -80,4 +97,65 @@ it('checks canvas content independently of its panel and requires a visible end 
       message: expect.stringContaining('Cannot read drawing coordinates')
     })
   ])
+  // Ordinary drawing warnings must not crowd a clipped label out of the report.
+  animation.diag.errors.push(...Array.from({ length: 70 }, (_, i) => 'Drawing error ' + i))
+  animation.diag.outside.push({ what: 'text "Total"', by: 9, t: 1.5 })
+  expect(inspect().issues[0]).toMatchObject({
+    script: 'anims/result.js',
+    cardOverflow: true,
+    textLayout: true,
+    message: expect.stringContaining('text "Total"')
+  })
+  animation.diag.opaqueOutline = true
+  expect(inspect().issues.slice(0, 2)).toContainEqual({
+    scene: 'result',
+    script: 'anims/result.js',
+    renderFailure: true,
+    opaqueOutline: true,
+    textLayout: false,
+    message: expect.stringContaining('stroke-only')
+  })
+})
+
+it.each([
+  {
+    name: 'contrasting light artwork on a dark scene',
+    ink: 245,
+    hiddenPartner: false,
+    accepted: true
+  },
+  { name: 'dark artwork on a dark scene', ink: 20, hiddenPartner: false, accepted: false },
+  { name: 'a transparent partner asset', ink: 245, hiddenPartner: true, accepted: false }
+])('checks opening brand pixels for $name', async ({ ink, hiddenPartner, accepted }) => {
+  const boxes = [
+    { x: 16, y: 14, width: 80, height: 12 },
+    { x: 102, y: 14, width: 1, height: 12 },
+    { x: 110, y: 14, width: 32, height: 12 }
+  ]
+  let hidden = false
+  const check = verifySceneOpeningBrand(
+    1,
+    { width: 480, height: 270 },
+    async (script) => {
+      if (script.includes('setAttribute')) hidden = true
+      if (script.includes('removeAttribute')) hidden = false
+      return boxes
+    },
+    async (box) => {
+      const value = hidden || (hiddenPartner && box.x === 110) ? 15 : ink
+      return sharp({
+        create: {
+          width: box.width,
+          height: box.height,
+          channels: 3,
+          background: { r: value, g: value, b: value }
+        }
+      })
+        .png()
+        .toBuffer()
+    }
+  )
+  if (accepted) await expect(check).resolves.toBeUndefined()
+  else await expect(check).rejects.toThrow(hiddenPartner ? 'AIPOCH' : 'Open-Science')
+  expect(hidden).toBe(false)
 })

@@ -10,6 +10,7 @@ import { afterEach, beforeAll, beforeEach, describe, expect, it, vi } from 'vite
 import { LinkSafetyModal } from '@/components/streamdown/LinkSafetyModal'
 import { APP } from '../../../../shared/app-config'
 import { MINIMUM_CLAUDE_CLI_VERSION } from '../../../../shared/claude-runtime'
+import { TEAM_PROVIDER_ID } from '../../../../shared/team'
 import type { ProviderView } from '../../../../shared/settings'
 import { i18next } from '@/i18n'
 import { createInitialComputeState, useComputeStore } from '@/stores/compute-store'
@@ -91,8 +92,10 @@ beforeAll(async () => {
     import('./ComputeHostDetail'),
     import('./ComputeTargetEditor'),
     import('./ComputePanel'),
+    import('./CredentialsPanel'),
     import('./GeneralPanel'),
     import('./AppearancePanel'),
+    import('./TeamPanel'),
     import('./NotificationsPanel'),
     import('./MemoryPanel'),
     import('./NetworkPanel'),
@@ -1359,6 +1362,40 @@ describe('SettingsPage layout', () => {
     expect(onClose).toHaveBeenCalled()
   })
 
+  it('opens the team connection settings from the credentials panel', async () => {
+    window.api.settings.getGitHubTokenStatus = vi.fn().mockResolvedValue({ configured: false })
+    window.api.settings.listDeviceCredentials = vi.fn().mockResolvedValue({ credentials: [] })
+    const snapshot = await window.api.settings.getSettings()
+    vi.mocked(window.api.settings.getSettings).mockResolvedValue({
+      ...snapshot,
+      providers: [
+        {
+          id: TEAM_PROVIDER_ID,
+          type: 'lab',
+          name: 'team',
+          models: ['team:research'],
+          supportsImageInput: false,
+          hasKey: false,
+          needsKey: false
+        }
+      ]
+    })
+    await act(async () => root.render(<SettingsPage open onClose={vi.fn()} />))
+    await act(async () => navButton('Credentials')?.click())
+
+    const findManageButton = (): HTMLButtonElement | undefined =>
+      Array.from(document.body.querySelectorAll<HTMLButtonElement>('button')).find(
+        (button) => button.textContent?.trim() === 'Manage'
+      )
+    await waitFor(() => expect(findManageButton()).toBeDefined())
+    await act(async () => findManageButton()?.click())
+
+    await waitFor(() =>
+      expect(document.body.querySelector('[data-settings-anchor="team.connection"]')).not.toBeNull()
+    )
+    expect(navButton('Team')?.getAttribute('aria-current')).toBe('page')
+  })
+
   it('mounts General by default with grouped nav items and a close control', async () => {
     useSettingsStore.setState({
       providers: [
@@ -1428,7 +1465,7 @@ describe('SettingsPage layout', () => {
       'Connectors',
       'Network',
       'Remote',
-      'Lab',
+      'Team',
       'Credentials',
       'Compute',
       'Tags',
@@ -1452,6 +1489,7 @@ describe('SettingsPage layout', () => {
     const agentNavButton = navButton('Agent')
     expect(modelNavButton?.querySelector('.lucide-brain')).not.toBeNull()
     expect(agentNavButton?.querySelector('.lucide-bot')).not.toBeNull()
+    expect(navButton('Team')?.querySelector('.lucide-handshake')).not.toBeNull()
     expect(modelNavButton?.className).toContain('h-8')
     expect(agentNavButton?.className).toContain('h-8')
     expect(agentNavButton?.className).toContain('text-sm')
@@ -2485,6 +2523,86 @@ describe('SettingsPage layout', () => {
       target: { value: 'another-key' }
     })
     expect(document.body.textContent).not.toContain('Authentication failed. Check the API key.')
+  })
+
+  it('persists an empty Magpie refresh in the editor without probing a model', async () => {
+    const provider: ProviderView = {
+      ...installCustomProviderSnapshot(),
+      localPresetId: 'magpie',
+      baseUrl: 'http://127.0.0.1:3425/v1',
+      localModels: [{ id: 'model-a' }],
+      modelCatalog: { fetchedAt: 1, models: [{ id: 'model-a' }] }
+    }
+    const catalog = { fetchedAt: 2, models: [] }
+    const refreshProviderModels = vi.fn().mockResolvedValue({
+      ok: true,
+      category: 'ok',
+      models: [],
+      catalog,
+      draftToken: 'empty-catalog'
+    })
+    const persistProvider = vi.fn(async () => {
+      useSettingsStore.setState({
+        providers: [
+          {
+            ...provider,
+            model: undefined,
+            models: [],
+            localModels: [],
+            modelCatalog: catalog,
+            configRevision: 1
+          }
+        ],
+        activeModel: undefined
+      })
+      return provider.id
+    })
+    const saveValidatedProvider = vi.fn()
+    const validateProvider = vi.fn()
+    vi.mocked(window.api.settings.getSettings).mockResolvedValue({
+      ...(await window.api.settings.getSettings()),
+      providers: [provider]
+    })
+    useSettingsStore.setState({
+      refreshProviderModels,
+      persistProvider,
+      saveValidatedProvider,
+      validateProvider
+    })
+    useSettingsStore.getState().openSettingsToPanel('model')
+    await act(async () => root.render(<SettingsPage open onClose={vi.fn()} />))
+    const edit = (): void =>
+      document.body.querySelector<HTMLButtonElement>('[aria-label="Edit"]')?.click()
+    const buttonByText = (label: string, selector = 'button'): HTMLButtonElement | undefined =>
+      [...document.body.querySelectorAll<HTMLButtonElement>(selector)].find(
+        (button) => button.textContent?.trim() === label
+      )
+    const footerButton = (label: string): HTMLButtonElement | undefined =>
+      buttonByText(label, '[data-slot="provider-form-footer"] button')
+    await act(async () => edit())
+    await act(async () => buttonByText('Refresh model list')?.click())
+
+    expect(refreshProviderModels).toHaveBeenCalledOnce()
+    expect(document.body.textContent).toContain('Save to apply the refreshed model list.')
+    expect(footerButton('Save')?.disabled).toBe(false)
+    expect(footerButton('Test connection')).toBeUndefined()
+    await act(async () => footerButton('Save')?.click())
+    expect(persistProvider).toHaveBeenCalledExactlyOnceWith(
+      expect.objectContaining({
+        id: provider.id,
+        expectedConfigRevision: 0,
+        requireExisting: true,
+        model: '',
+        localModels: [],
+        catalogDraftToken: 'empty-catalog'
+      })
+    )
+    expect(saveValidatedProvider).not.toHaveBeenCalled()
+    expect(validateProvider).not.toHaveBeenCalled()
+    await act(async () => edit())
+    expect(document.body.querySelector('[aria-label="Model ID"]')).toBeNull()
+    expect(footerButton('Save')?.disabled).toBe(false)
+    expect(footerButton('Test connection')).toBeUndefined()
   })
 
   it('blocks Provider save and preserves the draft when a live refresh removes the target', async () => {
@@ -3892,7 +4010,7 @@ describe('SettingsPage layout', () => {
     )
   })
 
-  it('opens Notebook network access from the Runtimes network summary', async () => {
+  it('opens Agent & Notebook network from the Runtimes network summary', async () => {
     useRuntimeSettingsStore.setState({
       envs: { python: [], r: [] },
       loaded: true,
@@ -3911,7 +4029,7 @@ describe('SettingsPage layout', () => {
     })
 
     const banner = document.body.querySelector('[data-testid="notebook-network-protection-banner"]')
-    expect(banner?.querySelector('h3')?.textContent).toBe('Notebook network access')
+    expect(banner?.querySelector('h3')?.textContent).toBe('Agent & Notebook network')
 
     const manage = Array.from(banner?.querySelectorAll<HTMLButtonElement>('button') ?? []).find(
       (button) => button.textContent?.trim() === 'Manage access'
@@ -3922,7 +4040,7 @@ describe('SettingsPage layout', () => {
     })
 
     expect(document.body.querySelector('[aria-label="Back to network"]')).not.toBeNull()
-    expect(document.body.textContent).toContain('Notebook network access')
+    expect(document.body.textContent).toContain('Agent & Notebook network')
     expect(document.body.textContent).toContain('Trusted unsafe networks')
   })
 
@@ -3990,7 +4108,7 @@ describe('SettingsPage layout', () => {
     expect(navButton('Network')?.getAttribute('aria-current')).toBe('page')
     expect(document.body.querySelector('[aria-label="Back to network"]')).toBeNull()
     expect(document.body.querySelector('[aria-label="Custom public domains"]')).toBeNull()
-    expect(document.body.querySelector('[aria-label="Notebook network access"]')).toBeNull()
+    expect(document.body.querySelector('[aria-label="Agent & Notebook network"]')).toBeNull()
     expect(document.body.querySelector('[aria-label="Network status"]')).not.toBeNull()
   })
 
@@ -5321,7 +5439,8 @@ describe('Provider editor leave protection', () => {
     await act(async () => button.click())
   }
   const mountEditor = async (
-    create = false
+    create = false,
+    providerKind = 'official:anthropic'
   ): Promise<{
     onClose: ReturnType<typeof vi.fn<() => void>>
     handle: ReturnType<typeof createRef<SettingsPageHandle>>
@@ -5333,7 +5452,7 @@ describe('Provider editor leave protection', () => {
     await act(async () => root.render(<SettingsPage ref={handle} open onClose={onClose} />))
     if (create) {
       await clickLabel('Add provider')
-      pickProviderKind('official:anthropic')
+      pickProviderKind(providerKind)
     } else await act(async () => field('Edit').click())
     expect(field('Provider name')).not.toBeNull()
     return { onClose, handle }
@@ -5341,6 +5460,25 @@ describe('Provider editor leave protection', () => {
   const edit = (): void => {
     fireEvent.change(field('Provider name'), { target: { value: 'Research endpoint draft' } })
   }
+
+  it('requires a model without a save hint when a new Magpie catalog is empty', async () => {
+    await mountEditor(true, 'local:magpie')
+    const refreshProviderModels = vi.fn().mockResolvedValue({
+      ok: true,
+      category: 'ok',
+      models: [],
+      catalog: { fetchedAt: 1, models: [] },
+      draftToken: 'empty-catalog'
+    })
+    act(() => useSettingsStore.setState({ refreshProviderModels }))
+    expect(field('Base URL').value).toBe('http://127.0.0.1:3425/v1')
+    await clickLabel('Refresh model list')
+
+    expect(refreshProviderModels).toHaveBeenCalledOnce()
+    expect(footerButton('Save').disabled).toBe(true)
+    expect(document.body.textContent).toContain('Model is required.')
+    expect(document.body.textContent).not.toContain('Save to apply the refreshed model list.')
+  })
 
   it('refreshes a switched provider with only its own key and catalog parameters', async () => {
     await mountEditor(true)

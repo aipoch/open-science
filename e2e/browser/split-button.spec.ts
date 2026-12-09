@@ -142,6 +142,10 @@ test('keeps independent availability and keyboard menu selection', async ({ page
 test('scope choice does not submit until the primary button is activated', async ({ page }) => {
   await page.goto('/split-button.html?scope=1&bottom=1')
   await page.getByRole('button', { name: 'Choose authorization scope' }).click()
+  await expect.poll(async () => (await geometry(page)).connected).toBe('true')
+  const { groupWidth, panelWidth, radii } = await geometry(page)
+  expect(Math.abs(panelWidth - groupWidth)).toBeLessThan(1)
+  expect(radii.slice(2)).toEqual(['0px', '0px'])
   await page.getByRole('menuitemradio', { name: 'Once This call only' }).click()
   await expect(page.getByTestId('result')).toBeEmpty()
   await page.getByRole('button', { name: 'Allow once', exact: true }).click()

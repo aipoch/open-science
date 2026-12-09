@@ -6,10 +6,10 @@ import {
   sanitizeToolContent,
   sanitizeToolDetailText
 } from '../tool-detail-sanitizer'
+import { isPersistedToolActivityDisposition } from '../session-message-contract'
 import type {
   PersistedActivityGroup,
   PersistedToolActivity,
-  PersistedToolActivityDisposition,
   PersistedToolActivityStatus,
   PersistedToolCallLocation
 } from '../session-message-contract'
@@ -22,12 +22,6 @@ const TOOL_ACTIVITY_STATUSES = new Set<PersistedToolActivityStatus>([
   'in_progress',
   'completed',
   'failed'
-])
-
-const TOOL_ACTIVITY_DISPOSITIONS = new Set<PersistedToolActivityDisposition>([
-  'declined',
-  'permission-closed',
-  'cancelled'
 ])
 
 const MAX_PERSISTED_RAW_CHARS = 8_000
@@ -65,13 +59,6 @@ const asToolActivityStatus = (value: unknown): PersistedToolActivityStatus => {
   const status = asString(value) as PersistedToolActivityStatus | undefined
 
   return status && TOOL_ACTIVITY_STATUSES.has(status) ? status : 'completed'
-}
-
-const asToolActivityDisposition = (
-  value: unknown
-): PersistedToolActivityDisposition | undefined => {
-  const disposition = asString(value) as PersistedToolActivityDisposition | undefined
-  return disposition && TOOL_ACTIVITY_DISPOSITIONS.has(disposition) ? disposition : undefined
 }
 
 const NOTEBOOK_RUN_TOOL_SUFFIXES = new Set(['notebook_execute', 'repl_execute', 'bash_execute'])
@@ -137,7 +124,6 @@ export const sanitizeToolActivity = (activity: unknown): PersistedToolActivity |
   const terminalOutput = asCappedString(activity.terminalOutput)
   const terminalExitCode = asNumber(activity.terminalExitCode)
   const elicitation = sanitizeElicitationProjection(activity.elicitation)
-  const toolDisposition = asToolActivityDisposition(activity.toolDisposition)
   const executionInvocationId = asString(activity.executionInvocationId)
 
   if (activity.appOwned === true) sanitized.appOwned = true
@@ -152,7 +138,9 @@ export const sanitizeToolActivity = (activity: unknown): PersistedToolActivity |
   if (terminalOutput !== undefined) sanitized.terminalOutput = terminalOutput
   if (terminalExitCode !== undefined) sanitized.terminalExitCode = terminalExitCode
   if (elicitation) sanitized.elicitation = elicitation
-  if (toolDisposition) sanitized.toolDisposition = toolDisposition
+  if (isPersistedToolActivityDisposition(activity.toolDisposition)) {
+    sanitized.toolDisposition = activity.toolDisposition
+  }
   if (executionInvocationId) sanitized.executionInvocationId = executionInvocationId
   if (activity.appOwned === true && executionInvocationId) {
     const metadata = webInvocationMetadataSchema.safeParse(activity.webInvocation)

@@ -25,7 +25,7 @@ describe.skipIf(process.platform !== 'win32' || !makensis)(
   'NSIS update handoff failure paths',
   () => {
     const hook = readFileSync('build/installer.nsh', 'utf8')
-    const nativeProbe = (name: string, section: string): string => {
+    const nativeProbe = (name: string, section: string, declarations: string[] = []): string => {
       const parent = resolve('tmp/nsis-handoff-regression')
       mkdirSync(parent, { recursive: true })
       const root = mkdtempSync(join(parent, `${name}-`))
@@ -56,6 +56,7 @@ describe.skipIf(process.platform !== 'win32' || !makensis)(
           'Var installMode',
           '!insertmacro defineUpdateReceiptFunctions',
           preflight,
+          ...declarations,
           'Section',
           'StrCpy $INSTDIR "$EXEDIR"',
           'StrCpy $updateReceiptRoot "$EXEDIR"',
@@ -129,6 +130,38 @@ describe.skipIf(process.platform !== 'win32' || !makensis)(
         ].join('\n')
       )
       expect(readFileSync(join(root, 'arguments.txt'), 'utf8')).toBe('/currentuser --updated')
+    })
+
+    it('detects a bundled Node sharing conflict until released and skips protected data', () => {
+      const root = nativeProbe(
+        'bundled-node',
+        String.raw`CreateDirectory "$INSTDIR\resources\node-runtime"
+FileOpen $9 "$INSTDIR\resources\node-runtime\node.exe" w
+FileWrite $9 "runtime"
+FileClose $9
+System::Call 'kernel32::CreateFileW(w "$INSTDIR\resources\node-runtime\node.exe", i 0x80000000, i 1, p 0, i 3, i 0, p 0) p.r8'
+Call probeNode
+FileOpen $9 "$EXEDIR\sharing.txt" w
+FileWrite $9 "$R0 "
+StrCpy $programDataRoot "$INSTDIR\resources"
+Call probeNode
+FileWrite $9 "$R0 "
+StrCpy $programDataRoot ""
+System::Call 'kernel32::CloseHandle(p r8)'
+Call probeNode
+FileWrite $9 "$R0"
+FileClose $9`,
+        [
+          'Var programConfigRoot',
+          'Var programConfigTarget',
+          'Var programDataRoot',
+          'Var programDataTarget',
+          'Function probeNode',
+          '!insertmacro probeBundledNodeSharing',
+          'FunctionEnd'
+        ]
+      )
+      expect(readFileSync(join(root, 'sharing.txt'), 'utf8')).toBe('32 0 0')
     })
 
     it('publishes a failure receipt before quitting on a locked uninstaller', () => {

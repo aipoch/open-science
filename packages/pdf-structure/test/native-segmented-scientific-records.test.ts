@@ -6,11 +6,9 @@ const { segmentedScientificFixture } = await import(
   pathToFileURL(resolve('test/fixtures/native-segmented-scientific-records.mjs')).href
 )
 const { recoverNativeSegmentedScientificGrid } = await import(
-  pathToFileURL(resolve('resources/literature-pdf-native-lined-record-grid.mjs')).href
+  pathToFileURL(resolve('resources/table/grids/native-lined-record-grid.mjs')).href
 )
-const { refineTable } = await import(
-  pathToFileURL(resolve('resources/literature-pdf-table-refine.mjs')).href
-)
+const { refineTable } = await import(pathToFileURL(resolve('resources/table/refine.mjs')).href)
 const { OPS } = await import('pdfjs-dist/legacy/build/pdf.mjs')
 type Fixture = ReturnType<typeof JSON.parse>
 

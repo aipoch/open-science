@@ -15,7 +15,7 @@ import { ComposerSpecialistPicker } from './ComposerSpecialistPicker'
 vi.mock('@/components/ui/popover', () => ({
   Popover: ({ children }: PropsWithChildren): React.JSX.Element => <div>{children}</div>,
   PopoverTrigger: ({ children }: PropsWithChildren): React.JSX.Element => <>{children}</>,
-  PopoverContent: ({
+  PopoverPanel: ({
     children
   }: PropsWithChildren<{
     side?: string

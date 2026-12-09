@@ -3,7 +3,10 @@ export type CallerLocation = 'local' | 'remote'
 export type CallerPrincipalKind = 'human' | 'automation' | 'agent-session'
 export type CallerActionOrigin = 'human' | 'automation' | 'agent-session'
 export type CallerAuthority =
-  'manage-remote-pairing' | 'import-local-package-path' | 'relay-task-interactions'
+  | 'manage-remote-pairing'
+  | 'import-local-package-path'
+  | 'relay-task-interactions'
+  | 'manual-literature-search'
 
 export type CallerContext = Readonly<{
   clientId: string
@@ -95,6 +98,21 @@ const canSatisfyHumanApproval = (context: CallerContext): boolean =>
   context.isAuthorizationCurrent() &&
   context.principalKind === 'human' &&
   context.actionOrigin === 'human'
+
+export const requireLocalCaller = (context: CallerContext, channel: string): void => {
+  if (context.location !== 'local') {
+    throw new Error(`Channel only available from the local app: ${channel}`)
+  }
+}
+
+export const requireLocalHumanCaller = (callerContext: CallerContext): void => {
+  if (
+    (callerContext.surface !== 'web' && callerContext.surface !== 'electron') ||
+    callerContext.location !== 'local' ||
+    !canSatisfyHumanApproval(callerContext)
+  )
+    throw new Error('This action requires a local human caller.')
+}
 
 const canRelayTaskInteraction = (context: CallerContext): boolean =>
   context.surface === 'task' &&

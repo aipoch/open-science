@@ -1,7 +1,6 @@
 import { projectSessionEventPayload } from '../session-event-payload'
 import { randomUUID } from 'node:crypto'
 
-import { RUNTIME_PAYLOAD_INLINE_BYTES } from '../../shared/runtime-payload-transfer'
 import { WEB_EVENT_STREAM_PROTOCOL_VERSION } from '../../shared/web-rpc-contract'
 
 const DEFAULT_MAX_FRAMES = 2_048
@@ -13,6 +12,14 @@ type InternalWebEvent = Readonly<{
   channel: string
   payload: unknown
 }>
+
+// Both visibility scopes retain the same payload snapshot with independent cursors.
+export function serializeWebEventPayload(event: InternalWebEvent): string {
+  const json = JSON.stringify(event.payload ?? null) ?? 'null'
+  if (event.channel !== 'session:created' && event.channel !== 'session:updated') return json
+  const projected = projectSessionEventPayload(event, Buffer.byteLength(json))
+  return projected === event.payload ? json : JSON.stringify(projected)
+}
 
 type InternalWebEventStreamOptions = Readonly<{
   streamId?: string
@@ -57,30 +64,17 @@ class InternalWebEventStream {
     }
   }
 
-  publish(event: InternalWebEvent): string {
+  publish(event: InternalWebEvent, payloadJson = serializeWebEventPayload(event)): string {
     const sequence = ++this.#latestSequence
-    const frame = {
+    const header = JSON.stringify({
       kind: 'event',
       protocolVersion: WEB_EVENT_STREAM_PROTOCOL_VERSION,
       streamId: this.#streamId,
       sequence,
-      channel: event.channel,
-      payload: event.payload ?? null
-    }
-    let serialized = JSON.stringify(frame)
-    let bytes = Buffer.byteLength(serialized)
-    if (
-      bytes > RUNTIME_PAYLOAD_INLINE_BYTES &&
-      (frame.channel === 'session:created' || frame.channel === 'session:updated')
-    ) {
-      // Subtract the UTF-8 envelope size, excluding its four-byte placeholder.
-      const envelopeBytes = Buffer.byteLength(JSON.stringify({ ...frame, payload: null })) - 4
-      const payload = projectSessionEventPayload(frame, bytes - envelopeBytes)
-      if (payload !== frame.payload) {
-        serialized = JSON.stringify({ ...frame, payload })
-        bytes = Buffer.byteLength(serialized)
-      }
-    }
+      channel: event.channel
+    })
+    const serialized = `${header.slice(0, -1)},"payload":${payloadJson}}`
+    const bytes = Buffer.byteLength(serialized)
 
     if (bytes > this.#maxBytes || this.#maxFrames === 0) {
       this.#frames.splice(0)

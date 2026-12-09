@@ -1,3 +1,4 @@
+import type { CodeBuddySessionProfile } from '../settings/codebuddy-session-profile'
 import type { CodeBuddySite } from '../../shared/codebuddy-subscription'
 import type { AgentProcessSpawner } from '../node-process-host'
 import type { ClientConnection, McpServer, SessionModeState } from '@agentclientprotocol/sdk'
@@ -99,10 +100,13 @@ export type AgentModelCatalogEntry = Readonly<{
   reasoningEfforts?: readonly ModelReasoningEffort[]
 }>
 
-export type SkillSelectorUsageObservation = Readonly<{
-  usage: AcpModelStepTokenUsage
-  sourceInvocationId?: string
-}>
+export type SkillSelectorUsageObservation =
+  | Readonly<{
+      usage: AcpModelStepTokenUsage
+      sourceInvocationId?: string
+      teamBilling?: never
+    }>
+  | Readonly<{ teamBilling: import('../../shared/team').TeamTurnBilling }>
 
 // Secret-free, side-effect-free projection of one persisted model selection onto the live runtime.
 // Settings owns provider/vendor/route resolution; AcpRuntime only compares this identity with its
@@ -135,6 +139,7 @@ export type AgentModelChangeTarget = Readonly<{
 // Inputs for translating a provider; paths differ per framework (Claude wants its executable + config
 // dir root, opencode wants a location to write its generated config into).
 export type ModelConfigContext = {
+  codeBuddySession?: CodeBuddySessionProfile
   // App storage root; frameworks derive their config dir/location beneath it.
   storageRoot: string
   // Fixed per-backend discovery scope; source documents may be shared by parallel sessions.
@@ -323,6 +328,15 @@ export interface AgentFramework<FrameworkId extends string = AgentFrameworkId> {
 // The resolved agent backend for one connect: which framework to drive plus its already-resolved spawn
 // inputs (executable + env + args). Produced by the settings layer at connect time so a framework or
 // provider switch takes effect on reconnect.
+export type CodexConnectionFacts = Readonly<{
+  configuredTransport?: CodexSubscriptionTransport
+  codexAutoUseHttps?: boolean
+  effectiveProviderId?: string
+  hasExternalRoute?: boolean
+  codexCliVersion?: string
+  codexAcpVersion?: string
+}>
+
 export type ResolvedAgentBackend = {
   codeBuddySharedSite?: CodeBuddySite
   framework: AgentFramework
@@ -334,6 +348,8 @@ export type ResolvedAgentBackend = {
   // its learned HTTPS fallback once; disposable child/restricted homes project this exact choice
   // instead of re-reading or guessing it from a sanitized config snapshot.
   codexSubscriptionTransport?: CodexSubscriptionTransport
+  codexConnection?: CodexConnectionFacts
+  codexHistoryReplayDestination?: string
   // Stable identity of the framework/provider storage boundary. Two providers can use the same
   // framework while keeping incompatible session stores (for example Codex shared vs isolated login).
   backendId?: string
@@ -420,10 +436,16 @@ export type ResolvedAgentBackend = {
   // targets carry only an opaque id into this lease.
   messagesBridgeLease?: {
     setTarget: (targetId: string) => boolean
+    beginTeamTurn?: (
+      sessionId: string
+    ) => () => import('../../shared/team').TeamTurnBilling | undefined
     release: () => Promise<void>
   }
   providerTransportLease?: {
     setTarget: (targetId: string) => boolean
+    beginTeamTurn?: (
+      sessionId: string
+    ) => () => import('../../shared/team').TeamTurnBilling | undefined
     selectSkills?: (
       text: string,
       catalog: ResponsesSkillCandidate[],

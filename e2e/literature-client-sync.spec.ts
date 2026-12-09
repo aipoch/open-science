@@ -140,7 +140,7 @@ test.describe('live literature providers', () => {
         await page
           .getByLabel('DOI, arXiv, PMID, PMCID or links', { exact: true })
           .fill('https://doi.org/10.1038/nature12373')
-        await page.getByRole('button', { name: 'Find reference', exact: true }).click()
+        await page.getByRole('button', { name: 'Find references', exact: true }).click()
         const review = page.getByRole('dialog', { name: 'Review reference details' })
         await expect(review).toBeVisible({ timeout: 60_000 })
         await expect(review.getByRole('heading', { name: /thermometry/i })).toBeVisible()
@@ -295,7 +295,7 @@ test.describe('live literature providers', () => {
       const field = page.getByLabel('DOI, arXiv, PMID, PMCID or links', { exact: true })
       await field.fill(input)
       await expect(field).toHaveValue(input)
-      await page.getByRole('button', { name: 'Find reference', exact: true }).click()
+      await page.getByRole('button', { name: 'Find references', exact: true }).click()
     }
     for (const [input, source, expectedTitle] of [
       ['pmid:35486828', 'PMID', /Discrimination of three Angelica/i],
@@ -349,7 +349,7 @@ test.describe('live literature providers', () => {
       await exclude.uncheck()
       await expect(preview.getByText('3 of 4 selected', { exact: true })).toBeVisible()
       await expect(
-        preview.getByRole('button', { name: 'Import references', exact: true })
+        preview.getByRole('button', { name: 'Import selected', exact: true })
       ).toBeEnabled()
       expect((await readIds()).sort()).toEqual([...beforeBatch].sort())
       return preview
@@ -360,7 +360,7 @@ test.describe('live literature providers', () => {
     expect((await readIds()).sort()).toEqual([...beforeBatch].sort())
     const preview = await previewBatch()
     await page.screenshot({ path: testInfo.outputPath('live-batch-selection.png') })
-    await preview.getByRole('button', { name: 'Import references', exact: true }).click()
+    await preview.getByRole('button', { name: 'Import selected', exact: true }).click()
     await expect(preview.getByRole('button', { name: 'Done', exact: true })).toBeVisible({
       timeout: 30_000
     })

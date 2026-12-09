@@ -1,6 +1,6 @@
 /* eslint-disable @typescript-eslint/explicit-function-return-type */
 import { captureAnonymousVerticalFigure } from './vertical-native-subcaptions.mjs'
-import { collectTableRules } from '../../resources/literature-pdf-graphics.mjs'
+import { collectTableRules } from '../../resources/paint/graphics.mjs'
 
 export async function anonymousSmallerTableCaption(fault = '') {
   const text = (s, x, baseline, em) =>

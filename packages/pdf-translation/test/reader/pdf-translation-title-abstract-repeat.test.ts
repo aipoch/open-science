@@ -1,5 +1,6 @@
 import { expect, it } from 'vitest'
-import { groupPdfTranslationPages, type PdfLayoutTextItem } from '../../src/reader/layout.js'
+import { groupPdfTranslationPages } from '../../src/reader/layout/layout.js'
+import { type PdfLayoutTextItem } from '../../src/reader/layout/types.js'
 
 it.each([true, false])('joins the repeated title with a matching running author=%s', (matching) => {
   const item = (
@@ -556,6 +557,7 @@ it.each([true, false])(
     const second = 'RECORDS OF CONTROL MEASUREMENTS'
     const shorter = 'PATTERNS IN THE ' + second
     const cover = [
+      item('', 161, 634, 0, 0, 'Title'),
       item(first, 161, 634, 290, 10, 'Title', true),
       item(second, 181, 620, 250, 10, 'Title'),
       item('', 252, 590, 0, 0, 'Name', true),
@@ -599,9 +601,9 @@ it.each([true, false])(
     }))
     const { units } = groupPdfTranslationPages({ pages })
     expect(units[0].source).toBe(matches ? first + ' ' + second : first)
-    expect(units[0].items).toEqual(matches ? ['1:0', '1:1'] : ['1:0'])
+    expect(units[0].items).toEqual(matches ? ['1:1', '1:2'] : ['1:1'])
     expect(units[0].fragments).toHaveLength(matches ? 2 : 1)
-    expect(units.find((unit) => unit.items.includes('1:3'))?.source).toContain('STONE')
+    expect(units.find((unit) => unit.items.includes('1:4'))?.source).toContain('STONE')
   }
 )
 

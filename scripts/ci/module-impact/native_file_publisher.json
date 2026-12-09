@@ -6,12 +6,17 @@
     "packages/safe-file-publisher-native/package.json",
     "packages/safe-file-publisher-native/src/safe_file_publisher_native.cc"
   ],
-  "interfacePaths": ["packages/safe-file-publisher-native/index.cjs"],
+  "interfacePaths": [
+    "packages/safe-file-publisher-native/index.cjs",
+    "packages/safe-file-publisher-native/index.d.ts"
+  ],
   "consumerModules": [],
   "testFiles": {
     "owner": [],
     "contract": ["scripts/native-components.test.ts"],
     "consumer": [
+      "src/main/update/post-update-reclamation.test.ts",
+      "src/main/notebook/notebook-workload-cache.test.ts",
       "src/main/application-command-wiring.test.ts",
       "src/main/composition/project-lifecycle.test.ts",
       "src/main/agents/agents-dispatch.test.ts",

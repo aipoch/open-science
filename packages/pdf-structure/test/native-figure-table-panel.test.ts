@@ -1,6 +1,6 @@
 /* eslint-disable @typescript-eslint/explicit-function-return-type -- fixture geometry */
 import { expect, it } from 'vitest'
-import { nativeFigureTablePanel } from '../resources/literature-pdf-figure-native-table-panel.mjs'
+import { nativeFigureTablePanel } from '../resources/figure/native/table-panel.mjs'
 
 function fixture() {
   const page = {

@@ -52,6 +52,15 @@ describe('research video timeline', () => {
     expect(card.t_in).toBe(card.occ_from)
     expect(scene.dur - card.t_in).toBeCloseTo(5)
   })
+  it('retains shared phrase timings from Style 01 while rejecting an unrelated overlap', () => {
+    const shared = structuredClone(voices)
+    shared.claim_0.words[2] = [...shared.claim_0.words[1]]
+    const aligned = buildVideoTimeline(spec, shared).scenes[0].lines[0].words
+    expect(aligned[2].slice(1)).toEqual(aligned[1].slice(1))
+    shared.claim_0.words[2][0] += 0.1
+    expect(() => buildVideoTimeline(spec, shared)).toThrow('non-monotonic')
+  })
+
   it('pins quantitative reveals to the corresponding spoken caption word', () => {
     const result = buildVideoTimeline(spec, voices)
     expect(result.duration).toBe(5.3)

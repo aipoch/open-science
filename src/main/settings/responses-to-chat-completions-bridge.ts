@@ -1,3 +1,4 @@
+import { resolveProviderHttpAccess } from './provider-http-access'
 import { Readable } from 'node:stream'
 import type { ReadableStream as NodeReadableStream } from 'node:stream/web'
 import { pipeline } from 'node:stream/promises'
@@ -69,6 +70,7 @@ export type ResponsesToChatCompletionsBridgeOptions = {
   maxResponseBytes?: number
   skillSelectorTimeoutMs?: number
   skillSelectorFailureMode?: 'empty' | 'throw'
+  skillSelectorTeamReceiptFromLoopback?: true
   reasoningCacheMaxEntries?: number
   reasoningCacheMaxCharacters?: number
 }
@@ -163,6 +165,7 @@ export class ResponsesToChatCompletionsBridge {
         catalog,
         target: {
           url: chatUrl(this.target.baseUrl),
+          isInsecureHttpAllowed: this.target.isInsecureHttpAllowed,
           ...(this.target.key ? { key: this.target.key } : {}),
           ...(this.target.model ? { model: this.target.model } : {}),
           ...(this.target.vendorId ? { vendorId: this.target.vendorId } : {}),
@@ -180,6 +183,7 @@ export class ResponsesToChatCompletionsBridge {
         ),
         timeoutMs: this.options.skillSelectorTimeoutMs ?? 15_000,
         maxResponseBytes: this.options.maxResponseBytes ?? DEFAULT_MAX_PROVIDER_RESPONSE_BYTES,
+        teamReceiptFromLoopback: this.options.skillSelectorTeamReceiptFromLoopback,
         signal: signal
           ? AbortSignal.any([signal, this.skillSelectionAbort.signal])
           : this.skillSelectionAbort.signal,
@@ -484,6 +488,8 @@ export class ResponsesToChatCompletionsBridge {
         ? { 'x-opencode-session': goSession, 'user-agent': 'open-science/codex-bridge' }
         : {})
     }
+    const upstreamUrl = chatUrl(target.baseUrl)
+    const allowInsecureHttp = await resolveProviderHttpAccess(target, upstreamUrl)
     const replay = this.deterministicErrors.get(replayKey)
     if (replay) {
       json(response, providerErrorClientStatus(replay.upstreamStatus), {
@@ -501,7 +507,8 @@ export class ResponsesToChatCompletionsBridge {
       target.requestPolicy,
       target.key
     )
-    const upstream = await fetchProviderRequest(fetchUpstream, chatUrl(target.baseUrl), {
+    const upstream = await fetchProviderRequest(fetchUpstream, upstreamUrl, {
+      allowInsecureHttp,
       method: 'POST',
       headers,
       body: chatRequestBody,

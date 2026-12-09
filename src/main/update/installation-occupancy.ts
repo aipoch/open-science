@@ -4,6 +4,7 @@ import { createRequire } from 'node:module'
 import { dirname, join, sep, win32 } from 'node:path'
 import { UpdateLifecycleError } from '../../shared/update'
 import { createLogger, runtimeChildProcessErrorFields } from '@aipoch/diagnostics/node'
+import { resolveWindowsPowerShellExecutable } from '../windows-powershell'
 import {
   listWindowsProcesses,
   splitWindowsCommandLine,
@@ -12,6 +13,27 @@ import {
 } from '../windows-process-query'
 
 const requireNative = createRequire(__filename)
+const MAC_OCCUPANCY_PROBE_TIMEOUT_MS = 5_000
+
+// Request DELETE access without deleting anything. A successful handle shares all access
+// and closes immediately. Ask Restart Manager about conflicts and files whose ACL prevents
+// this unelevated probe (for example, a machine-wide installation under Program Files).
+const probeDeleteSharing = String.raw`
+$ErrorActionPreference = 'Stop'
+[Console]::InputEncoding = [Console]::OutputEncoding = [Text.UTF8Encoding]::new($false)
+$blocked = foreach ($file in (ConvertFrom-Json -InputObject ([Console]::In.ReadToEnd()))) {
+  try {
+    $handle = [IO.FileStream]::new($file, 'Open', [Security.AccessControl.FileSystemRights]::Delete,
+      ([IO.FileShare]::ReadWrite -bor [IO.FileShare]::Delete), 4096, [IO.FileOptions]::None)
+    $handle.Dispose()
+  } catch {
+    $code = $_.Exception.GetBaseException().HResult -band 65535
+    if ($code -in 5,32,33) { $file }
+    elseif ($code -notin 2,3) { throw }
+  }
+}
+[Console]::Write((ConvertTo-Json -InputObject @($blocked | Where-Object { $_ }) -Compress))
+`
 
 function windowsInstallationOccupants(resourcePids: readonly number[], root: string): number[] {
   const pids = new Set<number>()
@@ -165,8 +187,8 @@ function installationPsOccupants(
   return pids
 }
 
-// Detect pre-registration runtimes as well as current protocol participants. Process-list failure is
-// unknown occupancy, never an empty list. The caller excludes only its own Desktop and exact Runtime.
+// Detect pre-registration runtimes as well as current protocol participants. Report failures
+// separately so callers can distinguish an unavailable scan from an empty result.
 export function inspectInstallationProcesses(installationRoot: string): number[] {
   try {
     installationRoot = realpathSync(installationRoot) || installationRoot
@@ -181,48 +203,54 @@ export function inspectInstallationProcesses(installationRoot: string): number[]
     )
   const result = spawnSync('/bin/ps', installationPsArgs(), {
     encoding: 'utf8',
-    maxBuffer: 16 * 1024 * 1024
+    maxBuffer: 16 * 1024 * 1024,
+    ...(process.platform === 'darwin' ? { timeout: MAC_OCCUPANCY_PROBE_TIMEOUT_MS } : {})
   })
   if (result.status !== 0)
     throw new UpdateLifecycleError(
       'installation-busy',
-      'Installation process occupancy could not be inspected.'
+      'Installation process occupancy could not be inspected.',
+      undefined,
+      { cause: result.error }
     )
   const pids = installationPsOccupants(result.stdout, installationRoot)
   if (process.platform === 'darwin') {
-    // Inspect executable and mapped files (dylib, asar mmap), not ordinary open descriptors.
-    // Only `txt` mappings can block a rename replacement or survive it.
     const mappings = spawnSync('/usr/sbin/lsof', ['-n', '-P', '-Fpfn'], {
       encoding: 'utf8',
-      maxBuffer: 32 * 1024 * 1024
+      maxBuffer: 32 * 1024 * 1024,
+      timeout: MAC_OCCUPANCY_PROBE_TIMEOUT_MS
     })
     if (mappings.status !== 0)
       throw new UpdateLifecycleError(
         'installation-busy',
-        'Mapped installation files could not be inspected.'
+        'Open installation files could not be inspected.',
+        undefined,
+        { cause: mappings.error }
       )
-    for (const pid of parseDarwinLsofMappings(mappings.stdout, installationRoot)) pids.add(pid)
+    for (const pid of parseDarwinOpenFiles(mappings.stdout, installationRoot)) pids.add(pid)
   }
   return [...pids]
 }
 
-function parseDarwinLsofMappings(lsofOutput: string, installationRoot: string): number[] {
+function parseDarwinOpenFiles(lsofOutput: string, installationRoot: string): number[] {
   const pids: number[] = []
   let pid = 0
-  let isTextMapping = false
+  let isFileReference = false
   for (const line of lsofOutput.split('\n')) {
     if (line.startsWith('p')) {
       pid = Number(line.slice(1))
-      isTextMapping = false
+      isFileReference = false
     } else if (line.startsWith('f')) {
-      isTextMapping = line === 'ftxt'
+      isFileReference = line === 'ftxt' || /^f\d+$/.test(line)
     } else if (
       line.startsWith('n') &&
-      isTextMapping &&
+      Number.isSafeInteger(pid) &&
+      pid > 0 &&
+      isFileReference &&
       (line.slice(1) === installationRoot || line.slice(1).startsWith(`${installationRoot}/`))
     ) {
       pids.push(pid)
-      isTextMapping = false
+      isFileReference = false
     }
   }
   return pids
@@ -235,7 +263,10 @@ export async function inspectInstallationProcessesAsync(
   signal?.throwIfAborted()
   const { runVerificationProcess } = await import('./verification-process.js')
   const run = (command: string, args: string[]): ReturnType<typeof runVerificationProcess> =>
-    runVerificationProcess(command, args, { signal, timeoutMs: 15_000 })
+    runVerificationProcess(command, args, {
+      signal,
+      timeoutMs: process.platform === 'darwin' ? MAC_OCCUPANCY_PROBE_TIMEOUT_MS : 15_000
+    })
   if (process.platform === 'win32') {
     // Query the actual files as Restart Manager resources. This is read-only: no RmShutdown,
     // process-name matching, or termination authority is granted by the returned PIDs.
@@ -254,7 +285,7 @@ export async function inspectInstallationProcessesAsync(
           '-e',
           String.raw`
           const fs = require('node:fs')
-          const { join } = require('node:path')
+          const { join, toNamespacedPath } = require('node:path')
           const native = require(process.argv[1])
           const started = Date.now()
           let root = process.argv[2]
@@ -284,14 +315,21 @@ export async function inspectInstallationProcessesAsync(
               }
             }
           }
-          // Like Inno Setup's default CloseApplicationsFilter, query only loaded or mapped payload:
-          // executables, libraries, native addons, WebAssembly modules, ASAR archives and Chromium's
-          // mapped .pak/.dat/.bin.
-          // Every registered file scales the cold Restart Manager query. Ordinary data files held
-          // without delete sharing make the installer's staged removal fail and roll back instead.
-          const resources = files.filter(file =>
-            /\.(?:exe|dll|node|wasm|asar|pyd|pak|dat|bin)$/i.test(file)
-          )
+          const resources = []
+          const ordinary = []
+          for (const file of files) {
+            if (/\.(?:exe|dll|node|wasm|asar|pyd|pak|dat|bin)$/i.test(file)) resources.push(file)
+            else ordinary.push(file)
+          }
+          if (ordinary.length) {
+            // This child inherits the scanner's bounded Windows job. Paths travel on stdin.
+            const output = require('node:child_process').execFileSync(process.argv[3],
+              ['-NoProfile', '-NonInteractive', '-Command', process.argv[4]], {
+                input: JSON.stringify(ordinary.map(toNamespacedPath)),
+                windowsHide: true, encoding: 'utf8', maxBuffer: 16 * 1024 * 1024
+              })
+            resources.push(...JSON.parse(output))
+          }
           const stats = { fileCount: files.length, resourceCount: resources.length, enumMs: Date.now() - started }
           // A timed-out scanner has no stdout; stderr progress identifies the stage that was reached.
           process.stderr.write(JSON.stringify({ stage: 'resource-query', ...stats }) + '\n')
@@ -301,7 +339,9 @@ export async function inspectInstallationProcessesAsync(
           process.stdout.write(JSON.stringify({ root, pids, ...stats, rmMs: Date.now() - queried }))
         `,
           nativePath,
-          installationRoot
+          installationRoot,
+          resolveWindowsPowerShellExecutable(),
+          probeDeleteSharing
         ],
         { signal, timeoutMs: 120_000, env: { ...process.env, ELECTRON_RUN_AS_NODE: '1' } }
       )
@@ -348,7 +388,7 @@ export async function inspectInstallationProcessesAsync(
   const pids = installationPsOccupants(stdout, installationRoot, signal)
   if (process.platform === 'darwin') {
     const maps = await run('/usr/sbin/lsof', ['-n', '-P', '-Fpfn'])
-    for (const pid of parseDarwinLsofMappings(maps.stdout, installationRoot)) pids.add(pid)
+    for (const pid of parseDarwinOpenFiles(maps.stdout, installationRoot)) pids.add(pid)
   }
   return [...pids]
 }

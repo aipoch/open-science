@@ -14,6 +14,7 @@ import {
   rm,
   stat,
   symlink,
+  utimes,
   writeFile,
   type FileHandle
 } from 'node:fs/promises'
@@ -208,6 +209,7 @@ import {
   runManagedCodexVersion,
   sanitizeManagedCodexDiagnostic,
   verifyManagedCodexPair,
+  sweepAbandonedManagedCodexInstalls,
   uninstallManagedCodex
 } from './managed-codex'
 
@@ -607,6 +609,17 @@ describe('installManagedCodex', () => {
             'setTimeout(() => process.exit(0), 4000)'
           ].join('\n')
         )
+        const answered = join(fixture, 'answered-and-closed.js')
+        await writeFile(
+          answered,
+          [
+            "const fs = require('node:fs')",
+            'fs.writeSync(1, \'{"id":1,"result":{"protocolVersion":1}}\\n\')',
+            'fs.closeSync(0)',
+            "fs.writeFileSync(__filename + '.ready', String(process.pid))",
+            'process.exit(0)'
+          ].join('\n')
+        )
         const valid = join(fixture, 'valid.js')
         await writeFile(
           valid,
@@ -665,7 +678,7 @@ describe('installManagedCodex', () => {
           format: 'cjs',
           packages: 'external'
         })
-        for (const adapter of [valid, closed]) {
+        for (const adapter of mode === 'pair' ? [valid, closed, answered] : [valid, closed]) {
           const result = spawnSync(
             process.execPath,
             [runner, mode, adapter, join(fixture, 'home')],
@@ -681,7 +694,7 @@ describe('installManagedCodex', () => {
             .find((line) => line.startsWith('HANDSHAKE_RESULT '))
           expect(line).toBeDefined()
           const outcome = JSON.parse(line!.slice('HANDSHAKE_RESULT '.length))
-          expect(outcome.ok).toBe(adapter === valid)
+          expect(outcome.ok, adapter).toBe(adapter !== closed)
           if (adapter === closed && mode === 'pair')
             expect(outcome.message).toMatch(/ACP initialize check/)
           if (adapter === closed) {
@@ -732,7 +745,7 @@ describe('installManagedCodex', () => {
     const adapterPath = join(root, 'initialized-then-exit.js')
     await writeFile(
       adapterPath,
-      'process.stdout.write(\'{"id":1,"result":{"protocolVersion":1}}\\n\'); process.exit(1)\n'
+      'process.stdout.write(\'{"id":1,"result":{"protocolVersion":1}}\\n\', () => process.exit(1))\n'
     )
 
     await expect(
@@ -747,7 +760,7 @@ describe('installManagedCodex', () => {
     const adapterPath = join(root, 'reaped-success.js')
     await writeFile(
       adapterPath,
-      'process.stdout.write(\'{"id":1,"result":{"protocolVersion":1}}\\n\'); process.exit(0)\n'
+      'process.stdout.write(\'{"id":1,"result":{"protocolVersion":1}}\\n\', () => process.exit(0))\n'
     )
 
     await expect(
@@ -829,7 +842,7 @@ describe('installManagedCodex', () => {
     const adapterPath = join(root, 'degraded-reap.js')
     await writeFile(
       adapterPath,
-      'process.stdout.write(\'{"id":1,"result":{"protocolVersion":1}}\\n\'); process.exit(0)\n'
+      'process.stdout.write(\'{"id":1,"result":{"protocolVersion":1}}\\n\', () => process.exit(0))\n'
     )
 
     await expect(
@@ -3141,3 +3154,32 @@ it.each(['pair', 'detection'] as const)(
     }
   }
 )
+
+describe('sweepAbandonedManagedCodexInstalls', () => {
+  it('reaps install scratch of exited hosts and never touches backups or live scratch', async () => {
+    const dataRoot = await mkdtemp(join(tmpdir(), 'codex-install-sweep-'))
+    try {
+      const exited = spawnSync(process.execPath, ['-e', ''])
+      const old = new Date(Date.now() - 25 * 60 * 60 * 1000)
+      const names = {
+        dead: `.codex-install-${exited.pid}-abc123`,
+        own: `.codex-install-${process.pid}-abc123`,
+        legacyOld: '.codex-install-Old001',
+        legacyFresh: '.codex-install-New001',
+        backup: 'codex-managed.backup-0b0e6a2c-1d1e-4f5a-9b8c-7d6e5f4a3b2c',
+        managed: 'codex-managed'
+      }
+      for (const name of Object.values(names)) {
+        await mkdir(join(dataRoot, name, 'runtime'), { recursive: true })
+        await utimes(join(dataRoot, name), old, old)
+      }
+      await utimes(join(dataRoot, names.legacyFresh), new Date(), new Date())
+      await sweepAbandonedManagedCodexInstalls(dataRoot)
+      expect((await readdir(dataRoot)).sort()).toEqual(
+        [names.own, names.legacyFresh, names.backup, names.managed].sort()
+      )
+    } finally {
+      await rm(dataRoot, { recursive: true, force: true })
+    }
+  })
+})

@@ -5,7 +5,7 @@ const { anonymousDeclaredStubOwners } = await import(
   pathToFileURL(resolve('test/fixtures/native-declared-fenced-stub.mjs')).href
 )
 const { reconcileNativeClosedFencedStubOwners } = await import(
-  pathToFileURL(resolve('resources/literature-pdf-native-fenced-cohort-grid.mjs')).href
+  pathToFileURL(resolve('resources/table/grids/native-fenced-cohort-grid.mjs')).href
 )
 const prove = (f: ReturnType<typeof JSON.parse>): ReturnType<typeof JSON.parse> =>
   reconcileNativeClosedFencedStubOwners(f.table, f.tokens, f.captions, f.rules, f.context)

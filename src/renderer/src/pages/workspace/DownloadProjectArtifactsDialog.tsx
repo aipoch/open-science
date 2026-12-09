@@ -19,6 +19,9 @@ import type { Project } from '../../../../shared/projects'
 import { formatBytes } from '../../../../shared/update'
 import type { ProjectFileItem } from '../../../../shared/project-files'
 import { listAllProjectFiles } from './project-artifact-download-data'
+import { WEB_MANAGED_FILE_SIZE_LIMIT_ERROR_NAME } from '../../../../shared/file-save'
+import { downloadProjectArchive, PROJECT_EXPORT_LIMIT_ERROR_NAME } from './browser-project-archive'
+import { isLocalWebArtifactDownload } from './browser-artifact-download'
 
 type DownloadProjectArtifactsDialogProps = {
   project: Project | undefined
@@ -160,11 +163,40 @@ const DownloadProjectArtifactsDialog = ({
 
   const downloadSelected = async (): Promise<void> => {
     if (!project || selectedFiles.length === 0 || isDownloading) return
-    const operationId = transfer.begin(selectedFiles.length)
+    const { operationId, browserSignal } = transfer.begin(
+      selectedFiles.length,
+      isLocalWebArtifactDownload()
+    )
     setIsDownloading(true)
     onDownloadingChange?.(true)
     setDownloadError(undefined)
     try {
+      if (browserSignal) {
+        const result = await downloadProjectArchive(
+          project.name,
+          selectedFiles,
+          browserSignal,
+          transfer.report
+        )
+        if (result.cancelled) {
+          setDownloadError({
+            kind: 'raw',
+            message: t('Download cancelled. No archive was replaced.')
+          })
+          return
+        }
+        if (result.failed) {
+          setDownloadError({
+            kind: 'partial',
+            downloaded: selectedFiles.length - result.failed,
+            total: selectedFiles.length,
+            failed: result.failed
+          })
+          return
+        }
+        onClose()
+        return
+      }
       const result = await window.api.saveProjectArtifacts({
         operationId,
         projectId: project.id,
@@ -197,7 +229,16 @@ const DownloadProjectArtifactsDialog = ({
       }
       onClose()
     } catch (error) {
-      setDownloadError({ kind: 'raw', message: getErrorMessage(error) })
+      setDownloadError({
+        kind: 'raw',
+        message: browserSignal
+          ? error instanceof Error && error.name === WEB_MANAGED_FILE_SIZE_LIMIT_ERROR_NAME
+            ? t('File too large')
+            : error instanceof Error && error.name === PROJECT_EXPORT_LIMIT_ERROR_NAME
+              ? t('The selected files are too large to download as one archive.')
+              : t('Download failed. Try again')
+          : getErrorMessage(error)
+      })
     } finally {
       transfer.end()
       setIsDownloading(false)
@@ -391,7 +432,9 @@ const DownloadProjectArtifactsDialog = ({
                 size="sm"
                 disabled={
                   isDownloading &&
-                  (transfer.cancelPending || typeof window.api.cancelArtifactSave !== 'function')
+                  (transfer.cancelPending ||
+                    (!isLocalWebArtifactDownload() &&
+                      typeof window.api.cancelArtifactSave !== 'function'))
                 }
                 onClick={() => {
                   if (isDownloading) void transfer.cancel()

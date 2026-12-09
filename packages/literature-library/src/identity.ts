@@ -284,6 +284,7 @@ const resolveImportItems = (
     const target = resolution.target ?? inputIndex
     const previous = identities.records.get(target)
     rememberImportIdentity(identities, target, {
+      ...previous,
       title: previous?.title ?? item.title,
       identifiers: [...(previous?.identifiers ?? []), ...item.identifiers]
     })

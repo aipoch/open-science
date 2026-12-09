@@ -23,8 +23,12 @@ it('keeps SDK tool errors first and adds the next step', async () => {
   const text = (result: typeof invalid): string =>
     (result.content as { text: string }[]).map((item) => item.text).join('')
 
-  expect(text(invalid)).toMatch(
-    /^MCP error -32602: Input validation error: Invalid arguments for tool save:[\s\S]*\nCorrect only the reported arguments and call the same tool again\./u
+  const [diagnostic, ...details] = text(invalid).split('\n')
+  expect(diagnostic).toMatch(
+    /^MCP error -32602: Input validation error: Invalid arguments for tool save:/u
+  )
+  expect(details.at(-1)).toBe(
+    'Retry at most once with corrected arguments. If you cannot correct the arguments or validation still fails, use an authorized alternative that satisfies the same requirements, or stop and report the blocker.'
   )
   expect(text(unknown)).toMatch(
     /^MCP error -32602: Tool save_items not found\nCall only tools listed in your current tool list/u

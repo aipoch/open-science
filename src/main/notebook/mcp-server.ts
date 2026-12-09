@@ -48,29 +48,29 @@ const HOST_SDK_DISCOVERY_GUIDANCE =
 const LOCAL_BACKGROUND_RUN_RECEIPT_GUIDANCE =
   'Save runId. Query background_run with action:"query" and the exact runId when relevant. It is a non-blocking snapshot; never scan Run history. followUpDelivery:"suppressed" means the query prevented fallback; "committed" means fallback crossed the dispatch fence. Unread results arrive in a follow-up Turn.'
 const NOTEBOOK_REJECTION_GUIDANCE =
-  'Memory/intent refusal: not started; explain and await explicit user Retry/Continue. Never auto-retry, queue/replay, poll memory or bypass via tools/languages/environments/Sessions/Subagents. Chat/approval/auto-continuation cannot unlock; released variables may vanish.'
-const NOTEBOOK_TOOL_REJECTION_GUIDANCE = 'Refusal requires explicit user Retry/Continue.'
+  'On a memory/intent refusal, explain the outcome and await a new user message in the same conversation. Never auto-retry, queue/replay, poll memory or bypass via tools/languages/environments/Sessions/Subagents. Released variables may vanish.'
+const NOTEBOOK_TOOL_REJECTION_GUIDANCE = 'After refusal, wait for a new user message.'
 
 // Scoped prompt addendum that only applies when the agent is given notebook tools. Keep equivalent
 // guidance concise; the prompt and complete MCP schema share the tested static context budget.
 const NOTEBOOK_SYSTEM_PROMPT_APPEND = [
   '<open_science_notebook_instructions>',
   'Guidance only applies when using open-science-notebook tools.',
-  'For materially different interpretations, app-owned `ask_user_question` is the first tool call; do not inspect or use other tools first. Send all 1-3 known questions in one call. Infer reversible details.',
+  'For materially different interpretations, use app-owned `ask_user_question` first; do not inspect or use other tools first. Send all 1-3 known questions in one call. Infer reversible details.',
   'Notebook preview is for code/results; keep explanations and diagnosis in chat.',
-  'One `notebook_execute` per Python/R cell; reuse `cellId`. Idle/capacity reclamation loses variables; persist reusable data. Skills: repeat kernelSkillIds per dependent cell; call directly in code, never import. Connectors require `repl_execute`; respect `host.capabilities()`.',
-  'Use call forms in `repl_execute`; batch safe independent operations.',
+  'One `notebook_execute` per Python/R cell; reuse `cellId`. Idle/capacity reclamation loses variables; persist data. Repeat kernelSkillIds for dependent cells; call Skills directly, never import. Connectors use `repl_execute`; respect `host.capabilities()`.',
+  'Use `repl_execute` call forms; batch safe independent operations.',
   'Connector documents: use loaded text or the framework Skill loader, never Shell/REPL. `host.skills` manages authored Skills. If neither is available, stop and report.',
-  'Edit drafts via `notebook_execute` using plain relative paths in the writable session workspace. Handoff uses `OPEN_SCIENCE_HANDOFF_DIR`. Preserve originals and paths.',
+  'Edit drafts via `notebook_execute` using paths like `notebookPath` relative to the session Notebook working directory. Handoff: `OPEN_SCIENCE_HANDOFF_DIR`. Keep saved paths and originals.',
   'Use `inspect_packages` for versions and `manage_packages` for installs. Never install in cells/shells or outside `$OPEN_SCIENCE_RUNTIME_DIR`.',
   'MCP replies are bounded; full output stays in preview. Check errors and workingFiles. The notebook runtime does not classify files for you.',
   'kernelDispatched: false = not sent; true = sent, not completed; absent means unknown. executionStarted reports whether user code began, when known. After kernel failure/timeout, check possible side effects before retrying.',
   NOTEBOOK_REJECTION_GUIDANCE,
-  'For a network block record, call `request_network_access` with its recordId and reason. Shell prompts at blocked destinations; approval never replays commands. Retry ended commands explicitly after checking side effects.',
+  'For a network block record, call `request_network_access` with recordId and reason. Shell prompts on blocks. Approval never replays commands; check side effects before retrying.',
   'Never bypass protection/TLS. Check settings for setup failures.',
   'Reads send URLs; grants permit uploads. Once: next matching command/session/runtime. Reconnect; side effects persist.',
-  'Dependency status is not an execution verdict: `clear` means unchanged; `stale` means a tracked dependency changed after that run; `unknown` means incomplete tracking. `stale` does not mean the run failed or its captured output is incorrect; rerun only for current state.',
-  'Call `write_artifact_file({ "filename": "plot.png", "source": { "kind": "localPath", "path": "plot.png" }, "producerRunId": "<runId>" })` from `open-science-artifacts`. Reuse saved relative filename and runId; inline small text.',
+  'Dependency status is not a verdict: `clear` means unchanged; `stale` means a tracked dependency changed since the run; `unknown` means tracking is incomplete. `stale` does not mean failure or incorrect captured output; rerun only for current state.',
+  'Use `open-science-artifacts` `write_artifact_file` with saved relative filename, `source: {kind:"localPath",path}` and producerRunId; inline small text.',
   '</open_science_notebook_instructions>'
 ].join('\n')
 
@@ -80,9 +80,12 @@ type NotebookRpcConnection = LocalRpcTransport & {
   // must not revoke a newer token issued under the same stable app Session id.
   release?: () => void
   // Main-only preparation fence. The returned owner callback activates only this concrete token.
-  deferExecution?: () => () => void
+  deferExecution?: () => (intent?: NotebookExecutionIntent) => void
   // Main-only activation of the connection already installed by session/new or resume.
-  prepareInitialExecution?: (intent: NotebookExecutionIntent) => { commit(): void; release(): void }
+  prepareInitialExecution?: (
+    intent: NotebookExecutionIntent,
+    preserveSessionIntent?: boolean
+  ) => { commit(intent?: NotebookExecutionIntent): void; release(): void }
 }
 
 type NotebookMcpEnvironment = NotebookRpcConnection &
@@ -304,12 +307,13 @@ const REPL_EXECUTE_DOC = [
   "This is a CommonJS REPL: load Node modules with `require('node:fs')`, not dynamic `import()`.",
   'Gate optional namespaces with `await host.capabilities()`; see `self-awareness`.',
   'Host SDK: `host.llm(prompt)` for tool-less inference; `host.mcp(server, method, args)` for connectors; `host.compute` for jobs; `host.agents` for Specialists.',
-  'Load Remote Compute (SSH) for jobs; Compute Environment Setup for environment setup/repair.',
+  'Load Remote Compute (SSH) for jobs; Compute Environment Setup for setup/repair.',
   HOST_SDK_DISCOVERY_GUIDANCE,
-  'Images: `await host.viewImage({ path: "plot.png" })` or `{ versionId: "..." }`, never a string.',
+  'Use images visible in this message. For other file images or details, `await host.viewImage({ path: "inputs/example.png" })` or `{ versionId: "..." }` when available.',
+  '`await host.readPdfPage({ path: "inputs/report.pdf", page: 3 })` reads a physical page; empty text is not visual evidence. `includeImage: true` requires a visual route or Vision relay.',
   'Main/root agents: `await host.delegate({ name: "Check", task: "Self-contained assignment" }, { wait: true })`. Omit profile to inherit the parent; "Main Agent" is not a profile. Other profiles: exact id/name from host.agents.list(). Options/results: `host.help(\'delegate\')`. Delegate agents cannot delegate.',
-  'Foreground: results needed now, host.viewImage, host.agents.switch and user input. background:true supports host.mcp, host.compute, host.llm, host.delegate, read-only calls. Save runId; background_run queries/cancels, never poll frequently. Accepted Runs survive turn end/disconnect. BACKGROUND_HOST_METHOD_UNSAFE requires foreground.',
-  'Restored conversation history does not restore variables after restart/reclamation. Verify history/files to reconstruct; never probe old variable names or replay side-effecting calls. Globals persist; top-level return/await/redeclaration work. Return JSON.stringify(value) for objects. timeoutMs overrides 30-minute wait. Transfer large data via process.env.OPEN_SCIENCE_HANDOFF_DIR (shared with Python/R); analysis: notebook_execute.'
+  'Foreground: results needed now, host.viewImage, host.agents.switch and user input. background:true supports host.mcp, host.compute, host.llm, host.delegate and reads. Save runId; query/cancel via background_run, avoid frequent polling. Runs survive turn end/disconnect. BACKGROUND_HOST_METHOD_UNSAFE requires foreground.',
+  'History does not restore variables after restart/reclamation. Reconstruct from history/files; never probe old names or replay side effects. Globals persist; top-level return/await/redeclaration work. Return JSON.stringify(value) for objects. timeoutMs overrides 30-minute wait. Transfer large data via process.env.OPEN_SCIENCE_HANDOFF_DIR (shared with Python/R); analysis: notebook_execute.'
 ].join('\n')
 
 // Stateless shell contract, embedded as the bash_execute description so the agent always sees it.
@@ -324,7 +328,7 @@ const buildShellExecuteDoc = (
   const platformContract =
     binding.kind === 'powershell'
       ? binding.version === '5.1'
-        ? 'Target Windows PowerShell 5.1; aliases are not POSIX utilities and `&&` is unavailable. Use `if ($?) { ... }` for dependent commands.'
+        ? 'Windows PowerShell 5.1: aliases are not POSIX utilities; `&&` is unavailable. Chain dependent commands with `if ($?) { ... }`.'
         : 'Target PowerShell 7.6; aliases are not POSIX utilities. Use PowerShell syntax and inspect native program exit codes.'
       : undefined
   const exitCodeContract =
@@ -338,7 +342,7 @@ const buildShellExecuteDoc = (
     `Calls share variables, exports, functions and cwd per lane/runtime. Cancellation, timeout, exit, restart, context changes or idle reclamation reset state without replay. Data-kernel cwd; TEMP/TMP may vanish. Handoff: ${handoffVariable}, never relative to cwd.`,
     exitCodeContract,
     NOTEBOOK_TOOL_REJECTION_GUIDANCE,
-    'For exitCode:null follow status and recovery. Verify remote completion before retrying a timeout.',
+    'For exitCode:null follow status and recovery; verify remote completion before retrying a timeout.',
     'Use background:true for independent work. Accepted Runs survive turn end and disconnect; cancel with background_run.',
     'Never detach with &, nohup, setsid, disown, Start-Process, Start-Job or equivalents.',
     'Publish Notebook files by relative filename with `write_artifact_file`. Do not copy them via Shell.',
@@ -566,7 +570,8 @@ const notebookRpcErrorGuidance = (status: number, error: unknown): string | unde
     code === 'NOTEBOOK_MEMORY_PRESSURE' ||
     code === 'NOTEBOOK_MEMORY_UNAVAILABLE'
   ) {
-    return 'Notebook work is stopped. Do not retry, change tools, language, environment or Session, or delegate it. After resolving the cause, ask the user to choose Continue Notebook work in Compute in the Open-Science desktop app.'
+    if (detail?.recovery) return undefined
+    return 'Notebook work is stopped. Do not retry, change tools, language, environment or Session, or delegate it. After resolving the cause, ask the user to send a new message in the original conversation.'
   }
   if (detail && ['recovery', 'retryable', 'hint', 'guidance'].some((key) => key in detail))
     return undefined
@@ -1008,6 +1013,9 @@ const compactNotebookExecutionResult = (raw: unknown, input: unknown = {}): unkn
       'runtimeStatus',
       'errorCode'
     ]),
+    ...(recovery?.memoryRejectionCode && !record.errorCode && !record.shellErrorCode
+      ? { errorCode: recovery.memoryRejectionCode }
+      : {}),
     ...(record.shellErrorCode ? { errorCode: record.shellErrorCode } : {}),
     ...(record.shellRuntimeStatus ? { runtimeStatus: record.shellRuntimeStatus } : {}),
     ...(recovery ? { recovery } : {}),
@@ -1017,7 +1025,7 @@ const compactNotebookExecutionResult = (raw: unknown, input: unknown = {}): unkn
     ...(stdout.text ? { stdout: stdout.text } : {}),
     ...(stderr ? { stderr } : {}),
     ...(traceback ? { traceback } : {}),
-    ...(hint ? { hint } : {}),
+    ...(hint && !recovery?.memoryRejectionCode ? { hint } : {}),
     ...(compactOutputs.outputs.length ? { outputs: compactOutputs.outputs } : {}),
     ...(compactOutputs.omitted > 0 ? { omittedOutputCount: compactOutputs.omitted } : {}),
     ...(workingFiles.length ? { workingFiles } : {}),
@@ -1766,7 +1774,7 @@ const NOTEBOOK_RPC_TOOLS: NotebookRpcToolDefinition[] = [
     name: 'ask_user_question',
     title: 'Ask the user to choose',
     description:
-      '1-3 questions, 2-16 uniquely labeled options each; kind sets single/multi choice. Never list options or "Other" in text; the UI adds custom, let-agent-decide and Skip. Multi-select answer: JSON label array. "pending": end the turn; answers arrive next message. Include pros and/or cons only for meaningful trade-offs. Use the user\'s language and omit unsupported claims.',
+      '1-3 questions, 2-16 uniquely labeled options each; kind sets single/multi choice. Never list options or "Other" in text; UI adds custom, let-agent-decide and Skip. Multi-select: JSON label array. "pending": end turn; answers arrive next message. Include pros/cons only for meaningful trade-offs. Use the user\'s language and omit unsupported claims.',
     method: 'requestUserInput',
     inputSchema: requestUserInputToolSchema,
     mapResult: compactUserChoiceResult,
@@ -1779,7 +1787,7 @@ const NOTEBOOK_RPC_TOOLS: NotebookRpcToolDefinition[] = [
       'Execute a persistent Python/R cell.',
       NOTEBOOK_TOOL_REJECTION_GUIDANCE,
       'Uses the session binding, else the installed, enabled app-managed default. Multiple runtimes require explicit binding only without a usable default.',
-      "artifactVersionInputs: this Run's provenance inputs (Version IDs); producerRunId=runId.",
+      "artifactVersionInputs: this Run's provenance inputs (Upload/Artifact Version IDs); producerRunId=runId.",
       'Foreground for results needed now; background:true for longer independent work.',
       'Save the returned runId; follow dependency-point query guidance.',
       'Accepted background Runs survive Turn end/MCP disconnect; explicitly cancel with background_run.'
@@ -1918,7 +1926,7 @@ const NOTEBOOK_RPC_TOOLS: NotebookRpcToolDefinition[] = [
     name: 'notebook_restart',
     title: 'Restart notebook interpreter',
     description:
-      'Verify cleanup and reset variables; a fresh process starts on next execution. Preserves saved history/files. Pass language with environment, kernel:"repl" alone, or nothing to reset all session interpreters. Also use for needsRestart:true, reloading an imported package after an update, or clearing variables/freeing memory. A new Python package usually needs no restart.',
+      'Reset interpreter state and start fresh on the next execution. Preserves saved history and files. Pass language with environment, kernel:"repl" alone, or nothing to reset all session interpreters. Also use for needsRestart:true, reloading an imported package after an update, or clearing variables/freeing memory. A new Python package usually needs no restart.',
     method: 'restart',
     inputSchema: {
       kernel: z

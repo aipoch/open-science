@@ -1,13 +1,15 @@
 import { execFile } from 'node:child_process'
 import { once } from 'node:events'
 import { constants } from 'node:fs'
-import { access, realpath, statfs } from 'node:fs/promises'
+import { access, realpath, stat, statfs } from 'node:fs/promises'
 import { dirname, join } from 'node:path'
 import { promisify } from 'node:util'
 import type { AutoUpdater } from 'electron'
 import type { MacSparkleUpdate } from './mac-sparkle'
 import { verifyArtifactChecksum } from './installation-artifact'
 import type { UpdateStrategy } from './strategy'
+
+import { currentApplicationShutdownTrigger } from '../application-shutdown-trigger'
 
 const run = promisify(execFile)
 
@@ -57,47 +59,53 @@ export async function planMacUpdateOnQuit(
   sparkle?: Pick<MacSparkleUpdate, 'artifact' | 'isReady' | 'install'>
 ): Promise<false | (() => Promise<void>)> {
   const ready = strategy.getStatus()
+  const { recovery } = ready
+  // Ordinary quit already completed the persistence and service-stop checks. Recheck a prior
+  // restart deferral at the install boundary, while preserving any real recovery operation.
+  const deferredRestart =
+    recovery?.phase === 'preparing' &&
+    recovery.runtime === 'running' &&
+    recovery.installation === 'unchanged' &&
+    !recovery.operationId &&
+    !recovery.canRecover &&
+    (ready.reason === 'active-work' ||
+      (ready.reason === 'installation-busy' && recovery.detail === 'other-runtime') ||
+      (!ready.reason && recovery.canRetryInstall))
   if (
     !ready.automaticDownloads ||
     ready.state !== 'ready' ||
-    ready.recovery ||
+    (recovery && !deferredRestart) ||
     !ready.artifactSha512
   )
     return false
-  if (!ready.localPath) {
+  const installer = await strategy.getInstaller()
+  if (installer?.format === 'app' && sparkle?.isReady(ready.latest)) {
     const version = ready.latest
-    const artifact = sparkle?.artifact
     if (
       !version ||
-      !artifact ||
-      !sparkle?.isReady(version) ||
-      artifact.zipSha512 !== ready.artifactSha512
-    )
-      return false
-    const space = BigInt(artifact.zipSize) * 4n
-    if (
-      !(await writableInstallation(bundle)) ||
-      (await availableBytes(cache)) < space ||
-      (await availableBytes(bundle)) < space
-    )
-      return false
-    await checkOccupancy()
-    if (
-      strategy.getStatus() !== ready ||
-      !sparkle.isReady(version) ||
+      sparkle.artifact?.zipSha512 !== ready.artifactSha512 ||
       !(await writableInstallation(bundle))
     )
       return false
-    return () => sparkle.install(version, false)
+    return () =>
+      sparkle.install(
+        version,
+        () => strategy.getStatus() === ready && currentApplicationShutdownTrigger() === 'quit',
+        AbortSignal.timeout(MAC_NATIVE_PREPARATION_TIMEOUT_MS - 2000)
+      )
   }
-  if ((await strategy.getInstaller())?.format !== 'zip' || !(await writableInstallation(bundle)))
+  if (!ready.localPath || installer?.format !== 'zip' || !(await writableInstallation(bundle)))
     return false
   // MacUpdater 6.8.9 has already opened an authenticated loopback feed over this exact ZIP.
   // Calling the provider's downloadUpdate again could pull another copy during quit.
   const feed = native.getFeedURL()
   if (!/^http:\/\/127\.0\.0\.1:\d+\/?$/.test(feed)) return false
-  await verifyArtifactChecksum(ready.localPath, ready.artifactSha512)
-  const { stdout } = await run('/usr/bin/zipinfo', ['-t', ready.localPath], {
+  const archive = ready.localPath
+  const installed = await stat(bundle, { bigint: true })
+  await checkOccupancy()
+  const candidate = await stat(archive, { bigint: true })
+  await verifyArtifactChecksum(archive, ready.artifactSha512)
+  const { stdout } = await run('/usr/bin/zipinfo', ['-t', archive], {
     timeout: 5000,
     env: { ...process.env, LC_ALL: 'C' }
   })
@@ -108,7 +116,6 @@ export async function planMacUpdateOnQuit(
     (await availableBytes(bundle)) < BigInt(sizes[1])
   )
     return false
-  await checkOccupancy()
   if (
     !(await writableInstallation(bundle)) ||
     strategy.getStatus() !== ready ||
@@ -116,6 +123,22 @@ export async function planMacUpdateOnQuit(
   )
     return false
   return async () => {
+    const [target, source] = await Promise.all([
+      stat(bundle, { bigint: true }),
+      stat(archive, { bigint: true })
+    ])
+    if (
+      currentApplicationShutdownTrigger() !== 'quit' ||
+      strategy.getStatus() !== ready ||
+      native.getFeedURL() !== feed ||
+      target.dev !== installed.dev ||
+      target.ino !== installed.ino ||
+      target.mtimeNs !== installed.mtimeNs ||
+      source.dev !== candidate.dev ||
+      source.ino !== candidate.ino ||
+      source.ctimeNs !== candidate.ctimeNs
+    )
+      throw new Error('The macOS installation or verified ZIP changed before handoff.')
     const cancellation = new AbortController()
     const signal = AbortSignal.any([
       cancellation.signal,

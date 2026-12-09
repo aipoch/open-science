@@ -4,7 +4,7 @@ import { resolve } from './paths'
 import { anonymousCertifiedPicture } from './fixtures/figure-recovery-program.mjs'
 
 const { recoverCaptionedNativeOpenRuleFrames: recover } = await import(
-  pathToFileURL(resolve('resources/literature-pdf-native-table-boundary-ink.mjs')).href
+  pathToFileURL(resolve('resources/table/crop/native-table-boundary-ink.mjs')).href
 )
 type Packet = ReturnType<typeof JSON.parse>
 const packet = (): Packet => {
@@ -161,7 +161,7 @@ it('binds the complete visual to the actual PNG footprint and excludes adjacent 
 })
 it('keeps the ordinary strict whole-cell program contract unchanged', async () => {
   const { nativeWholeCellInkPacket } = await import(
-    pathToFileURL(resolve('resources/literature-pdf-figure-native-plot-labels.mjs')).href
+    pathToFileURL(resolve('resources/figure/native/plot-labels.mjs')).href
   )
   const f = normalPacket()
   expect(

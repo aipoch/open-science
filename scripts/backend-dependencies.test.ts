@@ -22,6 +22,7 @@ import { compactDesktopPackageModules } from './desktop-package-modules.mjs'
 import { shareDesktopPdfLibPako } from './desktop-pdf-lib.mjs'
 import {
   assertBackendImports,
+  assertNoInstalledElectron,
   backendDependencyIncludes,
   createDesktopDependencyFilter,
   desktopBackendDependencies,
@@ -35,6 +36,20 @@ import {
   inlineDesktopDependencyMaps,
   prismaEngineFilenames
 } from './backend-dependencies.mjs'
+
+it('distinguishes driver source from a nested installed Electron package', async () => {
+  const root = await mkdtemp(join(tmpdir(), 'archive-electron-'))
+  try {
+    const driver = join(root, 'node_modules', 'playwright-core')
+    await mkdir(join(driver, 'lib', 'server', 'electron'), { recursive: true })
+    await assertNoInstalledElectron(root)
+    const dependency = join(driver, 'node_modules', '@electron', 'remote')
+    await mkdir(dependency, { recursive: true })
+    await expect(assertNoInstalledElectron(root)).rejects.toThrow(dependency)
+  } finally {
+    await rm(root, { recursive: true, force: true })
+  }
+})
 
 it('stages dynamically loaded connector providers in the desktop backend', () => {
   const external = desktopExternalClosure(process.cwd())
@@ -319,6 +334,8 @@ describe('desktop-only dependency contents', () => {
         ['fast-uri', '3.1.9', 'benchmark/benchmark.mjs', 'lib/utils.js'],
         ['is-url', '1.2.4', '.travis.yml', 'index.js'],
         ['json-schema-traverse', '1.0.0', 'spec/fixtures/schema.js', 'index.js'],
+        ['lottie-web', '5.13.0', 'build/player/esm/lottie.min.js', 'build/player/lottie.js'],
+        ['marked', '17.0.6', 'lib/marked.umd.js.map', 'lib/marked.esm.js.map'],
         ['papaparse', '5.7.0', 'player/player.js', 'papaparse.js'],
         ['tesseract.js', '6.0.1', 'src/worker/browser/index.js', 'src/worker/node/index.js'],
         ['tesseract.js', '6.0.1', 'dist/worker.min.js', 'dist/worker.min.js.LICENSE.txt'],

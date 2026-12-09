@@ -109,28 +109,28 @@ it('retains recovery through cancellation/failure and restores only after succes
   hook.error('Authentication required')
   expect(hook.result.required).toBe(true)
 })
-it('routes Lab authentication recovery to the Lab settings panel', () => {
+it('routes Team authentication recovery to the Team settings panel', () => {
   const hook = mount()
-  const lab: ProviderView = {
+  const team: ProviderView = {
     ...provider,
     id: 'builtin-lab',
     type: 'lab',
-    name: 'Lab',
-    models: ['lab:research-default'],
+    name: 'team',
+    models: ['team:research-default'],
     modelCapabilities: {
-      'lab:research-default': { modalities: { input: ['text'] } }
+      'team:research-default': { modalities: { input: ['text'] } }
     }
   }
-  hook.providers([lab])
-  hook.select('builtin-lab', 'lab:research-default')
+  hook.providers([team])
+  hook.select('builtin-lab', 'team:research-default')
   hook.session(failedSession('builtin-lab'))
   expect(hook.result.provider?.id).toBe('builtin-lab')
   expect(hook.result.required).toBe(true)
 
   act(() => hook.result.openSettings())
-  expect(useSettingsStore.getState().pendingSettingsIntent?.route).toMatchObject({ panel: 'lab' })
+  expect(useSettingsStore.getState().pendingSettingsIntent?.route).toMatchObject({ panel: 'team' })
 
-  hook.providers([{ ...lab, lastValidatedAt: 30 }])
+  hook.providers([{ ...team, lastValidatedAt: 30 }])
   expect(hook.result.required).toBe(false)
 })
 

@@ -9,10 +9,18 @@ vi.mock('electron', () => ({
       handlers.set(channel, handler)
     }
   },
+  shell: { openExternal: vi.fn() },
+  systemPreferences: { getMediaAccessStatus: vi.fn(), askForMediaAccess: vi.fn() },
   BrowserWindow: {}
 }))
 
-const { registerWindowIpcHandlers } = await import('./window-ipc')
+const { registerFindOverlayRepositioner, unregisterFindOverlayRepositioner } =
+  await import('./find-overlay-registry')
+vi.mock('./dictation/windows', () => ({
+  isDictationWindow: (sender: { trusted?: boolean }) => sender.trusted === true
+}))
+
+const { registerWindowIpcHandlers, registerMicrophoneIpcHandlers } = await import('./window-ipc')
 const { WINDOW_CLOSE_CHANNEL } = await import('../shared/window-controls')
 const ZOOM_CHANNEL = 'window:set-zoom-factor'
 
@@ -24,6 +32,33 @@ describe('window IPC handler', () => {
     registerWindowIpcHandlers()
     expect(handlers.has(WINDOW_CLOSE_CHANNEL)).toBe(true)
     expect(handlers.has(ZOOM_CHANNEL)).toBe(true)
+  })
+
+  it('prompts only for an undetermined request from the dictation main frame', async () => {
+    const platform = vi.spyOn(process, 'platform', 'get').mockReturnValue('darwin')
+    try {
+      const { systemPreferences, shell } = await import('electron')
+      registerMicrophoneIpcHandlers()
+      const sender = { mainFrame: {}, trusted: true }
+      const event = { sender, senderFrame: sender.mainFrame }
+      const access = handlers.get('window:microphone-access')!
+      const settings = handlers.get('window:open-microphone-settings')!
+      vi.mocked(systemPreferences.getMediaAccessStatus).mockReturnValue('not-determined')
+      vi.mocked(systemPreferences.askForMediaAccess).mockResolvedValue(true)
+      expect(await access(event, false)).toBe('not-determined')
+      await expect(access({ ...event, senderFrame: {} }, true)).rejects.toThrow()
+      expect(systemPreferences.askForMediaAccess).not.toHaveBeenCalled()
+      expect(await access(event, true)).toBe('granted')
+      vi.mocked(systemPreferences.getMediaAccessStatus).mockReturnValue('denied')
+      expect(await access(event, true)).toBe('denied')
+      expect(systemPreferences.askForMediaAccess).toHaveBeenCalledExactlyOnceWith('microphone')
+      await settings(event)
+      expect(shell.openExternal).toHaveBeenCalledExactlyOnceWith(
+        'x-apple.systempreferences:com.apple.preference.security?Privacy_Microphone'
+      )
+    } finally {
+      platform.mockRestore()
+    }
   })
 
   it('closes the window that owns the invoking web contents', () => {
@@ -46,19 +81,27 @@ describe('window IPC handler', () => {
     expect(() => invoke({})).not.toThrow()
   })
 
-  it('sets an allowed zoom factor on the owning window', () => {
+  it('sets an allowed zoom factor on the owning window and repositions its find overlay', () => {
     handlers.clear()
     const setZoomFactor = vi.fn()
+    const reposition = vi.fn()
+    const webContents = { getZoomFactor: () => 1, setZoomFactor }
+    registerFindOverlayRepositioner(webContents, reposition)
     const sender = {}
     const resolveWindow = vi.fn().mockReturnValue({
       close: vi.fn(),
-      webContents: { getZoomFactor: () => 1, setZoomFactor }
+      webContents
     })
     registerWindowIpcHandlers({ resolveWindow })
 
-    handlers.get(ZOOM_CHANNEL)!({ sender }, 1.25)
+    try {
+      handlers.get(ZOOM_CHANNEL)!({ sender }, 1.25)
+    } finally {
+      unregisterFindOverlayRepositioner(webContents)
+    }
 
     expect(setZoomFactor).toHaveBeenCalledWith(1.25)
+    expect(reposition).toHaveBeenCalledOnce()
   })
 
   it('avoids resetting an already matching zoom factor', () => {

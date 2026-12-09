@@ -189,6 +189,15 @@ test('certifies real packaged update occupancy and recovery', async ({ app }, te
       if ('occupants' in status) {
         expect(status.occupants).toContain(foreign.pid)
         expect(status.registered).not.toContain(foreign.pid)
+      } else if (process.platform === 'win32') {
+        // Windows hands live file locks to the installer, so Desktop must keep the update
+        // retryable instead of refusing it while a foreign holder keeps the installation busy.
+        expect(status.reason).toBeUndefined()
+        expect(status.recovery?.canRetryInstall).toBe(true)
+      } else if (process.platform === 'darwin') {
+        expect(await inspectInstallationProcessesAsync(installationRoot)).toContain(foreign.pid)
+        expect(status.reason).toBeUndefined()
+        expect(status.recovery?.canRetryInstall).toBe(true)
       } else
         expect(status).toMatchObject({
           reason: 'installation-busy',
@@ -201,7 +210,13 @@ test('certifies real packaged update occupancy and recovery', async ({ app }, te
           }
         })
       await testInfo.attach(
-        manualNightly ? 'foreign-process-unregistered' : 'foreign-process-blocked',
+        manualNightly
+          ? 'foreign-process-unregistered'
+          : process.platform === 'win32'
+            ? 'foreign-process-deferred-to-installer'
+            : process.platform === 'darwin'
+              ? 'foreign-process-admitted'
+              : 'foreign-process-blocked',
         {
           body: JSON.stringify(status),
           contentType: 'application/json'

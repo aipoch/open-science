@@ -82,9 +82,11 @@ const auditedBackendDependencies = [
 ]
 
 export function platformBackendOnlyElectronDependencies(platform, arch) {
-  return platform === 'darwin' || (platform === 'win32' && arch === 'x64')
-    ? auditedBackendDependencies
-    : []
+  if (platform === 'win32' && arch === 'x64') {
+    // Onboarding bundles its player. Research Film imports Chromium from the Electron host.
+    return [...auditedBackendDependencies, 'lottie-web']
+  }
+  return platform === 'darwin' ? auditedBackendDependencies : []
 }
 
 export function assertElectronHostDependencies(

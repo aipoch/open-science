@@ -1,16 +1,23 @@
 import { createHash } from 'node:crypto'
+import { createServer } from 'node:http'
 import { mkdtemp, readFile, rm, writeFile } from 'node:fs/promises'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { afterEach, describe, expect, it, vi } from 'vitest'
+import { Agent, fetch as undiciFetch } from 'undici'
 import {
   DownloadChecksumError,
   DownloadSourceError,
   resilientDownload
 } from '@aipoch/resilient-download'
+import dictationModelAssets from '../dictation/model-assets.json'
 import { PDF_TABLE_MODEL_REVISIONS } from './catalog'
 import { downloadLocalModelAsset } from './download'
-import { localModelDownloadSources, researchNarrationCdnUrl } from './download-sources'
+import {
+  dictationModelCdnUrl,
+  localModelDownloadSources,
+  researchNarrationCdnUrl
+} from './download-sources'
 
 vi.mock('electron', () => ({ net: {} }))
 
@@ -37,6 +44,53 @@ const response = (bytes: Buffer = body): Response =>
 const downloadNow = resilientDownload
 const isProbe = (init?: RequestInit): boolean =>
   new Headers(init?.headers).get('Range') === `bytes=0-${body.length - 1}`
+
+it.each(['verified', 'corrupt'] as const)(
+  'checks %s speech engine bytes from a connection-closing mirror',
+  async (kind) => {
+    const bytes = Buffer.alloc(697344, 0x35)
+    const dispatcher = new Agent()
+    const server = createServer((_req, res) => {
+      res.writeHead(200, { Connection: 'close', 'Content-Length': bytes.length })
+      res.end(kind === 'verified' ? bytes : Buffer.alloc(bytes.length))
+    })
+    await new Promise<void>((ready, reject) =>
+      server.once('error', reject).listen(0, '127.0.0.1', ready)
+    )
+    try {
+      const address = server.address()
+      if (!address || typeof address === 'string') throw new Error('Missing loopback port')
+      const path = await target()
+      const result = downloadLocalModelAsset(
+        {
+          file: 'sherpa-onnx.node',
+          url: `http://127.0.0.1:${address.port}/sherpa-onnx.node`,
+          size: bytes.length,
+          sha256: sha(bytes)
+        },
+        path,
+        { namespace: 'speech-recognition' },
+        {
+          fetchImpl: (url, init) =>
+            undiciFetch(String(url), { ...init, dispatcher } as Parameters<
+              typeof undiciFetch
+            >[1]) as unknown as Promise<Response>
+        }
+      )
+      if (kind === 'verified') {
+        await result
+        expect(sha(await readFile(path))).toBe(sha(bytes))
+      } else {
+        await expect(result).rejects.toBeInstanceOf(DownloadChecksumError)
+        await expect(readFile(path)).rejects.toMatchObject({ code: 'ENOENT' })
+      }
+    } finally {
+      await dispatcher.destroy()
+      server.closeAllConnections()
+      await new Promise<void>((resolve) => server.close(() => resolve()))
+    }
+  }
+)
 
 afterEach(async () => {
   vi.useRealTimers()
@@ -613,3 +667,78 @@ it.each(['success', 'missing', 'corrupt'])(
     ).toBe(researchNarrationCdnUrl(fixture))
   }
 )
+
+describe('dictation model CDN preference', () => {
+  it.each([
+    ['speech-recognition', dictationModelAssets.sensevoice],
+    ['speech-recognition-whisper', dictationModelAssets.whisper]
+  ] as const)('only adds the pinned catalog files to %s', async (namespace, assets) => {
+    for (const asset of assets) {
+      const download = vi.fn<typeof resilientDownload>().mockResolvedValue('target')
+      const fetchImpl = vi.fn<typeof fetch>(async () => new Response(null, { status: 404 }))
+      await downloadLocalModelAsset(asset, 'target', { namespace }, { fetchImpl, download })
+      expect(download.mock.calls[0]?.[0]).toBe(dictationModelCdnUrl(asset))
+      expect(fetchImpl).not.toHaveBeenCalled()
+      for (const localAsset of [
+        { ...asset, sha256: 'a'.repeat(64) },
+        { ...asset, file: 'sherpa-onnx.node' }
+      ]) {
+        download.mockClear()
+        await downloadLocalModelAsset(localAsset, 'target', { namespace }, { fetchImpl, download })
+        expect(download.mock.calls[0]?.[0]).toBe(asset.url)
+      }
+    }
+  })
+
+  it.each(['success', 'missing', 'stalled body', 'cancelled'] as const)(
+    'downloads ASR without probing upstream and handles %s',
+    async (outcome) => {
+      vi.useFakeTimers()
+      const fixture = { ...asset, file: 'model.int8.onnx' }
+      const cdn = dictationModelCdnUrl(fixture)
+      const path = await target()
+      const controller = new AbortController()
+      const fetchImpl = vi.fn<typeof fetch>(async (url, init) => {
+        if (url === fixture.url || outcome === 'success') return response()
+        if (outcome === 'missing') return new Response(null, { status: 404 })
+        return new Response(
+          new ReadableStream({
+            start(stream) {
+              stream.enqueue(new Uint8Array(body.subarray(0, 4)))
+              init?.signal?.addEventListener('abort', () => stream.error(init.signal?.reason), {
+                once: true
+              })
+            }
+          }),
+          { headers: { 'Content-Length': String(body.length), ETag: '"fixture"' } }
+        )
+      })
+      const pending = downloadLocalModelAsset(
+        fixture,
+        path,
+        { namespace: 'speech-recognition', signal: controller.signal },
+        { fetchImpl, sources: () => [cdn, fixture.url] }
+      )
+      if (outcome === 'cancelled') {
+        const cancelled = expect(pending).rejects.toMatchObject({ name: 'AbortError' })
+        await vi.waitFor(() => expect(fetchImpl).toHaveBeenCalledOnce())
+        controller.abort()
+        await cancelled
+      } else {
+        if (outcome === 'stalled body') {
+          await vi.waitFor(async () => expect((await readFile(path + '.part')).length).toBe(4))
+          await vi.advanceTimersByTimeAsync(30_001)
+        }
+        await pending
+        expect(await readFile(path)).toEqual(body)
+      }
+      const fallback = outcome === 'missing' || outcome === 'stalled body'
+      expect(fetchImpl.mock.calls.map(([url]) => url)).toEqual(
+        fallback ? [cdn, fixture.url] : [cdn]
+      )
+      expect(
+        fetchImpl.mock.calls.every(([, init]) => !new Headers(init?.headers).has('Range'))
+      ).toBe(true)
+    }
+  )
+})

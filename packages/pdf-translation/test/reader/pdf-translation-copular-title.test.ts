@@ -1,5 +1,6 @@
 import { expect, it } from 'vitest'
-import { groupPdfTranslationPages, type PdfLayoutTextItem } from '../../src/reader/layout.js'
+import { groupPdfTranslationPages } from '../../src/reader/layout/layout.js'
+import { type PdfLayoutTextItem } from '../../src/reader/layout/types.js'
 
 it.each(['matching', 'detached', 'different subject', 'different author'])(
   'joins the predicate of a centered title with a matching abstract and running byline (%s)',

@@ -1,3 +1,6 @@
+import { traceMainSendWait } from '../send-attempt-diagnostics'
+import type { CodeBuddySessionProfile } from '../settings/codebuddy-session-profile'
+import { DEFAULT_ARTIFACT_PROJECT_ID } from '../../shared/artifacts'
 import { requiresTaskRunTracing, requireTracingFramework } from './task-run-tracing'
 import { SessionPromptAdmissionError } from './runtime-activity-port'
 import type { NetworkApprovalRecordStatus } from '../../shared/sandbox-network-approval'
@@ -31,8 +34,17 @@ import type {
   AcpSteerFollowUpResult,
   ElicitationResponse
 } from '../../shared/acp'
+import {
+  ApplicationCommandError,
+  CODEX_HISTORY_REPLAY_DESTINATION_CHANGED
+} from '../../shared/application-command-contract'
 import { MAX_ACP_RUNTIME_EVENTS } from '../../shared/acp'
+import {
+  exactReasoningEffortValue,
+  REASONING_EFFORT_INTENTS
+} from '../../shared/model-preference-contract'
 import type { AgentUserChoiceRequest, AgentUserChoiceResult } from '../../shared/elicitation'
+import type { DelegateSessionContext } from './delegate-session-context'
 import type { ResolvedReasoningEffort } from '@aipoch/providers'
 import type { MessageAttribution } from '../../shared/session-persistence'
 import type { AgentFrameworkId } from '../../shared/settings'
@@ -70,10 +82,19 @@ const isOwnershipScopedControlEvent = (event: AcpRuntimeEvent): boolean =>
 const hasArtifactProvenance = (event: AcpRuntimeEvent): boolean =>
   Boolean(event.runId && event.promptMessageId && event.artifactClaimId)
 
+const toLiveCodexEffort = (
+  effort: AcpSessionAgentTarget['reasoningEffort'] | undefined
+): ResolvedReasoningEffort | undefined =>
+  effort === 'default'
+    ? 'default'
+    : (REASONING_EFFORT_INTENTS.find((intent) => intent === effort) ??
+      exactReasoningEffortValue(effort))
+
 type RuntimeFactory = (
   callbacks: AcpRuntimeCallbacks,
   permissionGrantStore: ConversationPermissionGrantStore,
-  target?: AcpSessionAgentTarget
+  target?: AcpSessionAgentTarget,
+  codeBuddySession?: CodeBuddySessionProfile
 ) => AcpRuntime
 
 type AcpRuntimeCoordinatorTeardownCallbacks = {
@@ -91,6 +112,7 @@ type AcpRuntimeCoordinatorTeardownCallbacks = {
   // Runs after the runtime deletion attempt. `retained` is true after failure or when a concurrent
   // runtime adoption kept the logical Session alive.
   afterSessionDelete?: (sessionId: string, retained: boolean) => void
+  removeUnpublishedCodeBuddyProfile?: (profile: CodeBuddySessionProfile) => Promise<void>
 }
 
 type PermissionGrantSnapshotProvider = () => AcpStateSnapshot['permissionGrants']
@@ -112,7 +134,15 @@ type ActivePromptRequest = {
   acceptance?: PromptAcceptance
 }
 
+type VerifyAttachment = (response: AcpCreateSessionResponse) => void
+export type AdmittedSessionResume = (
+  request: AcpResumeSessionRequest,
+  verifyAttachment?: VerifyAttachment
+) => Promise<AcpCreateSessionResponse>
+type ValidateRootAdmission = (resumeSession: AdmittedSessionResume) => Promise<void>
+
 type PromptAcceptance = {
+  recoverDetached?: ValidateRootAdmission
   resolve: () => void
   reject: (error: unknown) => void
   settled: boolean
@@ -139,6 +169,13 @@ type PendingSessionDrain = {
   runtime: AcpRuntime
   promise: Promise<void>
   resolve: () => void
+}
+
+type PendingSessionAdoption = {
+  runtime: AcpRuntime
+  projectId?: string
+  unpublished?: true
+  cleanup?: () => Promise<void>
 }
 
 type PendingResumeReconciliation = {
@@ -203,6 +240,7 @@ class AcpRuntimeCoordinator {
   private readonly preparedElicitationContinuations = new Map<string, string>()
   private readonly reviewerRuntimes = new WeakMap<ActiveSession, AcpRuntime>()
   private readonly runtimeIds = new WeakMap<AcpRuntime, string>()
+  private readonly unpublishedCodeBuddyProfiles = new WeakMap<AcpRuntime, CodeBuddySessionProfile>()
   private readonly runtimeTargetKeys = new WeakMap<AcpRuntime, string>()
   private readonly runtimeTargets = new WeakMap<AcpRuntime, AcpSessionAgentTarget>()
   private readonly runtimeActivityCounts = new WeakMap<AcpRuntime, number>()
@@ -224,7 +262,6 @@ class AcpRuntimeCoordinator {
   private delegatedWorkRevision = 0
   private promptAttemptSequence = 0
   private readonly pendingPromptStarts = new Map<string, PendingPromptStart[]>()
-  private readonly startingNotebookContinuations = new Set<string>()
   private readonly activePromptRequests = new Map<string, ActivePromptRequest>()
   private readonly activePromptCounts = new Map<string, number>()
   private readonly interactionReleaseWaiters = new Map<string, Set<() => void>>()
@@ -233,6 +270,7 @@ class AcpRuntimeCoordinator {
   private readonly activeRootAdmissions = new Map<string, RootAdmissionLease>()
   private promptAdmissionGuard?: (sessionId: string) => Promise<void>
   private promptDispatchAdmissionGuard?: PromptAdmissionGuard
+  private historyReplayDestinationGuard?: AcpRuntimeCallbacks['assertHistoryReplayDestination']
   private sessionResumeObserver?: (
     request: AcpResumeSessionRequest,
     response: AcpCreateSessionResponse
@@ -250,10 +288,7 @@ class AcpRuntimeCoordinator {
       admittedRoot?: RootAdmissionLease
     }
   >()
-  private readonly pendingSessionAdoptions = new Map<
-    string,
-    { runtime: AcpRuntime; projectId?: string; cleanup?: () => Promise<void> }
-  >()
+  private readonly pendingSessionAdoptions = new Map<string, PendingSessionAdoption>()
   private readonly pendingResumeReconciliations = new Map<string, PendingResumeReconciliation>()
   private readonly pendingSessionDrains = new Map<string, PendingSessionDrain>()
   // The latest user-originated prompt is retained only long enough to construct an app-owned
@@ -272,7 +307,12 @@ class AcpRuntimeCoordinator {
     private readonly onSessionUnavailable?: (sessionId: string) => void,
     private readonly teardownCallbacks: AcpRuntimeCoordinatorTeardownCallbacks = {},
     private readonly permissionGrantSnapshot?: PermissionGrantSnapshotProvider,
-    private readonly delegatedWork?: RootDelegatedWorkControl
+    private readonly delegatedWork?: RootDelegatedWorkControl,
+    private readonly configuredFramework?: () => Promise<AgentFrameworkId>,
+    // A delegate pool owns one process for several Sessions. OpenCode's per-directory MCP registry
+    // stays isolated because every Attempt has its own cwd and route, so the default one-process-
+    // per-primary-Session rule is deliberately relaxed here.
+    private readonly sharedSessionRuntime = false
   ) {
     this.activeRuntime = this.addRuntime()
     this.lastRuntime = this.activeRuntime
@@ -469,6 +509,8 @@ class AcpRuntimeCoordinator {
 
   hasLiveSession(projectId: string, sessionId: string): boolean {
     const runtime = this.sessionRuntimes.get(sessionId)
+    const pending = this.pendingSessionAdoptions.get(sessionId)
+    if (pending?.unpublished && pending.runtime === runtime) return false
     return runtime?.hasLiveSession(projectId, sessionId) ?? false
   }
 
@@ -681,13 +723,17 @@ class AcpRuntimeCoordinator {
     )
   }
 
-  async createSession(request: AcpCreateSessionRequest = {}): Promise<AcpCreateSessionResponse> {
-    return this.createSessionOnCurrentRuntime(request, 2)
+  async createSession(
+    request: AcpCreateSessionRequest = {},
+    delegate?: DelegateSessionContext
+  ): Promise<AcpCreateSessionResponse> {
+    return this.createSessionOnCurrentRuntime(request, 2, delegate)
   }
 
   private async createSessionOnCurrentRuntime(
     request: AcpCreateSessionRequest,
-    remainingSkillReloads: number
+    remainingSkillReloads: number,
+    delegate?: DelegateSessionContext
   ): Promise<AcpCreateSessionResponse> {
     this.assertPromptAdmissionOpen()
     await this.waitForInitialization()
@@ -695,7 +741,12 @@ class AcpRuntimeCoordinator {
     const initialization = this.initializationGeneration
     const configuration = this.configurationGeneration
     const skills = this.skillsReloadGeneration
-    const runtime = await this.runtimeForTarget(request.agentTarget, undefined, request.cwd)
+    const runtime = await this.runtimeForTarget(
+      request.agentTarget,
+      undefined,
+      request.cwd,
+      request
+    )
     this.assertPromptAdmissionOpen()
     const pending = { runtime, projectId: request.projectId }
     this.pendingSessionCreations.add(pending)
@@ -712,7 +763,9 @@ class AcpRuntimeCoordinator {
     let response: AcpCreateSessionResponse
     try {
       assertCurrent()
-      response = await runtime.createSession(request, assertCurrent)
+      response = delegate
+        ? await runtime.createSession(request, assertCurrent, delegate)
+        : await runtime.createSession(request, assertCurrent)
     } catch (error) {
       this.pendingSessionCreations.delete(pending)
       const capabilityCleanup = waitForSessionCreationCleanup(error)
@@ -720,12 +773,17 @@ class AcpRuntimeCoordinator {
         capabilityCleanup
           ? capabilityCleanup.then(() => this.retireUnusedTargetedRuntime(runtime))
           : this.retireUnusedTargetedRuntime(runtime)
-      ).catch((cleanupError) => {
-        log.warn(
-          'Agent runtime cleanup after creation failure failed',
-          diagnosticErrorFields(cleanupError)
-        )
-      })
+      )
+        .then(async () => {
+          const profile = this.unpublishedCodeBuddyProfiles.get(runtime)
+          if (profile) await this.teardownCallbacks.removeUnpublishedCodeBuddyProfile?.(profile)
+        })
+        .catch((cleanupError) => {
+          log.warn(
+            'Agent runtime cleanup after creation failure failed',
+            diagnosticErrorFields(cleanupError)
+          )
+        })
       // Retry only an unpublished provider session, after its provisional capabilities settle.
       if (
         error === superseded &&
@@ -737,13 +795,14 @@ class AcpRuntimeCoordinator {
           initialization === this.initializationGeneration &&
           configuration === this.configurationGeneration
         )
-          return this.createSessionOnCurrentRuntime(request, remainingSkillReloads - 1)
+          return this.createSessionOnCurrentRuntime(request, remainingSkillReloads - 1, delegate)
       }
       retainSessionCreationCleanup(error, cleanup)
       throw error
     } finally {
       this.pendingSessionCreations.delete(pending)
     }
+    this.unpublishedCodeBuddyProfiles.delete(runtime)
     this.bindSessionRuntime(response.sessionId, runtime)
     this.lastRuntime = runtime
     return response
@@ -777,7 +836,7 @@ class AcpRuntimeCoordinator {
         : undefined)
     const perform = async (): Promise<AcpCreateSessionResponse> => {
       if (admittedRoot) {
-        await admittedRoot.settled
+        await traceMainSendWait('previous-turn', () => admittedRoot.settled)
         if (generation !== this.initializationGeneration || queue.invalidated) {
           throw new Error('ACP session resume was superseded.')
         }
@@ -785,7 +844,7 @@ class AcpRuntimeCoordinator {
       return this.performSessionResume(request, pinnedRuntime)
     }
     const operation = previous
-      ? previous.operation
+      ? traceMainSendWait('previous-resume', () => previous.operation)
           .catch(() => undefined)
           .then(() => {
             if (previous.invalidated || generation !== this.initializationGeneration) {
@@ -811,30 +870,39 @@ class AcpRuntimeCoordinator {
     request: AcpResumeSessionRequest,
     pinnedRuntime?: AcpRuntime,
     admissionCurrent?: () => boolean,
+    verifyAttachment?: VerifyAttachment,
     remainingSkillReloads = 2
   ): Promise<AcpCreateSessionResponse> {
     const skillsGeneration = this.skillsReloadGeneration
     const configurationGeneration = this.configurationGeneration
     const resumeGeneration = this.initializationGeneration
-    await this.waitForInitialization()
+    await traceMainSendWait('runtime-initialization', () => this.waitForInitialization())
     if (admissionCurrent && !admissionCurrent()) {
       throw new Error('Continuation resume admission is no longer active.')
     }
-    // A pinned activity must not reacquire the prior writer while another runtime adopts it.
-    if (pinnedRuntime && this.pendingSessionAdoptions.has(request.sessionId)) {
+    // A pinned activity must not reacquire the prior writer during adoption. An explicit reset
+    // holds adoption until the replacement is durable or its failed attachment has been closed.
+    const existingAdoption = this.pendingSessionAdoptions.get(request.sessionId)
+    if (
+      existingAdoption &&
+      (pinnedRuntime || (existingAdoption.unpublished && !existingAdoption.cleanup))
+    ) {
       throw new Error('ACP session must finish resuming before sending a prompt')
     }
     const retainedProviderId = this.sessionWriterTransfers.get(request.sessionId)?.providerSessionId
     if (retainedProviderId) {
       request = { ...request, providerSessionId: retainedProviderId }
     }
-    await this.pendingSessionAdoptions.get(request.sessionId)?.cleanup?.()
+    const cleanup = existingAdoption?.cleanup
+    if (cleanup) await traceMainSendWait('resume-cleanup', cleanup)
     const owner = this.findRuntimeForSession(request.sessionId)
     // Consume a timed-out close on its owning runtime even when retrying the same model.
     // Publish the receipt here before resume can fail or state updates can remove the old owner.
     if (owner?.hasPendingSessionWriterRelease(request.sessionId)) {
       const generation = this.initializationGeneration
-      const providerSessionId = await owner.releaseSessionForTransfer(request.sessionId)
+      const providerSessionId = await traceMainSendWait('resume-cleanup', () =>
+        owner.releaseSessionForTransfer(request.sessionId)
+      )
       if (
         generation !== this.initializationGeneration ||
         this.sessionResumeOperations.get(request.sessionId)?.invalidated
@@ -862,12 +930,14 @@ class AcpRuntimeCoordinator {
         this.pendingResumeReconciliations.delete(request.sessionId)
       }
       await this.delegatedWork?.wakeMessages?.(pendingReconciliation.response.sessionId)
+      verifyAttachment?.(pendingReconciliation.response)
       return pendingReconciliation.response
     }
     if (pendingReconciliation) this.pendingResumeReconciliations.delete(request.sessionId)
     const target = request.agentTarget
     if (target && requiresTaskRunTracing(request)) requireTracingFramework(target.frameworkId)
     const ownerTarget = owner && this.runtimeTargets.get(owner)
+    const liveCodexEffort = toLiveCodexEffort(target?.reasoningEffort)
     const reuseCodexSession = Boolean(
       owner &&
       (!pinnedRuntime || pinnedRuntime === owner) &&
@@ -878,7 +948,7 @@ class AcpRuntimeCoordinator {
       target.model === ownerTarget.model &&
       owner.isSessionUsingFramework(request.sessionId, 'codex')
     )
-    if (reuseCodexSession && owner && target) {
+    if (reuseCodexSession && owner && liveCodexEffort !== undefined) {
       await this.waitForSessionDrain(owner, request.sessionId)
       if (
         this.findRuntimeForSession(request.sessionId) !== owner ||
@@ -887,9 +957,9 @@ class AcpRuntimeCoordinator {
         throw new Error('ACP session configuration was superseded.')
       }
       if (
-        (owner.getSessionReasoningEffort(request.sessionId) ?? ownerTarget?.reasoningEffort) !==
-          target.reasoningEffort &&
-        !(await owner.applySessionReasoningEffortChange(request.sessionId, target.reasoningEffort))
+        (owner.getSessionReasoningEffort(request.sessionId) ??
+          toLiveCodexEffort(ownerTarget?.reasoningEffort)) !== liveCodexEffort &&
+        !(await owner.applySessionReasoningEffortChange(request.sessionId, liveCodexEffort))
       ) {
         throw new Error(
           'The selected reasoning effort could not be applied to this Codex Session. Retry the change.'
@@ -898,27 +968,27 @@ class AcpRuntimeCoordinator {
     }
     const targetedRuntime =
       pinnedRuntime ??
-      (reuseCodexSession
+      (reuseCodexSession && liveCodexEffort !== undefined
         ? owner
         : target
-          ? await this.runtimeForTarget(target, request.sessionId, request.cwd)
+          ? await this.runtimeForTarget(target, request.sessionId, request.cwd, request)
           : undefined)
     const runtime =
       targetedRuntime ??
       (owner && !this.retiredRuntimes.has(owner)
         ? owner
-        : await this.runtimeForTarget(undefined, request.sessionId, request.cwd))
+        : await this.runtimeForTarget(undefined, request.sessionId, request.cwd, request))
     const transfersOwnership = runtime !== owner
     this.claimRuntimeAdmission(runtime)
 
     // Keep the prior owner authoritative until adoption finishes. The renderer does not create the
     // incoming optimistic run until this promise resolves, so terminal events emitted while the old
     // generation drains can still settle its own Runtime Segment without touching the next one.
-    const pendingAdoption:
-      { runtime: AcpRuntime; projectId?: string; cleanup?: () => Promise<void> } | undefined =
-      transfersOwnership
+    const pendingAdoption: PendingSessionAdoption | undefined =
+      transfersOwnership || verifyAttachment
         ? {
             runtime,
+            ...(verifyAttachment ? { unpublished: true as const } : {}),
             projectId: request.projectId ?? owner?.liveSessionProjectId(request.sessionId)
           }
         : undefined
@@ -930,6 +1000,21 @@ class AcpRuntimeCoordinator {
 
     let response: AcpCreateSessionResponse
     try {
+      // The outgoing CodeBuddy process can still read its prompt file mid-turn. A replacement
+      // must not materialize its profile or attach until this Session's last turn has settled.
+      if (transfersOwnership && owner?.isSessionUsingFramework(request.sessionId, 'codebuddy')) {
+        await this.waitForSessionInteractionRelease(request.sessionId)
+        await this.waitForSessionDrain(owner, request.sessionId)
+        if (
+          this.pendingSessionAdoptions.get(request.sessionId) !== pendingAdoption ||
+          this.sessionResumeOperations.get(request.sessionId)?.invalidated ||
+          resumeGeneration !== this.initializationGeneration ||
+          this.retiredRuntimes.has(runtime)
+        )
+          throw new Error(
+            'ACP session adoption was superseded before CodeBuddy profile preparation.'
+          )
+      }
       if (
         transfersOwnership &&
         owner &&
@@ -981,7 +1066,7 @@ class AcpRuntimeCoordinator {
     if (
       resumeGeneration !== this.initializationGeneration ||
       (admissionCurrent && !admissionCurrent()) ||
-      (transfersOwnership &&
+      (pendingAdoption &&
         (this.pendingSessionAdoptions.get(request.sessionId) !== pendingAdoption ||
           !this.runtimes.has(runtime) ||
           (this.retiredRuntimes.has(runtime) && !pinnedRuntime)))
@@ -1002,16 +1087,11 @@ class AcpRuntimeCoordinator {
         (retrySkills || (admissionCurrent && !admissionCurrent())) &&
         this.pendingSessionAdoptions.get(request.sessionId) === pendingAdoption
       ) {
-        const release = runtime.captureSessionResumeCleanup(response)
-        pendingAdoption.cleanup = async () => {
-          await release()
-          if (this.pendingSessionAdoptions.get(request.sessionId) === pendingAdoption) {
-            this.pendingSessionAdoptions.delete(request.sessionId)
-          }
-          if (!runtime.getSnapshot().sessionIds.includes(response.sessionId)) {
-            await this.retireUnusedTargetedRuntime(runtime)
-          }
-        }
+        pendingAdoption.cleanup = this.captureSessionAdoptionCleanup(
+          request.sessionId,
+          pendingAdoption,
+          response
+        )
         await pendingAdoption.cleanup()
         if (retrySkills) {
           if (
@@ -1020,11 +1100,14 @@ class AcpRuntimeCoordinator {
             this.sessionResumeOperations.get(request.sessionId)?.invalidated
           )
             throw new Error('ACP session resume was superseded.')
-          return this.performSessionResume(
-            request,
-            undefined,
-            admissionCurrent,
-            remainingSkillReloads - 1
+          return traceMainSendWait('retry-resume-after-skills-refresh', () =>
+            this.performSessionResume(
+              request,
+              undefined,
+              admissionCurrent,
+              verifyAttachment,
+              remainingSkillReloads - 1
+            )
           )
         }
       } else if (this.pendingSessionAdoptions.get(request.sessionId) === pendingAdoption) {
@@ -1034,9 +1117,22 @@ class AcpRuntimeCoordinator {
     }
 
     if (
-      transfersOwnership &&
+      pendingAdoption &&
       this.pendingSessionAdoptions.get(request.sessionId) === pendingAdoption
     ) {
+      try {
+        verifyAttachment?.(response)
+      } catch (error) {
+        // A prepared prompt cannot adopt fresh context. Release the provisional writer so the
+        // renderer's next preparation can resume explicitly and open its history replay Segment.
+        pendingAdoption.cleanup = this.captureSessionAdoptionCleanup(
+          request.sessionId,
+          pendingAdoption,
+          response
+        )
+        await pendingAdoption.cleanup()
+        throw error
+      }
       this.pendingSessionAdoptions.delete(request.sessionId)
     }
 
@@ -1055,7 +1151,7 @@ class AcpRuntimeCoordinator {
     this.sessionConnectionStatuses.set(response.sessionId, runtime.getSnapshot().status)
     this.lastRuntime = runtime
     if (transfersOwnership) await this.retireUnusedTargetedRuntime(owner)
-    if (transfersOwnership) this.emitState()
+    if (pendingAdoption) this.emitState()
     try {
       await this.sessionResumeObserver?.(request, response)
     } catch (error) {
@@ -1072,26 +1168,104 @@ class AcpRuntimeCoordinator {
     return response
   }
 
-  async resetSessionContext(request: AcpResumeSessionRequest): Promise<AcpCreateSessionResponse> {
+  async resetSessionContext(
+    request: AcpResumeSessionRequest,
+    persistAttachment?: (
+      attached: AcpCreateSessionResponse,
+      destination: string | undefined
+    ) => Promise<void>
+  ): Promise<AcpCreateSessionResponse> {
     await this.waitForInitialization()
-    const owner = this.findRuntimeForSession(request.sessionId)
+    const { sessionId } = request
+    const previousAdoption = this.pendingSessionAdoptions.get(sessionId)
+    if (previousAdoption) {
+      if (!previousAdoption.cleanup)
+        throw new Error('ACP session attachment is already in progress.')
+      await previousAdoption.cleanup()
+    }
+    const owner = this.findRuntimeForSession(sessionId)
     const runtime =
-      owner && !this.retiredRuntimes.has(owner)
+      owner && !this.retiredRuntimes.has(owner) && request.agentTarget?.frameworkId !== 'codex'
         ? owner
-        : await this.runtimeForTarget(request.agentTarget, request.sessionId, request.cwd)
+        : await this.runtimeForTarget(request.agentTarget, sessionId, request.cwd, request)
+    const projectId = request.projectId ?? owner?.liveSessionProjectId(sessionId)
+    if (owner && runtime !== owner && projectId && owner.hasLiveSession(projectId, sessionId)) {
+      throw new Error('The previous Agent connection is still attached to this conversation.')
+    }
     // A cold reset has no attached Session yet. Keep background workflow completion from
     // retiring its generation before reset commits ownership, and release failed allocations.
     this.claimRuntimeAdmission(runtime)
     this.runtimeActivityCounts.set(runtime, (this.runtimeActivityCounts.get(runtime) ?? 0) + 1)
+    const pendingReset: PendingSessionAdoption | undefined = persistAttachment
+      ? { runtime, projectId, unpublished: true }
+      : undefined
     try {
+      if (pendingReset) {
+        if (
+          this.pendingSessionAdoptions.has(sessionId) ||
+          this.sessionResumeOperations.has(sessionId)
+        )
+          throw new Error('ACP session attachment is already in progress.')
+        this.pendingSessionAdoptions.set(sessionId, pendingReset)
+      }
       const response = await runtime.resetSessionContext(request)
-      this.sessionWriterTransfers.delete(request.sessionId)
+      if (persistAttachment && pendingReset) {
+        const cleanup = this.captureSessionAdoptionCleanup(sessionId, pendingReset, response)
+        try {
+          if (this.pendingSessionAdoptions.get(sessionId) !== pendingReset)
+            throw new Error('ACP session reset was superseded.')
+          await persistAttachment(response, runtime.captureBackend().codexHistoryReplayDestination)
+        } catch (error) {
+          pendingReset.cleanup = cleanup
+          try {
+            await cleanup()
+          } catch (cleanupError) {
+            log.warn('ACP reset attachment cleanup failed', diagnosticErrorFields(cleanupError))
+          }
+          throw error
+        }
+        if (this.pendingSessionAdoptions.get(sessionId) !== pendingReset) return response
+        this.pendingSessionAdoptions.delete(sessionId)
+      }
+      this.sessionWriterTransfers.delete(sessionId)
+      // The durable identity can be resumed if its connection disappeared during the write.
+      if (pendingReset && !runtime.getSnapshot().sessionIds.includes(response.sessionId))
+        return response
       this.bindSessionRuntime(response.sessionId, runtime)
       this.lastRuntime = runtime
+      if (pendingReset) {
+        this.sessionConnectionStatuses.set(response.sessionId, runtime.getSnapshot().status)
+        this.emitState()
+      }
       return response
     } finally {
+      if (
+        pendingReset &&
+        !pendingReset.cleanup &&
+        this.pendingSessionAdoptions.get(sessionId) === pendingReset
+      )
+        this.pendingSessionAdoptions.delete(sessionId)
       this.runtimeActivityCounts.set(runtime, this.runtimeActivityCounts.get(runtime)! - 1)
-      await this.retireUnusedTargetedRuntime(runtime)
+      await this.retireUnusedTargetedRuntime(runtime).catch((error) => {
+        if (!pendingReset?.cleanup) throw error
+        log.warn('ACP reset runtime retirement failed', diagnosticErrorFields(error))
+      })
+    }
+  }
+
+  private captureSessionAdoptionCleanup(
+    sessionId: string,
+    adoption: PendingSessionAdoption,
+    response: AcpCreateSessionResponse
+  ): () => Promise<void> {
+    const { runtime } = adoption
+    const release = runtime.captureSessionResumeCleanup(response)
+    return async () => {
+      await release()
+      if (this.pendingSessionAdoptions.get(sessionId) === adoption)
+        this.pendingSessionAdoptions.delete(sessionId)
+      if (!runtime.getSnapshot().sessionIds.includes(response.sessionId))
+        await this.retireUnusedTargetedRuntime(runtime)
     }
   }
 
@@ -1315,6 +1489,12 @@ class AcpRuntimeCoordinator {
     this.promptDispatchAdmissionGuard = guard
   }
 
+  setHistoryReplayDestinationGuard(
+    guard: NonNullable<AcpRuntimeCallbacks['assertHistoryReplayDestination']>
+  ): void {
+    this.historyReplayDestinationGuard = guard
+  }
+
   setSessionResumeObserver(
     observer: (
       request: AcpResumeSessionRequest,
@@ -1340,14 +1520,7 @@ class AcpRuntimeCoordinator {
   // streamed through runtime state/events. Settle when the application runtime publishes the exact
   // matching prompt start after its durable Session turn is admitted. Provider output and later
   // human approval waits must not retain a Web request until their own lifecycle completes.
-  startPrompt(request: AcpPromptRequest): Promise<void> {
-    const operation = notebookUserOperation(request)
-    const refusalId = operation?.desktopContinuation ? operation.refusalId : undefined
-    if (refusalId) {
-      if (this.startingNotebookContinuations.has(refusalId))
-        return Promise.reject(new Error('This Notebook continuation is already in progress.'))
-      this.startingNotebookContinuations.add(refusalId)
-    }
+  startPrompt(request: AcpPromptRequest, recoverDetached?: ValidateRootAdmission): Promise<void> {
     let resolve!: () => void
     let reject!: (error: unknown) => void
     const accepted = new Promise<void>((promiseResolve, promiseReject) => {
@@ -1355,6 +1528,7 @@ class AcpRuntimeCoordinator {
       reject = promiseReject
     })
     const admission: PromptAcceptance = {
+      recoverDetached,
       resolve: () => undefined,
       reject: () => undefined,
       settled: false
@@ -1384,9 +1558,7 @@ class AcpRuntimeCoordinator {
         ),
       admission.reject
     )
-    return refusalId
-      ? accepted.finally(() => this.startingNotebookContinuations.delete(refusalId))
-      : accepted
+    return accepted
   }
 
   sendApplicationPrompt(
@@ -1614,9 +1786,7 @@ class AcpRuntimeCoordinator {
 
   startContinuationWhenDispatchAdmitted(
     request: AcpPromptRequest,
-    validate: (
-      resumeSession: (request: AcpResumeSessionRequest) => Promise<AcpCreateSessionResponse>
-    ) => Promise<void>,
+    validate: ValidateRootAdmission,
     delegatedMessageId?: string,
     onAdmissionQueued?: () => void,
     admitDispatch?: (operation: () => Promise<void>) => Promise<void>
@@ -1636,9 +1806,7 @@ class AcpRuntimeCoordinator {
 
   private startContinuationWhenWithDispatchAdmission(
     request: AcpPromptRequest,
-    validate: (
-      resumeSession: (request: AcpResumeSessionRequest) => Promise<AcpCreateSessionResponse>
-    ) => Promise<void>,
+    validate: ValidateRootAdmission,
     dispatchAdmitted: boolean,
     delegatedMessageId?: string,
     onAdmissionQueued?: () => void,
@@ -1669,57 +1837,19 @@ class AcpRuntimeCoordinator {
     }
 
     const dispatch = async (cancellation: RootAdmissionCancellation): Promise<void> => {
-      let validating = true
-      let resumeOperation: Promise<AcpCreateSessionResponse> | undefined
-      const generation = this.initializationGeneration
       try {
-        await Promise.race([
-          validate(async (resumeRequest) => {
-            cancellation.throwIfCancelled()
-            if (
-              !validating ||
-              resumeRequest.sessionId !== request.sessionId ||
-              generation !== this.initializationGeneration ||
-              this.activeRootAdmissions.get(request.sessionId)?.cancellation !== cancellation
-            )
-              throw new Error('Continuation resume admission is no longer active.')
-            if (resumeOperation) throw new Error('Continuation resume was already requested.')
-            const lease = this.activeRootAdmissions.get(request.sessionId)!
-            const previous = this.sessionResumeOperations.get(request.sessionId)
-            const admissionCurrent = (): boolean =>
-              !cancellation.cancelled &&
-              generation === this.initializationGeneration &&
-              this.activeRootAdmissions.get(request.sessionId) === lease
-            resumeOperation = (async () => {
-              // An older external resume must settle; a resume waiting on our lease must not.
-              if (previous && previous.admittedRoot !== lease) {
-                await previous.operation.catch(() => undefined)
-              }
-              cancellation.throwIfCancelled()
-              return this.performSessionResume(resumeRequest, undefined, admissionCurrent)
-            })()
-            lease.resumeOperation = resumeOperation
-            void resumeOperation
-              .finally(() => {
-                if (lease.resumeOperation === resumeOperation) lease.resumeOperation = undefined
-              })
-              .catch(() => undefined)
-            return resumeOperation
-          }),
-          cancellation.promise
-        ])
+        await this.validateRootAdmission(request.sessionId, cancellation, validate)
       } catch (error) {
-        if (error instanceof DelegateMessageParkedError) throw error
+        if (
+          error instanceof DelegateMessageParkedError ||
+          (error instanceof ApplicationCommandError && error.code === 'session-revision-conflict')
+        )
+          throw error
         throw new DelegateMessagePreAcceptanceError(
           error instanceof Error ? error.message : String(error),
           error
         )
-      } finally {
-        validating = false
-        // Keep the root lease until a cancelled provider resume has stopped mutating ownership.
-        await resumeOperation?.catch(() => undefined)
       }
-      cancellation.throwIfCancelled()
       await (dispatchAdmitted
         ? this.dispatchAdmittedPrompt(
             request,
@@ -1776,6 +1906,68 @@ class AcpRuntimeCoordinator {
     return accepted
   }
 
+  private async validateRootAdmission(
+    sessionId: string,
+    cancellation: RootAdmissionCancellation,
+    validate: ValidateRootAdmission
+  ): Promise<void> {
+    let validating = true
+    let resumeOperation: Promise<AcpCreateSessionResponse> | undefined
+    const generation = this.initializationGeneration
+    try {
+      await Promise.race([
+        validate(async (resumeRequest, verifyAttachment) => {
+          cancellation.throwIfCancelled()
+          if (
+            !validating ||
+            resumeRequest.sessionId !== sessionId ||
+            generation !== this.initializationGeneration ||
+            this.activeRootAdmissions.get(sessionId)?.cancellation !== cancellation
+          )
+            throw new Error('Continuation resume admission is no longer active.')
+          if (
+            verifyAttachment &&
+            (this.activePromptRequests.has(sessionId) || this.pendingPromptStarts.has(sessionId))
+          )
+            throw new Error('A prompt is already active for this Session.')
+          if (resumeOperation) throw new Error('Continuation resume was already requested.')
+          const lease = this.activeRootAdmissions.get(sessionId)!
+          const previous = this.sessionResumeOperations.get(sessionId)
+          const admissionCurrent = (): boolean =>
+            !cancellation.cancelled &&
+            generation === this.initializationGeneration &&
+            this.activeRootAdmissions.get(sessionId) === lease
+          resumeOperation = (async () => {
+            // An older external resume must settle; a resume waiting on our lease must not.
+            if (previous && previous.admittedRoot !== lease) {
+              await previous.operation.catch(() => undefined)
+            }
+            cancellation.throwIfCancelled()
+            return this.performSessionResume(
+              resumeRequest,
+              undefined,
+              admissionCurrent,
+              verifyAttachment
+            )
+          })()
+          lease.resumeOperation = resumeOperation
+          void resumeOperation
+            .finally(() => {
+              if (lease.resumeOperation === resumeOperation) lease.resumeOperation = undefined
+            })
+            .catch(() => undefined)
+          return resumeOperation
+        }),
+        cancellation.promise
+      ])
+    } finally {
+      validating = false
+      // Keep the root lease until a cancelled provider resume has stopped mutating ownership.
+      await resumeOperation?.catch(() => undefined)
+    }
+    cancellation.throwIfCancelled()
+  }
+
   private dispatchPrompt(
     request: AcpPromptRequest,
     acceptance: PromptAcceptance | undefined,
@@ -1791,9 +1983,8 @@ class AcpRuntimeCoordinator {
     beforeSessionWrite?: () => Promise<void>
   ): ReturnType<AcpRuntime['sendPrompt']> {
     let dispatchStarted = false
-    const dispatch = (): ReturnType<AcpRuntime['sendPrompt']> => {
+    const send = (): ReturnType<AcpRuntime['sendPrompt']> => {
       cancellation?.throwIfCancelled()
-      dispatchStarted = true
       return this.dispatchAdmittedPrompt(
         request,
         acceptance,
@@ -1809,6 +2000,23 @@ class AcpRuntimeCoordinator {
         cancellation,
         beforeSessionWrite
       )
+    }
+    const dispatch = (): ReturnType<AcpRuntime['sendPrompt']> => {
+      dispatchStarted = true
+      if (
+        startAdmission?.recoverDetached &&
+        cancellation &&
+        !this.findRuntimeForSession(request.sessionId)
+          ?.getSnapshot()
+          .sessionIds.includes(request.sessionId)
+      ) {
+        return this.validateRootAdmission(
+          request.sessionId,
+          cancellation,
+          startAdmission.recoverDetached
+        ).then(send)
+      }
+      return send()
     }
     if (!this.promptDispatchAdmissionGuard) return dispatch()
     const guarded = this.promptDispatchAdmissionGuard(
@@ -1827,7 +2035,10 @@ class AcpRuntimeCoordinator {
       }
       if (
         error instanceof SessionPromptAdmissionError ||
-        error instanceof DelegateMessagePreAcceptanceError
+        error instanceof DelegateMessagePreAcceptanceError ||
+        (error instanceof ApplicationCommandError &&
+          (error.code === CODEX_HISTORY_REPLAY_DESTINATION_CHANGED ||
+            error.code === 'session-revision-conflict'))
       )
         throw error
       throw new DelegateMessagePreAcceptanceError(
@@ -1883,7 +2094,9 @@ class AcpRuntimeCoordinator {
     const admission = this.runtimeAdmissions.get(runtime)
     const notebookOperation = notebookUserOperation(request)
     const notebookAdmission =
-      notebookOperation?.desktopContinuation || notebookOperation?.retryDesktopContinuationOf
+      notebookOperation &&
+      !notebookOperation.task &&
+      (request.notebookSubmission || notebookOperation.retryNotStartedPrompt)
         ? new AbortController()
         : undefined
     const attempt: PendingPromptStart = {
@@ -2011,24 +2224,35 @@ class AcpRuntimeCoordinator {
 
   async steerFollowUp(request: AcpSteerFollowUpRequest): Promise<AcpSteerFollowUpResult> {
     this.assertPromptAdmissionOpen()
+    const owner = this.findRuntimeForSession(request.sessionId)
+    const capturedTurn = owner?.captureBuiltInSteeringTurn(request.sessionId)
     await this.waitForInitialization()
     this.assertPromptAdmissionOpen()
     await this.promptAdmissionGuard?.(request.sessionId)
     this.assertPromptAdmissionOpen()
     const dispatch = (): Promise<AcpSteerFollowUpResult> => {
       const runtime = this.runtimeForSession(request.sessionId)
+      if (capturedTurn && (runtime !== owner || !capturedTurn()))
+        return Promise.resolve({ injected: false, reason: 'no-live-turn' })
       const isCurrent = (): boolean => {
         if (this.findRuntimeForSession(request.sessionId) !== runtime) return false
+        if (capturedTurn && !capturedTurn()) return false
         const expected = request.agentTarget
         if (!expected) return true
         const actual = this.runtimeTargets.get(runtime)
+        const liveEffort = runtime.getSessionReasoningEffort(request.sessionId)
+        // The runtime records the applied effort value, while the target may carry a `model:` prefix.
+        const effortMatches =
+          liveEffort === undefined
+            ? actual?.reasoningEffort === expected.reasoningEffort
+            : liveEffort ===
+              (toLiveCodexEffort(expected.reasoningEffort) ?? expected.reasoningEffort)
         return (
           actual !== undefined &&
           actual.frameworkId === expected.frameworkId &&
           actual.providerId === expected.providerId &&
           actual.model === expected.model &&
-          (runtime.getSessionReasoningEffort(request.sessionId) ?? actual.reasoningEffort) ===
-            expected.reasoningEffort
+          effortMatches
         )
       }
       if (!isCurrent()) return Promise.resolve({ injected: false, reason: 'prompt-required' })
@@ -2331,7 +2555,7 @@ class AcpRuntimeCoordinator {
     await this.retireRuntimeGenerations(affected, 'scoped-invalidation')
   }
 
-  // Provider edits reconnect the default generation only when it uses the affected default, plus every
+  // Provider edits reconnect default generations only when the default is affected, plus every
   // live targeted generation pinned to that provider. Retiring generations stay on their old settings
   // while active workflows drain.
   async requestProviderReconnect(
@@ -2339,7 +2563,15 @@ class AcpRuntimeCoordinator {
     includeDefault = true
   ): Promise<void> {
     const affected = new Set<AcpRuntime>()
-    if (includeDefault) affected.add(this.getActiveRuntime())
+    if (includeDefault) {
+      // Isolating a default Session consumes activeRuntime, but the owner still uses default settings.
+      for (const runtime of this.runtimes) {
+        if (!this.runtimeTargets.has(runtime) && !this.retiredRuntimes.has(runtime)) {
+          affected.add(runtime)
+        }
+      }
+      if (affected.size === 0) affected.add(this.getActiveRuntime())
+    }
     if (providerIds) {
       for (const runtime of this.runtimes) {
         if (
@@ -2424,13 +2656,26 @@ class AcpRuntimeCoordinator {
     const runtime = await this.runtimeForTarget(
       options.session?.agentTarget,
       options.session?.sessionId,
-      options.session?.cwd
+      options.session?.cwd,
+      options.session
     )
     const scopedRuntime = this.createScopedActivityRuntime(runtime, options)
 
     this.runtimeActivityCounts.set(runtime, (this.runtimeActivityCounts.get(runtime) ?? 0) + 1)
     try {
-      return await runtime.withActivity(options, () => {
+      return await runtime.withActivity(options, async () => {
+        const sessionId = options.session?.sessionId
+        const owner = sessionId && this.findRuntimeForSession(sessionId)
+        if (
+          sessionId &&
+          owner &&
+          owner !== runtime &&
+          owner.isSessionUsingFramework(sessionId, 'codebuddy')
+        ) {
+          // A reviewer can connect the replacement before requesting a lazy primary resume.
+          await this.waitForSessionInteractionRelease(sessionId)
+          await this.waitForSessionDrain(owner, sessionId)
+        }
         this.assertPromptAdmissionOpen()
         return work(scopedRuntime)
       })
@@ -2759,6 +3004,10 @@ class AcpRuntimeCoordinator {
   }
 
   private bindSessionRuntime(sessionId: string, runtime: AcpRuntime): void {
+    // An idle release may have removed active ownership while another runtime still has affinity.
+    for (const candidate of this.runtimes) {
+      if (candidate !== runtime) candidate.clearFreshMainContext(sessionId)
+    }
     this.sessionWriterTransfers.delete(sessionId)
     this.setSessionRuntime(sessionId, runtime)
     if (!this.isolatedRuntimes.has(runtime)) return
@@ -2783,7 +3032,8 @@ class AcpRuntimeCoordinator {
   private async runtimeForTarget(
     target: AcpSessionAgentTarget | undefined,
     sessionId?: string,
-    cwd?: string
+    cwd?: string,
+    session?: { projectId?: string; providerSessionId?: string }
   ): Promise<AcpRuntime> {
     if (!target && sessionId) {
       const owner = this.findRuntimeForSession(sessionId)
@@ -2792,24 +3042,56 @@ class AcpRuntimeCoordinator {
       if (scoped && this.runtimes.has(scoped) && !this.retiredRuntimes.has(scoped))
         return this.claimRuntimeAdmission(scoped)
     }
-    const active = target ? undefined : this.getActiveRuntime()
+    // Select the default before spawning: CodeBuddy reads its configuration during startup.
+    const defaultRuntime = target ? undefined : this.getActiveRuntime()
+    const scopedDefault =
+      defaultRuntime && session && this.configuredFramework
+        ? defaultRuntime.getSnapshot().status === 'connected'
+          ? defaultRuntime.captureBackend().framework.id
+          : await this.configuredFramework()
+        : undefined
+    if (defaultRuntime && defaultRuntime !== this.activeRuntime)
+      return this.runtimeForTarget(target, sessionId, cwd, session)
+    const active = scopedDefault === 'codebuddy' ? undefined : defaultRuntime
     if (active) this.claimRuntimeAdmission(active)
     // Resolve the default framework before allocating a Session: the initial backend can still
     // be the placeholder Claude configuration until the first connection completes.
     if (active && active.getSnapshot().status !== 'connected') await active.connect({ cwd })
     if (active && active !== this.activeRuntime)
-      return this.runtimeForTarget(target, sessionId, cwd)
-    const isolate = (target?.frameworkId ?? active?.captureBackend().framework?.id) === 'opencode'
+      return this.runtimeForTarget(target, sessionId, cwd, session)
+    const frameworkId =
+      target?.frameworkId ?? active?.captureBackend().framework?.id ?? scopedDefault
+    // CodeBuddy 2.185.0 and 2.188.0 can stop forwarding tool approvals for an older
+    // Session after a sibling Session is created in the same process.
+    const isolate =
+      (frameworkId === 'opencode' && !this.sharedSessionRuntime) || frameworkId === 'codebuddy'
     if (!target && !isolate) return active!
     // OpenCode 1.18.14 registers ACP MCP servers by directory/name, not Session. Two Sessions
     // sharing a process and cwd overwrite each other's tool credentials. A process must therefore
     // belong to one primary Session, even when provider, model, and working directory are identical.
-    const key = this.targetRuntimeKey(target, isolate ? (sessionId ?? randomUUID()) : undefined)
+    const scopeId = isolate ? (sessionId ?? randomUUID()) : undefined
+    const key = this.targetRuntimeKey(target, scopeId)
+    if (defaultRuntime && scopedDefault === 'codebuddy') {
+      // The scoped executor becomes the default Session owner even on the first cold start.
+      this.activeRuntime = undefined
+      this.isolatedRuntimes.add(defaultRuntime)
+      await this.retireUnusedTargetedRuntime(defaultRuntime)
+    }
     const existing = this.targetedRuntimes.get(key)
     if (existing && this.runtimes.has(existing) && !this.retiredRuntimes.has(existing)) {
       return this.claimRuntimeAdmission(existing)
     }
-    const runtime = active ?? this.addRuntime(target)
+    const codeBuddySession =
+      frameworkId === 'codebuddy' && session && scopeId
+        ? {
+            projectId: session.projectId?.trim() || DEFAULT_ARTIFACT_PROJECT_ID,
+            sessionId: scopeId,
+            ...(sessionId ? { providerSessionId: session.providerSessionId ?? sessionId } : {})
+          }
+        : undefined
+    const runtime = active ?? this.addRuntime(target, codeBuddySession)
+    if (!active && codeBuddySession && !codeBuddySession.providerSessionId)
+      this.unpublishedCodeBuddyProfiles.set(runtime, codeBuddySession)
     // Consume the resolved default process exactly once, including concurrent first Sessions.
     if (active && isolate) this.activeRuntime = undefined
     if (isolate) this.isolatedRuntimes.add(runtime)
@@ -2818,10 +3100,15 @@ class AcpRuntimeCoordinator {
     return this.claimRuntimeAdmission(runtime)
   }
 
-  private addRuntime(target?: AcpSessionAgentTarget): AcpRuntime {
+  private addRuntime(
+    target?: AcpSessionAgentTarget,
+    codeBuddySession?: CodeBuddySessionProfile
+  ): AcpRuntime {
     const runtime = this.createRuntime(
       {
         onStateChanged: (snapshot) => this.handleRuntimeState(runtime, snapshot),
+        assertHistoryReplayDestination: async (sessionId, projectId, destination) =>
+          this.historyReplayDestinationGuard?.(sessionId, projectId, destination),
         ...(this.callbacks.onEvent
           ? {
               onEvent: (event: AcpRuntimeEvent) => {
@@ -2872,8 +3159,8 @@ class AcpRuntimeCoordinator {
           }
           this.callbacks.onProviderPromptAccepted?.(sessionId, promptAttemptId)
         },
-        onCodexWebSocketFallback: () => {
-          this.callbacks.onCodexWebSocketFallback?.()
+        onCodexWebSocketFallback: (facts) => {
+          this.callbacks.onCodexWebSocketFallback?.(facts)
         },
         onPromptEnded: (sessionId, turnToken) => {
           const remaining = (this.activePromptCounts.get(sessionId) ?? 1) - 1
@@ -2898,7 +3185,8 @@ class AcpRuntimeCoordinator {
         onRetired: () => this.handleRuntimeRetired(runtime)
       },
       this.permissionGrantStore,
-      target
+      target,
+      codeBuddySession
     )
     this.runtimeSequence += 1
     this.runtimeIds.set(runtime, `runtime-${this.runtimeSequence}-${this.eventNamespace}`)
@@ -3071,7 +3359,11 @@ class AcpRuntimeCoordinator {
   }
 
   private visibleSessionIds(runtime: AcpRuntime, snapshot: AcpRuntimeState): string[] {
-    if (!this.retiredRuntimes.has(runtime)) return snapshot.sessionIds
+    const attached = snapshot.sessionIds.filter((sessionId) => {
+      const pending = this.pendingSessionAdoptions.get(sessionId)
+      return !pending?.unpublished || pending.runtime !== runtime
+    })
+    if (!this.retiredRuntimes.has(runtime)) return attached
 
     // Keep a retiring session visible only while its current turn still needs routing. Once idle it
     // deliberately disappears from coordinator aggregation; the next client turn uses resumeSession,
@@ -3081,7 +3373,7 @@ class AcpRuntimeCoordinator {
       ...snapshot.pendingPermissions.map((request) => request.sessionId),
       ...(snapshot.pendingElicitations ?? []).map((request) => request.sessionId)
     ])
-    return snapshot.sessionIds.filter((sessionId) => active.has(sessionId))
+    return attached.filter((sessionId) => active.has(sessionId))
   }
 
   private waitForSessionDrain(runtime: AcpRuntime, sessionId: string): Promise<void> {

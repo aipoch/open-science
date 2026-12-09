@@ -1,3 +1,5 @@
+import { resolveProviderHttpAccess } from './provider-http-access'
+import { normalizeProviderError, providerRequestIdHeaders } from '@aipoch/providers/errors'
 import {
   observeProviderFailure,
   type ProviderFailureObserver
@@ -31,7 +33,12 @@ import {
   type ProviderRequestPolicy
 } from '@aipoch/providers/transport'
 
+import { countMessagesInputTokens } from '@aipoch/providers/protocol'
+import { TEAM_USAGE_RECORD_HEADER, TEAM_USAGE_SESSION_HEADER } from '../../shared/team'
+import { teamUsageRef, type TeamReceiptCapture } from './team-turn-receipts'
+
 const WIRE_PATH = {
+  messages: '/v1/messages',
   'chat-completions': '/v1/chat/completions',
   responses: '/v1/responses'
 } as const
@@ -44,11 +51,15 @@ type ProviderErrorSnapshot = Readonly<{
 export type ProtocolForwardingBridgeTarget = Readonly<{
   id: string
   onProviderFailure?: ProviderFailureObserver
+  allowInsecureHttp?: boolean
+  isInsecureHttpAllowed?: (url: string) => Promise<boolean>
   wire: keyof typeof WIRE_PATH
   endpoint: string
   key?: string
   requestPolicy?: ProviderRequestPolicy
   model: string
+  teamUsageDeploymentKey?: string
+  captureTeamReceipt?: TeamReceiptCapture
   /** Host-only OAuth resolution. These requests never replay errors or expose upstream diagnostics. */
   resolveConnection?: (
     signal: AbortSignal,
@@ -220,6 +231,12 @@ export class ProtocolForwardingBridge {
     }
 
     const requestUrl = request.url
+    if (this.wire === 'messages' && requestUrl.pathname === '/v1/messages/count_tokens') {
+      json(response, 200, {
+        input_tokens: countMessagesInputTokens(await request.readJsonObject())
+      })
+      return
+    }
     if (requestUrl.pathname !== WIRE_PATH[this.wire]) {
       json(response, 404, { error: { type: 'not_found_error', message: 'Not found' } })
       return
@@ -249,16 +266,27 @@ export class ProtocolForwardingBridge {
             headers?: Readonly<Record<string, string>>
           }>
         | undefined
-    ): Headers =>
-      resolved
-        ? new Headers({
-            'content-type': 'application/json',
-            accept: 'text/event-stream',
-            'user-agent': 'open-science-agent/0.1.0',
-            ...resolved.headers,
-            authorization: `Bearer ${resolved.key}`
-          })
-        : requestHeaders(request, target.key)
+    ): Headers => {
+      if (!resolved) {
+        const headers = requestHeaders(request, target.key)
+        headers.delete(TEAM_USAGE_SESSION_HEADER)
+        return headers
+      }
+      const headers = new Headers({
+        'content-type': 'application/json',
+        accept: 'text/event-stream',
+        'user-agent': 'open-science-agent/0.1.0',
+        ...resolved.headers,
+        authorization: `Bearer ${resolved.key}`
+      })
+      if (this.wire === 'messages') {
+        for (const name of ['anthropic-version', 'anthropic-beta']) {
+          const value = request.headers[name]
+          if (typeof value === 'string') headers.set(name, value)
+        }
+      }
+      return headers
+    }
     const headersToForward = forwardingHeaders(connection)
     const replayKey = providerRequestFingerprint(
       target.id,
@@ -266,6 +294,7 @@ export class ProtocolForwardingBridge {
       providerRequestHeadersFingerprint(headersToForward),
       body
     )
+    const access = await resolveProviderHttpAccess(target, endpoint.toString())
     const replay = connection ? undefined : this.deterministicErrors.get(replayKey)
     if (replay) {
       response.writeHead(replay.status, replay.headers)
@@ -283,14 +312,21 @@ export class ProtocolForwardingBridge {
       withProviderRequestPolicy(transport, target.requestPolicy, target.key),
       response
     )
-    const send = (url: URL, headers: Headers): Promise<Response> =>
-      fetchProviderRequest(fetchUpstream, url, {
+    const send = async (
+      url: URL,
+      headers: Headers,
+      allowInsecureHttp: boolean | undefined
+    ): Promise<Response> => {
+      return fetchProviderRequest(fetchUpstream, url, {
+        allowInsecureHttp,
         method: 'POST',
         headers,
         body,
         signal: request.signal
       })
-    let upstream = await send(endpoint, headersToForward)
+    }
+    const recordTeamReceipt = target.captureTeamReceipt?.(request.headers)
+    let upstream = await send(endpoint, headersToForward, access)
     // A host-owned credential can expire mid-generation. Refresh exactly once; a second 401 is a
     // real authentication failure and must not loop.
     if (
@@ -302,9 +338,17 @@ export class ProtocolForwardingBridge {
       await upstream.body?.cancel()
       const refreshed = await target.resolveConnection(request.signal, true)
       request.signal.throwIfAborted()
-      upstream = await send(resolveEndpoint(refreshed.endpoint), forwardingHeaders(refreshed))
+      const url = resolveEndpoint(refreshed.endpoint)
+      upstream = await send(
+        url,
+        forwardingHeaders(refreshed),
+        await resolveProviderHttpAccess(target, url.toString())
+      )
     }
     if (connection && !upstream.ok) {
+      recordTeamReceipt?.()
+      for (const [name, id] of Object.entries(providerRequestIdHeaders(upstream.headers)))
+        response.setHeader(name, id)
       const upstreamBody = await readBoundedProviderErrorBody(upstream, { signal: request.signal })
       let code = 'provider_error'
       let message = target.privateCredentialsErrorMessage ?? 'Codex provider request failed.'
@@ -333,6 +377,14 @@ export class ProtocolForwardingBridge {
           ]
           if (typeof error?.error?.code === 'string' && allowed.includes(error.error.code)) {
             code = error.error.code
+          } else {
+            const { reason } = normalizeProviderError(parsed, upstream.status)
+            if (
+              reason === 'permission_denied' ||
+              reason === 'request_timeout' ||
+              reason === 'content_filtered'
+            )
+              code = reason
           }
         }
       }
@@ -342,9 +394,15 @@ export class ProtocolForwardingBridge {
       json(response, clientStatus, { error: { code, message } })
       return
     }
-    const headers = connection
+    const headers: Record<string, string> = connection
       ? { 'content-type': upstream.headers.get('content-type') ?? 'text/event-stream' }
       : copyProviderResponseHeaders(upstream.headers)
+    delete headers[TEAM_USAGE_RECORD_HEADER]
+    const reference = teamUsageRef(target.teamUsageDeploymentKey, upstream)
+    if (reference) {
+      headers[TEAM_USAGE_RECORD_HEADER] = reference
+      recordTeamReceipt?.(reference)
+    }
     if (isDeterministicProviderErrorStatus(upstream.status)) {
       const upstreamBody = await readBoundedProviderErrorBody(upstream, {
         signal: request.signal
@@ -353,7 +411,7 @@ export class ProtocolForwardingBridge {
         target.onProviderFailure,
         {
           model: target.model,
-          endpoint: target.wire === 'responses' ? 'responses' : 'chat-completions',
+          endpoint: target.wire,
           startedAt
         },
         upstream.status,

@@ -235,6 +235,23 @@ describe('useAcpRuntime snapshot action failures', () => {
     expect(result.current.isConnecting).toBe(false)
   })
 
+  it('keeps a late connection failure out of a fresh draft', async () => {
+    const deferred = createDeferred<AcpStateSnapshot>()
+    acpApi.connect.mockReturnValueOnce(deferred.promise)
+    const { result } = await mountRuntime()
+    let inFlight: Promise<AcpRuntimeState | undefined>
+    act(() => {
+      inFlight = result.current.connect('/workspace/project')
+    })
+    act(() => result.current.clearActionError())
+    await act(async () => {
+      deferred.reject(new Error('previous connection failed'))
+      await inFlight
+    })
+    expect(result.current.actionError).toBeNull()
+    expect(result.current.isConnecting).toBe(false)
+  })
+
   it('returns cancellation rejection to the initiating surface', async () => {
     acpApi.cancel.mockRejectedValueOnce('raw failure string')
     const { result } = await mountRuntime()
@@ -512,6 +529,40 @@ describe('useAcpRuntime payload construction', () => {
       resumeFallback,
       contextReset: true
     })
+  })
+
+  it('forwards historical bindings without replaying them as attachments', async () => {
+    const { result } = await mountRuntime()
+    const binding = { id: 'old', versionId: 'v1', name: 'same.txt' }
+    await act(async () => {
+      await result.current.sendPrompt(
+        'session-1',
+        'continue',
+        undefined,
+        undefined,
+        undefined,
+        undefined,
+        undefined,
+        undefined,
+        undefined,
+        undefined,
+        undefined,
+        undefined,
+        undefined,
+        undefined,
+        undefined,
+        undefined,
+        undefined,
+        undefined,
+        [binding] as never
+      )
+    })
+    expect(acpApi.sendPrompt).toHaveBeenCalledWith(
+      expect.objectContaining({
+        historyAttachmentBindings: [binding]
+      })
+    )
+    expect(acpApi.sendPrompt.mock.calls[0][0]).not.toHaveProperty('historyAttachments')
   })
 
   it('omits the history/resume fields entirely when they are absent or empty', async () => {

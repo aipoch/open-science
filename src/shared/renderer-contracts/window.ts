@@ -1,8 +1,12 @@
 import type {
+  MicrophoneAccess,
   CloseConfirmDismissal,
   CloseConfirmRequest,
   CloseConfirmResponse,
   WindowFindAppearance,
+  WindowFindQuery,
+  WindowFindQueryReady,
+  WindowFindRefreshPhase,
   WindowFindRequest,
   WindowFindResult,
   WindowsTitleBarAppearance,
@@ -39,6 +43,11 @@ export const contracts = {
     ['shortcut:window-find-content-ready', SEND],
     { optionalMember: true }
   ),
+  'window.announceWindowFindQueryReady': callable<(ready: WindowFindQueryReady) => void>()(
+    'window',
+    ['shortcut:window-find-query-ready', SEND],
+    { optionalMember: true }
+  ),
   'window.announceWindowFindReady': callable<() => RemoveListener>()(
     'window',
     ['shortcut:window-find-ready', WINDOW_FIND_READY],
@@ -48,6 +57,16 @@ export const contracts = {
     optionalMember: true
   }),
   'window.close': callable<() => Promise<void>>()('window', ['window:close', MAPPED_NATIVE]),
+  'window.microphoneAccess': callable<(request: boolean) => Promise<MicrophoneAccess>>()(
+    'window',
+    ['window:microphone-access', ELECTRON],
+    { optionalMember: true }
+  ),
+  'window.openMicrophoneSettings': callable<() => Promise<void>>()(
+    'window',
+    ['window:open-microphone-settings', ELECTRON],
+    { optionalMember: true }
+  ),
   'window.isFullScreen': callable<() => Promise<boolean>>()(
     'window',
     ['window:is-full-screen', ELECTRON],
@@ -110,6 +129,17 @@ export const contracts = {
   'window.onWindowFindAppearance': callable<
     (listener: AcpListener<WindowFindAppearance>) => RemoveListener
   >()('window', ['window:find-appearance', ELECTRON_EVENT], { optionalMember: true }),
+  'window.onWindowFindQuery': callable<
+    (listener: AcpListener<WindowFindQuery>) => RemoveListener
+  >()('window', ['window:find-query', ELECTRON_EVENT], { optionalMember: true }),
+  'window.onWindowFindRefreshDone': callable<
+    (listener: AcpListener<WindowFindRefreshPhase>) => RemoveListener
+  >()('window', ['window:find-refresh-done', ELECTRON_EVENT], { optionalMember: true }),
+  'window.refreshWindowFind': callable<(phase: WindowFindRefreshPhase) => void>()(
+    'window',
+    ['shortcut:window-find-refresh', SEND],
+    { optionalMember: true }
+  ),
   'window.sendCloseConfirmResponse': callable<(payload: CloseConfirmResponse) => void>()(
     'window',
     ['window:close-confirm-response', SEND],

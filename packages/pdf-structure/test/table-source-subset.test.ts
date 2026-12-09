@@ -2,9 +2,7 @@ import { expect, it } from 'vitest'
 import { pathToFileURL } from 'node:url'
 import { resolve } from './paths'
 
-const regions = await import(
-  pathToFileURL(resolve('resources/literature-pdf-table-regions.mjs')).href
-)
+const regions = await import(pathToFileURL(resolve('resources/table/regions.mjs')).href)
 
 // The fixture's inferred shape keeps mutations in rejection cases type checked.
 // eslint-disable-next-line @typescript-eslint/explicit-function-return-type

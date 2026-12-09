@@ -49,7 +49,7 @@ export function checkFilmScript(spec: VideoSpec): void {
   if (
     card.type !== 'end_card' ||
     card.at !== cue ||
-    outro.panels.slice(0, -1).some((p) => p.until !== cue)
+    outro.panels.slice(0, -1).some((p) => p.until !== cue && p.until !== cue + '-0.1')
   )
     throw new Error(
       `Use "${cue}" for the end_card at and for the preceding outro panels’ until, so the card starts with the closing voice line.`

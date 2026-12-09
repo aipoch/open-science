@@ -5,8 +5,11 @@ import { resolve } from './paths'
 const { anonymousPrintedCaptionReference } = await import(
   pathToFileURL(resolve('test/fixtures/printed-caption-reference.mjs')).href
 )
-const { findCaptionCandidates, captionKind } = await import(
-  pathToFileURL(resolve('resources/literature-pdf-caption-group.mjs')).href
+const { findCaptionCandidates } = await import(
+  pathToFileURL(resolve('resources/caption/group.mjs')).href
+)
+const { captionKind } = await import(
+  pathToFileURL(resolve('resources/shared/caption-kind.mjs')).href
 )
 
 it('keeps one complete printed caption beside a same-number native body reference', async () => {

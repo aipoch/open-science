@@ -22,11 +22,13 @@ const { execFileSync } = require('node:child_process')
 const fs = require('node:fs')
 const path = require('node:path')
 const verifyPackagedNativeComponents = require('./verify-native-components.cjs')
+const verifyDictationPayload = require('../scripts/verify-dictation-payload.cjs')
 
 /** @param {import('electron-builder').AfterPackContext} context */
 exports.default = async function adhocSign(context) {
   const arch = require('builder-util').Arch[context.arch]
   if (context.electronPlatformName !== 'darwin') {
+    await verifyDictationPayload(context.appOutDir, `${context.electronPlatformName}-${arch}`)
     await verifyPackagedNativeComponents(
       path.join(context.appOutDir, 'resources'),
       `${context.electronPlatformName}-${arch}`
@@ -51,6 +53,8 @@ exports.default = async function adhocSign(context) {
       path.join(sdk, 'Sparkle.framework'),
       path.join(contents, 'Frameworks/Sparkle.framework')
     ])
+    fs.copyFileSync(path.join(sdk, 'bin/BinaryDelta'), path.join(contents, 'MacOS/BinaryDelta'))
+    fs.chmodSync(path.join(contents, 'MacOS/BinaryDelta'), 0o755)
     fs.copyFileSync(path.join(sdk, 'LICENSE'), path.join(contents, 'Resources/Sparkle-LICENSE'))
     const plist = path.join(contents, 'Info.plist')
     for (const [key, type, value] of [
@@ -67,15 +71,9 @@ exports.default = async function adhocSign(context) {
       '-fobjc-arc',
       '-mmacosx-version-min=12.0',
       '-I' + path.resolve(path.dirname(process.execPath), '../include/node'),
-      '-F' + sdk,
-      '-framework',
-      'Cocoa',
-      '-framework',
-      'Sparkle',
       '-bundle',
       '-undefined',
       'dynamic_lookup',
-      '-Wl,-rpath,@executable_path/../Frameworks',
       path.join(__dirname, 'mac-sparkle/driver.m'),
       '-o',
       path.join(contents, 'Resources/mac-sparkle.node')
@@ -83,6 +81,7 @@ exports.default = async function adhocSign(context) {
     fs.writeFileSync(path.join(contents, 'Resources/mac-sparkle.pub'), sparkleKey)
   }
 
+  await verifyDictationPayload(appPath, `darwin-${arch}`)
   const preserved = await verifyPackagedNativeComponents(
     path.join(appPath, 'Contents/Resources'),
     `darwin-${arch}`

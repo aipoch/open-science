@@ -130,6 +130,7 @@ test('downloads from details, retries and cancels on the card, then imports thro
   await expect(dialog.getByRole('status').filter({ hasText: /^Session imported$/ })).toBeVisible()
   await dialog.getByRole('button', { name: 'Close', exact: true }).click()
   await expect(page.getByRole('region', { name: 'Imported research history' })).toBeVisible()
+  await expect(page.getByRole('button', { name: 'Downloaded example', exact: true })).toBeVisible()
   await page.getByRole('button', { name: 'All projects', exact: true }).click()
   await expect(section.getByRole('article')).toHaveCount(7)
   expect(

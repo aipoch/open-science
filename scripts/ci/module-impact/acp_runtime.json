@@ -16,6 +16,7 @@
     "src/main/acp/attachment-content.ts",
     "src/main/acp/backend-generation-owner.test.ts",
     "src/main/acp/backend-generation-owner.ts",
+    "src/main/acp/checkpoint-lock-diagnostics.ts",
     "src/main/acp/classification-image-loader.ts",
     "src/main/acp/claude-agent-acp-patch.test.ts",
     "src/main/acp/claude-transcript-reader.test.ts",
@@ -97,6 +98,7 @@
     "src/main/acp/permission-broker-registry.test.ts",
     "src/main/acp/permission-broker.test.ts",
     "src/main/acp/permission-broker.ts",
+    "src/main/acp/delegate-session-context.ts",
     "src/main/acp/permission-context.test.ts",
     "src/main/acp/permission-context.ts",
     "src/main/acp/pi-permission-correlation.ts",
@@ -257,7 +259,8 @@
     "src/main/acp/permission-continuation-workflow.ts",
     "src/main/acp/question-continuation-workflow.ts",
     "src/main/acp/plan-continuation-workflow.ts",
-    "src/main/acp/runtime-continuation-composition.ts"
+    "src/main/acp/runtime-continuation-composition.ts",
+    "src/main/acp/turn-resource-snapshot-store.test.ts"
   ],
   "interfacePaths": [
     "src/main/acp/agent-process.ts",
@@ -268,6 +271,7 @@
     "src/main/acp/claude-executable.ts",
     "src/main/acp/codex-completion-handoff.ts",
     "src/main/acp/create-session-workflow.ts",
+    "src/main/acp/delegate-session-context.ts",
     "src/main/acp/elicitation-owner.ts",
     "src/main/acp/filesystem.ts",
     "src/main/acp/handler-workflows.ts",
@@ -443,7 +447,8 @@
       "src/main/acp/opencode-service.test.ts",
       "src/main/acp/opencode-store.test.ts",
       "src/main/acp/opencode-v2.integration.test.ts",
-      "src/main/acp/harness-turn-adapter.test.ts"
+      "src/main/acp/harness-turn-adapter.test.ts",
+      "src/main/acp/turn-resource-snapshot-store.test.ts"
     ],
     "contract": [
       "src/main/agent-framework/app-mcp-names.test.ts",

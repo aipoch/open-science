@@ -1,3 +1,5 @@
+import { isRemoteWebSurface } from '@/lib/session-package-capabilities'
+import { TEAM_PROVIDER_TYPE } from '../../../../shared/team'
 import { useImageComposerHost } from './image-edit/image-composer-bridge'
 import { imageEditorScope } from './image-edit/image-editor-state'
 import { usePromptOptimization } from './composer/use-prompt-optimization'
@@ -6,7 +8,6 @@ import { ScheduleCardsProvider } from './schedules/ScheduleMessageCard'
 import { ResearchVideoButton } from '../../components/research-video-button'
 import type { TFunction } from 'i18next'
 import { ComposerNoticeSlot } from '@/components/notices/ComposerNoticeSlot'
-import { NotebookMemoryContinuationNotice } from './NotebookMemoryNoticeBridge'
 import type { SessionWriteIssue } from '@/lib/session-persistence/session-write-recovery'
 import { useComposerNotices } from '@/lib/composer-notice/use-composer-notices'
 import {
@@ -26,7 +27,9 @@ import {
   pendingWorkspaceElicitations,
   useWorkspaceElicitationFailures
 } from '@/lib/acp/useWorkspaceElicitation'
+import { useDesktopRuntimeRecoveryStore } from '@/stores/desktop-runtime-recovery-store'
 import { useWorkspaceOperationErrors } from '@/lib/acp/workspace-operation-error'
+import { checkWorkspaceSendStatus } from '@/lib/session-persistence/session-persistence'
 import {
   PackageExportProgressButton,
   PackageOperationIndicator
@@ -67,7 +70,7 @@ import {
   DropdownMenuTrigger
 } from '@/components/ui/dropdown-menu'
 import { ResizablePanel } from '@/components/ui/resizable'
-import { Popover, PopoverAnchor, PopoverContent } from '@/components/ui/popover'
+import { Popover, PopoverAnchor, PopoverPanel } from '@/components/ui/popover'
 import { Tooltip, TooltipContent, TooltipProvider, TooltipTrigger } from '@/components/ui/tooltip'
 import { sessionPackageImportAvailable } from '@/lib/session-package-capabilities'
 import { cn } from '@/lib/utils'
@@ -85,7 +88,6 @@ import type { ChatSession } from '@/stores/session-store-contract'
 import { useSettingsStore } from '@/stores/settings-store'
 import { useSpecialistStore } from '@/stores/specialist-store'
 import { resolveEffectiveSpecialistSkills } from '@aipoch/specialists'
-import { Popover as PopoverPrimitive } from 'radix-ui'
 import {
   ArrowUp,
   BookMarked,
@@ -183,15 +185,20 @@ import { annotationValidationMessage } from './annotations/annotation-validation
 import { BookmarksPopover } from './bookmarks/BookmarksPopover'
 import { useBookmarks } from './bookmarks/bookmark-context'
 import { FOCUS_COMPOSER_EVENT } from './composer-focus-events'
+import { isDesktopRenderer } from '@/lib/interface-scale'
+import { ComposerDictation } from './dictation/ComposerDictation'
+import type { DictationTarget } from './dictation/draft-delivery'
+import { isComposerDraftDeleted } from './composer-draft-storage'
 import { ComposerEditor } from './composer/ComposerEditor'
+import type { ComposerEditorHandle, DictationInsertion } from './composer/ComposerEditor'
 import {
   appendArtifactMention,
-  docFromText,
-  docFromMessageParts,
+  docFromTemplate,
   docToSkillIds,
   docToText,
   pastedTextAttachmentDomId,
   pastedTextPreviewName,
+  plainTextFromTemplate,
   type ComposerPastedTextNode
 } from './composer/composer-doc'
 import { type SessionReportSubject } from './error-report'
@@ -381,6 +388,7 @@ type ConversationPanelView = {
   sendPreparing?: boolean
   persistenceBlocked?: boolean
   persistenceIssue?: SessionWriteIssue
+  actionErrorCode?: string
   actionError: string | null
   sideChatDisabledReason?: string
   sessionImport?: { projectId: string; projectName?: string; canImport: boolean }
@@ -546,6 +554,7 @@ const ConversationPanel = ({
     persistenceBlocked,
     persistenceIssue,
     actionError,
+    actionErrorCode,
     sideChatDisabledReason,
     sessionImport
   } = view
@@ -698,6 +707,7 @@ const ConversationPanel = ({
       sideChat: { start: onStartSideChat },
       reportSessionSizeLimit: onSessionSizeLimit,
       resume: onResumeSession,
+      recoverCodexSession: onRecoverCodexSession,
       cancel: onCancelRun
     },
     queue: messageQueue,
@@ -849,13 +859,10 @@ const ConversationPanel = ({
     )
     return () => animation?.cancel()
   }, [isNewConversation])
+  const [hoveredResearchPrompt, setHoveredResearchPrompt] = useState<string | null>(null)
   const insertResearchPrompt = (prompt: string): void => {
-    const hasContent = draftDoc.nodes.some((node) => node.type !== 'text' || node.text.trim())
-    onValidatedDraftDocChange(
-      hasContent
-        ? { ...draftDoc, nodes: [...draftDoc.nodes, { type: 'text', text: `\n\n${prompt}` }] }
-        : docFromText(prompt)
-    )
+    setHoveredResearchPrompt(null)
+    onValidatedDraftDocChange(docFromTemplate(prompt))
     window.dispatchEvent(new CustomEvent(FOCUS_COMPOSER_EVENT))
   }
   const fileInputRef = useRef<HTMLInputElement | null>(null)
@@ -874,6 +881,7 @@ const ConversationPanel = ({
   const [isContextWindowOpen, setIsContextWindowOpen] = useState(false)
   const [reportDialogEpoch, setReportDialogEpoch] = useState(0)
   const [composerRestoreFocusRequest, setComposerRestoreFocusRequest] = useState<number>()
+  const composerEditorHandleRef = useRef<ComposerEditorHandle>(null)
   const [agentControlsOpenRequest, setAgentControlsOpenRequest] = useState(0)
   const [specialistNoticeTarget, setSpecialistNoticeTarget] = useState<{
     sessionId: string
@@ -964,7 +972,9 @@ const ConversationPanel = ({
   )
   const promptId =
     run?.promptMessageId ?? activeSession?.messages.findLast(({ role }) => role === 'user')?.id
+  const preparingMessage = view.sendPreparing ? optimisticMessage : undefined
   if (run) runTargets.push(JSON.stringify(['run', run.promptMessageId, run.startedAt]))
+  else if (preparingMessage) runTargets.push(preparingMessage.id)
   else if (
     conversation.runtimeInteractionInFlight ||
     activeSession?.status === 'running' ||
@@ -996,12 +1006,8 @@ const ConversationPanel = ({
   const saveAsSkillDisabledReason = hasRunningSubagents
     ? t('Wait for all subagents to finish.')
     : saveAsSkillDisabledReasonFromParent
-  const effectiveCanSend =
-    canSendMessage &&
-    !specialistSwitchInFlight &&
-    !pendingInteractionFacts?.rootPermissionPending &&
-    !isStopping &&
-    !isResuming
+  const dictationEditor = useRef<DictationInsertion>(null)
+  const [dictating, setDictating] = useState(false)
   const activePendingPlan = activeBranchPlan?.approval === 'pending' ? activeBranchPlan : undefined
   // Keep the mounted editor stable across receipts and run completion. Only a
   // different Plan or an explicit review request owns a fresh draft/collapse state.
@@ -1103,15 +1109,102 @@ const ConversationPanel = ({
       ? state.failures?.[activeSession.id]
       : undefined
   )
+  const unconfirmedSendStorage = useWorkspaceOperationErrors((state) =>
+    activeSession ? state.unconfirmedSendStorage[activeSession.id] === true : false
+  )
+  // An acknowledged first send belongs to the durable conversation, not its draft placeholder.
+  const confirmedDestination = activeSession?.isPending
+    ? operationFailure?.acceptedSessionId
+    : undefined
+  const openedDestination = useRef<string | undefined>(undefined)
+  useEffect(() => {
+    if (!confirmedDestination || !openSourceSession) {
+      openedDestination.current = undefined
+      return
+    }
+    if (openedDestination.current === confirmedDestination) return
+    openedDestination.current = confirmedDestination
+    openSourceSession(confirmedDestination)
+  }, [confirmedDestination, openSourceSession])
+  const sendCheck = operationFailure?.sendCheck
+  const displaySessionId = activeSession?.id
+  const runtimePhase = useDesktopRuntimeRecoveryStore((state) => state.phase)
+  const runtimeEpoch = useDesktopRuntimeRecoveryStore((state) => state.epoch)
+  const [finishedCheck, setFinishedCheck] = useState<{
+    check: typeof sendCheck
+    epoch: number
+  }>()
+  useEffect(() => {
+    if (!sendCheck || !displaySessionId || runtimePhase !== 'connected') return
+    let current = true
+    void checkWorkspaceSendStatus(displaySessionId, sendCheck)
+      .catch(() => {
+        // A failed read leaves the send unconfirmed and the read-only action available.
+      })
+      .finally(() => {
+        if (current) setFinishedCheck({ check: sendCheck, epoch: runtimeEpoch })
+      })
+    return () => {
+      current = false
+    }
+  }, [displaySessionId, sendCheck, runtimePhase, runtimeEpoch])
+  const checkingSend =
+    sendCheck &&
+    (runtimePhase === 'reconnecting' ||
+      runtimePhase === 'reconciling' ||
+      runtimePhase === 'disconnected' ||
+      (runtimePhase === 'connected' &&
+        (finishedCheck?.check !== sendCheck || finishedCheck.epoch !== runtimeEpoch)))
   const optimizationProjectId = useNavigationStore((state) => state.activeProjectId)
+  const dictationSessionId = activeSession?.id
+  const dictationDraftKey = dictationSessionId ?? `new:${optimizationProjectId}`
+  const dictationBranch = activeSession?.conversationGraph?.frames.find(
+    (frame) => frame.id === activeSession.conversationGraph?.rootFrameId
+  )?.activeBranchId
+  const dictationScope = JSON.stringify([
+    optimizationProjectId,
+    dictationSessionId,
+    dictationBranch,
+    composer.view.queuedEdit?.revisionMessageId,
+    composer.view.queuedEdit?.messageBranchId
+  ])
+  const findDictationSession = (): ChatSession | undefined =>
+    useSessionStore
+      .getState()
+      .sessions.find(
+        (session) =>
+          session.id === dictationSessionId && session.projectId === optimizationProjectId
+      )
+  const dictationTarget: DictationTarget | undefined = optimizationProjectId
+    ? {
+        scope: dictationScope,
+        projectId: optimizationProjectId,
+        draftKey: dictationDraftKey,
+        hasLeft: () =>
+          useSessionStore.getState().selectedSessionId !== dictationSessionId ||
+          useNavigationStore.getState().activeProjectId !== optimizationProjectId,
+        exists: () => !isComposerDraftDeleted(optimizationProjectId, dictationDraftKey),
+        matchesParked: (draft) => {
+          const session = findDictationSession()
+          if (dictationSessionId && !session) return false
+          const graph = session?.conversationGraph
+          return (
+            graph?.frames.find((frame) => frame.id === graph.rootFrameId)?.activeBranchId ===
+              dictationBranch && draft.queuedEdit === composer.view.queuedEdit
+          )
+        },
+        changeDoc: onValidatedDraftDocChange
+      }
+    : undefined
   const promptOptimizationModel = useSettingsStore((state) => state.promptOptimizationModel)
-  const labStateExpired = useSettingsStore((state) => state.lab?.state === 'expired')
+  const teamStateExpired = useSettingsStore((state) => state.team?.state === 'expired')
   const providers = useSettingsStore((state) => state.providers)
-  const labSignInExpired =
-    labStateExpired &&
+  const teamSignInExpired =
+    teamStateExpired &&
     Boolean(
       modelConfiguration?.providerId &&
-      providers.find((provider) => provider.id === modelConfiguration.providerId)?.type === 'lab'
+      providers.find((provider) => provider.id === modelConfiguration.providerId)?.type ===
+        TEAM_PROVIDER_TYPE
     )
   const optimizationModelConfiguration =
     promptOptimizationModel.mode === 'fixed'
@@ -1143,7 +1236,7 @@ const ConversationPanel = ({
   const fileDropError = fileMentionDrop.error ? t('Could not resolve file version.') : undefined
   const composerNotices = useComposerNotices({
     sessionId: activeSession?.id,
-    authenticationResolved: !labSignInExpired && view.authenticationRecovery?.required === false,
+    authenticationResolved: !teamSignInExpired && view.authenticationRecovery?.required === false,
     compacting: activeSession?.compacting,
     turn: isImported ? undefined : currentTurnOutcome,
     recovery: showSessionRecovery ? (sessionRecovery ?? {}) : undefined,
@@ -1179,7 +1272,13 @@ const ConversationPanel = ({
       },
       {
         id: 'action',
-        message: attachmentNotice && actionError === composerError ? undefined : actionError,
+        code: actionErrorCode,
+        message:
+          checkingSend ||
+          operationFailure?.acceptedSessionId ||
+          (attachmentNotice && actionError === composerError)
+            ? undefined
+            : actionError,
         failure: operationFailure ?? (actionError === composerError ? composerFailure : undefined),
         detail:
           operationDiagnostic?.message === actionError ? operationDiagnostic.detail : undefined,
@@ -1226,20 +1325,20 @@ const ConversationPanel = ({
         blocksSend: true
       },
       {
-        id: 'lab-auth-expired',
-        message: labSignInExpired ? t('Lab sign-in expired. Sign in again.') : undefined,
+        id: 'team-auth-expired',
+        message: teamSignInExpired ? t('team sign-in expired. Sign in again.') : undefined,
         blocksSend: true,
-        ...(labSignInExpired
+        ...(teamSignInExpired
           ? {
               summary: {
                 title: t('Model provider error'),
-                description: t('Lab sign-in expired. Sign in again.')
+                description: t('team sign-in expired. Sign in again.')
               },
               failure: {
                 category: 'configuration' as const,
                 reason: 'configuration/auth-failed' as const,
                 diagnostics: {},
-                responseMessage: t('Lab sign-in expired. Sign in again.')
+                responseMessage: t('team sign-in expired. Sign in again.')
               }
             }
           : {})
@@ -1257,7 +1356,16 @@ const ConversationPanel = ({
     ]
   })
   const authenticationRequired =
-    view.authenticationRecovery?.required ?? composerNotices.authenticationRequired
+    teamSignInExpired ||
+    (view.authenticationRecovery?.required ?? composerNotices.authenticationRequired)
+  const effectiveCanSend =
+    !dictating &&
+    canSendMessage &&
+    !authenticationRequired &&
+    !specialistSwitchInFlight &&
+    !pendingInteractionFacts?.rootPermissionPending &&
+    !isStopping &&
+    !isResuming
   const activeSpecialist = specialistId
     ? specialistItems.find((item) => item.kind === 'custom' && item.id === specialistId)
     : undefined
@@ -1393,8 +1501,8 @@ const ConversationPanel = ({
   const blockingInteraction = permissionInApplicationDialog
     ? visibleBlockingInteraction
     : (actionability?.blockingInteraction ?? visibleBlockingInteraction)
-  const hasPendingPermission = blockingInteraction === 'permission'
-  const hasPendingCredential = blockingInteraction === 'credential'
+  const hasPendingPermission = visibleBlockingInteraction === 'permission'
+  const hasPendingCredential = visibleBlockingInteraction === 'credential'
   const delegatedQuestion = projectDelegatedQuestionQueue(activeSession)[0]
   const packageOperation = usePackageOperationStore((state) => state.operation)
   const packageLocked = sessionExportLocked(packageOperation, activeSession)
@@ -1403,7 +1511,12 @@ const ConversationPanel = ({
     !blockingInteraction && !packageLocked && !authenticationRequired && !isImported
   )
   const ordinaryComposerBlocked = Boolean(
-    blockingInteraction || packageLocked || authenticationRequired || imageComposerActive
+    blockingInteraction || packageLocked || imageComposerActive
+  )
+  // Session wait state and request data arrive separately. Keep the draft in view and inert
+  // until an actual card can take its place.
+  const ordinaryComposerCovered = Boolean(
+    visibleBlockingInteraction || packageLocked || imageComposerActive
   )
   const pendingChoiceQuestions = resolveAgentUserChoiceQuestions(
     pendingElicitationRequest?.fields ?? pendingElicitation?.fields ?? []
@@ -1420,7 +1533,7 @@ const ConversationPanel = ({
     elicitationPresentation.key === elicitationPresentationKey && elicitationPresentation.collapsed
   const canRevealElicitation = Boolean(
     pendingChoiceQuestions &&
-    blockingInteraction === 'elicitation' &&
+    visibleBlockingInteraction === 'elicitation' &&
     !pendingElicitation?.continuationRecovery &&
     !authenticationRequired &&
     !packageLocked
@@ -1478,17 +1591,20 @@ const ConversationPanel = ({
     }
   }, [canEditDraft, ordinaryComposerBlocked])
   const rootTurnBusy = Boolean(
+    preparingMessage ||
     conversation.runtimeInteractionInFlight ||
     blockingInteraction ||
     actionability?.activity === 'running' ||
     activeSession?.compacting ||
     activeSession?.fixLoopActive
   )
+  const recoveryDisabled =
+    !canResumeSession || authenticationRequired || isResuming || isStopping || rootTurnBusy
 
   // Re-attaches the interrupted session; on success the banner unmounts, so guard the state update.
   const handleResume = async (): Promise<void> => {
     const sessionId = activeSession?.id
-    if (!canResumeSession || !sessionId || isResuming || isStopping || rootTurnBusy) return
+    if (!sessionId || recoveryDisabled) return
 
     await submissions.submitResume(sessionId, onResumeSession)
   }
@@ -1523,38 +1639,86 @@ const ConversationPanel = ({
     [artifactRetryDisabled, artifactRetryingPromptMessageId, resolveRunError]
   )
 
+  const codexRecoveryBlocked =
+    !canResumeSession || isResuming || isStopping || rootTurnBusy || isImported
+  const handleCodexRecovery = async (
+    action: 'restore-transport' | 'continue-with-current-setup'
+  ): Promise<void> => {
+    if (codexRecoveryBlocked || !activeSession) return
+    await submissions.submitResume(activeSession.id, () => onRecoverCodexSession(action))
+  }
+
+  const deliveryOwnsStorageNotice =
+    persistenceBlocked &&
+    Boolean(sendCheck) &&
+    persistenceIssue?.sessionId === sendCheck?.sessionId &&
+    (persistenceIssue?.kind === 'storage' || persistenceIssue?.kind === 'connection') &&
+    (checkingSend ||
+      (composerNotices.notices[0]?.operation === 'action' &&
+        Boolean(sessionTools.reviewPersistence)))
   const noticeHandlers: NoticeActionHandlers = {
+    'restore-codex-transport': {
+      available: () => !isRemoteWebSurface(),
+      run: () => handleCodexRecovery('restore-transport'),
+      disabled: () => codexRecoveryBlocked
+    },
+    'continue-with-current-setup': {
+      run: () => handleCodexRecovery('continue-with-current-setup'),
+      disabled: () => codexRecoveryBlocked
+    },
+    'review-storage': {
+      available: (notice) =>
+        notice.operation === 'action' &&
+        !checkingSend &&
+        Boolean(
+          deliveryOwnsStorageNotice ||
+          (activeSession?.isPending && sendCheck && sessionTools.reviewPersistence)
+        ),
+      run: () => sessionTools.reviewPersistence?.()
+    },
+    'check-send': {
+      available: (notice) => notice.operation === 'action' && Boolean(sendCheck),
+      disabled: () => Boolean(checkingSend) || runtimePhase !== 'connected',
+      run: () =>
+        displaySessionId && sendCheck
+          ? checkWorkspaceSendStatus(displaySessionId, sendCheck)
+          : undefined
+    },
+    'send-again': {
+      available: (notice) =>
+        notice.operation === 'action' &&
+        (notice.failure.reason === 'internal/payload-prompt-not-sent' ||
+          notice.failure.reason === 'session/send-storage-timeout'),
+      disabled: (notice) =>
+        notice.failure.reason === 'session/send-storage-timeout'
+          ? unconfirmedSendStorage || !effectiveCanSend || rootTurnBusy
+          : !canEditDraft ||
+            !effectiveCanSend ||
+            authenticationRequired ||
+            ordinaryComposerBlocked ||
+            persistenceBlocked ||
+            submitMode === 'queue',
+      run: () => handleSubmit()
+    },
     resume: {
       run: () => handleResume(),
       busy: isResuming,
-      disabled: () => !canResumeSession || isResuming || isStopping || rootTurnBusy
+      disabled: () => recoveryDisabled
     },
     retry: {
       available: (notice) =>
         notice.operation === 'reconfigure' ||
         notice.recovery === 'retry-artifact-publication' ||
-        Boolean(notice.promptMessageId) ||
+        Boolean(notice.promptMessageId && conversation.actions.retry && !isImported) ||
         (notice.operation === 'action' && operationDiagnostic?.operation === 'resume'),
       run: async (notice) => {
         if (notice.operation === 'reconfigure') return onReconfigureRetry()
         if (notice.recovery === 'retry-artifact-publication' && notice.promptMessageId)
           return transcriptHandlers.retryArtifact(notice.promptMessageId)
         if (notice.promptMessageId) {
-          const prompt = activeSession?.messages.find(({ id }) => id === notice.promptMessageId)
-          if (!prompt) return
-          const result = await conversation.actions.revise(
-            prompt.id,
-            prompt.parts?.length ? docFromMessageParts(prompt.parts) : docFromText(prompt.content),
-            prompt.annotations ?? [],
-            ...(notice.failure.reason === 'environment/notebook-tools-unavailable'
-              ? ([true] as const)
-              : [])
-          )
-          if (!result.ok)
-            throw new Error(
-              result.displayMessage ??
-                t('The action could not be completed. See details and try again.')
-            )
+          if (!conversation.actions.retry)
+            throw new Error(t('The action could not be completed. See details and try again.'))
+          await conversation.actions.retry(notice.promptMessageId)
           return
         }
         return handleResume()
@@ -1564,14 +1728,12 @@ const ConversationPanel = ({
           ? specialistSwitchInFlight
           : notice.recovery === 'retry-artifact-publication'
             ? artifactRetryDisabled
-            : notice.promptMessageId
-              ? isImported || !conversation.availability.revise || rootTurnBusy
-              : !canResumeSession || isResuming || isStopping || rootTurnBusy
+            : recoveryDisabled
     },
     'open-provider-settings': {
       run: (notice) => {
-        if (labSignInExpired) {
-          openSettingsToPanel('lab')
+        if (teamSignInExpired) {
+          openSettingsToPanel('team')
           return
         }
         if (notice.failure.reason === 'configuration/auth-failed' && view.authenticationRecovery)
@@ -1581,8 +1743,8 @@ const ConversationPanel = ({
             .getState()
             .providers.find((provider) => provider.id === modelConfiguration?.providerId)
           openSettingsToPanel(
-            failedProvider?.type === 'lab'
-              ? 'lab'
+            failedProvider?.type === TEAM_PROVIDER_TYPE
+              ? 'team'
               : notice.failure.reason === 'configuration/claude-cli' ||
                   notice.failure.reason === 'configuration/codex-cli' ||
                   notice.failure.reason === 'configuration/codex-adapter'
@@ -1675,12 +1837,14 @@ const ConversationPanel = ({
       setSpecialistNoticeTarget({ sessionId: activeSession.id, specialistId })
       return
     }
-    if (!canEditDraft || !effectiveCanSend || authenticationRequired) return
-    if (docToText(draftDoc).trim() === '/setup-wsl') {
+    if (!canEditDraft || !effectiveCanSend) return
+    const flushedDoc = composerEditorHandleRef.current?.flush()
+    if (docToText(flushedDoc ?? draftDoc).trim() === '/setup-wsl') {
       void handleWslSetupCommand()
       return
     }
-    onSendMessage(docToSkillIds(draftDoc))
+    if (flushedDoc) onSendMessage(docToSkillIds(flushedDoc))
+    else onSendMessage(docToSkillIds(draftDoc))
   }
 
   // The "Your files" menu appends a linked-folder mention straight into the owned draft doc (the
@@ -1692,7 +1856,8 @@ const ConversationPanel = ({
 
   const handleBranchInNewSession = (): void => {
     if (!effectiveCanSend || !onBranchInNewSession || !canBranchInNewSession) return
-    onBranchInNewSession(docToSkillIds(draftDoc))
+    const flushedDoc = composerEditorHandleRef.current?.flush()
+    onBranchInNewSession(docToSkillIds(flushedDoc ?? draftDoc))
   }
 
   const respondToPendingPlan = async (
@@ -1769,7 +1934,8 @@ const ConversationPanel = ({
 
   const handlePlanFirst = (): void => {
     if (!canPlanFirst) return
-    onPlanFirst(docToSkillIds(draftDoc))
+    const flushedDoc = composerEditorHandleRef.current?.flush()
+    onPlanFirst(docToSkillIds(flushedDoc ?? draftDoc))
   }
 
   const sendsSideChatDraft = hasSideChatDraft && canStartSideChat
@@ -1781,6 +1947,7 @@ const ConversationPanel = ({
   const handleSideChat = (): void => {
     if (!canOpenSideChat) return
     if (sendsSideChatDraft) {
+      composerEditorHandleRef.current?.flush()
       onStartSideChat(promptOptimization.sent)
     } else sideChatController.createDraft?.()
   }
@@ -1880,6 +2047,62 @@ const ConversationPanel = ({
       }
     )
   }
+
+  const renderTranscript = (): React.JSX.Element => (
+    <ScheduleCardsProvider
+      projectId={activeSession?.projectId}
+      sessionId={activeSession?.id}
+      messages={activeSession?.messages}
+      activities={sessionActivities}
+    >
+      <WorkspaceMessageEditStateProvider canEditMessage={canEditMessage}>
+        <WorkspaceMessageScroller
+          activeSession={activeSession}
+          sessionImport={sessionImport}
+          onStartResearch={
+            canEditDraft && !draftDoc.nodes.some((node) => node.type !== 'text' || node.text.trim())
+              ? startResearchFromTranscript
+              : undefined
+          }
+          onOpenLibraryMention={layout.onOpenLibraryMention}
+          forkSourceContent={forkSourceContent}
+          credentialPending={pendingCredentialRequest !== undefined}
+          visiblePermissionPending={!isImported && pendingPermissions.length > 0}
+          optimisticMessage={optimisticMessage}
+          isResumingSession={isResuming}
+          sendPreparing={view.sendPreparing}
+          notebookReference={notebookReference}
+          onSendEditedMessage={onSendEditedMessage}
+          canBranchInNewSession={canBranchInNewSession}
+          onBranchInNewSession={onBranchFromAgentMessage}
+          pendingElicitations={sessionPendingElicitations}
+          pendingElicitationControl={
+            canRevealElicitation && pendingElicitationRequest
+              ? {
+                  activityId: pendingElicitationRequest.toolCallId,
+                  onReveal: () =>
+                    setElicitationPresentation((current) => ({
+                      key: elicitationPresentationKey,
+                      collapsed: false,
+                      focusRequestId: current.focusRequestId + 1
+                    }))
+                }
+              : undefined
+          }
+          handoffLifecycleSource={workspaceHandoffLifecycleClient}
+          onRetryHandoff={window.api?.specialist?.retryHandoff}
+          onCancelHandoff={window.api?.specialist?.cancelHandoff}
+          reportPresentationRevealing
+          turnOutcomeActions={turnOutcomeActions}
+          annotations={annotations}
+          onAddAnnotation={handleAddTranscriptAnnotation}
+          onUpdateAnnotationNote={handleUpdateTranscriptAnnotation}
+          onRemoveAnnotation={onRemoveAnnotation}
+          onAnnotationError={handleTranscriptAnnotationError}
+        />
+      </WorkspaceMessageEditStateProvider>
+    </ScheduleCardsProvider>
+  )
 
   return (
     <ResizablePanel id="main-content" defaultSize="60%" minSize="30%">
@@ -2024,63 +2247,13 @@ const ConversationPanel = ({
                 onRetry={onRetrySessionLoad}
               />
             </div>
+          ) : !importPending && optimisticMessage ? (
+            renderTranscript()
           ) : (
             <SessionSwitchSkeleton />
           )
         ) : (
-          <ScheduleCardsProvider
-            projectId={activeSession?.projectId}
-            sessionId={activeSession?.id}
-            messages={activeSession?.messages}
-            activities={sessionActivities}
-          >
-            <WorkspaceMessageEditStateProvider canEditMessage={canEditMessage}>
-              <WorkspaceMessageScroller
-                activeSession={activeSession}
-                sessionImport={sessionImport}
-                onStartResearch={
-                  canEditDraft &&
-                  !draftDoc.nodes.some((node) => node.type !== 'text' || node.text.trim())
-                    ? startResearchFromTranscript
-                    : undefined
-                }
-                onOpenLibraryMention={layout.onOpenLibraryMention}
-                forkSourceContent={forkSourceContent}
-                credentialPending={pendingCredentialRequest !== undefined}
-                visiblePermissionPending={!isImported && pendingPermissions.length > 0}
-                optimisticMessage={optimisticMessage}
-                isResumingSession={isResuming}
-                sendPreparing={view.sendPreparing}
-                notebookReference={notebookReference}
-                onSendEditedMessage={onSendEditedMessage}
-                canBranchInNewSession={canBranchInNewSession}
-                onBranchInNewSession={onBranchFromAgentMessage}
-                pendingElicitations={sessionPendingElicitations}
-                pendingElicitationControl={
-                  canRevealElicitation && pendingElicitationRequest
-                    ? {
-                        activityId: pendingElicitationRequest.toolCallId,
-                        onReveal: () =>
-                          setElicitationPresentation((current) => ({
-                            key: elicitationPresentationKey,
-                            collapsed: false,
-                            focusRequestId: current.focusRequestId + 1
-                          }))
-                      }
-                    : undefined
-                }
-                handoffLifecycleSource={workspaceHandoffLifecycleClient}
-                onRetryHandoff={(request) => workspaceHandoffLifecycleClient.retry(request)}
-                reportPresentationRevealing
-                turnOutcomeActions={turnOutcomeActions}
-                annotations={annotations}
-                onAddAnnotation={handleAddTranscriptAnnotation}
-                onUpdateAnnotationNote={handleUpdateTranscriptAnnotation}
-                onRemoveAnnotation={onRemoveAnnotation}
-                onAnnotationError={handleTranscriptAnnotationError}
-              />
-            </WorkspaceMessageEditStateProvider>
-          </ScheduleCardsProvider>
+          renderTranscript()
         )}
 
         <ComposerDock
@@ -2108,10 +2281,10 @@ const ConversationPanel = ({
               {isNewConversation && (
                 <NewConversationStart
                   onStartResearch={canEditDraft ? insertResearchPrompt : undefined}
+                  onPreviewResearch={canEditDraft ? setHoveredResearchPrompt : undefined}
                 />
               )}
               <div className="px-1 md:px-3">
-                <NotebookMemoryContinuationNotice session={activeSession} />
                 <ComposerNoticeSlot
                   draftConflict={
                     composerError === DISCUSSION_DRAFT_CONFLICT
@@ -2130,7 +2303,7 @@ const ConversationPanel = ({
                   handlers={noticeHandlers}
                   onDismiss={composerNotices.dismiss}
                   persistence={
-                    persistenceBlocked
+                    persistenceBlocked && !deliveryOwnsStorageNotice
                       ? {
                           role: persistenceChecking ? 'status' : 'alert',
                           level: persistenceChecking ? 'info' : 'error',
@@ -2270,7 +2443,7 @@ const ConversationPanel = ({
                       notebookReference || messageQueue.items.length > 0 || hasBookmarkEntry
                         ? 'relative -mb-8 min-h-[68px] items-start rounded-2xl bg-bg-200 pt-1 motion-safe:animate-in motion-safe:fade-in-0 motion-safe:slide-in-from-bottom-1 motion-safe:duration-200 motion-safe:ease-out'
                         : 'mb-2 min-h-9 items-center rounded-lg border border-border-200 bg-bg-000 shadow-card',
-                      ordinaryComposerBlocked && 'invisible pointer-events-none'
+                      ordinaryComposerCovered && 'invisible pointer-events-none'
                     )}
                   >
                     {activeSession &&
@@ -2329,7 +2502,6 @@ const ConversationPanel = ({
                     className={cn(
                       'relative -mb-8 rounded-2xl bg-bg-200 pb-8',
                       (imageComposerActive ||
-                        authenticationRequired ||
                         packageLocked ||
                         hasPendingPermission ||
                         pendingElicitation ||
@@ -2339,7 +2511,7 @@ const ConversationPanel = ({
                     )}
                   />
 
-                  {ordinaryComposerBlocked &&
+                  {visibleBlockingInteraction &&
                   !imageComposerActive &&
                   (!authenticationRequired || pendingElicitation?.continuationRecovery) ? (
                     <div
@@ -2574,8 +2746,8 @@ const ConversationPanel = ({
                         data-testid="ordinary-composer-form"
                         inert={ordinaryComposerBlocked || undefined}
                         className={cn(
-                          'relative z-10 flex flex-col gap-2 rounded-2xl border border-border-200 bg-bg-000 px-3 py-2',
-                          ordinaryComposerBlocked && 'invisible pointer-events-none'
+                          'relative z-10 flex flex-col gap-2 rounded-2xl border border-border-200 bg-bg-000 px-3 py-2 has-[>[data-dictation-mask]]:[&>:not([data-dictation-mask])]:[interactivity:inert]',
+                          ordinaryComposerCovered && 'invisible pointer-events-none'
                         )}
                         data-specialist-color={specialistComposerColor}
                         onSubmit={(event) => event.preventDefault()}
@@ -2643,12 +2815,13 @@ const ConversationPanel = ({
                                 context={activeSession.runtimeContext}
                               />
                             ) : null}
-                            {pdfContext.bindings.length > 0 ? (
+                            {pdfContext.bindings.length > 0 ||
+                            pdfContext.automaticAttachmentCount > 0 ? (
                               <div
                                 data-testid="pdf-context-bar"
                                 className={composerContextRowClassName}
                               >
-                                {activeSession ? (
+                                {activeSession && pdfContext.bindings.length > 0 ? (
                                   <ReadingContextPicker
                                     projectId={activeSession.projectId}
                                     linkedSources={pdfContext.bindings.flatMap((binding) =>
@@ -2707,7 +2880,7 @@ const ConversationPanel = ({
                                       return (
                                         <span
                                           key={binding.bindingId}
-                                          className="flex min-w-0 max-w-56 shrink items-center rounded-lg bg-bg-200 text-text-100"
+                                          className="flex min-w-0 max-w-56 shrink-0 items-center rounded-lg bg-bg-200 text-text-100"
                                         >
                                           <Tooltip>
                                             <TooltipTrigger asChild>
@@ -2781,98 +2954,85 @@ const ConversationPanel = ({
                                         </span>
                                       )
                                     })}
+                                    {pdfContext.automaticAttachmentCount > 0 ? (
+                                      <div
+                                        data-testid="automatic-reading-suggestion"
+                                        className="flex shrink-0 items-center gap-1 rounded-lg border border-dashed border-primary/40 bg-primary/5 px-1 text-text-100"
+                                      >
+                                        {pdfContext.automaticAttachments.map((attachment) => (
+                                          <Tooltip key={attachment.id}>
+                                            <TooltipTrigger asChild>
+                                              <span
+                                                tabIndex={0}
+                                                className="flex min-w-0 max-w-56 shrink-0 items-center gap-1.5 rounded-md px-1 py-1 focus-visible:keyboard-focus focus-visible:-outline-offset-2"
+                                              >
+                                                <FileTypeIcon
+                                                  name={attachment.name}
+                                                  mimeType="application/pdf"
+                                                  className="size-4 rounded-none border-0 bg-transparent p-0"
+                                                />
+                                                <ExtensionPreservingFileName
+                                                  name={attachment.name}
+                                                  className="min-w-0 text-[12px] font-medium leading-4"
+                                                />
+                                              </span>
+                                            </TooltipTrigger>
+                                            <TooltipContent side="top">
+                                              {attachment.name}
+                                              <p>
+                                                {pdfContext.isPending
+                                                  ? t('Linking PDFs…')
+                                                  : t('{{count}} PDFs will be linked when sent', {
+                                                      count: pdfContext.automaticAttachmentCount,
+                                                      defaultValue_one:
+                                                        '{{count}} PDF will be linked when sent'
+                                                    })}
+                                              </p>
+                                            </TooltipContent>
+                                          </Tooltip>
+                                        ))}
+                                        <span
+                                          role="status"
+                                          className="flex shrink-0 items-center gap-1.5 px-1 text-[11px] leading-4 text-text-300"
+                                        >
+                                          {pdfContext.isPending ? (
+                                            <Loader2
+                                              className="size-3 animate-spin motion-reduce:animate-none"
+                                              aria-hidden="true"
+                                            />
+                                          ) : null}
+                                          {pdfContext.isPending
+                                            ? t('Linking PDFs…')
+                                            : t('Link on send')}
+                                        </span>
+
+                                        <Tooltip>
+                                          <TooltipTrigger asChild>
+                                            <button
+                                              type="button"
+                                              aria-label={t('Keep as attachments')}
+                                              disabled={pdfContext.isPending}
+                                              onClick={dismissAutomaticReading}
+                                              className={cn(
+                                                'flex size-6 shrink-0 items-center justify-center rounded-md text-text-300 hover:bg-bg-200 hover:text-text-000 active:translate-y-px focus-visible:keyboard-focus motion-reduce:active:translate-y-0',
+                                                composerInteractiveTransitionClassName
+                                              )}
+                                            >
+                                              <X
+                                                className="size-3.5"
+                                                strokeWidth={2.2}
+                                                aria-hidden="true"
+                                              />
+                                            </button>
+                                          </TooltipTrigger>
+                                          <TooltipContent side="top">
+                                            {t('Keep as attachments')}
+                                          </TooltipContent>
+                                        </Tooltip>
+                                      </div>
+                                    ) : null}
                                   </TooltipProvider>
                                 </div>
-                              </div>
-                            ) : null}
-                            {pdfContext.automaticAttachmentCount > 0 ? (
-                              <div
-                                data-testid="automatic-reading-suggestion"
-                                className={composerContextRowClassName}
-                              >
-                                <div className="flex h-7 shrink-0 items-center gap-1 px-1.5">
-                                  <BookOpen
-                                    className="size-4 shrink-0 text-primary"
-                                    strokeWidth={2}
-                                    aria-hidden="true"
-                                  />
-                                  <span className="text-[12px] font-medium leading-4 text-text-000">
-                                    {t('Reading')}
-                                  </span>
-                                </div>
-                                <TooltipProvider>
-                                  <div className="flex min-w-0 flex-1 gap-1 overflow-x-auto">
-                                    {pdfContext.automaticAttachments.map((attachment) => (
-                                      <Tooltip key={attachment.id}>
-                                        <TooltipTrigger asChild>
-                                          <span
-                                            tabIndex={0}
-                                            className="flex min-w-0 max-w-56 shrink-0 items-center gap-1.5 rounded-lg bg-bg-200 px-2 py-1 text-text-300 focus-visible:keyboard-focus"
-                                          >
-                                            <FileTypeIcon
-                                              name={attachment.name}
-                                              mimeType="application/pdf"
-                                              className="size-4 rounded-none border-0 bg-transparent p-0"
-                                            />
-                                            <ExtensionPreservingFileName
-                                              name={attachment.name}
-                                              className="min-w-0 text-[12px] font-medium leading-4"
-                                            />
-                                          </span>
-                                        </TooltipTrigger>
-                                        <TooltipContent side="top">
-                                          {attachment.name}
-                                          <p>
-                                            {pdfContext.isPending
-                                              ? t('Linking PDFs…')
-                                              : t('{{count}} PDFs will be linked when sent', {
-                                                  count: pdfContext.automaticAttachmentCount,
-                                                  defaultValue_one:
-                                                    '{{count}} PDF will be linked when sent'
-                                                })}
-                                          </p>
-                                        </TooltipContent>
-                                      </Tooltip>
-                                    ))}
-                                  </div>
-                                </TooltipProvider>
-                                <span
-                                  role="status"
-                                  className="flex shrink-0 items-center gap-1.5 px-1 text-[11px] leading-4 text-text-300"
-                                >
-                                  {pdfContext.isPending ? (
-                                    <Loader2
-                                      className="size-3 animate-spin motion-reduce:animate-none"
-                                      aria-hidden="true"
-                                    />
-                                  ) : null}
-                                  {pdfContext.isPending ? t('Linking PDFs…') : t('Link on send')}
-                                </span>
-                                <TooltipProvider>
-                                  <Tooltip>
-                                    <TooltipTrigger asChild>
-                                      <button
-                                        type="button"
-                                        aria-label={t('Keep as attachments')}
-                                        disabled={pdfContext.isPending}
-                                        onClick={dismissAutomaticReading}
-                                        className={cn(
-                                          'relative flex size-7 shrink-0 items-center justify-center rounded-lg text-text-300 before:absolute before:-inset-2 hover:bg-bg-200 hover:text-text-000 active:translate-y-px focus-visible:keyboard-focus motion-reduce:active:translate-y-0',
-                                          composerInteractiveTransitionClassName
-                                        )}
-                                      >
-                                        <X
-                                          className="size-3.5"
-                                          strokeWidth={2.2}
-                                          aria-hidden="true"
-                                        />
-                                      </button>
-                                    </TooltipTrigger>
-                                    <TooltipContent side="top">
-                                      {t('Keep as attachments')}
-                                    </TooltipContent>
-                                  </Tooltip>
-                                </TooltipProvider>
                               </div>
                             ) : null}
                           </div>
@@ -3163,6 +3323,8 @@ const ConversationPanel = ({
                           <div className="relative min-w-0 flex-1">
                             {/* Draft editing waits for persistence hydration to avoid targeting the wrong session. */}
                             <ComposerEditor
+                              editorHandleRef={composerEditorHandleRef}
+                              dictationRef={dictationEditor}
                               className={isNewConversation ? 'min-h-20' : undefined}
                               doc={draftDoc}
                               onDocChange={onValidatedDraftDocChange}
@@ -3190,6 +3352,11 @@ const ConversationPanel = ({
                                   shortcut: globalSearchShortcut
                                 }
                               )}
+                              previewText={
+                                isNewConversation && canEditDraft && hoveredResearchPrompt
+                                  ? plainTextFromTemplate(hoveredResearchPrompt)
+                                  : undefined
+                              }
                               ariaLabel={t('Ask anything')}
                               allowedSkillIds={allowedSkillIds}
                               onSelectWslSetup={() => void handleWslSetupCommand()}
@@ -3214,7 +3381,10 @@ const ConversationPanel = ({
                             />
                           </div>
 
-                          <div className="flex flex-wrap items-center gap-1">
+                          <div
+                            data-composer-toolbar=""
+                            className="relative flex flex-wrap items-center gap-1 has-[>[data-dictation-bar]]:[&>:not([data-dictation-bar])]:invisible"
+                          >
                             {/* The + button opens a dropdown for attachments and session actions. */}
                             <DropdownMenu>
                               <>
@@ -3604,7 +3774,7 @@ const ConversationPanel = ({
                             />
 
                             {/* Reserve the icon width when wrapping; grow only as wide as the picker. */}
-                            <div className="flex min-w-0 max-w-max flex-[1_1_3.75rem] justify-end empty:hidden">
+                            <div className="flex min-w-0 max-w-max flex-[1_1_2rem] justify-end empty:hidden">
                               <ComposerModelPicker
                                 configuration={modelConfiguration}
                                 unavailable={modelUnavailable}
@@ -3612,6 +3782,18 @@ const ConversationPanel = ({
                                 onChange={changeModelConfiguration}
                               />
                             </div>
+
+                            {canEditLocalDraft &&
+                              isDesktopRenderer() &&
+                              window.api.localModels?.transcribe && (
+                                <ComposerDictation
+                                  key={dictationScope}
+                                  target={dictationTarget}
+                                  editor={dictationEditor}
+                                  doc={draftDoc}
+                                  onBusyChange={setDictating}
+                                />
+                              )}
 
                             <Popover
                               open={specialistUnavailableOpen}
@@ -3863,13 +4045,26 @@ const ConversationPanel = ({
                                   </SplitButton>
                                 </>
                               )}
-                              <PopoverContent
+                              <PopoverPanel
                                 side="top"
                                 align="end"
-                                sideOffset={12}
+                                sideOffset={18}
                                 collisionPadding={16}
-                                className="w-80 max-w-[calc(100vw-2rem)] p-4"
+                                className="w-80 max-w-[calc(100vw-2rem)]"
                                 aria-label={t('This Specialist is no longer available')}
+                                footer={
+                                  <Button
+                                    type="button"
+                                    size="xs"
+                                    className="h-auto min-h-6 max-w-full whitespace-normal focus-visible:transition-none"
+                                    onClick={() => {
+                                      setSpecialistNoticeTarget(undefined)
+                                      setAgentControlsOpenRequest((request) => request + 1)
+                                    }}
+                                  >
+                                    {t('Choose Specialist')}
+                                  </Button>
+                                }
                                 onOpenAutoFocus={(event) => event.preventDefault()}
                                 onCloseAutoFocus={(event) => event.preventDefault()}
                                 onInteractOutside={(event) => {
@@ -3891,18 +4086,9 @@ const ConversationPanel = ({
                                 }}
                               >
                                 <SpecialistUnavailableNotice
-                                  onChoose={() => {
-                                    setSpecialistNoticeTarget(undefined)
-                                    setAgentControlsOpenRequest((request) => request + 1)
-                                  }}
                                   onDismiss={() => setSpecialistNoticeTarget(undefined)}
                                 />
-                                <PopoverPrimitive.Arrow
-                                  width={12}
-                                  height={6}
-                                  className="fill-popover"
-                                />
-                              </PopoverContent>
+                              </PopoverPanel>
                             </Popover>
                             {hasRunningSubagents && !rootTurnBusy ? (
                               <>

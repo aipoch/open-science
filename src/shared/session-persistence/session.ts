@@ -252,6 +252,8 @@ export type PersistedChatSession = {
   // either the full completed active Branch (for an interrupted control operation) or only history
   // before an interrupted prompt. The interrupted prompt itself is never replayed.
   pendingHistoryReplay?: PersistedPendingHistoryReplay
+  // Null records an outstanding approval whose original destination is unknown.
+  codexHistoryReplayDestination?: string | null
   // The selected Branch has not yet been accepted by the provider. Resuming its old identity
   // must reset that context before replaying the selected history, including after a restart.
   branchContextResetRequired?: boolean
@@ -335,6 +337,7 @@ export type SessionConflictRebaseField =
   | 'pinned'
 
 export type SaveSessionOptions = {
+  sendAttempt?: import('../send-attempt-diagnostics').SendAttemptIdentity
   // Recovery retries must not overwrite an authority that changed after the user's review.
   expectedRevision?: number
   runtimeWriterToken?: string

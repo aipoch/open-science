@@ -1,5 +1,15 @@
 import { createHash } from 'node:crypto'
-import { mkdir, mkdtemp, open, readFile, readdir, rm, symlink, writeFile } from 'node:fs/promises'
+import {
+  mkdir,
+  mkdtemp,
+  open,
+  readFile,
+  readdir,
+  rm,
+  stat,
+  symlink,
+  writeFile
+} from 'node:fs/promises'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 
@@ -213,7 +223,9 @@ const setup = (
     ocrModels,
     engine,
     dataRoot: () => root,
-    acquireWriter: modelOwner ? acquireDataRootWriter : acquireWriter
+    acquireWriter: modelOwner ? acquireDataRootWriter : acquireWriter,
+    // Startup recovery has dedicated tests; keep writer accounting here deterministic.
+    recoverStagingOnStart: false
   })
   owners.push(owner)
   return {
@@ -1210,3 +1222,118 @@ it.each(['upload-version', 'artifact-version'] as const)(
     ).rejects.toThrow('LINKED_PDF_UNAVAILABLE')
   }
 )
+
+describe('staging ownership recovery', () => {
+  const stagingRoot = (): string => join(root, 'pdf-structure', 'v1', 'staging')
+  const ownDirectory = async (
+    name: string,
+    receipt: Record<string, unknown> | undefined
+  ): Promise<string> => {
+    const directory = join(stagingRoot(), name)
+    await mkdir(directory, { recursive: true })
+    if (receipt)
+      await writeFile(
+        join(directory, '.owner.json'),
+        JSON.stringify({
+          schemaVersion: 1,
+          kind: 'job',
+          instanceId: '11111111-1111-4111-8111-111111111111',
+          hostPid: 101,
+          worker: { pid: 102 },
+          createdAt: new Date(0).toISOString(),
+          ...receipt
+        })
+      )
+    await writeFile(join(directory, 'input.pdf'), content)
+    return directory
+  }
+  const instanceId = '22222222-2222-4222-8222-222222222222'
+  const engineWithPid = (
+    runs: Array<{ request: Parameters<PdfStructureEngine['start']>[0] }>
+  ): { engine: PdfStructureEngine; output: Deferred<unknown> } => {
+    const output = deferred<unknown>()
+    const engine: PdfStructureEngine = {
+      describe: async () => ({ fingerprint, modelRevision: 'revision-1' }),
+      start: vi.fn((request) => {
+        runs.push({ request })
+        return { result: output.promise, thumbnails: new Map(), pid: 4242, stop: async () => {} }
+      })
+    }
+    return { engine, output }
+  }
+  const create = (
+    engine: PdfStructureEngine,
+    alive: (pid: number) => boolean,
+    recoverStagingOnStart = true
+  ): ReturnType<typeof createPdfStructureOwner> => {
+    const owner = createPdfStructureOwner({
+      sources: authority,
+      models: {
+        acquireUse: async () => ({ revision: 'revision-1', assets: [], release: () => undefined })
+      },
+      engine,
+      dataRoot: () => root,
+      acquireWriter: () => () => undefined,
+      staging: { instanceId, hostPid: process.pid, isAlive: alive },
+      recoverStagingOnStart
+    })
+    owners.push(owner)
+    return owner
+  }
+
+  it('writes an owner receipt with the worker pid and removes it with the job', async () => {
+    const runs: Array<{ request: Parameters<PdfStructureEngine['start']>[0] }> = []
+    const { engine, output } = engineWithPid(runs)
+    const owner = create(engine, () => true, false)
+    const handle = owner.acquire(reading, [1])
+    await vi.waitFor(() => expect(runs).toHaveLength(1), { timeout: 5000 })
+    const receiptPath = join(runs[0].request.inputPath, '..', '.owner.json')
+    await vi.waitFor(async () =>
+      expect(JSON.parse(await readFile(receiptPath, 'utf8'))).toMatchObject({
+        schemaVersion: 1,
+        kind: 'job',
+        instanceId,
+        hostPid: process.pid,
+        worker: { pid: 4242 }
+      })
+    )
+    if (process.platform !== 'win32') expect((await stat(receiptPath)).mode & 0o777).toBe(0o600)
+    output.resolve(resultFor(runs[0].request.identity))
+    await expect(handle.result).resolves.toMatchObject({ processedPages: [1] })
+    expect(await readdir(stagingRoot())).toEqual([])
+  })
+
+  it('sweeps dead-owner staging on startup and keeps everything unproven', async () => {
+    const dead = await ownDirectory('job-dead01', {})
+    await mkdir(join(dead, 'extractor', 'geometry'), { recursive: true })
+    await writeFile(join(dead, 'extractor', 'geometry', 'probe.json'), '{}')
+    const own = await ownDirectory('job-own001', { instanceId })
+    const liveHost = await ownDirectory('job-live01', { hostPid: 7 })
+    const liveWorker = await ownDirectory('job-live02', { worker: { pid: 7 } })
+    const starting = await ownDirectory('job-start1', { worker: 'starting' })
+    const legacy = await ownDirectory('job-legacy', undefined)
+    const unexpected = await ownDirectory('job-extra1', {})
+    await writeFile(join(unexpected, 'notes.txt'), 'keep')
+    const runs: Array<{ request: Parameters<PdfStructureEngine['start']>[0] }> = []
+    create(engineWithPid(runs).engine, (pid) => pid === 7)
+    await vi.waitFor(async () => expect(await readdir(stagingRoot())).not.toContain('job-dead01'))
+    expect((await readdir(stagingRoot())).sort()).toEqual(
+      ['job-extra1', 'job-legacy', 'job-live01', 'job-live02', 'job-own001', 'job-start1'].sort()
+    )
+    for (const directory of [own, liveHost, liveWorker, starting, legacy, unexpected])
+      expect(await readFile(join(directory, 'input.pdf'))).toEqual(content)
+    expect(await readFile(join(unexpected, 'notes.txt'), 'utf8')).toBe('keep')
+  })
+
+  it('clears dead-owner staging on explicit clear and reports live staging', async () => {
+    await ownDirectory('job-dead01', {})
+    const live = await ownDirectory('job-live01', { hostPid: 7 })
+    const owner = create(engineWithPid([]).engine, (pid) => pid === 7, false)
+    const report = await owner.clearCache()
+    expect(report.removedBytes).toBe(content.length)
+    expect(report.retained).toEqual([
+      { entry: live, reason: 'Staging owner process is still running.' }
+    ])
+    expect(await readdir(stagingRoot())).toEqual(['job-live01'])
+  })
+})

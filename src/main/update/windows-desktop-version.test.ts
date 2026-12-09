@@ -1,4 +1,4 @@
-import { spawn } from 'node:child_process'
+import { spawn, type ChildProcess } from 'node:child_process'
 import { createHash } from 'node:crypto'
 import {
   mkdir,
@@ -6,20 +6,20 @@ import {
   readFile,
   readdir,
   realpath,
+  rename,
   rm,
-  utimes,
   writeFile
 } from 'node:fs/promises'
 import { tmpdir } from 'node:os'
-import { join } from 'node:path'
+import { dirname, join } from 'node:path'
 import { expect, it, vi } from 'vitest'
-import { UpdateLifecycleError } from '../../shared/update'
-import * as windowsProcesses from '../windows-process-query'
 import {
   applyPreparedWindowsUpdate,
-  checkColdLaunchOccupancy,
+  claimWindowsDesktopVersion,
+  launchRequestedWindowsUpdate,
   preparedWindowsUpdateId,
   readPreparedWindowsUpdate,
+  readWindowsInstallerRetry,
   reclaimInstalledWindowsUpdates,
   stageWindowsDesktopVersion,
   startWindowsUpdateSupervisor
@@ -31,7 +31,7 @@ vi.mock('node:child_process', async (original) => {
   return { ...actual, execFile: extract, spawn: vi.fn(actual.spawn) }
 })
 
-it('hands a staged update to the supervisor only after a cached live holder is rechecked', async ({
+it('hands a staged update to the supervisor despite a cached blocker from an older client', async ({
   onTestFinished
 }) => {
   const root = await mkdtemp(join(tmpdir(), 'prepared-launch-'))
@@ -51,53 +51,127 @@ it('hands a staged update to the supervisor only after a cached live holder is r
   const sha512 = createHash('sha512').update('downloaded fixture').digest('base64')
   const current = '1.3.3'
   await writeFile(join(pending, 'update-info.json'), JSON.stringify({ fileName, sha512 }))
-  extract.mockImplementationOnce((_exe, _args, _options, done) => done(null, ''))
-  await stageWindowsDesktopVersion({
-    state: 'ready',
+  const status = {
+    state: 'ready' as const,
     current,
     latest: '1.3.4',
     artifactSha512: sha512,
     localPath: join(pending, fileName)
-  })
+  }
+  await writeFile(status.localPath, 'downloaded fixture')
+  extract.mockImplementationOnce((_exe, _args, _options, done) => done(null, ''))
+  await stageWindowsDesktopVersion(status)
   const id = preparedWindowsUpdateId(await realpath(process.execPath), sha512)
   const marker = join(root, 'cache', 'open-science-prepared', id, 'occupant-123-456')
   await writeFile(marker, '')
-  vi.spyOn(windowsProcesses, 'windowsProcessStartTicks').mockReturnValue('456')
-  const checkOccupancy = vi.fn(async () => {})
-  const apply = (): Promise<boolean> =>
-    applyPreparedWindowsUpdate({ current, enabled: async () => true, checkOccupancy })
   const actual = await vi.importActual<typeof import('node:child_process')>('node:child_process')
-  vi.mocked(spawn)
-    .mockClear()
-    .mockImplementationOnce((_exe, _args, options) =>
-      actual.spawn(
-        process.execPath,
-        ['-e', "require('node:fs').writeFileSync(process.env.OPEN_SCIENCE_UPDATE_ACK, '')"],
-        {
-          env: options.env,
-          windowsHide: true,
-          stdio: 'ignore'
-        }
-      )
+  const acknowledge = (env: NodeJS.ProcessEnv | undefined): ChildProcess =>
+    actual.spawn(
+      process.execPath,
+      ['-e', "require('node:fs').writeFileSync(process.env.OPEN_SCIENCE_UPDATE_ACK, '')"],
+      { env, windowsHide: true, stdio: 'ignore' }
     )
-  expect(await apply()).toBe(false)
-  expect(checkOccupancy).not.toHaveBeenCalled()
+  const supervisorScript = (args: readonly string[]): string => {
+    const encoded = /-EncodedCommand ([A-Za-z0-9+/=]+)"/.exec(args.join(' '))
+    return Buffer.from(encoded?.[1] ?? '', 'base64').toString('utf16le')
+  }
+  const apply = (): Promise<boolean> =>
+    applyPreparedWindowsUpdate({ current, enabled: async () => true })
+  vi.mocked(spawn).mockClear()
+  expect(await applyPreparedWindowsUpdate({ current, enabled: async () => false })).toBe(false)
   expect(spawn).not.toHaveBeenCalled()
-
-  const old = new Date(Date.now() - 60_000)
-  await utimes(marker, old, old)
+  vi.mocked(spawn).mockImplementationOnce(() => {
+    throw new Error('Supervisor unavailable')
+  })
+  // Continue startup when the installer cannot take over. The unclaimed update can be retried.
+  expect(await apply()).toBe(false)
+  vi.mocked(spawn).mockImplementationOnce((_exe, args, options) => {
+    expect(supervisorScript(args)).toContain(
+      "Start-Process -FilePath $file -ArgumentList '--updated /currentuser'"
+    )
+    return acknowledge(options.env)
+  })
   expect(await apply()).toBe(true)
-  expect(checkOccupancy).toHaveBeenCalledOnce()
   expect(spawn).toHaveBeenCalledWith(
     expect.any(String),
     expect.any(Array),
     expect.objectContaining({
+      detached: false,
+      windowsHide: true,
       env: expect.objectContaining({
         OPEN_SCIENCE_PREPARED_ID: id,
         OPEN_SCIENCE_UPDATE_VERSION: '1.3.4'
       })
     })
   )
+  // The SDK installer can be cancelled after the desktop has exited. Its handoff must
+  // consume the same cold-start receipt without removing the SDK's retryable package.
+  vi.mocked(spawn).mockImplementationOnce((_exe, args, options) => {
+    expect(options.env?.OPEN_SCIENCE_UPDATE_OPERATION).toBeUndefined()
+    expect(supervisorScript(args)).toContain("else { '--updated /currentuser' }")
+    return acknowledge(options.env)
+  })
+  expect(await launchRequestedWindowsUpdate(status)).toBe(true)
+  expect(await apply()).toBe(false)
+  expect(spawn).toHaveBeenCalledTimes(3)
+  expect(JSON.parse(await readFile(join(pending, 'update-info.json'), 'utf8'))).toEqual({
+    fileName,
+    sha512
+  })
+  expect(await readFile(status.localPath, 'utf8')).toBe('downloaded fixture')
+  extract.mockImplementationOnce((_exe, _args, _options, done) => done(null, ''))
+  expect(await readWindowsInstallerRetry(current)).toMatchObject({
+    ...status,
+    retryInstallation: true
+  })
+  expect(await readWindowsInstallerRetry(status.latest)).toBeUndefined()
+  extract.mockImplementationOnce((_exe, _args, _options, done) =>
+    done(new Error('Invalid signature'))
+  )
+  expect(await readWindowsInstallerRetry(current)).toBeUndefined()
+
+  // A legacy timeout can reuse the cached download, but only on explicit retry.
+  await rename(
+    join(dirname(marker), 'installing.json'),
+    join(dirname(marker), 'scan-timed-out.json')
+  )
+  await stageWindowsDesktopVersion(status)
+  expect(await apply()).toBe(false)
+  extract.mockImplementationOnce((_exe, _args, _options, done) => done(null, ''))
+  expect(await readWindowsInstallerRetry(current)).toMatchObject({
+    ...status,
+    retryInstallation: true
+  })
+  expect(spawn).toHaveBeenCalledTimes(3)
+
+  // Cancelling during extraction must leave no receipt for a subsequent cold launch.
+  await rm(dirname(marker), { recursive: true })
+  const cancel = Promise.withResolvers<() => void>()
+  extract.mockImplementationOnce((_exe, _args, _options, done) =>
+    cancel.resolve(() => done(null, ''))
+  )
+  let currentTransfer = true
+  const cancelled = stageWindowsDesktopVersion(status, () => currentTransfer)
+  const finishCancelled = await cancel.promise
+  currentTransfer = false
+  finishCancelled()
+  await cancelled
+  expect(await readPreparedWindowsUpdate(pending, process.execPath, current)).toBeUndefined()
+
+  // Reverse the order: finish an in-flight extraction after the explicit handoff.
+  const extracting = Promise.withResolvers<() => void>()
+  extract.mockImplementationOnce((_exe, _args, _options, done) =>
+    extracting.resolve(() => done(null, ''))
+  )
+  const staging = stageWindowsDesktopVersion(status)
+  const finish = await extracting.promise
+  await claimWindowsDesktopVersion(status)
+  finish()
+  await staging
+  await stageWindowsDesktopVersion(status)
+  expect(await readPreparedWindowsUpdate(pending, process.execPath, current)).toBeUndefined()
+  expect(await apply()).toBe(false)
+  expect(spawn).toHaveBeenCalledTimes(3)
 })
 
 it.runIf(process.platform === 'win32')(
@@ -161,69 +235,22 @@ it('selects the SDK package alongside a claimed older package and reclaims both 
   ).toBeUndefined()
   await reclaimInstalledWindowsUpdates(pending, executable, '1.1.0')
   expect(await readdir(root)).toHaveLength(2)
-  const started = Promise.withResolvers<AbortSignal>()
-  const lateScan = Promise.withResolvers<void>()
-  vi.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout'] })
-  try {
-    const allowed = checkColdLaunchOccupancy(stage, (signal) => {
-      started.resolve(signal)
-      return lateScan.promise
-    })
-    const signal = await started.promise
-    await vi.advanceTimersByTimeAsync(9_999)
-    expect(signal.aborted).toBe(false)
-    await vi.advanceTimersByTimeAsync(1)
-    expect(await allowed).toBe(false)
-    expect(signal.aborted).toBe(true)
-    lateScan.resolve()
-    // The next cold launch sees no ready receipt. Manual download/apply still owns its SDK cache.
-    expect(await read()).toBeUndefined()
-    expect(JSON.parse(await readFile(info, 'utf8'))).toEqual({ fileName: 'setup.exe', sha512 })
-  } finally {
-    vi.useRealTimers()
-  }
   await reclaimInstalledWindowsUpdates(pending, executable, '1.2.0')
   expect(await readdir(root)).toEqual([])
 })
 
-it('reuses only recent blocker observations and rechecks after expiry, exit or PID reuse', async ({
+it('reclaims only unpublished extraction directories whose owner process is gone', async ({
   onTestFinished
 }) => {
-  const stage = await mkdtemp(join(tmpdir(), 'prepared-holders-'))
-  onTestFinished(() => rm(stage, { recursive: true, force: true }))
-  const identities = new Map([
-    [3, '123'],
-    [4, '456']
-  ])
-  const starts = vi
-    .spyOn(windowsProcesses, 'windowsProcessStartTicks')
-    .mockImplementation((pid) => identities.get(pid))
-  onTestFinished(() => {
-    starts.mockRestore()
-  })
-  const busy = new UpdateLifecycleError('installation-busy', 'busy', {
-    phase: 'preparing',
-    runtime: 'running',
-    installation: 'unchanged',
-    detail: 'foreign-process',
-    canCancel: true,
-    canRecover: false,
-    canRetryInstall: false,
-    blockingProcesses: [{ pid: 3 }, { pid: 4 }]
-  })
-  const scan = vi.fn<() => Promise<void>>().mockRejectedValueOnce(busy).mockResolvedValue(undefined)
-  await expect(checkColdLaunchOccupancy(stage, scan)).rejects.toBe(busy)
-  expect(await checkColdLaunchOccupancy(stage, scan)).toBe(false)
-  identities.delete(3)
-  expect(await checkColdLaunchOccupancy(stage, scan)).toBe(false)
-  expect(scan).toHaveBeenCalledTimes(1)
-  const old = new Date(Date.now() - 60_000)
-  await utimes(join(stage, 'occupant-4-456'), old, old)
-  scan.mockRejectedValueOnce(busy)
-  await expect(checkColdLaunchOccupancy(stage, scan)).rejects.toBe(busy)
-  expect(await checkColdLaunchOccupancy(stage, scan)).toBe(false)
-  expect(scan).toHaveBeenCalledTimes(2)
-  identities.set(4, '789')
-  expect(await checkColdLaunchOccupancy(stage, scan)).toBe(true)
-  expect(scan).toHaveBeenCalledTimes(3)
+  const root = await mkdtemp(join(tmpdir(), 'prepared-sweep-'))
+  onTestFinished(() => rm(root, { recursive: true, force: true }))
+  const pending = join(root, 'pending')
+  const dead = 'prepare-2147483646-abc123'
+  const own = `prepare-${process.pid}-abc123`
+  const legacy = 'prepare-abc123'
+  for (const name of [dead, own, legacy]) await mkdir(join(pending, name), { recursive: true })
+  await writeFile(join(pending, dead, 'partial.bin'), 'x')
+  await writeFile(join(pending, 'setup.exe'), 'installer')
+  await reclaimInstalledWindowsUpdates(pending, process.execPath, '1.0.0')
+  expect((await readdir(pending)).sort()).toEqual([legacy, own, 'setup.exe'].sort())
 })

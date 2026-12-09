@@ -135,12 +135,12 @@ describe('resolveProviderReasoningEffortProfile', () => {
       {
         type: 'lab',
         modelCapabilities: {
-          'lab:deepseek-v4.1-flash': {
+          'team:deepseek-v4.1-flash': {
             reasoning_options: [{ type: 'effort', values: ['low', 'high', 'max'] }]
           }
         }
       },
-      'lab:deepseek-v4.1-flash',
+      'team:deepseek-v4.1-flash',
       { supported: true, slots: ['low', 'high', 'max', 'max', 'max'] }
     ],
     [
@@ -148,13 +148,13 @@ describe('resolveProviderReasoningEffortProfile', () => {
       {
         type: 'lab',
         modelCapabilities: {
-          'lab:longcat-2.5-free': { reasoning_options: [{ type: 'toggle' }] }
+          'team:longcat-2.5-free': { reasoning_options: [{ type: 'toggle' }] }
         }
       },
-      'lab:longcat-2.5-free',
+      'team:longcat-2.5-free',
       { supported: true, slots: ['none', 'high', 'high', 'high', 'high'] }
     ],
-    ['Lab model without capabilities', { type: 'lab' }, 'lab:unknown', { supported: false }],
+    ['Lab model without capabilities', { type: 'lab' }, 'team:unknown', { supported: false }],
     [
       'custom model preset',
       { type: 'custom', reasoningEffortPreset: 'none-high' },
@@ -166,6 +166,52 @@ describe('resolveProviderReasoningEffortProfile', () => {
       { type: 'custom' },
       'custom-model',
       { supported: true, slots: ['low', 'medium', 'high', 'xhigh', 'max'] }
+    ],
+    [
+      'local preset synced catalog reasoning levels when not overridden',
+      {
+        type: 'custom',
+        localModels: [{ id: 'openai/gpt-5.4' }],
+        modelCatalog: {
+          fetchedAt: 1,
+          models: [
+            {
+              id: 'openai/gpt-5.4',
+              reasoningEffort: {
+                supported: true,
+                values: ['minimal', 'low', 'medium', 'high', 'xhigh']
+              }
+            }
+          ]
+        }
+      },
+      'openai/gpt-5.4',
+      {
+        supported: true,
+        slots: ['minimal', 'low', 'medium', 'high', 'xhigh'],
+        exactValues: ['minimal', 'low', 'medium', 'high', 'xhigh']
+      }
+    ],
+    [
+      'local preset explicit off override over synced catalog reasoning levels',
+      {
+        type: 'custom',
+        localModels: [{ id: 'openai/gpt-5.4', reasoningEffortPreset: 'unsupported' }],
+        modelCatalog: {
+          fetchedAt: 1,
+          models: [
+            {
+              id: 'openai/gpt-5.4',
+              reasoningEffort: {
+                supported: true,
+                values: ['low', 'medium', 'high']
+              }
+            }
+          ]
+        }
+      },
+      'openai/gpt-5.4',
+      { supported: false }
     ],
     ['malformed official provider', { type: 'official' }, 'model', { supported: false }]
   ])('resolves the %s profile', (_name, provider, model, expected) => {

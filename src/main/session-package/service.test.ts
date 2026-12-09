@@ -1,3 +1,8 @@
+import { resolveSessionPackageWebPolicy } from './web-evidence'
+import { createSessionJobHistoryReader } from '../compute/job-repository'
+import { readImportedComputeJobs } from './stored-origin'
+import { operationReplaySource, sceneResearchEvidence } from '../research-video/replay-source'
+import { readFilmEvidence } from '../research-video/session-evidence'
 import sharp from 'sharp'
 import type { ImageTask, ImageTaskResult } from '../../shared/image-task'
 import { ImageTaskOwner } from '../image-model/tasks'
@@ -83,6 +88,120 @@ vi.mock('electron', () => ({
 
 const fixtures: Awaited<ReturnType<typeof createProvenanceTestFixture>>[] = []
 
+it('exports neutral package guidance with upstream installation links', async () => {
+  const source = await createProvenanceTestFixture()
+  fixtures.push(source)
+  initDataRoot(source.storageRoot)
+  await source.client.project.create({ data: { id: 'project-1', name: 'Research' } })
+  await new SessionRepository(source.storageRoot).saveSession({
+    id: 'session-1',
+    projectId: 'project-1',
+    title: 'Package guidance',
+    cwd: '',
+    status: 'idle',
+    messages: [],
+    createdAt: 1,
+    updatedAt: 2
+  })
+  const archive = join(source.storageRoot, 'guidance.science')
+  const exporter = new SessionPackageService({
+    storageRoot: source.storageRoot,
+    getClient: async () => source.client
+  })
+  try {
+    await exporter.exportTo({ projectId: 'project-1', sessionId: 'session-1' }, archive)
+    const expanded = join(source.storageRoot, 'guidance-expanded')
+    await readPackageArchive(archive, expanded)
+    const readme = await readFile(join(expanded, 'README.md'), 'utf8')
+    expect(readme).toContain("The user's request or an explicit host action determines the task.")
+    expect(readme).toContain('**Installation choices when Open-Science is missing**')
+    expect(readme).toContain('https://github.com/aipoch/open-science/')
+    expect(readme).not.toContain('treat opening the package as the task')
+    expect(readme).not.toContain('guch96/open-science')
+  } finally {
+    await exporter.close()
+  }
+})
+
+it.each([
+  {
+    change: 'different checksum',
+    actual: sha256('different bytes'),
+    reported: sha256('different bytes')
+  },
+  { change: 'unsafe checksum', actual: 'token=do-not-reflect', reported: '<redacted or missing>' }
+])(
+  'reports allowlisted RO-Crate metadata differences without reflecting package content: $change',
+  async ({ actual, reported }) => {
+    const source = await createProvenanceTestFixture()
+    fixtures.push(source)
+    initDataRoot(source.storageRoot)
+    await source.client.project.create({ data: { id: 'project-1', name: 'Research' } })
+    await new SessionRepository(source.storageRoot).saveSession({
+      id: 'session-1',
+      projectId: 'project-1',
+      title: 'Package metadata',
+      cwd: '',
+      status: 'idle',
+      messages: [],
+      createdAt: 1,
+      updatedAt: 2
+    })
+    const directory = source.storageRoot
+    const archive = join(directory, 'ro-crate-mismatch.science')
+    const exporter = new SessionPackageService({
+      storageRoot: directory,
+      getClient: async () => source.client
+    })
+    try {
+      await exporter.exportTo({ projectId: 'project-1', sessionId: 'session-1' }, archive)
+      const expanded = join(directory, 'ro-crate-mismatch-expanded')
+      await readPackageArchive(archive, expanded)
+      const document = JSON.parse(await readFile(join(expanded, 'ro-crate-metadata.json'), 'utf8'))
+      const readme = document['@graph'].find(
+        (entity: { '@id'?: string }) => entity['@id'] === 'README.md'
+      )
+      readme.sha256 = actual
+      await writeFile(join(expanded, 'ro-crate-metadata.json'), JSON.stringify(document))
+      const manifest = JSON.parse(await readFile(join(expanded, 'manifest.json'), 'utf8'))
+      const metadataIndex = manifest.inventory.findIndex(
+        (entry: { path: string }) => entry.path === 'ro-crate-metadata.json'
+      )
+      manifest.inventory[metadataIndex] = await packageEntry(
+        expanded,
+        'ro-crate-metadata.json',
+        'metadata'
+      )
+      await writeFile(join(expanded, 'manifest.json'), JSON.stringify(manifest))
+      await createTar({ cwd: expanded, file: archive, gzip: true }, [
+        'manifest.json',
+        'session.json',
+        'records.json',
+        'README.md',
+        'ro-crate-metadata.json'
+      ])
+      const service = new SessionPackageService({
+        storageRoot: directory,
+        getClient: async () => {
+          throw new Error('Application database must not be reached')
+        }
+      })
+      const expected = manifest.inventory.find(
+        (entry: { path: string }) => entry.path === 'README.md'
+      ).checksum
+      const pending = service.inspect(archive)
+      const result = expect(pending).rejects
+      await result.toThrow(
+        `RO-Crate metadata does not match the Session package. File: README.md; field: sha256; expected: ${expected}; actual: ${reported}.`
+      )
+      await result.not.toThrow('do-not-reflect')
+      await service.close()
+    } finally {
+      await exporter.close()
+    }
+  }
+)
+
 it('round-trips a compaction activity and its conversation through a science package', async () => {
   const source = await createProvenanceTestFixture()
   const target = await createProvenanceTestFixture()
@@ -162,6 +281,20 @@ it('round-trips a compaction activity and its conversation through a science pac
       }
     ])
     expect(session?.conversationGraph?.activities).toHaveLength(1)
+    // Non-log imports forward the retained archive, so startup reclamation must keep it.
+    const retained = join(
+      target.storageRoot,
+      'artifacts',
+      imported.projectId,
+      imported.sessionId,
+      '.session-package',
+      'source'
+    )
+    const retainedEntries = (await readdir(retained)).sort()
+    expect(retainedEntries).toContain('manifest.json')
+    await importer.recover({ collectDeletedPackages: true })
+    expect((await readdir(retained)).sort()).toEqual(retainedEntries)
+    expect((await importer.readOrigin(imported)).nativeLogOrigin).toBeUndefined()
   } finally {
     await Promise.all([exporter.close(), importer.close()])
   }
@@ -398,6 +531,39 @@ it('resumes historical export in a frame, verifies independent aliases and reuse
     expect((await importer.readOrigin(imported)).sourceManifest.requiredFeatures).toContain(
       'log-evidence'
     )
+    // Log-evidence imports keep verified metadata only; materialized evidence owns the bytes.
+    const evidence = join(
+      target.storageRoot,
+      'artifacts',
+      imported.projectId,
+      imported.sessionId,
+      '.session-package'
+    )
+    await expect(stat(join(evidence, 'source'))).rejects.toMatchObject({ code: 'ENOENT' })
+    expect((await readdir(join(evidence, 'origin-metadata'))).sort()).toEqual([
+      'manifest.json',
+      'records.json'
+    ])
+    expect(await readdir(join(target.storageRoot, 'session-package-imports'))).toEqual([])
+    const reexported = join(target.storageRoot, 'reexported.science')
+    await importer.exportTo(imported, reexported)
+    const reimported = await importer.importFrom(reexported)
+    const reorigin = await importer.readOrigin(reimported)
+    expect(reorigin.nativeLogOrigin).toBe(true)
+    expect(reorigin.sourceManifest.requiredFeatures).toContain('log-evidence')
+    // Earlier builds retained the archive as source/. Startup reclaims it for proven log imports.
+    await mkdir(join(evidence, 'source', 'objects'), { recursive: true })
+    await writeFile(join(evidence, 'source', 'objects', 'duplicate'), 'retained bytes')
+    await importer.recover({ collectDeletedPackages: true })
+    await expect(stat(join(evidence, 'source'))).rejects.toMatchObject({ code: 'ENOENT' })
+    await importer.recover({ collectDeletedPackages: true })
+    expect((await importer.readOrigin(imported)).nativeLogOrigin).toBe(true)
+    // Forking a log import exports natively and never reads the reclaimed archive.
+    const forked = await importer.fork(imported)
+    const refork = await importer.fork(forked)
+    expect((await importer.readOrigin(refork)).sourceManifest.requiredFeatures).toContain(
+      'log-evidence'
+    )
   } finally {
     await exporter.close()
     await importer.close()
@@ -505,6 +671,24 @@ it('activates project accounting for imported logs with no generation objects', 
     const first = JSON.parse(await readFile(join(retries, allocation), 'utf8'))
     await importer.recover()
     expect(await readdir(retries)).toEqual([])
+    // Committed recovery finishes without moving the archive objects into the evidence scope.
+    await expect(
+      stat(
+        join(
+          target.storageRoot,
+          'artifacts',
+          first.projectId,
+          first.sessionId,
+          '.session-package',
+          'source'
+        )
+      )
+    ).rejects.toMatchObject({ code: 'ENOENT' })
+    expect(await readdir(join(target.storageRoot, 'session-package-imports'))).toEqual([])
+    expect(
+      (await importer.readOrigin({ projectId: first.projectId, sessionId: first.sessionId }))
+        .nativeLogOrigin
+    ).toBe(true)
     const { SessionProjectionRepository } = await import('../session-persistence/projection')
     const sessions = new SessionRepository(
       target.storageRoot,
@@ -784,7 +968,7 @@ it('resolves a copying file name once across progress chunks', async () => {
   expect(new Set(counts).size).toBe(1)
 })
 
-it.each(['native', 'forward'] as const)(
+it.each(['native', 'forward', 'damaged import'] as const)(
   'imports a %s compact package with required duplicate evidence and the same safe selection',
   async (path) => {
     const source = await createProvenanceTestFixture()
@@ -833,10 +1017,35 @@ it.each(['native', 'forward'] as const)(
     })
     try {
       let identity = { projectId: 'project-1', sessionId: 'session-1' }
-      if (path === 'forward') {
+      const requiredCopies: string[] = []
+      if (path !== 'native') {
         const complete = join(source.storageRoot, 'full.science')
         await exporter.exportTo(identity, complete)
         identity = await importer.importFrom(complete)
+        if (path === 'damaged import') {
+          const origin = await importer.readOrigin(identity)
+          const retained = join(
+            target.storageRoot,
+            'artifacts',
+            identity.projectId,
+            identity.sessionId,
+            '.session-package',
+            'source'
+          )
+          const object = (checksum: string): string =>
+            join(
+              retained,
+              origin.sourceManifest.inventory.find((entry) => entry.checksum === checksum)!.path
+            )
+          await fsPromises.unlink(object(requiredRow.checksum))
+          await writeFile(object(optionalRow.checksum), Buffer.alloc(Number(optionalRow.sizeBytes)))
+          for (const file of origin.files) {
+            const local = join(target.storageRoot, file.localStorageKey)
+            if (file.sourceChecksum === optionalRow.checksum) await writeFile(local, 'damaged')
+            if (file.sourceChecksum === requiredRow.checksum) requiredCopies.push(local)
+          }
+          await expect(importer.fork(identity)).rejects.toThrow()
+        }
       }
       const archive = join(source.storageRoot, `${path}-compact.science`)
       const choose = async (
@@ -845,9 +1054,9 @@ it.each(['native', 'forward'] as const)(
         expect(
           files.find((file) => file.storageKey === requiredRow.contentStorageKey)
         ).toMatchObject({ requiredForEvidence: true })
-        expect(
-          files.find((file) => file.storageKey === optionalRow.contentStorageKey)
-        ).toMatchObject({ requiredForEvidence: false })
+        const optionalFile = files.find((file) => file.storageKey === optionalRow.contentStorageKey)
+        if (path === 'damaged import') expect(optionalFile).toBeUndefined()
+        else expect(optionalFile).toMatchObject({ requiredForEvidence: false })
         return files.filter((file) => !file.requiredForEvidence).map((file) => file.storageKey)
       }
       await (path === 'native' ? exporter : importer).exportTo(identity, archive, {
@@ -861,6 +1070,12 @@ it.each(['native', 'forward'] as const)(
       expect(receipt.sourceManifest.inventory.map((entry) => entry.storageKey)).toEqual(
         expect.arrayContaining([requiredRow.contentStorageKey, evidenceKey])
       )
+      if (path === 'damaged import') {
+        for (const copy of requiredCopies) await fsPromises.unlink(copy)
+        await expect(importer.exportTo(identity, archive)).rejects.toThrow(
+          'Required Session package evidence is unavailable.'
+        )
+      }
     } finally {
       await Promise.all([exporter.close(), importer.close()])
     }
@@ -1095,10 +1310,14 @@ it.each(['commit', 'rollback'] as const)(
         imported.projectId,
         imported.sessionId
       )
-      const filmEvidence = await new SessionPackageService({
-        storageRoot: target.storageRoot,
-        getClient: async () => client
-      }).readFilmEvidence(filmSession!)
+      const filmEvidence = await readFilmEvidence(
+        async () => client,
+        filmSession!,
+        createSessionJobHistoryReader(
+          async () => client,
+          (scope) => readImportedComputeJobs(target.storageRoot, scope)
+        )
+      )
       expect(filmEvidence.reviews[0]).toMatchObject({
         id: reviews[0].id,
         messageId: reviews[0].turnMessageId,
@@ -1755,6 +1974,36 @@ it(
       status: 'idle',
       createdAt: 1,
       updatedAt: 2,
+      activities: [
+        {
+          id: 'cancelled-fetch',
+          rawInput: { url: 'https://example.org/study' },
+          kind: 'tool',
+          title: 'Web Fetch',
+          status: 'failed',
+          appOwned: true,
+          toolDisposition: 'cancelled',
+          providerToolName: 'mcp__open_science_web__web_fetch',
+          promptMessageId: 'prompt-1',
+          eventIds: [],
+          sortIndex: 1,
+          createdAt: 1,
+          updatedAt: 2
+        },
+        {
+          id: 'notebook',
+          kind: 'tool',
+          title: 'Notebook',
+          status: 'completed',
+          providerToolName: 'mcp__open_science_notebook__repl_execute',
+          promptMessageId: 'prompt-1',
+          eventIds: [],
+          sortIndex: 2,
+          createdAt: 1,
+          updatedAt: 2,
+          rawOutput: { cursor: 'notebook-plot-position', value: 4 }
+        }
+      ],
       messages: [
         {
           id: 'prompt-1',
@@ -1841,7 +2090,9 @@ it(
     await new SessionPackageService({
       storageRoot: source.storageRoot,
       getClient: async () => source.client
-    }).exportTo({ projectId: 'project-1', sessionId: 'session-1' }, archive)
+    }).exportTo({ projectId: 'project-1', sessionId: 'session-1' }, archive, {
+      resolveWebPolicy: resolveSessionPackageWebPolicy
+    })
     const importer = new SessionPackageService({
       storageRoot: target.storageRoot,
       getClient: async () => target.client
@@ -1900,7 +2151,9 @@ it(
       evidence?.localChecksum
     )
     const forwarded = join(target.storageRoot, 'forwarded.science')
-    await importer.exportTo(imported, forwarded)
+    await importer.exportTo(imported, forwarded, {
+      resolveWebPolicy: resolveSessionPackageWebPolicy
+    })
     const forwardedImport = await importer.importFrom(forwarded)
     const forwardedOrigin = await importer.readOrigin(forwardedImport)
     expect(forwardedOrigin.sourceManifest).toEqual(origin.sourceManifest)
@@ -1925,7 +2178,31 @@ it('keeps terminal Task and Compute results as evidence without installing jobs 
     title: 'Task results',
     cwd: '',
     status: 'idle',
-    messages: [],
+    messages: [
+      {
+        id: 'prompt',
+        role: 'user',
+        content: 'Count samples',
+        status: 'complete',
+        eventIds: [],
+        createdAt: 1,
+        updatedAt: 1
+      }
+    ],
+    activities: [
+      {
+        id: 'submission',
+        kind: 'tool',
+        title: 'Submit compute job',
+        status: 'completed',
+        promptMessageId: 'prompt',
+        rawOutput: { job_id: 'job-1' },
+        sortIndex: 1,
+        eventIds: [],
+        createdAt: 1,
+        updatedAt: 2
+      }
+    ],
     createdAt: 1,
     updatedAt: 2
   })
@@ -1959,6 +2236,12 @@ it('keeps terminal Task and Compute results as evidence without installing jobs 
       finishedAt: new Date(2)
     }
   })
+  const readInherited = vi.fn(async () => [])
+  const readOriginalJobs = createSessionJobHistoryReader(async () => source.client, readInherited)
+  expect(await readOriginalJobs({ projectId: 'project-1', id: 'session-1' })).toMatchObject([
+    { id: 'job-1', stdout: '42' }
+  ])
+  expect(readInherited).not.toHaveBeenCalled()
   const archive = join(source.storageRoot, 'tasks.science')
   await new SessionPackageService({
     storageRoot: source.storageRoot,
@@ -1974,15 +2257,7 @@ it('keeps terminal Task and Compute results as evidence without installing jobs 
     taskRuns: [{ status: 'completed', output: 'Task result' }],
     computeJobs: [{ status: 'success', stdout: '42' }]
   })
-  const importedSession = await new SessionRepository(target.storageRoot).loadSession(
-    imported.projectId,
-    imported.sessionId
-  )
-  const filmEvidence = await importer.readFilmEvidence(importedSession!)
-  expect(filmEvidence.jobs).toEqual([
-    expect.objectContaining({ status: 'success', text: expect.stringContaining('42') })
-  ])
-  expect(filmEvidence.jobs[0].id).toBe(origin.identities['job-1'] ?? 'job-1')
+  await fsPromises.unlink(archive)
   const fork = await importer.fork(imported)
   expect((await importer.readOrigin(fork)).history).toEqual(origin.history)
   const refork = await importer.fork(fork)
@@ -1990,6 +2265,23 @@ it('keeps terminal Task and Compute results as evidence without installing jobs 
     taskRuns: [{ status: 'completed', output: 'Task result' }],
     computeJobs: [{ status: 'success', stdout: '42' }]
   })
+  const readJobs = createSessionJobHistoryReader(
+    async () => target.client,
+    (scope) => readImportedComputeJobs(target.storageRoot, scope)
+  )
+  const sessions = new SessionRepository(target.storageRoot)
+  for (const scope of [imported, refork]) {
+    const session = (await sessions.loadSession(scope.projectId, scope.sessionId))!
+    const evidence = await readFilmEvidence(async () => target.client, session, readJobs)
+    expect(evidence.jobs).toHaveLength(1)
+    const replay = operationReplaySource(session, scope, evidence)
+    expect(replay.replay!.events.filter((event) => event.kind === 'remote-job')).toEqual([
+      expect.objectContaining({ status: 'success', text: expect.stringContaining('42') })
+    ])
+    expect(sceneResearchEvidence(session, scope, evidence)).toContainEqual(
+      expect.objectContaining({ text: expect.stringContaining('42') })
+    )
+  }
   await expect(new FileTaskRunJournal(target.storageRoot).load()).resolves.toEqual([])
   await expect(target.client.computeJob.count()).resolves.toBe(0)
 })
@@ -2056,17 +2348,19 @@ it('forwards the remapped frozen Compute input after deleting its source archive
     await fsPromises.rm(archive)
     const origin = await importer.readOrigin(child)
     expect(origin.sourceManifest.requiredFeatures).toContain('compute-log-evidence')
-    await fsPromises.rm(
-      join(
-        target.storageRoot,
-        'artifacts',
-        child.projectId,
-        child.sessionId,
-        '.session-package',
-        'source'
-      ),
-      { recursive: true }
-    )
+    // Log-evidence imports never retain the archive objects; forks and re-export use metadata.
+    await expect(
+      stat(
+        join(
+          target.storageRoot,
+          'artifacts',
+          child.projectId,
+          child.sessionId,
+          '.session-package',
+          'source'
+        )
+      )
+    ).rejects.toMatchObject({ code: 'ENOENT' })
     for (let hop = 0; hop < 2; hop++) {
       child = await importer.fork(child)
       const records = (await importer.readOrigin(child)).history!.computeJobs
@@ -3393,7 +3687,7 @@ it.each(['root', 'frame'] as const)(
             imported.projectId,
             imported.sessionId,
             '.session-package',
-            'source',
+            'origin-metadata',
             'manifest.json'
           )
         )
@@ -3517,7 +3811,7 @@ it.each(['root', 'frame'] as const)(
           imported.projectId,
           imported.sessionId,
           '.session-package',
-          'source',
+          'origin-metadata',
           'records.json'
         ),
         'utf8'
@@ -3532,17 +3826,18 @@ it.each(['root', 'frame'] as const)(
         .lineageBuilder
     })
     await fsPromises.rm(archive)
-    await fsPromises.rm(
-      join(
-        target.storageRoot,
-        'artifacts',
-        imported.projectId,
-        imported.sessionId,
-        '.session-package',
-        'source'
-      ),
-      { recursive: true }
-    )
+    await expect(
+      stat(
+        join(
+          target.storageRoot,
+          'artifacts',
+          imported.projectId,
+          imported.sessionId,
+          '.session-package',
+          'source'
+        )
+      )
+    ).rejects.toMatchObject({ code: 'ENOENT' })
     await importer.exportTo(imported, join(target.storageRoot, 'without-source.science'))
     const runs = await target.notebookRepository.readSessionRuns(
       imported.projectId,
@@ -4023,10 +4318,12 @@ it('exports duplicate Artifact Version bytes as one self-contained object', asyn
     })
   )
   const archive = join(source.storageRoot, 'deduplicated.science')
-  await new SessionPackageService({
+  const exporter = new SessionPackageService({
     storageRoot: source.storageRoot,
     getClient: async () => source.client
-  }).exportTo({ projectId: 'project-1', sessionId: 'session-1' }, archive)
+  })
+  const request = { projectId: 'project-1', sessionId: 'session-1' }
+  await exporter.exportTo(request, archive)
 
   const expanded = join(source.storageRoot, 'deduplicated')
   const manifest = await readPackageArchive(archive, expanded)
@@ -4044,6 +4341,33 @@ it('exports duplicate Artifact Version bytes as one self-contained object', asyn
   expect(new Set(entries.map((entry) => entry.checksum))).toEqual(
     new Set(rows.map((row) => row.checksum))
   )
+
+  // A second Version can claim the same digest while its source bytes have changed.
+  const duplicate = join(source.storageRoot, entries[1].storageKey!)
+  const changed = await readFile(duplicate)
+  changed[changed.length - 1] ^= 1
+  await writeFile(duplicate, changed)
+  try {
+    await exporter.exportTo(request, archive)
+    const recovered = await readPackageArchive(archive, join(source.storageRoot, 'recovered'))
+    expect(recovered.excludedFiles).toEqual([])
+    expect(
+      recovered.inventory.filter((entry) => contentStorageKeys.has(entry.storageKey!))
+    ).toHaveLength(2)
+    expect(await readFile(duplicate)).toEqual(changed)
+    await writeFile(join(source.storageRoot, entries[0].storageKey!), 'unavailable')
+    const partial = join(source.storageRoot, 'partial.science')
+    await exporter.exportTo(request, partial)
+    const remaining = await readPackageArchive(partial, join(source.storageRoot, 'partial'))
+    expect(new Set(remaining.excludedFiles.map((file) => file.storageKey))).toEqual(
+      contentStorageKeys
+    )
+    expect(remaining.inventory.some((entry) => contentStorageKeys.has(entry.storageKey!))).toBe(
+      false
+    )
+  } finally {
+    await exporter.close()
+  }
 
   const importer = new SessionPackageService({
     storageRoot: target.storageRoot,
@@ -5811,6 +6135,13 @@ it.each([false, true])(
     try {
       await exporter.exportTo({ projectId: 'project-1', sessionId: 'session-1' }, archive)
       await expect(importer.inspect(archive)).resolves.toMatchObject({ title: 'Research' })
+      if (withArtifact) {
+        const root = importer.packageTemporaryRoot
+        const seed = (await readdir(root)).find((name) =>
+          name.startsWith('open-science-package-validation-seed-')
+        )!
+        await fsPromises.utimes(join(root, seed), new Date(0), new Date(0))
+      }
       const imported = await importer.importFrom(archive)
       expect(
         await readFile(
@@ -6066,11 +6397,37 @@ it('round-trips delegated Notebook lanes and Compute receipts into replay withou
     const history = origin.history!
     expect(history.computeJobs).toHaveLength(1)
     expect(history.computeJobs[0].stdout).toBe(stdout)
-    expect(
-      importedRuns.some(
-        (run) => run.runId === origin.identities[history.computeJobs[0].producerRunId!]
+    const readJobs = createSessionJobHistoryReader(
+      async () => target.client,
+      (scope) => readImportedComputeJobs(target.storageRoot, scope)
+    )
+    const evidence = await readFilmEvidence(async () => target.client, session, readJobs)
+    const producer = importedRuns.find((run) => run.runId === evidence.jobs[0].producerRunId)!
+    expect(producer.runId).toBe(origin.identities[history.computeJobs[0].producerRunId!])
+    evidence.runs = [
+      {
+        id: producer.runId,
+        messageId: producer.promptMessageId,
+        branchId: producer.messageBranchId,
+        recordedAt: producer.startedAt,
+        code: producer.script,
+        output: producer.text.stdout,
+        language: producer.kernelKind,
+        status: producer.status
+      }
+    ]
+    for (const frame of session.conversationGraph!.frames) {
+      const replay = operationReplaySource(
+        session,
+        { ...imported, branchId: frame.activeBranchId },
+        evidence
       )
-    ).toBe(true)
+      const jobs = replay.replay!.events.filter((event) => event.kind === 'remote-job')
+      if (frame.id === producer.agentFrameId) {
+        expect(jobs).toHaveLength(1)
+        expect(JSON.parse(jobs[0].text).stdout).toBe(stdout)
+      } else expect(jobs).toEqual([])
+    }
     expect(await target.client.computeJob.count()).toBe(0)
     // Optional local artifact for the separate isolated Electron import journey.
     if (process.env.REPLAY_EXAMPLE_ARCHIVE)

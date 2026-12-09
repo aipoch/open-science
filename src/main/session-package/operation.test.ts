@@ -63,6 +63,41 @@ const deferred = (): { promise: Promise<void>; resolve: () => void } => {
 }
 
 describe('SessionPackageOperation', () => {
+  it('persists the agent import identity before import work begins', async () => {
+    const persisted: unknown[] = []
+    const completion = deferred()
+    const owner = new SessionPackageOperation(undefined, async (snapshot) => {
+      persisted.push(snapshot)
+    })
+    const agent = {
+      correlationId: 'aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaaa',
+      sourcePath: '/research/input.science'
+    }
+    const run = owner.run(
+      'import',
+      undefined,
+      () => completion.promise,
+      undefined,
+      undefined,
+      undefined,
+      undefined,
+      agent
+    )
+    await vi.waitFor(() => expect(persisted).toHaveLength(1))
+    expect(persisted).toEqual([
+      expect.objectContaining({
+        id: owner.snapshot!.id,
+        kind: 'import',
+        state: 'running',
+        agent
+      })
+    ])
+    completion.resolve()
+    await run
+    expect(persisted).toHaveLength(2)
+    expect(persisted[1]).toMatchObject({ state: 'succeeded', agent })
+  })
+
   it('delivers reproduced output selection through the application command contract', async () => {
     const owner = new SessionPackageOperation()
     const output = { ...file, source: 'reproducibility' as const, requiredForEvidence: true }

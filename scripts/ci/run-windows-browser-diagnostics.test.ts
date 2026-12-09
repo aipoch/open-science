@@ -93,7 +93,10 @@ it.each([0, 7])('preserves layout exit %i after a successful sample', async (cod
       expect.stringContaining("layout''s script.tmp"),
       expect.stringContaining('exit $LASTEXITCODE')
     ]),
-    { stdio: 'inherit' }
+    {
+      stdio: 'inherit',
+      env: { ...process.env, OPEN_SCIENCE_WINDOWS_BROWSER_FIXTURE: '1' }
+    }
   )
 })
 
@@ -285,7 +288,7 @@ it('does not restart for stale NetLog evidence', async () => {
 it.each([
   [
     'windows-e2e-regression.yml',
-    'npm run test:e2e:browser -- --workers=1 --global-timeout=420000 --shard=${{ matrix.shard }}/6 --fail-on-flaky-tests'
+    'npm run test:e2e:browser -- --workers=1 --global-timeout=600000 --shard=${{ matrix.shard }}/6 --fail-on-flaky-tests'
   ]
 ])(
   'wraps Windows browser diagnostics in %s and preserves their selected commands',

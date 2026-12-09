@@ -3,9 +3,9 @@ import { createRequire } from 'node:module'
 import { dirname, join } from 'node:path'
 import { createCanvas } from '@napi-rs/canvas'
 import { getDocument } from 'pdfjs-dist/legacy/build/pdf.mjs'
-import { collectGraphicsBounds } from '../../resources/literature-pdf-graphics.mjs'
-import { recordPaintedOperationBounds } from '../../resources/literature-pdf-render-bounds.mjs'
-import { projectPdfTextLines } from '../../resources/literature-pdf-caption-group.mjs'
+import { collectGraphicsBounds } from '../../resources/paint/graphics.mjs'
+import { recordPaintedOperationBounds } from '../../resources/paint/render-bounds.mjs'
+import { projectPdfTextLines } from '../../resources/caption/group.mjs'
 
 export async function anonymousPrintedCaptionReference(fault = '') {
   const rows = [

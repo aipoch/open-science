@@ -3,7 +3,7 @@ import { pathToFileURL } from 'node:url'
 import { resolve } from './paths'
 
 const { recoverNativeStackedScientificFractions, recoverNativeIndexedReciprocal } = await import(
-  pathToFileURL(resolve('resources/literature-pdf-table-cell-text.mjs')).href
+  pathToFileURL(resolve('resources/table/cell-text.mjs')).href
 )
 
 it.each(['proved', 'missing-bar', 'off-center', 'wide-numerator', 'unowned-glyph'])(

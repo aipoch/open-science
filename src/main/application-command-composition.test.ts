@@ -140,7 +140,7 @@ const expectedRemoteRejections = (): string[] =>
     channel !== null &&
     kind === 'method' &&
     surfaceInstallation.localWeb === 'web-rpc' &&
-    surfaceInstallation.remoteWeb === 'rejecting-stub'
+    surfaceInstallation.remoteWeb !== 'web-rpc'
       ? [channel]
       : []
   ).sort()
@@ -277,6 +277,7 @@ describe('application command composition', () => {
       'literature:publication-check',
       'literature:related',
       'literature:search',
+      'literature:search-source',
       'literature:sources',
       'literature:study-snapshot',
       'literature:supplement-attachment',
@@ -373,20 +374,29 @@ describe('application command composition', () => {
     expect(composition.localWeb.commandNames()).toEqual(expectedLocalWebCommands())
   })
 
-  it('keeps research film generation and export desktop-only without conversation progress', async () => {
+  it('admits paired Web Film controls and retains local-only export and deletion', async () => {
     const composition = createApplicationCommandComposition(dependencies())
     for (const name of [
       'preview-resources:export-research-video',
       'preview-resources:cancel-research-video-export',
       'preview-resources:research-video-progress',
-      'research-video:start',
-      'research-video:status',
-      'research-video:remove',
-      'research-video:cancel'
+      'research-video:active-sessions',
+      'research-video:remove'
     ]) {
       expect(composition.desktop.commandNames()).toContain(name)
-      expect(composition.localWeb.commandNames()).not.toContain(name)
+      expect(composition.localWeb.commandNames()).toContain(name)
       expect(composition.remoteWeb.commandNames()).not.toContain(name)
+      expect(composition.task.commandNames()).not.toContain(name)
+    }
+    for (const name of [
+      'research-video:start',
+      'research-video:status',
+      'research-video:cancel',
+      'research-video:acquire-preview'
+    ]) {
+      expect(composition.desktop.commandNames()).toContain(name)
+      expect(composition.localWeb.commandNames()).toContain(name)
+      expect(composition.remoteWeb.commandNames()).toContain(name)
       expect(composition.task.commandNames()).not.toContain(name)
     }
     for (const surface of [
@@ -588,7 +598,7 @@ describe('application command composition', () => {
         })
       ).resolves.toEqual({
         ok: true,
-        value: { ...value, canEdit: surface === 'electron', canDiff: surface === 'electron' }
+        value: { ...value, canEdit: location === 'local', canDiff: location === 'local' }
       })
       expect(inspect).toHaveBeenCalledWith(request)
       await composition.dispose()
@@ -620,6 +630,7 @@ describe('application command composition', () => {
       'notebook-env:status',
       'notebook-env:provision',
       'settings:get-notebook-network-status',
+      'settings:install-notebook-network',
       'notebook:memory-policy-state',
       'settings:list-skills',
       'settings:list-connectors',
@@ -637,6 +648,7 @@ describe('application command composition', () => {
       'projects:list',
       'projects:create',
       'projects:update',
+      'projects:update-archive',
       'projects:update-session-defaults',
       'settings:get-settings',
       'settings:set-agent-routing',
@@ -649,6 +661,7 @@ describe('application command composition', () => {
       'sessions:settle-task-completion',
       'sessions:fail-task-run',
       'sessions:set-delegation-policy',
+      'sessions:update-archive',
       'sessions:update-configuration',
       'acp:get-plan-projection',
       'acp:respond-plan',
@@ -662,7 +675,7 @@ describe('application command composition', () => {
       'preview-resources:release'
     ])
     await expect(
-      composition.localWeb.invoke('sessions:export-conversation', invocation())
+      composition.task.invoke('sessions:export-conversation', invocation())
     ).rejects.toThrow(
       'Application command is unavailable in this view: sessions:export-conversation'
     )
@@ -1442,14 +1455,20 @@ it('holds update admission through final saves and reopens only after update abo
 it('keeps real handoff admission held after renderer durability and releases it on abort or refusal', async () => {
   const composition = createApplicationCommandComposition(dependencies())
   const rootAbort = vi.fn()
+  const packageHandoffHeld = { current: false }
+  let packageActive = true
+  const session = { projectId: 'project', sessionId: 'session' }
+  const summary = { projectId: session.projectId, id: session.sessionId, title: 'Research' }
+  let activeSessions = [session]
+  const shutdownForUpdateGate = vi.fn(async () => ({ reaped: true }))
   let durable = true
   const handoff = await composeHandoff({
     holdUpdateAdmission: () => composition.holdUpdateAdmission(),
     declareElectronAdapter: vi.fn(),
     webSessionPersistenceFlush: {},
     settingsService: { hasActiveInstall: () => false, holdInstallAdmission: () => vi.fn() },
-    sessionPackageDesktopLifecycle: { isActive: () => false },
-    packageHandoffHeld: { current: false },
+    sessionPackageDesktopLifecycle: { isActive: () => packageActive },
+    packageHandoffHeld,
     getActiveDelegatedSessions: () => [],
     getActiveSideChatSessions: () => [],
     notebookLifecycle: {
@@ -1458,16 +1477,32 @@ it('keeps real handoff admission held after renderer durability and releases it 
     },
     runtime: {
       holdUpdateAdmission: () => rootAbort,
-      shutdownForUpdateGate: async () => ({ reaped: true }),
-      getQuitBlockingPromptSessions: () => []
+      shutdownForUpdateGate,
+      getQuitBlockingPromptSessions: () => activeSessions
     },
     sideChatRuntime: { suspendAll: async () => ({ reaped: true }), resumeAfterHandoff: vi.fn() },
     translate: (text: string) => text,
     confirmRendererDurability: async () => durable,
     notifyRendererDurabilityAborted: vi.fn(),
+    loadSessionSummaries: async () => [summary],
     modules: { add: async () => undefined }
   } as unknown as Parameters<typeof composeHandoff>[0])
-  await expect(handoff.prepareDesktopUpdate({ force: true })).resolves.toMatchObject({
+  await expect(handoff.prepareDesktopUpdate()).rejects.toThrow('Session package operation')
+  expect(packageHandoffHeld.current).toBe(false)
+  packageActive = false
+  await expect(handoff.prepareDesktopUpdate()).resolves.toMatchObject({
+    completed: false,
+    blockedBy: ['agent'],
+    blockedTasks: [{ ...session, kind: 'agent', title: summary.title }]
+  })
+  expect(packageHandoffHeld.current).toBe(false)
+  expect(shutdownForUpdateGate).not.toHaveBeenCalled()
+  expect(activeSessions).toEqual([session])
+  await expect(
+    composition.localWeb.invoke('acp:prompt', invocation()).catch((error) => error.message)
+  ).resolves.not.toBe('The local service is stopping.')
+  activeSessions = []
+  await expect(handoff.prepareDesktopUpdate()).resolves.toMatchObject({
     stopAuthorized: true
   })
   await expect(composition.localWeb.invoke('acp:prompt', invocation())).rejects.toMatchObject({

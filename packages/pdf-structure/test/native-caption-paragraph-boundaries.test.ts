@@ -4,8 +4,12 @@ import { pathToFileURL } from 'node:url'
 import { readPdfFixture } from './read-fixture'
 import { OPS } from 'pdfjs-dist/legacy/build/pdf.mjs'
 
-const { captionKind, findCaptionCandidates, recoverStyledMathCaption, applyRuledCaptionRecovery } =
-  await import(pathToFileURL(resolve('resources/literature-pdf-caption-group.mjs')).href)
+const { findCaptionCandidates, recoverStyledMathCaption, applyRuledCaptionRecovery } = await import(
+  pathToFileURL(resolve('resources/caption/group.mjs')).href
+)
+const { captionKind } = await import(
+  pathToFileURL(resolve('resources/shared/caption-kind.mjs')).href
+)
 
 function closedMixedCaptionBoundaryFixture(): ReturnType<typeof JSON.parse> {
   const rows = [

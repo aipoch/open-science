@@ -6,7 +6,7 @@ const { anonymousClosedSaveFigure, addAnonymousUnclaimedFigureGlyph } = await im
   pathToFileURL(resolve('test/fixtures/closed-save-figure.mjs')).href
 )
 const { associateFigures } = await import(
-  pathToFileURL(resolve('resources/literature-pdf-association.mjs')).href
+  pathToFileURL(resolve('resources/figure/association.mjs')).href
 )
 const { anonymousPairedProgramFigure } = await import(
   pathToFileURL(resolve('test/fixtures/closed-program-figure.mjs')).href
@@ -22,14 +22,12 @@ const {
   nativeClosedProgramPixelPngSafe,
   nativeCaptionedProgramPixelCrop,
   nativeCaptionedProgramPixelPngSafe
-} = await import(
-  pathToFileURL(resolve('resources/literature-pdf-figure-native-closed-program.mjs')).href
-)
+} = await import(pathToFileURL(resolve('resources/figure/native/closed-program.mjs')).href)
 const { nativeClosedSaveFigureCrop } = await import(
-  pathToFileURL(resolve('resources/literature-pdf-figure-native-closed-save.mjs')).href
+  pathToFileURL(resolve('resources/figure/native/closed-save.mjs')).href
 )
 const { tableTextToken } = await import(
-  pathToFileURL(resolve('resources/literature-pdf-orientation.mjs')).href
+  pathToFileURL(resolve('resources/shared/orientation.mjs')).href
 )
 import { OPS, version as nativePdfVersion } from 'pdfjs-dist/legacy/build/pdf.mjs'
 import { createCanvas } from '@napi-rs/canvas'

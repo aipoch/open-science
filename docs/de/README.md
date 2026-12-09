@@ -53,17 +53,17 @@
 
 > Dieses Dokument ist eine Übersetzung der englischen `README.md`. Bei Abweichungen ist die [englische Version](../../README.md) maßgeblich.
 
-### 💡 AIPOCH Open-Science v1.3.5 — Neuerungen
+### 💡 AIPOCH Open-Science v1.4.2 — Neuerungen
 
-_24. November 2026_
+_4. Dezember 2026_
 
-- **Kleinere macOS-Updates**: In-App-Updates laden jetzt signierte Deltas statt vollständiger Installer herunter, sodass die meisten Updates nur noch einen Bruchteil der Datenmenge übertragen.
-- **Literatur lesen, ohne den Faden zu verlieren**: Abbildungen und Tabellen lassen sich aus Verweisen im Text heraus in der Vorschau anzeigen, und markierte Passagen werden im PDF-Reader direkt vor Ort übersetzt.
-- **Mehr Möglichkeiten, Modelle anzubinden**: Cloud-Gateways (Cloudflare AI Gateway, AWS Bedrock Runtime, Microsoft Foundry, Vectrust) und lokale Presets (Ollama, LM Studio, llama.cpp, vLLM) ergänzen den Provider-Katalog.
-- **Eine leichtere, stabilere App**: Verlaufsprotokolle und Notebook-Abbildungen werden bei Bedarf geladen, und die Notebook-Speicherfreigabe wird vor dem Fortsetzen der Arbeit erneut geprüft.
-- **Bessere Wiederherstellung**: Das Fortsetzen von Sitzungen übersteht nicht verfügbare Provider, und die PDF-Übersetzung bewahrt das native Layout noch getreuer.
+- **Den Agenten während der Ausführung korrigieren**: „Jetzt senden" übergibt einen Nachtrag an den integrierten Agenten, während eine Interaktion noch läuft, sodass eine Korrektur ankommt, bevor die Interaktion weiterläuft.
+- **Fehlgeschlagene Interaktion ohne neuen Branch erneut versuchen**: Ein erneuter Versuch der letzten fehlgeschlagenen Interaktion setzt die ursprüngliche Unterhaltung und Nachricht fort und behält die bisherigen Ausgaben, die Fehlerdiagnose und den nicht gesendeten Entwurf.
+- **Ein Fähigkeiten-Marktplatz für Ihr Team**: Die von Ihrem Team veröffentlichten Fähigkeiten lassen sich ansehen, in der Vorschau prüfen, installieren und aktualisieren; lokale Fähigkeiten lassen sich zurück an Ihr Team teilen.
+- **Teampunkte im Aufrufverlauf**: Wird ein Modell von einem Team-Server bereitgestellt, zeigen die Nachrichtenfußzeile und der Dialog zum Kontextfenster die Punkte, die jeder Aufruf und die gesamte Interaktion verbraucht haben.
+- **Lab heißt jetzt Team**: Die Funktion Team ist in Navigation, Modellauswahl und Einstellungen umbenannt; bestehende Server, Fälle und Fähigkeiten funktionieren weiterhin.
 
-[Vollständige Versionshinweise v1.3.5](https://github.com/aipoch/open-science/releases/tag/v1.3.5)
+[Vollständige Versionshinweise v1.4.2](https://github.com/aipoch/open-science/releases/tag/v1.4.2)
 
 <a id="share-your-research"></a>
 
@@ -71,7 +71,7 @@ _24. November 2026_
 
 Geben Sie mit einem [`.science`-Paket](https://aipoch.com/docs/guides/research-packages/) ausgewählte Gesprächszweige, Dateiversionen, Notebook-Protokolle und Prüfnachweise weiter. Andere können das Paket in ihr Projekt importieren und im schreibgeschützten Protokoll eine Abbildung oder Tabelle bis zu den Eingabedaten zurückverfolgen. Die Nachweise dokumentieren die Prüfungen des Absenders. Ein Fork in der Desktop-App erstellt eine bearbeitbare Kopie.
 
-Erstellen Sie aus einem abgeschlossenen Gesprächszweig in der Desktop-App einen [Forschungsfilm](https://aipoch.com/docs/guides/research-films/). Das konfigurierte Modell erstellt die Präsentation anhand des Sitzungsprotokolls. Die lokale Sprachausgabe erzeugt den englischen Kommentar. Prüfen Sie den Film und laden Sie den HTML-Player herunter oder exportieren Sie eine MP4-Datei. Ein `.science`-Paket kann auch den Player eines bereits erstellten Films aus einem enthaltenen Zweig mitführen.
+Erstellen Sie aus einem abgeschlossenen Gesprächszweig in der Desktop-App einen [Forschungsfilm](https://aipoch.com/docs/guides/research-films/). Das konfigurierte Modell erstellt die Präsentation anhand des Sitzungsprotokolls. Der Film enthält einen englischen Kommentar. Prüfen Sie den Film und laden Sie den HTML-Player herunter oder exportieren Sie eine MP4-Datei. Ein `.science`-Paket kann auch den Player eines bereits erstellten Films aus einem enthaltenen Zweig mitführen.
 
 ## 🚀 Schnellstart
 
@@ -127,24 +127,11 @@ Unter Windows bleiben Forschungsdaten bei einer Neuinstallation erhalten. Für e
 
 ### 2. Schließen Sie die Ersteinrichtung ab
 
-Folgen Sie dem Einrichtungsassistenten: **Umgebung → Datenspeicherort → Agent-Runtime → Modellanbieter → Notebook-Runtime**.
-
-Schließen Sie die erforderlichen Prüfungen für Umgebung und Agent-Runtime ab und testen Sie die Modellverbindung. Python/R Notebook ist optional; Notebook und Datenspeicherort lassen sich später in den Einstellungen ändern.
+Verbinden Sie beim ersten Start Ihren Modellanbieter über den Einrichtungsassistenten. In den optionalen erweiterten Einstellungen können Sie den Datenspeicherort wählen und den Agenten oder das Notebook konfigurieren. Bestätigen Sie die Einrichtung, um die App zu verwenden.
 
 Darstellung und Benachrichtigungen finden Sie in den Systemeinstellungen. Unter **Allgemein** finden Sie die Anleitung zur manuellen Installation und Aktualisierung.
 
-Der bisherige Einstellungsreiter „Modell“ heißt jetzt **Lokale Funktionen** und umfasst PDF-Extraktion, OCR-Sprachpakete und Forschungsnarration. Die Sprachausgabe benötigt ein lokal installiertes Sprachmodell.
-
-<table>
-<tr>
-<td width="50%"><img src="../images/readme/onboarding-environment.jpg" alt="Automatische Umgebungsprüfungen beim ersten Start in AIPOCH Open-Science"></td>
-<td width="50%"><img src="../images/readme/onboarding-model-provider.jpg" alt="Erstausführung der Modellanbieterkonfiguration in AIPOCH Open-Science"></td>
-</tr>
-<tr>
-<td align="center"><sub>Hostkompatibilitäts-, Speicher- und Netzwerkprüfungen</sub></td>
-<td align="center"><sub>Anbieter, API-Schlüssel, Endpunkt und Modellvalidierung</sub></td>
-</tr>
-</table>
+Der bisherige Einstellungsreiter „Modell“ heißt jetzt **Lokale Funktionen** und umfasst PDF-Extraktion, OCR-Sprachpakete und Forschungsnarration. Die lokale Sprachausgabe benötigt ein lokal installiertes Sprachmodell.
 
 ### 3. Starten Sie ein Forschungsprojekt
 
@@ -171,26 +158,30 @@ Der bisherige Einstellungsreiter „Modell“ heißt jetzt **Lokale Funktionen**
 
 AIPOCH hat AIPOCH Open-Science bei Aufgaben vom Auffinden einer Publikation über Fragen zu ihrem Inhalt bis zur Ausführung eines Forschungsplans bewertet. Die folgenden Ergebnisse stammen aus eigenen Testläufen von AIPOCH. Jeder Wert bezieht sich auf eine bestimmte Aufgabe und Bewertungskonfiguration. Die Evaluation umfasst auch die Reproduktion von Rechenergebnissen und die Ableitung von Hypothesen aus Daten.
 
-| Aufgabe                                  | Benchmark              | Ergebnis von AIPOCH Open-Science                                                                                                                                                                          |
-| ---------------------------------------- | ---------------------- | --------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
-| Zielpublikation finden                   | LitQA2-FullText-Search | Bei **68 von 75 Testfragen** erschien die Zielpublikation unter den ersten 30 Ergebnissen von LitQA2-FullText-Search (**90.67% Recall@30**, gpt-6-astra).                                                 |
-| Fragen anhand der Literatur beantworten  | LitQA2-FullText        | In einem separaten LitQA2-FullText-Lauf beantwortete Open-Science **70 von 75 Testfragen richtig** (**93.33% Genauigkeit**, deepseek-flash mit Max-Reasoning).                                            |
-| Eine Antwort mit Quellen zusammenführen  | ScholarQA-CS2          | Auf 100 Validierungsfragen von ScholarQA-CS2 erreichte Open-Science mit deepseek-v4-flash einen **zusammengesetzten Qualitätswert von 0.9289/1**. Die offiziellen Testreferenzen verwenden andere Fragen. |
-| Forschungsabläufe ausführen              | ASI-Bench              | In lokalen ASI-Bench-Läufen mit demselben Modell erzielte Open-Science auf B4 **59.46**, Codex **55.45**. Auf B2 waren die Werte nahezu gleich (**56.11** und **56.09**).                                 |
-| ML-/NLP-Experimente reproduzieren        | AstaBench SUPER-Expert | **46.30%** bei output_match/mean in einem lokalen Lauf mit 45 Aufgaben und DeepSeek Flash/Max.                                                                                                            |
-| Wissenschaftliche Aufgaben ausführen     | TB-Science 0.1         | Bei 70 Aufgaben: **145/210** lokale Versuche bestanden (**69.05%**) mit GPT-6 Astra/max. Kein offizieller Ranglistenplatz; Einzelprotokolle sind nicht veröffentlicht.                                    |
-| Biomedizinische Daten analysieren        | BiomniBench-DA         | Auf BiomniBench-DA Public 50 bewerteten zwei Bewertungsmodelle die Ergebnisse mit **81.04** und **77.06**. Ihr gleich gewichteter Mittelwert betrug **79.05**.                                            |
-| Veröffentlichte Ergebnisse reproduzieren | CORE-Bench-Hard        | CORE-Bench-Hard — Im lokalen Test waren 36 von 37 Aufgaben korrekt (97,30 %). Die Auswertung enthält Wiederholungen.                                                                                      |
-| Hypothesen aus Daten ableiten            | DiscoveryBench         | DiscoveryBench — Bei 25 Aufgaben aus dem Validierungssatz vergab ein lokales Bewertungsmodell im Mittel 0,7467/1.                                                                                         |
+| Aufgabe                                  | Benchmark                                | Ergebnis von AIPOCH Open-Science                                                                                                                                                                          |
+| ---------------------------------------- | ---------------------------------------- | --------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| Zielpublikation finden                   | LitQA2-FullText-Search                   | Bei **68 von 75 Testfragen** erschien die Zielpublikation unter den ersten 30 Ergebnissen von LitQA2-FullText-Search (**90.67% Recall@30**, gpt-6-astra).                                                 |
+| Fragen anhand der Literatur beantworten  | LitQA2-FullText                          | In einem separaten LitQA2-FullText-Lauf beantwortete Open-Science **70 von 75 Testfragen richtig** (**93.33% Genauigkeit**, deepseek-flash mit Max-Reasoning).                                            |
+| Eine Antwort mit Quellen zusammenführen  | ScholarQA-CS2                            | Auf 100 Validierungsfragen von ScholarQA-CS2 erreichte Open-Science mit deepseek-v4-flash einen **zusammengesetzten Qualitätswert von 0.9289/1**. Die offiziellen Testreferenzen verwenden andere Fragen. |
+| Forschungsabläufe ausführen              | ASI-Bench                                | In lokalen ASI-Bench-Läufen mit demselben Modell erzielte Open-Science auf B4 **59.46**, Codex **55.45**. Auf B2 waren die Werte nahezu gleich (**56.11** und **56.09**).                                 |
+| ML-/NLP-Experimente reproduzieren        | AstaBench SUPER-Expert                   | **46.30%** bei output_match/mean in einem lokalen Lauf mit 45 Aufgaben und DeepSeek Flash/Max.                                                                                                            |
+| Wissenschaftliche Software korrigieren   | SWE-bench Science, 119 Aufgaben          | **62 von 119** Aufgaben gelöst (**52.10%**) in einem lokalen Lauf mit GPT-6 Astra.                                                                                                                        |
+| Wissenschaftliche Aufgaben ausführen     | TB-Science 0.1                           | Bei 70 Aufgaben: **145/210** lokale Versuche bestanden (**69.05%**) mit GPT-6 Astra/max. Kein offizieller Ranglistenplatz; Einzelprotokolle sind nicht veröffentlicht.                                    |
+| Biomedizinische Daten analysieren        | BiomniBench-DA                           | Auf BiomniBench-DA Public 50 bewerteten zwei Bewertungsmodelle die Ergebnisse mit **81.04** und **77.06**. Ihr gleich gewichteter Mittelwert betrug **79.05**.                                            |
+| Veröffentlichte Ergebnisse reproduzieren | CORE-Bench-Hard                          | CORE-Bench-Hard — Im lokalen Test waren 36 von 37 Aufgaben korrekt (97,30 %). Die Auswertung enthält Wiederholungen.                                                                                      |
+| Hypothesen aus Daten ableiten            | DiscoveryBench                           | DiscoveryBench — Bei 25 Aufgaben aus dem Validierungssatz vergab ein lokales Bewertungsmodell im Mittel 0,7467/1.                                                                                         |
+| Forschungsarbeiten vergleichen           | ArxivDIGESTables-Clean, 100 Testaufgaben | **49.03%** (`score_tables/mean`). Lokale Auswertung mit alternativem Bewertungsmodell.                                                                                                                    |
 
 <details>
 <summary>Evaluationsumfang und Berichte</summary>
 
-**Bewertungsumfang:** Die Berichte umfassen lokale oder interne Läufe von August bis November 2026 mit den angegebenen Modellen und Datensplits; für die aktuelle Version wurden sie nicht wiederholt. Referenzwerte sind historische Momentaufnahmen, keine Live-Ranglisten. Werte verschiedener Benchmark-Familien sind nicht direkt vergleichbar, und numerische Unterschiede belegen keine statistische Signifikanz.
+**Bewertungsumfang:** Die Berichte umfassen lokale oder interne Läufe von August bis Dezember 2026 mit den angegebenen Modellen und Datensplits; für die aktuelle Version wurden sie nicht wiederholt. Referenzwerte sind historische Momentaufnahmen, keine Live-Ranglisten. Werte verschiedener Benchmark-Familien sind nicht direkt vergleichbar, und numerische Unterschiede belegen keine statistische Signifikanz.
 
-Details stehen im [AstaBench- und ASI-Bench-Bericht](https://aipoch.com/benchmark/open-science) sowie im [BiomniBench-DA-Bericht](https://aipoch.com/blog/open-science-biomnibench-da). Siehe auch das [lokale Ergebnis zu TB-Science 0.1](https://aipoch.com/blog/aipoch-open-science-terminal-bench-science-local-result). Siehe auch das [lokale SUPER-Expert-Ergebnis](https://aipoch.com/blog/aipoch-open-science-astabench-super-expert-local-result).
+Details stehen im [AstaBench- und ASI-Bench-Bericht](https://aipoch.com/benchmark/open-science) sowie im [BiomniBench-DA-Bericht](https://aipoch.com/blog/open-science-biomnibench-da). Siehe auch das [lokale Ergebnis zu TB-Science 0.1](https://aipoch.com/blog/aipoch-open-science-terminal-bench-science-local-result). Siehe auch das [lokale SUPER-Expert-Ergebnis](https://aipoch.com/blog/aipoch-open-science-astabench-super-expert-local-result). Siehe auch das [lokale SWE-bench Science-Ergebnis](https://aipoch.com/blog/aipoch-open-science-swe-bench-science-local-result).
 
 [CORE-Bench-Hard · Bericht zur Reproduzierbarkeit](https://aipoch.com/blog/aipoch-open-science-core-bench-hard)
+
+[ArxivDIGESTables-Clean · Bericht](https://aipoch.com/blog/aipoch-open-science-arxivdigestables-clean)
 
 </details>
 

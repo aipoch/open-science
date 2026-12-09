@@ -7,7 +7,7 @@ import { configureTestElectronHost } from '../../../test/runtime-host'
 import { join } from 'node:path'
 import { EventEmitter } from 'node:events'
 
-import { afterEach, describe, expect, it, vi } from 'vitest'
+import { afterEach, describe, expect, it, onTestFinished, vi } from 'vitest'
 
 import type {
   AcpCompactSessionRequest,
@@ -16,6 +16,8 @@ import type {
   AcpSteerFollowUpRequest
 } from '../../shared/acp'
 import type { AcpRuntimeOptions } from './runtime'
+import type { SessionPersistenceCoordinator } from '../session-persistence/coordinator'
+import { DelegateSessionRegistry } from './delegate-session-context'
 import { notebookUserOperation } from '../notebook/execution-intent'
 import { materializeSessionConversationGraph } from '../../shared/session-persistence'
 import { WEB_EVENT_CHANNELS, WEB_INVOKE_CHANNELS } from '../../shared/web-api-map.generated'
@@ -97,6 +99,7 @@ const {
         context: { window: 100_000, supportsImageInput: true }
       }),
       resetSessionContext,
+      captureSessionResumeCleanup: () => async () => undefined,
       requestProviderReconnect,
       requestIdleRelease: vi.fn(),
       withPromptAdmission: <T>(work: () => Promise<T>) => work(),
@@ -228,6 +231,7 @@ const registerWithFakes = (overrides?: {
   customMcpServers?: Array<{ id: string; name: string }>
   memory?: AcpTestOptions['memory']
   sessionPersistenceCoordinator?: AcpTestOptions['sessionPersistenceCoordinator']
+  delegateSessions?: DelegateSessionRegistry
   delegatedNotebookConnection?: AcpTestOptions['delegatedNotebookConnection']
   delegatedRuntimeHome?: AcpTestOptions['delegatedRuntimeHome']
   fixedBackend?: AcpTestOptions['fixedBackend']
@@ -262,8 +266,7 @@ const registerWithFakes = (overrides?: {
         .mockResolvedValue(overrides?.provisionedConnectorSkillNames ?? []),
       getConnectors: vi.fn().mockResolvedValue({
         customMcpServers: overrides?.customMcpServers ?? []
-      }),
-      rememberCodexAutoHttpsFallback: vi.fn().mockResolvedValue(true)
+      })
     } as never,
     taskNotifications: taskNotifications as never,
     onSessionCancellationRequested: overrides?.onSessionCancellationRequested,
@@ -274,6 +277,7 @@ const registerWithFakes = (overrides?: {
     specialistService: overrides?.specialistService as never,
     memory: overrides?.memory,
     sessionPersistenceCoordinator: overrides?.sessionPersistenceCoordinator,
+    delegateSessions: overrides?.delegateSessions,
     delegatedNotebookConnection: overrides?.delegatedNotebookConnection,
     delegatedRuntimeHome: overrides?.delegatedRuntimeHome,
     fixedBackend: overrides?.fixedBackend
@@ -320,6 +324,39 @@ afterEach(() => {
   fallbackBegin.mockClear()
   fallbackEnd.mockClear()
   AcpRuntimeMock.mockClear()
+})
+
+it('reserves Session Plans and root Artifact turns for the durable Session', async () => {
+  const sessionPersistenceCoordinator = {} as SessionPersistenceCoordinator
+  registerWithFakes({ sessionPersistenceCoordinator })
+  const [rootOptions, rootOwners] = AcpRuntimeMock.mock.calls.at(-1)!
+  expect(rootOptions.plan.sessions).toBe(sessionPersistenceCoordinator)
+  expect(rootOwners.artifactTurns).toBeDefined()
+
+  const frameworks = await import('../delegation/production-framework-runtime')
+  const { composeDelegation } = await import('../composition/delegation')
+  const createFrameworks = vi.spyOn(frameworks, 'createProductionDelegatedFrameworkRuntime')
+  onTestFinished(() => createFrameworks.mockRestore())
+  composeDelegation({
+    dataRoot: '/tmp/data',
+    sessionPersistenceCoordinator
+  } as unknown as Parameters<typeof composeDelegation>[0])
+  const childRuntime = createFrameworks.mock.calls[0][0].runtime
+  expect(childRuntime.sessionPersistenceCoordinator).toBeUndefined()
+  registerWithFakes({
+    sessionPersistenceCoordinator: childRuntime.sessionPersistenceCoordinator,
+    delegateSessions: new DelegateSessionRegistry()
+  })
+  const [childOptions, childOwners] = AcpRuntimeMock.mock.calls.at(-1)!
+  expect(childOptions.plan).toBeUndefined()
+  expect(childOwners.artifactTurns).toBeUndefined()
+  expect(childOptions.artifacts).toBeDefined()
+
+  registerWithFakes({
+    sessionPersistenceCoordinator: childRuntime.sessionPersistenceCoordinator,
+    delegatedNotebookConnection: { endpoint: 'unused', token: 'unused' }
+  })
+  expect(AcpRuntimeMock.mock.calls.at(-1)![0].plan).toBeUndefined()
 })
 
 it('protects each delegated attempt runtime home from native file reads', () => {
@@ -577,41 +614,28 @@ describe('ACP runtime composition — Session reading eligibility', () => {
   })
 })
 
-describe('ACP runtime composition — Codex transport memory', () => {
-  it('persists HTTPS when the completed prompt log contains a native Codex fallback', async () => {
+describe('ACP runtime composition — Codex transport diagnostics', () => {
+  it('logs both fallback signals without requesting a reconnect', () => {
     fallbackEnd.mockReturnValueOnce(true)
-    const options = registerWithFakes()
+    registerWithFakes()
     const callbacks = AcpRuntimeMock.mock.calls.at(-1)?.[0].callbacks
-    let finishRemembering: ((remembered: boolean) => void) | undefined
-    const remembering = new Promise<boolean>((resolve) => {
-      finishRemembering = resolve
+    callbacks.onCodexWebSocketFallback?.({
+      configuredTransport: 'auto',
+      codexAutoUseHttps: false
     })
-    vi.mocked(options.settingsService.rememberCodexAutoHttpsFallback).mockReturnValueOnce(
-      remembering
-    )
-
     callbacks.onPromptStarted?.('session-1', 'turn-1')
     callbacks.onPromptEnded?.('session-1', 'turn-1')
 
     expect(fallbackBegin).toHaveBeenCalledOnce()
-    expect(options.settingsService.rememberCodexAutoHttpsFallback).toHaveBeenCalledOnce()
-    expect(requestProviderReconnect).not.toHaveBeenCalled()
-
-    finishRemembering?.(true)
-    await vi.waitFor(() => expect(requestProviderReconnect).toHaveBeenCalledOnce())
-  })
-
-  it('does not reconnect when Auto fallback memory is no longer applicable', async () => {
-    fallbackEnd.mockReturnValueOnce(true)
-    const options = registerWithFakes()
-    vi.mocked(options.settingsService.rememberCodexAutoHttpsFallback).mockResolvedValueOnce(false)
-    const callbacks = AcpRuntimeMock.mock.calls.at(-1)?.[0].callbacks
-
-    callbacks.onPromptStarted?.('session-1', 'turn-1')
-    callbacks.onPromptEnded?.('session-1', 'turn-1')
-
-    await vi.waitFor(() =>
-      expect(options.settingsService.rememberCodexAutoHttpsFallback).toHaveBeenCalledOnce()
+    expect(infoLogSpy).toHaveBeenCalledWith('Observed a Codex WebSocket fallback', {
+      signalSource: 'stderr',
+      configuredTransport: 'auto',
+      codexAutoUseHttps: false,
+      fallbackCount: 1
+    })
+    expect(infoLogSpy).toHaveBeenCalledWith(
+      'Observed a Codex WebSocket fallback',
+      expect.objectContaining({ signalSource: 'sqlite-log', fallbackCount: 2 })
     )
     expect(requestProviderReconnect).not.toHaveBeenCalled()
   })
@@ -1107,6 +1131,51 @@ describe('installAcpIpcHandlers — reset-session-context bridge', () => {
     expect(result).toEqual({ sessionId: 's-1', cwd: '/workspace', contextReset: true })
   })
 
+  it.each([true, false])(
+    'commits the replacement attachment only after an explicit reset succeeds (%s)',
+    async (succeeds) => {
+      const completeRuntimeAttachment = vi.fn(async () => undefined)
+      registerWithFakes({
+        interruptedTurnSessions: {
+          loadSession: vi.fn(async () => undefined),
+          completeRuntimeAttachment
+        }
+      })
+      const attached = {
+        sessionId: 's-1',
+        providerSessionId: 'replacement',
+        cwd: '/workspace',
+        contextReset: true
+      }
+      const failure = new Error('Replacement failed')
+      if (succeeds) resetSessionContext.mockResolvedValueOnce(attached)
+      else resetSessionContext.mockRejectedValueOnce(failure)
+
+      const { sessionId, cwd } = attached
+      const result = handlers.get('acp:reset-session-context')?.(
+        {},
+        { sessionId, cwd, persistAttachment: true }
+      )
+      if (succeeds) {
+        await expect(result).resolves.toEqual(attached)
+        expect(completeRuntimeAttachment).toHaveBeenCalledExactlyOnceWith(
+          'project-1',
+          sessionId,
+          attached,
+          { destination: undefined }
+        )
+      } else {
+        await expect(result).rejects.toBe(failure)
+        expect(completeRuntimeAttachment).not.toHaveBeenCalled()
+      }
+      expect(resetSessionContext).toHaveBeenCalledExactlyOnceWith({
+        sessionId,
+        cwd,
+        projectId: 'project-1'
+      })
+    }
+  )
+
   it('injects the persisted Project owner when the request omits projectId', async () => {
     registerWithFakes({ archiveAvailability: ownerResolvingArchiveAvailability })
     const request: AcpResumeSessionRequest = { sessionId: 's-1', cwd: '/workspace' }
@@ -1324,6 +1393,51 @@ describe('installAcpIpcHandlers — resume-session diagnostics', () => {
     const serialized = JSON.stringify(infoLogSpy.mock.calls)
     expect(serialized).not.toContain(request.cwd)
     expect(serialized).not.toContain('private-backend-id')
+  })
+
+  it('returns an actionable Codex resume failure without sending native error data over IPC', async () => {
+    registerWithFakes()
+    const { CodexSessionProviderMismatchError } = await import('./session-resume-policy')
+    const params = {
+      savedProvider: 'openai',
+      currentProvider: 'open-science-chatgpt-https',
+      recoverableTransport: 'auto' as const
+    }
+    resumeSession.mockRejectedValueOnce(
+      new CodexSessionProviderMismatchError(
+        params,
+        {
+          configuredTransport: 'auto',
+          codexAutoUseHttps: true,
+          codexCliVersion: '0.166.0',
+          codexAcpVersion: '2.6.0'
+        },
+        { code: -32603, data: { details: 'native details' } }
+      )
+    )
+
+    const response = await handlers.get('acp:resume-session')?.(
+      {},
+      { sessionId: 'old-thread', cwd: '/workspace' }
+    )
+    expect(response).toMatchObject({
+      ok: false,
+      error: { code: 'CODEX_SESSION_PROVIDER_MISMATCH', parameters: params }
+    })
+    expect(JSON.stringify(response)).not.toContain('native details')
+    expect(errorLogSpy).toHaveBeenCalledWith(
+      'acp:resume-session failed',
+      expect.objectContaining({
+        configuredTransport: 'auto',
+        codexAutoUseHttps: true,
+        savedProviderId: 'openai',
+        effectiveProviderId: 'open-science-chatgpt-https',
+        codexCliVersion: '0.166.0',
+        codexAcpVersion: '2.6.0',
+        policyDisposition: 'authoritative',
+        policyReason: 'codex-provider-mismatch'
+      })
+    )
   })
 
   it('classifies a failure and retains its evidence for the redacted diagnostic sink', async () => {
@@ -1559,7 +1673,20 @@ describe('installAcpIpcHandlers — create-session failure logging', () => {
 // gap that let a connector-sessionId regression slip through green.
 describe('installAcpIpcHandlers — acp:send-prompt notification tracking', () => {
   const callerEvent = { sender: { id: 7, isDestroyed: () => false } }
-  it.each(['acp:send-prompt', 'acp:continue-notebook-execution'])(
+  it('rejects the retired synthetic Notebook continuation command without sending a prompt', async () => {
+    registerWithFakes()
+    expect(() =>
+      handlers.get('acp:continue-notebook-execution')!(callerEvent, {
+        sessionId: 'session-1',
+        projectId: 'project-1',
+        refusalId: 'refusal',
+        text: 'Continue'
+      })
+    ).toThrow('Submit a new message')
+    expect(sendPrompt).not.toHaveBeenCalled()
+  })
+
+  it.each(['acp:send-prompt'])(
     'expires prepared Notebook authority from %s when the native document navigates',
     async (channel) => {
       registerWithFakes()

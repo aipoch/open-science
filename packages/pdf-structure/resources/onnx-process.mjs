@@ -4,8 +4,8 @@ import { Writable } from 'node:stream'
 import { fork } from 'node:child_process'
 
 export const runOnnxWorker = async (args, signal) => {
-  console.log(JSON.stringify({ phase: './literature-pdf-onnx.mjs' }))
-  const worker = new Worker(new URL('./literature-pdf-onnx.mjs', import.meta.url), {
+  console.log(JSON.stringify({ phase: './runtime/onnx.mjs' }))
+  const worker = new Worker(new URL('./runtime/onnx.mjs', import.meta.url), {
     argv: args,
     execArgv: [],
     stdout: true,
@@ -127,7 +127,7 @@ export const createOnnxProcess = (
 ) => {
   const env = { ...process.env, ELECTRON_RUN_AS_NODE: '1' }
   delete env.NODE_OPTIONS
-  const child = fork(new URL('./literature-pdf-onnx-host.mjs', import.meta.url), args, {
+  const child = fork(new URL('./runtime/onnx-host.mjs', import.meta.url), args, {
     env,
     execArgv: ['--max-old-space-size=512'],
     stdio: ['ignore', 'pipe', 'pipe', 'ipc'],

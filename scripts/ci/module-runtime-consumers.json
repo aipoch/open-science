@@ -1,4 +1,8 @@
 {
+  "resources/dictation.cjs": ["src/main/dictation/decoder.ts", "src/main/dictation/owner.test.ts"],
+  "src/renderer/src/pages/workspace/dictation/pcm-capture.worklet.js": [
+    "src/renderer/src/pages/workspace/dictation/capture.ts"
+  ],
   "build/mac-sparkle/driver.m": ["src/main/update/mac-sparkle.ts"],
   "packages/open-science/installation-startup.cjs": ["packages/open-science/launch-log.mjs"],
   "scripts/check-skill-package-boundary.mjs": [
@@ -30,6 +34,9 @@
     "resources/notebook/file_evidence_worker.js"
   ],
   "packages/safe-file-publisher-native/index.cjs": [
+    "src/main/bounded-file-io.ts",
+    "src/main/update/post-update-reclamation.ts",
+    "src/main/storage/notebook-cache-maintenance.ts",
     "src/main/uploads/atomic-no-replace-publisher.ts",
     "src/main/storage/remote-data-root.ts",
     "src/main/uploads/atomic-no-replace-publisher.test.ts"
@@ -145,14 +152,14 @@
   ],
   "packages/pdf-structure/resources/host.mjs": ["packages/pdf-structure/src/engine.ts"],
   "packages/pdf-structure/resources/scratch.mjs": ["packages/pdf-structure/src/engine.ts"],
-  "packages/pdf-structure/resources/literature-pdf-extract.mjs": [
+  "packages/pdf-structure/resources/runtime/extract.mjs": [
     "packages/pdf-structure/resources/host.mjs"
   ],
-  "packages/pdf-structure/resources/literature-pdf-structure.mjs": [
-    "packages/pdf-structure/resources/literature-pdf-extract.mjs"
+  "packages/pdf-structure/resources/runtime/structure.mjs": [
+    "packages/pdf-structure/resources/runtime/extract.mjs"
   ],
-  "packages/pdf-structure/resources/literature-pdf-onnx.mjs": [
-    "packages/pdf-structure/resources/literature-pdf-extract.mjs"
+  "packages/pdf-structure/resources/runtime/onnx.mjs": [
+    "packages/pdf-structure/resources/runtime/extract.mjs"
   ],
   "packages/pdf-translation/resources/worker.mjs": [
     "packages/pdf-translation/src/writer.ts",

@@ -4,10 +4,9 @@ import type { ChildProcessWithoutNullStreams } from 'node:child_process'
 import type {
   AcpCancelPromptRequest,
   AcpPermissionSettlementState,
-  AcpRuntimeEvent,
   AcpStateUpdate
 } from '../../shared/acp'
-import type { AcpPermissionRequest } from '../../shared/acp-permission-contract'
+import type { SessionRuntimeCallbacks } from './delegate-session-context'
 import type { ArtifactLiteratureRequest } from '../../shared/artifact-literature'
 import type { ArtifactRpcCapabilityBinding } from '../../shared/artifact-provenance'
 import type { FileReference } from '../../shared/artifacts'
@@ -42,6 +41,7 @@ import type { LiteratureReadDocumentRequest } from '../literature/mcp-contract'
 import type { NotebookRpcConnection } from '../notebook/mcp-server'
 import type {
   NotebookExecutionIntent,
+  NotebookExecutionOriginScope,
   NotebookExecutionIntentScope
 } from '../notebook/execution-intent'
 import type { NotebookHandoffContext } from '../notebook/session-read-model'
@@ -65,17 +65,15 @@ import type { AcpSpecialistResolutionContext, AcpTurnSkillHooks } from './turn-s
 
 export type { AcpSpecialistResolutionContext } from './turn-skill-owner'
 
-export type AcpRuntimeCallbacks = {
+export type AcpRuntimeCallbacks = SessionRuntimeCallbacks & {
+  assertHistoryReplayDestination?: (
+    sessionId: string,
+    projectId: string,
+    destination: string | undefined
+  ) => Promise<void>
   onStateChanged?: (state: AcpStateUpdate) => void
-  onEvent?: (event: AcpRuntimeEvent) => void
-  onPermissionRequest?: (request: AcpPermissionRequest) => void
   onPermissionSettled?: (requestId: string, state: AcpPermissionSettlementState) => void
-  onPromptStarted?: (sessionId: string, turnToken: string, promptAttemptId?: string) => void
-  // Fires after the provider prompt yields its first update/terminal response. Reaching this point
-  // proves startup did not reject before the provider accepted the request.
-  onProviderPromptAccepted?: (sessionId: string, promptAttemptId?: string) => void
-  onCodexWebSocketFallback?: () => void
-  onPromptEnded?: (sessionId: string, turnToken: string) => void
+  onCodexWebSocketFallback?: (facts?: ResolvedAgentBackend['codexConnection']) => void
   onSkillImportAttachmentEligible?: (
     sessionId: string,
     turnToken: string,
@@ -109,6 +107,9 @@ export type AcpRuntimeOptions = {
   permissionGrantStore?: ConversationPermissionGrantStore
   permissionGrantRegistry?: PermissionGrantRegistry
   permissionGrantContext?: Readonly<{ projectId: string; sessionId: string }>
+  // Set on a runtime that hosts several delegated Attempts. Each Session registers its notebook
+  // route, artifact handoff, permission scope and listeners here instead of on the runtime.
+  delegateSessions?: import('./delegate-session-context').DelegateSessionRegistry
   // Replaces only physical process creation. Backend identity and initialization material still come
   // from resolveBackend when it is available.
   spawnAgent?: () => ChildProcessWithoutNullStreams
@@ -386,7 +387,7 @@ export type AcpRuntimeNotebookOptions = {
     scope: NotebookExecutionIntentScope
   ) => NotebookExecutionIntent | undefined
   rememberExecutionIntent?: (
-    scope: NotebookExecutionIntentScope,
+    scope: NotebookExecutionOriginScope,
     promptId: string,
     intent: NotebookExecutionIntent
   ) => void
@@ -407,6 +408,7 @@ export type AcpRuntimeNotebookOptions = {
     projectId: string
     memoryTools: boolean
     executionIntent?: NotebookExecutionIntent
+    preserveSessionIntent?: boolean
   }) => Promise<NotebookRpcConnection>
   registerSessionAlias?: (aliasSessionId: string, sessionId: string) => void
   releaseSessionCapabilities?: (sessionId: string, capabilityTokens: readonly string[]) => void
@@ -433,13 +435,23 @@ export type AcpRuntimeNotebookOptions = {
     promptMessageId: string
     uploads: UploadedAttachment[]
     references: FileReference[]
-  }) => Promise<{ inputs: readonly NotebookPromptInput[]; commit: () => void }>
+    appendToTurn?: boolean
+    versionDistinctUploadPaths?: boolean
+  }) => Promise<{
+    inputs: readonly NotebookPromptInput[]
+    commit: () => void
+    // Removes working copies created only for this preparation. Best-effort; call it whenever the
+    // prepared turn is refused or abandoned so its files do not wait for Session deletion.
+    discard?: () => void | Promise<void>
+  }>
   registerTurnInputs?: (request: {
     projectId: string
     appSessionId: string
     promptMessageId: string
     uploads: UploadedAttachment[]
     references: FileReference[]
+    optionalHistoricalUploadVersionIds?: string[]
+    versionDistinctUploadPaths?: boolean
     materializeOnly?: boolean
   }) => Promise<readonly NotebookPromptInput[] | void>
   peekHandoffContext?: (sessionId: string) => NotebookHandoffContext | undefined

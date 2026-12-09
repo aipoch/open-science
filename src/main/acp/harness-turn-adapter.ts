@@ -1,7 +1,8 @@
 import { z } from 'zod'
-import { RequestError } from '@agentclientprotocol/sdk'
+import { isTeamUsageRecordRef } from '../../shared/team'
 import { createLogger } from '@aipoch/diagnostics/node'
 import { HARNESS_CONTEXT_BUDGET } from '../harness-acp/config'
+import { LocalContextBudgetError } from './prompt-error'
 import type { AcpProviderModelCallUsage, AcpProviderTurnAdapter } from './provider-turn-adapter'
 
 const log = createLogger('acp:harness')
@@ -11,6 +12,7 @@ const receipt = z
     z.object({
       id: z.string().min(1),
       status: z.enum(['started', 'completed', 'failed', 'interrupted']),
+      teamUsageRecordRef: z.unknown().optional(),
       usage: z
         .object({
           inputTokens: count,
@@ -38,16 +40,7 @@ export const harnessTurnAdapter: AcpProviderTurnAdapter = {
       providerSessionId,
       ...budget.data
     })
-    // Surface the host-side budget stop through the existing context-overflow notice.
-    return new RequestError(
-      -32603,
-      'The selected model context window is too small for this request.',
-      {
-        errorKind: 'provider-error',
-        protocol: budget.data.protocol,
-        code: 'context_length_exceeded'
-      }
-    )
+    return new LocalContextBudgetError(budget.data.protocol)
   },
   begin: () => ({
     finalize: ({ response }) => {
@@ -63,6 +56,9 @@ export const harnessTurnAdapter: AcpProviderTurnAdapter = {
         if (!Number.isSafeInteger(cache) || cache > usage.inputTokens) return { modelTurnCount }
         calls.push({
           sourceInvocationId: request.id,
+          ...(isTeamUsageRecordRef(request.teamUsageRecordRef)
+            ? { teamUsageRecordRef: request.teamUsageRecordRef }
+            : {}),
           inputTokens: usage.inputTokens - cache,
           outputTokens: usage.outputTokens,
           cacheTokens: cache,

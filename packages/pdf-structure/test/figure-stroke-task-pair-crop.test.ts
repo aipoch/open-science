@@ -8,11 +8,11 @@ import { anonymousStrokeMarkerPairedPanels } from './fixtures/stroke-marker-pair
 import { resolve } from './paths'
 
 const resource = (name: string) => import(pathToFileURL(resolve(`resources/${name}.mjs`)).href)
-const labels = await resource('literature-pdf-figure-native-plot-labels')
-const group = await resource('literature-pdf-figure-native-group')
-const { tableTextToken } = await resource('literature-pdf-orientation')
-const { matchNativeFigureRenderContext } = await resource('literature-pdf-render-bounds')
-const { renderPdfCrop } = await resource('literature-pdf-crop')
+const labels = await resource('figure/native/plot-labels')
+const group = await resource('figure/native/group')
+const { tableTextToken } = await resource('shared/orientation')
+const { matchNativeFigureRenderContext } = await resource('paint/render-bounds')
+const { renderPdfCrop } = await resource('shared/crop')
 type Data = ReturnType<typeof JSON.parse>
 
 async function inspect(fault = '', expectedStage = 'ok') {

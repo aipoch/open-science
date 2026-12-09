@@ -8,10 +8,13 @@ import type { Sharp } from 'sharp'
 import { ResourceBudgetExceededError } from '../resource-budget'
 import {
   exceedsDecodedImagePixelLimit,
+  isAnimatedPng,
   MAX_DECODED_IMAGE_PIXELS,
   readRasterImageDimensions,
   type RasterImageDimensions
 } from '../raster-image-safety'
+
+const MAX_STATIC_ATTACHMENT_PIXELS = 64_000_000
 
 // Images larger than this are downscaled/re-encoded before inlining so a single upload never
 // blows past the model's per-image (~5MB) and total-request (~32MB) limits after base64 growth.
@@ -89,6 +92,7 @@ export type InlineImageBudget = {
 }
 
 export type ImageContentErrorCode =
+  | 'IMAGE_PIXEL_LIMIT_EXCEEDED'
   | 'IMAGE_DECODE_FAILED'
   | 'IMAGE_PROCESSING_FAILED'
   | 'IMAGE_PAYLOAD_TOO_LARGE'
@@ -299,6 +303,17 @@ const processImageBytes = async (
   }
   const source = sharp(bytes, inputOptions)
   const metadata = await source.metadata().catch((error: unknown) => {
+    if (
+      pixelLimit === MAX_STATIC_ATTACHMENT_PIXELS &&
+      error instanceof Error &&
+      error.message === 'Input image exceeds pixel limit'
+    ) {
+      throw new ImageContentError(
+        'IMAGE_PIXEL_LIMIT_EXCEEDED',
+        'Static image exceeds the 64 megapixel input limit.',
+        { cause: error }
+      )
+    }
     throw new ImageContentError('IMAGE_DECODE_FAILED', 'Could not decode the image source.', {
       cause: error
     })
@@ -401,12 +416,49 @@ const processImageBytes = async (
   }
 }
 
+const processAuthorizedImage = async (
+  bytes: Buffer,
+  options: { crop?: ImageCrop; maxSize?: number },
+  managedVersion: boolean,
+  signal?: AbortSignal
+): Promise<PreparedImageContentData> => {
+  const byteLimit = managedVersion ? 64 * 1024 * 1024 : MAX_AUTO_PROCESS_IMAGE_BYTES
+  if (bytes.length > byteLimit)
+    throw new ImageContentError(
+      'IMAGE_SOURCE_TOO_LARGE',
+      `Image source is ${bytes.length} bytes, exceeding the automatic processing limit.`,
+      { sourceBytes: bytes.length, limitBytes: byteLimit }
+    )
+  signal?.throwIfAborted()
+  try {
+    const webp = managedVersion ? readRasterImageDimensions(bytes, 'image/webp') : undefined
+    if (webp) assertImagePixelLimit(webp, 20_000_000)
+    return await processImageBytes(
+      bytes,
+      webp ? 'sharp-raster' : 'png-jpeg-only',
+      options,
+      signal,
+      managedVersion ? 20_000_000 : MAX_DECODED_IMAGE_PIXELS
+    )
+  } catch (error) {
+    if (
+      error instanceof ImageContentError ||
+      (error instanceof DOMException && error.name === 'AbortError')
+    )
+      throw error
+    throw new ImageContentError('IMAGE_DECODE_FAILED', 'Could not decode the image source.', {
+      cause: error
+    })
+  }
+}
+
 export const prepareImageContentData = async (
   filePath: string,
   options: { crop?: ImageCrop; maxSize?: number } = {},
   signal?: AbortSignal,
   expectedCanonicalPath?: string,
-  managedVersion = false
+  managedVersion = false,
+  source?: AttachmentByteSource
 ): Promise<PreparedImageContentData> => {
   signal?.throwIfAborted()
   if (
@@ -418,6 +470,21 @@ export const prepareImageContentData = async (
     throw new ImageContentError(
       'IMAGE_PROCESSING_FAILED',
       `Image maxSize must be an integer between 1 and ${MAX_IMAGE_LONG_EDGE}.`
+    )
+  }
+  if (source) {
+    const byteLimit = managedVersion ? 64 * 1024 * 1024 : MAX_AUTO_PROCESS_IMAGE_BYTES
+    if (source.size > byteLimit)
+      throw new ImageContentError(
+        'IMAGE_SOURCE_TOO_LARGE',
+        `Image source is ${source.size} bytes, exceeding the automatic processing limit.`,
+        { sourceBytes: source.size, limitBytes: byteLimit }
+      )
+    return processAuthorizedImage(
+      Buffer.from(await source.readBytes()),
+      options,
+      managedVersion,
+      signal
     )
   }
   const canonicalPath = expectedCanonicalPath ?? (await realpath(filePath))
@@ -452,36 +519,7 @@ export const prepareImageContentData = async (
       )
     }
     const bytes = await handle.readFile()
-    if (bytes.byteLength > byteLimit) {
-      throw new ImageContentError(
-        'IMAGE_SOURCE_TOO_LARGE',
-        `Image source is ${bytes.byteLength} bytes, exceeding the automatic processing limit.`,
-        { sourceBytes: bytes.byteLength, limitBytes: byteLimit }
-      )
-    }
-    signal?.throwIfAborted()
-    try {
-      // Managed Version reads are already owner-scoped. Permit the image service's larger
-      // raster inputs for visual review while keeping the same bounded model attachment.
-      if (managedVersion) {
-        const webp = readRasterImageDimensions(bytes, 'image/webp')
-        if (webp) assertImagePixelLimit(webp, 20_000_000)
-        return await processImageBytes(
-          bytes,
-          webp ? 'sharp-raster' : 'png-jpeg-only',
-          options,
-          signal,
-          20_000_000
-        )
-      }
-      return await processImageBytes(bytes, 'png-jpeg-only', options, signal)
-    } catch (error) {
-      if (error instanceof ImageContentError) throw error
-      if (error instanceof DOMException && error.name === 'AbortError') throw error
-      throw new ImageContentError('IMAGE_DECODE_FAILED', 'Could not decode the image source.', {
-        cause: error
-      })
-    }
+    return await processAuthorizedImage(bytes, options, managedVersion, signal)
   } finally {
     await handle.close()
   }
@@ -501,8 +539,16 @@ export const prepareModelImageData = async (
       { sourceBytes: size, limitBytes: MAX_AUTO_PROCESS_IMAGE_BYTES }
     )
   }
+  const mimeType = detectedImageMimeType(bytes)
+  const dimensions = mimeType && readRasterImageDimensions(bytes, mimeType)
+  const largeStill =
+    dimensions &&
+    dimensions.width > 0 &&
+    dimensions.height > 0 &&
+    exceedsDecodedImagePixelLimit(dimensions) &&
+    !isAnimatedPng(bytes)
   try {
-    if (size <= MAX_INLINE_IMAGE_BYTES) {
+    if (!largeStill && size <= MAX_INLINE_IMAGE_BYTES) {
       const { default: sharp } = await import('sharp')
       const image = sharp(bytes, {
         animated: true,
@@ -540,7 +586,13 @@ export const prepareModelImageData = async (
           }
         )
     }
-    const processed = await processImageBytes(bytes, 'sharp-raster')
+    const processed = await processImageBytes(
+      bytes,
+      'sharp-raster',
+      {},
+      undefined,
+      largeStill ? MAX_STATIC_ATTACHMENT_PIXELS : MAX_DECODED_IMAGE_PIXELS
+    )
     return { data: processed.data, mimeType: processed.mimeType }
   } catch (error) {
     if (error instanceof ImageContentError) {
@@ -595,16 +647,13 @@ export const renderPdfPagePreviews = async (
   filePath: string,
   requestedPages: number[],
   maxBase64Bytes: number,
-  signal?: AbortSignal
+  signal?: AbortSignal,
+  source?: AttachmentByteSource
 ): Promise<TargetedPdfPreviewResult> => {
   signal?.throwIfAborted()
-  const fileInfo = await stat(filePath)
-  if (fileInfo.size > MAX_AUTO_EXTRACT_PDF_BYTES) {
-    throw new ResourceBudgetExceededError(
-      'reviewer-session',
-      fileInfo.size,
-      MAX_AUTO_EXTRACT_PDF_BYTES
-    )
+  const size = source?.size ?? (await stat(filePath)).size
+  if (size > MAX_AUTO_EXTRACT_PDF_BYTES) {
+    throw new ResourceBudgetExceededError('reviewer-session', size, MAX_AUTO_EXTRACT_PDF_BYTES)
   }
   const [{ createCanvas }, pdfjs] = await Promise.all([
     import('@napi-rs/canvas'),
@@ -613,7 +662,7 @@ export const renderPdfPagePreviews = async (
   signal?.throwIfAborted()
   const { cMapUrl, standardFontDataUrl } = resolvePdfjsAssetUrls()
   const loadingTask = pdfjs.getDocument({
-    data: new Uint8Array(await readFile(filePath, { signal })),
+    data: new Uint8Array(source ? await source.readBytes() : await readFile(filePath, { signal })),
     cMapUrl,
     cMapPacked: true,
     standardFontDataUrl,

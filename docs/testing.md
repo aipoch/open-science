@@ -185,6 +185,23 @@ reply/failure waits and scenario-specific assertions in the caller. The explicit
 `activatePermissionDecisionViaDom` preserves an existing Windows overlay workaround for permission
 state tests; it must not replace real pointer activation in hit-testing or accessibility journeys.
 
+### Conversation mainline decisions and recovery
+
+Run `npm run test:e2e -- e2e/composed-analysis.spec.ts` after `npm run build:e2e`.
+The local model scripts tool calls. Electron, the built-in Agent, Session storage, the Notebook REPL
+and the Artifact Version preview run through their production entrypoints.
+
+| Decision   | Composed CSV journey                                                                                                                                                                         | Independent regression                                                                                                                                       |
+| ---------- | -------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- | ------------------------------------------------------------------------------------------------------------------------------------------------------------ |
+| Plan       | A mismatched version cannot release the pending Plan. UI approval releases the exact version once.                                                                                           | `e2e/session-plan-recovery.spec.ts` dismisses a Plan and checks persisted rejection and absence of execution.                                                |
+| Ask User   | The pending cohort question holds computation. The selected cohort determines the sum. A second question holds publication across relaunch, retains its Run ID, and requires its own answer. | `e2e/browser/ask-user.spec.ts` records individual skips and skipping all questions. `e2e/interaction-restart.spec.ts` answers restored multi-question forms. |
+| Permission | Deny leaves a failed Notebook Run with no kernel dispatch or output file. Replaying its ID cannot authorize the new, scoped request. Allow executes once.                                    | `e2e/interaction-restart.spec.ts` exercises restored permission decisions and separate requests for explicitly continued Notebook work.                      |
+
+The checkpoint is a completed Notebook Run and a pending publication question on the same message
+branch. Reopen the recent Session and answer that question to continue. The test verifies the
+persisted decisions, upload version, Run IDs, publication provenance and decoded chart. Provider
+session IDs can change between continuations.
+
 ## Fast impact-registration gate
 
 After dependencies are installed, run this fixed registration suite from the repository root:

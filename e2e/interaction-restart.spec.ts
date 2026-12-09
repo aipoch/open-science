@@ -375,16 +375,11 @@ for (const secondDecision of ['allow', 'deny'] as const) {
       parked: SessionPermissionRuntimeContext,
       completed: NotebookRunRecord[]
     ): Promise<string> => {
-      // A restored provider decision settles its parked request. It cannot revive the old
-      // Notebook execution context. Compute supplies the separate, user-owned continuation.
+      // Settling the parked decision cannot restore its Notebook execution authority.
       await allowOnce()
-      await page.getByRole('button', { name: 'Compute', exact: true }).click()
-      const resume = page.getByRole('button', { name: 'Continue Notebook work', exact: true })
-      await expect(resume).toBeVisible()
-      // The refusal becomes visible while the previous provider turn is still settling.
       await expect.poll(async () => (await readSession()).activeRun).toBeUndefined()
       expect(await readRuns()).toEqual(completed)
-      await resume.click()
+      await submitPromptViaUi(page, 'Continue the pending permission handoff.')
       await expect(page.getByTestId('permission-card')).toBeVisible()
       const renewed = (await readSession()).runtimeContext!.permission!
       expect(renewed.request.rawInput).toEqual(parked.request.rawInput)

@@ -1,3 +1,4 @@
+import type { DictationOwner } from '../dictation/owner'
 import { sessionMetadataReceipt } from '../../shared/session-persistence'
 import type { ImageTaskOwner } from '../image-model/tasks'
 import { hasCallerAuthority } from '../caller-context'
@@ -24,6 +25,8 @@ import { createAcpRuntime } from '../acp/runtime-composition'
 import { type ApplicationCommandCompositionDependencies } from '../application-command-composition'
 import { createCliCommandOwner } from '../cli-install/ipc'
 import { createGithubCommandOwner } from '../github-ipc'
+import { LiteratureSourceSearch } from '../literature/source-search'
+import { connectorPubmedSearchProvider } from '../connectors/pubmed-search-provider'
 import { createLiteratureCommandOwner } from '../literature/command-owner'
 import { createLogger, diagnosticErrorFields, errorLogFields } from '@aipoch/diagnostics/node'
 import { createLogsCommandOwner } from '../logs-ipc'
@@ -46,6 +49,7 @@ import type { composeAgentRuntime } from './agent-runtime'
 import type { composeArtifactSurfaces } from './artifact-surfaces'
 import type { composeComputeAdmission, composeComputeServices } from './compute'
 import type { composeConnectors } from './connectors'
+import type { composeResearchSources } from './research-sources'
 import type { composeDelegation } from './delegation'
 import type { composeDocumentReading } from './document-reading'
 import type { composeHandoff, composeStorageHandoff } from './handoff'
@@ -57,7 +61,7 @@ import type { composeResearchCatalog } from './research-catalog'
 import { registerReviewerComposition } from './reviewer'
 import type { composeSessionAuthority } from './session-authority'
 import type { composeSessionFoundation } from './session-foundation'
-import type { OrgCaseService } from '../session-package/org-cases'
+import type { TeamCaseService } from '../session-package/team-cases'
 import type { composeSessionPackageSurfaces, composeSessionPackages } from './session-packages'
 import type { composeSessionSurfaces } from './session-surfaces'
 import type { composeSettingsBootstrap } from './settings-bootstrap'
@@ -82,6 +86,7 @@ export function composeCommandDependencies({
   sessionAuthority,
   documentReading,
   researchFilm,
+  dictation,
   localModels,
   projectLifecycle,
   notebookRuntime,
@@ -89,6 +94,7 @@ export function composeCommandDependencies({
   taskNotifications,
   notificationDelivery,
   connectors,
+  researchSources,
   computeServices,
   computeAdmission,
   delegation,
@@ -108,7 +114,7 @@ export function composeCommandDependencies({
   storageHandoff,
   artifactSurfaces,
   sessionPackageSurfaces,
-  orgCases,
+  teamCases,
   reviewerCommandOwner,
   listAppIconPreviews
 }: {
@@ -124,11 +130,12 @@ export function composeCommandDependencies({
   runtimeRef: { current: ReturnType<typeof createAcpRuntime> | undefined }
   sessionFoundation: Awaited<ReturnType<typeof composeSessionFoundation>>
   sessionPackages: Awaited<ReturnType<typeof composeSessionPackages>>
-  orgCases?: Pick<OrgCaseService, 'listCases' | 'getCase' | 'importCase' | 'cancelImport'>
+  teamCases?: Pick<TeamCaseService, 'listCases' | 'getCase' | 'importCase' | 'cancelImport'>
   managedFiles: ReturnType<typeof composeManagedFiles>
   schedules: ScheduleManagement
   sessionAuthority: Awaited<ReturnType<typeof composeSessionAuthority>>
   researchFilm: Awaited<ReturnType<typeof composeResearchFilm>>
+  dictation?: DictationOwner
   localModels: LocalModelApi
   documentReading: Awaited<ReturnType<typeof composeDocumentReading>>
   projectLifecycle: ReturnType<typeof composeProjectLifecycle>
@@ -137,6 +144,7 @@ export function composeCommandDependencies({
   taskNotifications: TaskNotificationService
   notificationDelivery: import('../notifications/desktop-delivery').DesktopNotificationDelivery
   connectors: Awaited<ReturnType<typeof composeConnectors>>
+  researchSources: ReturnType<typeof composeResearchSources>
   computeServices: ReturnType<typeof composeComputeServices>
   computeAdmission: Awaited<ReturnType<typeof composeComputeAdmission>>
   delegation: ReturnType<typeof composeDelegation>
@@ -237,7 +245,7 @@ export function composeCommandDependencies({
     },
     settingsRuntime: {
       workflows: settingsEffects.settingsWorkflows.runtime,
-      lab: settingsBootstrap.settingsService,
+      team: settingsBootstrap.settingsService,
       snapshotCommits: settingsBootstrap.settingsSnapshotCommits
     },
     compute: {
@@ -253,6 +261,10 @@ export function composeCommandDependencies({
     permissionGrants: settingsEffects.permissionGrantProjection,
     tags: researchCatalog.tagService,
     literature: createLiteratureCommandOwner({
+      literatureSourceSearch: new LiteratureSourceSearch(
+        connectorPubmedSearchProvider(connectors.connectorService)
+      ),
+      manualLiteratureSourceSearch: researchSources.manualLiteratureSourceSearch,
       literatureOverview: researchCatalog.literatureOverview,
       literatureOverviewBatch: researchCatalog.literatureOverviewBatch,
       journalAttributes: researchCatalog.journalAttributes,
@@ -291,7 +303,7 @@ export function composeCommandDependencies({
     },
     dataContent: {
       useCaseCatalog,
-      orgCases: orgCases ?? {
+      teamCases: teamCases ?? {
         listCases: async () => ({ ok: false, errorCode: 'unconfigured' }),
         getCase: async () => ({ ok: false, errorCode: 'unconfigured' }),
         importCase: async (caseId: string) => ({
@@ -381,7 +393,6 @@ export function composeCommandDependencies({
             invocation.callerContext.lifecycleClientId,
             invocation.args[0],
             stagedPath ?? source,
-            false,
             {
               ...invocation.args[2],
               ...(stagedPath
@@ -403,7 +414,10 @@ export function composeCommandDependencies({
         },
         exportConversationFromInvokingWindow: (invocation) =>
           sessionPackageSurfaces.conversationExportService.exportConversation(
-            invocation.args[0],
+            {
+              ...invocation.args[0],
+              browserDownload: invocation.callerContext.surface === 'web'
+            },
             invocation.callerContext.clientId
           ),
         stageLocalFileWithProgress: (invocation) => {
@@ -551,6 +565,7 @@ export function composeCommandDependencies({
       locale: localeOwner,
       network: createNetworkCommandOwner(),
       backgroundResults: settingsEffects.backgroundResultActivity,
+      dictation,
       localModels,
       pdfStructure: documentReading.pdfStructureReader,
       cli: cliCommandOwner,

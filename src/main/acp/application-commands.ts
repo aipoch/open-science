@@ -10,6 +10,7 @@ import type {
   AcpPermissionResponse,
   ElicitationResponse,
   AcpPromptRequest,
+  AcpResetSessionContextRequest,
   AcpSteerFollowUpRequest,
   AcpSteerFollowUpResult,
   AcpResumeSessionRequest,
@@ -34,8 +35,7 @@ import {
 import {
   canAccessSessionPlan,
   canRelayTaskInteraction,
-  canSatisfyHumanApproval,
-  requireDesktopCaller
+  canSatisfyHumanApproval
 } from '../caller-context'
 import { withNotebookUserOperation } from '../notebook/execution-intent'
 import { z } from 'zod'
@@ -205,7 +205,7 @@ const acpCommands = Object.freeze({
   >('acp:continue-interrupted-turn'),
   resetSessionContext: defineApplicationCommand<
     'acp:reset-session-context',
-    readonly [request: AcpResumeSessionRequest],
+    readonly [request: AcpResetSessionContextRequest],
     AcpCreateSessionResponse
   >('acp:reset-session-context'),
   compactSession: defineApplicationCommand<
@@ -310,7 +310,6 @@ type AcpApplicationCommandRuntime = Pick<
   | 'getState'
   | 'connect'
   | 'disconnect'
-  | 'resetSessionContext'
   | 'compactSession'
   | 'cancelPrompt'
   | 'steerFollowUp'
@@ -381,7 +380,20 @@ const registerAcpCommands = (
         if (!canSatisfyHumanApproval(invocation.callerContext)) {
           throw new Error('Only a current human caller can continue an interrupted turn.')
         }
-        return stateCommand(dependencies.workflows.continueInterruptedTurn(invocation.args[0]))
+        return stateCommand(
+          dependencies.workflows.continueInterruptedTurn(
+            withNotebookUserOperation(invocation.args[0], {
+              assertCurrent: () => {
+                if (
+                  !canSatisfyHumanApproval(invocation.callerContext) ||
+                  invocation.callerLease.signal.aborted ||
+                  !invocation.callerLease.isCurrent()
+                )
+                  throw new Error('Notebook user operation expired.')
+              }
+            })
+          )
+        )
       },
       'acp:reset-session-context': (invocation) =>
         preserveSessionSizeLimitCode(() =>
@@ -390,11 +402,11 @@ const registerAcpCommands = (
               ? dependencies.archiveAvailability.withSessionAvailableById(
                   invocation.args[0].sessionId,
                   (projectId) =>
-                    dependencies.runtime.resetSessionContext(
+                    dependencies.workflows.resetSessionContext(
                       bindResumeRequestToProject(invocation.args[0], projectId)
                     )
                 )
-              : dependencies.runtime.resetSessionContext(invocation.args[0])
+              : dependencies.workflows.resetSessionContext(invocation.args[0])
           )
         ),
       'acp:compact-session': (invocation) =>
@@ -418,12 +430,6 @@ const registerAcpCommands = (
           dependencies.workflows.sendPrompt(
             canSatisfyHumanApproval(invocation.callerContext)
               ? withNotebookUserOperation(request, {
-                  ...(invocation.callerContext.surface === 'electron' &&
-                  typeof request.provenanceContext?.retryNotebookPromptId === 'string'
-                    ? {
-                        retryDesktopContinuationOf: request.provenanceContext.retryNotebookPromptId
-                      }
-                    : {}),
                   assertCurrent: () => {
                     if (
                       !canSatisfyHumanApproval(invocation.callerContext) ||
@@ -437,33 +443,9 @@ const registerAcpCommands = (
           )
         )
       },
-      'acp:continue-notebook-execution': (invocation) => {
-        const assertCurrent = (): void => {
-          if (
-            !canSatisfyHumanApproval(invocation.callerContext) ||
-            invocation.callerLease.signal.aborted ||
-            !invocation.callerLease.isCurrent()
-          )
-            throw new Error('Only a current human caller can continue Notebook execution.')
-          requireDesktopCaller(invocation.callerContext)
-        }
-        assertCurrent()
-        const { projectId, refusalId, ...request } = invocation.args[0]
-        if (!projectId?.trim() || !refusalId?.trim() || !request.text?.trim())
-          throw new Error('Notebook continuation requires a current refusal and a new user prompt.')
-        return stateCommand(
-          dependencies.workflows.sendPrompt(
-            withNotebookUserOperation(
-              {
-                ...request,
-                turnIntent: undefined,
-                permissionPrompts: undefined,
-                continuation: undefined,
-                suppressUserMessage: undefined
-              },
-              { projectId, refusalId, desktopContinuation: true, assertCurrent }
-            )
-          )
+      'acp:continue-notebook-execution': () => {
+        throw new Error(
+          'Submit a new message in the affected conversation to retry Notebook execution.'
         )
       },
       'acp:steer-follow-up': (invocation) =>

@@ -25,6 +25,7 @@ import { type SessionStore, useSessionStore } from '@/stores/session-store'
 import { NotebookPreview } from '../NotebookPreview'
 import type { NotebookPreviewItem } from '../NotebookPreview'
 import { ProjectFilesView } from '../ProjectFilesView'
+import { SessionArtifactsPreview } from '../SessionArtifactsPreview'
 import { ProjectComputeInbox } from '../ProjectComputeInbox'
 import { SessionReviewerPanel } from '../SessionReviewerPanel'
 import { SubagentPreview } from '../SubagentReleaseSurfaces'
@@ -351,6 +352,18 @@ export const PreviewToolContent = ({
     return <ProjectFilesView key={activeProjectId ?? 'no-active-project'} />
   }
 
+  // Session-scoped Artifacts tab: remount per session (and project) so its index cursor and
+  // transient download dialog cannot outlive the Session they were opened for.
+  if (item.toolKind === 'session-artifacts') {
+    return (
+      <SessionArtifactsPreview
+        key={`${item.projectId ?? 'no-project'}:${item.sessionId}`}
+        item={item}
+        isActive={isActive}
+      />
+    )
+  }
+
   if (item.toolKind === 'library') {
     return (
       <Suspense fallback={null}>
@@ -381,7 +394,14 @@ export const PreviewToolContent = ({
 
   if (item.toolKind === 'schedule') return null
   if (item.toolKind === 'compute') {
-    return <ProjectComputeInbox key={activeProjectId ?? 'no-active-project'} isActive={isActive} />
+    return (
+      <ProjectComputeInbox
+        key={activeProjectId ?? 'no-active-project'}
+        isActive={isActive}
+        resourceRequest={item.computeResourceRequest}
+        onResourceRequestHandled={usePreviewWorkbenchStore.getState().consumeComputeResourceRequest}
+      />
+    )
   }
 
   if (item.toolKind === 'reviewer') {

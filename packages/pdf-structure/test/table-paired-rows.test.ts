@@ -2,9 +2,7 @@ import { expect, it } from 'vitest'
 import { pathToFileURL } from 'node:url'
 import { resolve } from './paths'
 
-const { refineTable } = await import(
-  pathToFileURL(resolve('resources/literature-pdf-table-refine.mjs')).href
-)
+const { refineTable } = await import(pathToFileURL(resolve('resources/table/refine.mjs')).href)
 
 // Three biomarker groups and a total, each with count/percentage physical rows.
 // Model rows omit a count, a percentage, the top header and the final percentage.
@@ -134,7 +132,7 @@ it('does not infer a count/percentage layout across intervening prose or incompl
 
 it('aligns repeated treatment/control records without crossing missing arms or prose', async () => {
   const { repairWrappedTableRows } = await import(
-    pathToFileURL(resolve('resources/literature-pdf-table-row-repair.mjs')).href
+    pathToFileURL(resolve('resources/table/row-repair.mjs')).href
   )
   const groups = Array.from({ length: 3 }, (_, i) => [
     [
@@ -176,7 +174,7 @@ it('aligns repeated treatment/control records without crossing missing arms or p
 
 it('folds slash-wrapped measurements into the labelled record', async () => {
   const { repairWrappedTableRows } = await import(
-    pathToFileURL(resolve('resources/literature-pdf-table-row-repair.mjs')).href
+    pathToFileURL(resolve('resources/table/row-repair.mjs')).href
   )
   const row = (textValue: string, column: number, y: number): object => text(textValue, column, y)
   const groups = [

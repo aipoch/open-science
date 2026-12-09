@@ -5,13 +5,13 @@ import { OPS } from 'pdfjs-dist/legacy/build/pdf.mjs'
 import { createCanvas } from '@napi-rs/canvas'
 
 const { nativeFillStrokeGlyphEnvelope } = await import(
-  pathToFileURL(resolve('resources/literature-pdf-figure-native-stroked-text.mjs')).href
+  pathToFileURL(resolve('resources/figure/native/stroked-text.mjs')).href
 )
 const { anonymousFillStrokeTextFigure } = await import(
   pathToFileURL(resolve('test/fixtures/fill-stroke-text-figure.mjs')).href
 )
 const { nativeFillStrokeTextInkPacket } = await import(
-  pathToFileURL(resolve('resources/literature-pdf-figure-native-plot-labels.mjs')).href
+  pathToFileURL(resolve('resources/figure/native/plot-labels.mjs')).href
 )
 const {
   nativeFillStrokeTextPixelCrop,
@@ -19,9 +19,7 @@ const {
   nativeClosedProgramPixelCrop,
   nativeClosedPaintPixelCrop,
   nativeSavedPaintPixelCrop
-} = await import(
-  pathToFileURL(resolve('resources/literature-pdf-figure-native-closed-program.mjs')).href
-)
+} = await import(pathToFileURL(resolve('resources/figure/native/closed-program.mjs')).href)
 
 it('recovers complete outlined native labels through a separate image-only proof', () => {
   const a = anonymousFillStrokeTextFigure().args,

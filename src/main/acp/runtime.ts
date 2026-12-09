@@ -1,3 +1,4 @@
+import { usesUploadReferences } from '../../shared/uploads'
 import { assertTaskRunTracingReady } from './task-run-tracing'
 import type { NetworkApprovalRecordStatus } from '../../shared/sandbox-network-approval'
 import { withTaskPromptOwner } from '../../shared/task-continuation'
@@ -110,6 +111,7 @@ import type { AcpPromptContentOwner } from './prompt-content-owner'
 import type { AcpPromptTurnWorkflow } from './prompt-turn-workflow'
 import type { AcpProviderPromptExecutor } from './provider-prompt-executor'
 import type { AcpProviderSessionCreator } from './provider-session-creator'
+import type { DelegateSessionContext } from './delegate-session-context'
 import type {
   AcpProviderSessionResumer,
   AcpSessionWriterTransfer
@@ -521,7 +523,10 @@ class AcpRuntime {
         )
         return artifactPublicationContinuationText(files, tool)
       },
-      onPromptEnded: (sessionId, turnToken) => this.nativeFollowUp.releaseTurn(sessionId, turnToken)
+      onPromptEnded: (sessionId, turnToken) =>
+        this.nativeFollowUp.releaseTurn(sessionId, turnToken),
+      acceptBuiltInSteeringReceipt: (sessionId, notification) =>
+        this.nativeFollowUp.acceptBuiltInReceipt(sessionId, notification)
     })
     this.contextCompactionWorkflow = prompt.contextCompactionWorkflow
     this.promptTurnWorkflow = prompt.promptTurnWorkflow
@@ -546,11 +551,11 @@ class AcpRuntime {
           : undefined
       },
       sessionCwd: (sessionId) => this.sessionRegistry.lookup(sessionId)?.aggregate.snapshot().cwd,
-      prepareFollowUp: (request) => this.prepareNativeFollowUpContent(request),
+      prepareFollowUp: (request, signal) => this.prepareNativeFollowUpContent(request, signal),
       ...(this.options.notebook?.prepareTurnInputs
         ? { prepareTurnInputs: this.options.notebook.prepareTurnInputs }
         : {}),
-      publishUserMessage: ({ sessionId, messageId, text, uploads, parts }) => {
+      publishUserMessage: ({ sessionId, messageId, text, steeringOrigin, uploads, parts }) => {
         // Native injection clarifies the currently running dispatch. It never mints another
         // Notebook grant, including when its original intent has already been refused.
         const intent = base.sessionCapabilities.notebookExecutionIntentFor(sessionId)
@@ -567,6 +572,13 @@ class AcpRuntime {
           messageId,
           role: 'user',
           text,
+          ...(steeringOrigin
+            ? {
+                steering: true as const,
+                promptMessageId: steeringOrigin.promptMessageId,
+                promptExecutionId: steeringOrigin.executionId
+              }
+            : {}),
           ...(uploads && uploads.length > 0 ? { uploads: [...uploads] } : {}),
           ...(parts && parts.length > 0 ? { parts: [...parts] } : {})
         })
@@ -993,9 +1005,12 @@ class AcpRuntime {
   // Creates a protocol session, injects artifact tooling, and uses the returned id as the app session id.
   async createSession(
     request: AcpCreateSessionRequest = {},
-    beforePublish?: () => void
+    beforePublish?: () => void,
+    delegate?: DelegateSessionContext
   ): Promise<AcpCreateSessionResponse> {
-    return this.withOperationLease(() => this.providerSessionCreator.create(request, beforePublish))
+    return this.withOperationLease(() =>
+      this.providerSessionCreator.create(request, beforePublish, delegate)
+    )
   }
 
   async assertAttachedTracingReady(sessionId: string): Promise<void> {
@@ -1224,6 +1239,10 @@ class AcpRuntime {
   // A session keeps its original framework while a different active backend is prepared elsewhere.
   getSessionFramework(sessionId: string): AgentFrameworkId | undefined {
     return this.sessionRegistry.lookup(sessionId)?.aggregate.snapshot().frameworkId
+  }
+
+  clearFreshMainContext(sessionId: string): void {
+    this.sessionRegistry.lookup(sessionId)?.aggregate.clearFreshMainContext()
   }
 
   // Invokes the framework's own context compaction command on the attached agent session. The
@@ -1627,6 +1646,15 @@ class AcpRuntime {
   }
 
   // Side-band follow-up into the live prompt. Does not open a second prompt interaction.
+  captureBuiltInSteeringTurn(sessionId: string): (() => boolean) | undefined {
+    if (this.framework.id !== 'open-science-agent') return undefined
+    const live = this.sessionInteractions.current(sessionId)
+    return () =>
+      live?.kind === 'prompt' &&
+      !live.signal.aborted &&
+      this.sessionInteractions.current(sessionId) === live
+  }
+
   async steerFollowUp(
     request: AcpSteerFollowUpRequest,
     isCurrent: () => boolean = () => true
@@ -1645,7 +1673,8 @@ class AcpRuntime {
   }
 
   private async prepareNativeFollowUpContent(
-    request: AcpSteerFollowUpRequest
+    request: AcpSteerFollowUpRequest,
+    signal: AbortSignal
   ): Promise<NativeFollowUpPreparedContent> {
     const referencedSessions = sanitizeSessionReferences(request.parts)
     this.sessionInteractions.authorizeSessionReferences(
@@ -1685,6 +1714,7 @@ class AcpRuntime {
         : {})
     })
     const supportsImageInput = this.backendGeneration.current.context.supportsImageInput
+    const nativeCurrentUploadImages = usesUploadReferences(this.framework.id) && supportsImageInput
     const imageCompatibility = this.options.imageInputCompatibility
     const prepared = await this.promptContent.prepare({
       appSessionId: request.sessionId,
@@ -1697,6 +1727,10 @@ class AcpRuntime {
       ]
         .filter((segment): segment is string => Boolean(segment))
         .join('\n\n'),
+      uploadReferencesOnly: usesUploadReferences(this.framework.id),
+      ...(nativeCurrentUploadImages && request.attachments?.length
+        ? { nativeCurrentUploadImages, reserveNativeUploadImageBudget: signal }
+        : {}),
       historyImages: [],
       historyUploads: [],
       currentUploads: request.attachments ?? [],
@@ -1708,6 +1742,7 @@ class AcpRuntime {
     })
     return finalizeNativeFollowUpPreparedContent({
       content: prepared.content,
+      ...(prepared.uploadReferences ? { uploadReferences: prepared.uploadReferences } : {}),
       ...(prepared.turnInputs ? { turnInputs: prepared.turnInputs } : {}),
       projectId: this.liveSessionProjectId(request.sessionId) ?? '',
       sessionId: request.sessionId,
@@ -1719,7 +1754,8 @@ class AcpRuntime {
       historyImageCount: prepared.historyImageCount,
       ...(livePrompt?.kind === 'prompt' ? { signal: livePrompt.signal } : {}),
       ...(imageCompatibility ? { imageCompatibility } : {}),
-      close: prepared.close
+      close: prepared.close,
+      ...(prepared.commitImageBudget ? { commitImageBudget: prepared.commitImageBudget } : {})
     })
   }
 
@@ -2569,7 +2605,7 @@ class AcpRuntime {
       return
     }
     try {
-      this.options.callbacks?.onCodexWebSocketFallback?.()
+      this.options.callbacks?.onCodexWebSocketFallback?.(this.backend.codexConnection)
     } catch (error) {
       safeLogError('Codex WebSocket fallback observation failed', errorLogFields(error))
     }

@@ -5,12 +5,17 @@ import { join } from 'node:path'
 import { afterEach, expect, it, vi } from 'vitest'
 import { load } from 'js-yaml'
 import {
+  checkDictationModelCdn,
+  readDictationModelCatalog
+} from './publish-dictation-model-assets.mjs'
+import {
   readNarrationCatalog,
   publishNarrationAssets,
   checkNarrationCdn
 } from './publish-narration-assets.mjs'
 import {
   researchNarrationCdnUrl,
+  dictationModelCdnUrl,
   localModelDownloadSources
 } from '../src/main/local-models/download-sources'
 
@@ -142,4 +147,37 @@ it('publishes the immutable workflow revision without a separate source-ref over
   for (const name of ['Configure AWS credentials', 'Publish immutable narration assets']) {
     expect(steps.find((step) => step.name === name)?.if).toBe('${{ !inputs.dry_run }}')
   }
+})
+
+it.each([
+  ['sensevoice', 3],
+  ['whisper', 4]
+] as const)('publishes the %s files to the same URLs the client uses', (pack, count) => {
+  const catalog = readDictationModelCatalog(pack)
+  expect(catalog.assets).toHaveLength(count)
+  for (const { upstream, url, ...asset } of catalog.assets) {
+    expect(url).toBe(dictationModelCdnUrl(asset))
+    expect(upstream).toMatch(/^https:\/\//)
+  }
+  expect(() => readDictationModelCatalog('invalid')).toThrow('Choose sensevoice or whisper')
+})
+
+it('checks dictation CDN range support and the full verified object', async () => {
+  const fixture = { ...asset, url: dictationModelCdnUrl(asset) }
+  const catalog = { pack: 'sensevoice', assets: [fixture] }
+  const fetchImpl = vi.fn<typeof fetch>(async (_url, init) => {
+    if (!new Headers(init?.headers).has('Range')) return new Response(bytes)
+    return new Response(bytes, {
+      status: 206,
+      headers: {
+        'Content-Range': `bytes 0-${bytes.length - 1}/${bytes.length}`,
+        'Content-Length': String(bytes.length)
+      }
+    })
+  })
+  await checkDictationModelCdn(catalog, fetchImpl)
+  expect(fetchImpl).toHaveBeenCalledTimes(2)
+  await expect(checkDictationModelCdn(catalog, async () => new Response(bytes))).rejects.toThrow(
+    'did not serve the requested range'
+  )
 })

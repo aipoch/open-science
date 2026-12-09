@@ -2,6 +2,7 @@ import {
   createContext,
   useContext,
   useState,
+  useId,
   useRef,
   useCallback,
   useLayoutEffect,
@@ -12,7 +13,13 @@ import {
 } from 'react'
 import { Button } from './button'
 import { DropdownMenu, DropdownMenuTrigger, DropdownMenuContent } from './dropdown-menu'
-import { Popover, PopoverAnchor, PopoverTrigger, PopoverContent } from './popover'
+import {
+  Popover,
+  PopoverAnchor,
+  PopoverTrigger,
+  PopoverPanel,
+  type PopoverSurfaceProps
+} from './popover'
 import { cn } from '@/lib/utils'
 import './split-button.css'
 
@@ -23,6 +30,7 @@ type SplitContext = {
   disabled: boolean
   busy: boolean
   hideMenu: boolean
+  triggerId: string
   group: HTMLDivElement | null
   setGroup: (node: HTMLDivElement | null) => void
   trigger: HTMLButtonElement | null
@@ -56,6 +64,7 @@ export const SplitButton = ({
   modal?: boolean
   children: ReactNode
 }): React.JSX.Element => {
+  const triggerId = useId()
   const [localOpen, setLocalOpen] = useState(defaultOpen)
   const [group, setGroup] = useState<HTMLDivElement | null>(null)
   const [trigger, setTrigger] = useState<HTMLButtonElement | null>(null)
@@ -69,7 +78,18 @@ export const SplitButton = ({
   const Root = kind === 'menu' ? DropdownMenu : Popover
   return (
     <Context.Provider
-      value={{ kind, open, disabled, busy, hideMenu, group, setGroup, trigger, setTrigger }}
+      value={{
+        kind,
+        open,
+        disabled,
+        busy,
+        hideMenu,
+        triggerId,
+        group,
+        setGroup,
+        trigger,
+        setTrigger
+      }}
     >
       <Root open={open} onOpenChange={change} modal={modal}>
         {children}
@@ -143,7 +163,7 @@ export const SplitButtonTrigger = ({
   disabled,
   ...props
 }: ComponentProps<typeof Button>): React.JSX.Element | null => {
-  const { kind, open, hideMenu, disabled: groupDisabled, busy, setTrigger } = useSplit()
+  const { kind, open, hideMenu, disabled: groupDisabled, busy, setTrigger, triggerId } = useSplit()
   const bind = useBoundRef(ref, setTrigger)
   if (hideMenu) return null
   const Trigger = kind === 'menu' ? DropdownMenuTrigger : PopoverTrigger
@@ -151,6 +171,7 @@ export const SplitButtonTrigger = ({
     <Trigger asChild>
       <Button
         type="button"
+        {...(kind === 'popover' && { id: triggerId })}
         {...props}
         ref={bind}
         data-split-trigger=""
@@ -161,7 +182,7 @@ export const SplitButtonTrigger = ({
   )
 }
 
-type ContentProps = ComponentProps<typeof PopoverContent> & {
+type ContentProps = PopoverSurfaceProps & {
   matchWidth?: boolean
 }
 
@@ -203,6 +224,15 @@ const connectEdges = (group: HTMLElement, panel: HTMLElement): void => {
   }
   panel.style.setProperty('--split-contact-left', `${Math.max(0, start - floating.left)}px`)
   panel.style.setProperty('--split-contact-width', `${Math.max(0, end - start)}px`)
+}
+
+// The attached panel takes its name from the trigger unless the caller names it.
+function SplitPopoverPanel(props: PopoverSurfaceProps): React.JSX.Element {
+  const { trigger, triggerId } = useSplit()
+  const name = props['aria-label']
+    ? { 'aria-label': props['aria-label'] }
+    : { 'aria-labelledby': props['aria-labelledby'] ?? trigger?.id ?? triggerId }
+  return <PopoverPanel {...props} {...name} layout="custom" />
 }
 
 export const SplitButtonContent = ({
@@ -354,7 +384,7 @@ export const SplitButtonContent = ({
   )
 
   if (hideMenu) return null
-  const Content = kind === 'menu' ? DropdownMenuContent : PopoverContent
+  const Content = kind === 'menu' ? DropdownMenuContent : SplitPopoverPanel
   const offset =
     kind === 'menu' && align !== 'end' && group && trigger
       ? -(group.getBoundingClientRect().width - trigger.getBoundingClientRect().width) /

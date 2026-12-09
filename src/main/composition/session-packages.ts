@@ -1,8 +1,9 @@
+import type { FilmFileAccess } from '../research-video/stored-presentation'
 import type { ImageTask, ImageTaskScope } from '../../shared/image-task'
-import { resolveReviewedWebPolicy } from '../session-package/web-evidence'
 import { createLiteraturePackageSource } from '../literature/package-source'
 import { desktopInteraction } from '../desktop-interaction'
 import { join } from 'node:path'
+import { lstat } from 'node:fs/promises'
 import { BrowserPackageImport } from '../session-package/browser-import'
 import { getDefaultPermissionProfile } from '../../shared/permission-profiles'
 import type { SensitiveContentEvidence } from '../../shared/session-diagnostics'
@@ -40,6 +41,11 @@ import type { NotebookRuntimeService } from '../notebook/runtime-service'
 import { getWebSnapshotStore } from '../web/snapshot-store'
 import { WebEvidenceLifecycle, webEvidenceScope } from '../web/evidence-lifecycle'
 import { getWebInvocationStore } from '../web/invocation-store'
+import {
+  listImportReceipts,
+  recoverImportReceipt,
+  saveImportReceipt
+} from '../session-package/import-receipt'
 
 type SessionExportReservation = (
   request: SessionPackageRequest,
@@ -56,6 +62,7 @@ export async function composeSessionPackages({
   getDetectSessionExportBlockingSessions,
   getSessionExportOwners,
   readImageTasks,
+  filmFileAccess,
   modules
 }: {
   settingsRepository: SettingsRepository
@@ -73,6 +80,7 @@ export async function composeSessionPackages({
       'waitForSessionTeardown' | 'currentExecutionIntent'
     >
   }
+  filmFileAccess?: FilmFileAccess
   readImageTasks: (scope: ImageTaskScope) => Promise<ImageTask[]>
   modules: ApplicationModuleBuilder
 }): Promise<{
@@ -178,9 +186,9 @@ export async function composeSessionPackages({
   }
   const sessionPackageService = await modules.add(undefined, () => {
     const service = new SessionPackageService({
+      filmFileAccess,
       readImageTasks,
       webEvidence: {
-        resolvePolicy: resolveReviewedWebPolicy,
         loadSnapshot: async (session, snapshotId, activity) => {
           const branchId = activity.messageBranchId
           if (session.conversationGraph && !branchId) return undefined
@@ -231,9 +239,65 @@ export async function composeSessionPackages({
   })
   // Finish or roll back private imports before any renderer or background owner hydrates catalogs.
   let beforePackageHydration = true
-  await runDataRootStartupRecovery(() =>
-    sessionPackageService.recover({ collectDeletedPackages: beforePackageHydration })
-  )
+  await runDataRootStartupRecovery(async () => {
+    const profile = resolveConfigRoot()
+    const recoveredImportReceipts = []
+    const receiptsWithoutTarget = []
+    for (const receipt of await listImportReceipts(profile)) {
+      if (
+        receipt.state !== 'running' &&
+        receipt.state !== 'cancelling' &&
+        !receipt.cleanupPending &&
+        receipt.agent?.failure !== 'import-unconfirmed'
+      )
+        continue
+      const target = receipt.result?.recovery
+      const recovery =
+        target?.operationId === receipt.id
+          ? target
+          : ((await sessionPackageService.inspectImportRecovery(receipt.id)) ??
+            (receipt.result?.imported && { ...receipt.result.imported, operationId: receipt.id }))
+      if (recovery) recoveredImportReceipts.push(recovery)
+      else receiptsWithoutTarget.push(receipt)
+    }
+    await sessionPackageService.recover({ collectDeletedPackages: beforePackageHydration })
+    for (const receipt of receiptsWithoutTarget) {
+      if (!receipt.cleanupPending) continue
+      const staging = await lstat(join(profile, 'session-package-imports', receipt.id)).catch(
+        (error: NodeJS.ErrnoException) => {
+          if (error.code === 'ENOENT') return undefined
+          throw error
+        }
+      )
+      if (!staging) await saveImportReceipt(profile, { ...receipt, cleanupPending: false })
+    }
+    if (!recoveredImportReceipts.length) return
+    const client = await getProjectDbClient(profile)
+    for (const recovery of recoveredImportReceipts) {
+      const origin = await client.fileOriginSession.findUnique({
+        where: {
+          projectId_sessionId: {
+            projectId: recovery.projectId,
+            sessionId: recovery.sessionId
+          }
+        }
+      })
+      const project = origin
+        ? await client.project.findUnique({
+            where: { id: recovery.projectId },
+            select: { deletedAt: true }
+          })
+        : null
+      const committed = Boolean(
+        origin &&
+        origin.deletedAt === null &&
+        origin.state === 'active' &&
+        project &&
+        !project.deletedAt
+      )
+      await recoverImportReceipt(profile, { ...recovery, committed })
+    }
+  })
   await runDataRootStartupRecovery(() => webEvidenceLifecycle.recover(), {
     reportFailure: () =>
       storageLog.warn('Web evidence startup recovery remains incomplete', {
@@ -340,6 +404,7 @@ export function composeSessionPackageSurfaces({
   )
   const sessionPackageDesktop = createSessionPackageDesktop({
     sessionPackageService,
+    exportReceiptProfile: resolveConfigRoot(),
     translate,
     archiveCoordinator,
     applicationEvents,

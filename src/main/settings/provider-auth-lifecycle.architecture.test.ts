@@ -107,6 +107,7 @@ describe('Provider authentication lifecycle ownership', () => {
       'logoutIsolatedClaude',
       'logoutIsolatedCodex',
       'prepareCodexProviderUpsert',
+      'publishImportedCodexSubscription',
       'quiesceCodexHarnessCredentials',
       'serializeAccountMutation',
       'validateProviderAuth'

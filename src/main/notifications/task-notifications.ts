@@ -2,7 +2,10 @@ import type { AcpPromptRequest, AcpRuntimeEvent } from '../../shared/acp'
 import { ACP_PROMPT_FAILED_EVENT_TITLE } from '../../shared/acp'
 import type { AcpPermissionRequest } from '../../shared/acp-permission-contract'
 import type { ComputeApprovalRequest } from '../../shared/compute'
-import { RESEARCH_FILM_NOTIFICATION_PREFIX } from '../../shared/notifications'
+import {
+  RESEARCH_FILM_NOTIFICATION_PREFIX,
+  researchFilmReadyNotificationId
+} from '../../shared/notifications'
 import type {
   NotificationActionState,
   NotificationAttentionReason,
@@ -800,12 +803,12 @@ export class TaskNotificationService {
   }
 
   handleResearchFilmOutcome = async ({
-    invocationId,
+    originId,
     projectId,
     sessionId,
     outcome
   }: {
-    invocationId: string
+    originId: string
     projectId: string
     sessionId: string
     outcome: 'completed' | 'failed'
@@ -813,11 +816,13 @@ export class TaskNotificationService {
     const completed = outcome === 'completed'
     const kind = completed ? 'task.completed' : 'task.failed'
     const inboxUpdate = this.recordInbox({
-      dedupeKey: `${RESEARCH_FILM_NOTIFICATION_PREFIX}${invocationId}`,
+      dedupeKey: completed
+        ? researchFilmReadyNotificationId(projectId, sessionId, originId)
+        : `${RESEARCH_FILM_NOTIFICATION_PREFIX}${originId}`,
       kind,
       projectId,
       sessionId,
-      originId: invocationId,
+      originId,
       title: completed ? 'Research film ready' : 'Research film generation failed',
       summary: TASK_INBOX_SUMMARY[kind]
     })

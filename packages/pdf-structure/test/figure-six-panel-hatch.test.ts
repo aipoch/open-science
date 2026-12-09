@@ -7,11 +7,9 @@ const { anonymousSixPanelHatchFigure } = await import(
   pathToFileURL(resolve('test/fixtures/six-panel-hatch-figure.mjs')).href
 )
 const crop = await import(
-  pathToFileURL(resolve('resources/literature-pdf-figure-native-categorical-hatch.mjs')).href
+  pathToFileURL(resolve('resources/figure/native/categorical-hatch.mjs')).href
 )
-const packets = await import(
-  pathToFileURL(resolve('resources/literature-pdf-figure-native-plot-labels.mjs')).href
-)
+const packets = await import(pathToFileURL(resolve('resources/figure/native/plot-labels.mjs')).href)
 it('recovers all six complete native panels and three own subcaptions from a legend-only crop', () => {
   const f = anonymousSixPanelHatchFigure(),
     a = f.args,

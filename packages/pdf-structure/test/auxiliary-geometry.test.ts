@@ -7,7 +7,7 @@ import { pathToFileURL } from 'node:url'
 import { expect, it } from 'vitest'
 
 const { selectResultGeometryPages } = await import(
-  pathToFileURL(resolve('resources/literature-pdf-table-geometry.mjs')).href
+  pathToFileURL(resolve('resources/table/geometry.mjs')).href
 )
 it('emits distant analysis geometry only for returned caption provenance', () => {
   const pages = [1, 2, 3, 4, 5, 6, 7].map((pageNumber) => ({ pageNumber }))
@@ -46,7 +46,7 @@ it.each(['oversized', 'rotated'])(
       pdf += `xref\n0 6\n0000000000 65535 f \n${offsets.map((offset) => `${String(offset).padStart(10, '0')} 00000 n \n`).join('')}trailer\n<< /Size 6 /Root 1 0 R >>\nstartxref\n${xref}\n%%EOF\n`
       const input = join(root, 'input.pdf')
       await writeFile(input, pdf)
-      const script = resolve('resources/literature-pdf-structure.mjs')
+      const script = resolve('resources/runtime/structure.mjs')
       const output = join(root, 'geometry')
       const run = spawnSync(process.execPath, [script, input, output, '3', 'adjacent'], {
         encoding: 'utf8',
@@ -114,7 +114,7 @@ it('publishes complete geometry and usable retained native evidence after the st
     pdf += `xref\n0 6\n0000000000 65535 f \n${offsets.map((offset) => `${String(offset).padStart(10, '0')} 00000 n \n`).join('')}trailer\n<< /Size 6 /Root 1 0 R >>\nstartxref\n${xref}\n%%EOF\n`
     const input = join(root, 'input.pdf'),
       output = join(root, 'geometry'),
-      script = resolve('resources/literature-pdf-structure.mjs')
+      script = resolve('resources/runtime/structure.mjs')
     await writeFile(input, pdf)
     const inspected = spawnSync(
       process.execPath,
@@ -153,9 +153,9 @@ const { default: sharp } = await import(pathToFileURL(require.resolve('sharp')).
 const pixels = await sharp(png).removeAlpha().raw().toBuffer()
 assert.deepEqual([...pixels.subarray((100 * 300 + 100) * 3, (100 * 300 + 100) * 3 + 3)], [0, 0, 0])
 const { getDocument } = await import(pathToFileURL(require.resolve('pdfjs-dist/legacy/build/pdf.mjs')).href)
-const { matchNativeFigureRenderContext } = await import(pathToFileURL(join(dirname(script), 'literature-pdf-render-bounds.mjs')).href)
-const { tableTextToken } = await import(pathToFileURL(join(dirname(script), 'literature-pdf-orientation.mjs')).href)
-const { createNativeFigurePaintCertificate, nativeFigurePaintCertificateData } = await import(pathToFileURL(join(dirname(script), 'literature-pdf-figure-native-plot-labels.mjs')).href)
+const { matchNativeFigureRenderContext } = await import(pathToFileURL(join(dirname(script), '../paint/render-bounds.mjs')).href)
+const { tableTextToken } = await import(pathToFileURL(join(dirname(script), '../shared/orientation.mjs')).href)
+const { createNativeFigurePaintCertificate, nativeFigurePaintCertificateData } = await import(pathToFileURL(join(dirname(script), '../figure/native/plot-labels.mjs')).href)
 const assets = dirname(require.resolve('pdfjs-dist/package.json'))
 const inputBytes = await readFile(input), padded = Buffer.allocUnsafe(inputBytes.length + 37)
 padded.fill(0x58)
@@ -206,10 +206,10 @@ it.each(['none', 'auxiliary', 'requested'])(
       assert = (await import('node:assert/strict')).default,
       { createHash } = await import('node:crypto'),
       { dirname, resolve: absolute } = await import('node:path')
-    const source = (await readFile(resolve('resources/literature-pdf-structure.mjs'), 'utf8'))
+    const source = (await readFile(resolve('resources/runtime/structure.mjs'), 'utf8'))
       .replace(/^import\b[\s\S]*?from ['"][^'"]+['"]\n/gm, '')
       .replaceAll('export const ', 'const ')
-      .replaceAll('import.meta.url', "'file:///resources/literature-pdf-structure.mjs'")
+      .replaceAll('import.meta.url', "'file:///resources/runtime/structure.mjs'")
     const events: string[] = [],
       cachedImages = new Set<number>()
     let renderedPage = 0

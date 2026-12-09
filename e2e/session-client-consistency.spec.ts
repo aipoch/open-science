@@ -259,7 +259,7 @@ test('keeps the draft without appending an unsent prompt while a Session revisio
         body: JSON.stringify({
           protocolVersion: 1,
           ok: false,
-          error: { code: 'handler_error', message: conflict }
+          error: { code: 'session-revision-conflict', message: conflict }
         })
       })
     })

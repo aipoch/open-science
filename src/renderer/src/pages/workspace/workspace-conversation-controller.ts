@@ -1,6 +1,16 @@
 import { reportWorkspaceOperationError } from '@/lib/acp/workspace-operation-error'
+import { getResumeFailureMessage } from '@/lib/acp/useWorkspaceAgentRuntime'
 import { i18next } from '@/i18n'
-import { useEffect, useLayoutEffect, useRef, useState } from 'react'
+import {
+  useCallback,
+  useEffect,
+  useLayoutEffect,
+  useMemo,
+  useRef,
+  useState,
+  useSyncExternalStore
+} from 'react'
+import type { ComposerSendSnapshot } from './composer-contract'
 
 import type { WorkspaceAgentRuntime } from '@/lib/acp/useWorkspaceAgentRuntime'
 import {
@@ -15,6 +25,7 @@ import {
 } from '../../../../shared/annotations'
 import type { PermissionProfileId } from '../../../../shared/permission-profiles'
 import { VISION_MODEL_NOT_CONFIGURED_MESSAGE } from '../../../../shared/failure/messages'
+import type { NotebookExecutionRefusal } from '../../../../shared/execution-recovery'
 import {
   normalizeDelegationPolicy,
   type DelegationPolicy
@@ -45,10 +56,13 @@ import type { WorkspaceSessionController } from './workspace-session-controller'
 
 type WorkspaceConversationRuntime = Pick<
   WorkspaceAgentRuntime,
+  | 'sendPreview'
   | 'sendMessage'
   | 'resendEditedMessage'
   | 'cancelRun'
   | 'resumeInterruptedSession'
+  | 'recoverCodexSession'
+  | 'retryMessage'
   | 'ensureSessionReady'
 >
 
@@ -111,6 +125,7 @@ type WorkspaceConversationControllerOptions = {
   persistenceBlockedSessionIds: readonly string[]
   isPersistenceReady: boolean
   supportsImageInput: boolean | undefined
+  uploadReferencesEnabled?: boolean
   agentConfiguration: SessionAgentConfiguration | undefined
   agentConfigurationReady: boolean
   permissionProfile: PermissionProfileId
@@ -161,13 +176,16 @@ type WorkspaceConversationController = {
     revise: (
       messageId: string,
       doc: ComposerDoc,
-      annotations: Annotation[],
-      retryNotebookPreparation?: boolean
+      annotations: Annotation[]
     ) => Promise<EditedMessageSendResult>
     branch: (messageId: string) => void
     sideChat: { start: (onAccepted?: () => void) => void }
     reportSessionSizeLimit: (sessionId: string) => void
+    retry?: (promptMessageId: string) => Promise<void>
     resume: () => Promise<void>
+    recoverCodexSession: (
+      action: 'restore-transport' | 'continue-with-current-setup'
+    ) => Promise<void>
     cancel: () => Promise<void>
     delete: () => void
   }
@@ -291,6 +309,24 @@ const canSubmitImmediately = (options: WorkspaceConversationControllerOptions): 
   )
 }
 
+const canSubmitNotebookAuthorityRecovery = (
+  options: WorkspaceConversationControllerOptions
+): boolean =>
+  Boolean(
+    options.activeSession &&
+    options.isPersistenceReady &&
+    options.agentConfigurationReady &&
+    options.composer.view.transfers.length === 0 &&
+    !options.composer.view.readingContext.isPending &&
+    (options.actionability?.actions.startTurn.allowed ?? true) &&
+    !hasRuntimeInteraction(options) &&
+    !options.isTurnAdmissionBlocked &&
+    !options.activeSession.fixLoopActive &&
+    !options.activeSession.conversationGraphSyncBlocked &&
+    !options.activeSession.compacting &&
+    !options.session.view.specialist.barrierInFlight
+  )
+
 const canResume = (options: WorkspaceConversationControllerOptions): boolean =>
   Boolean(
     options.activeSession &&
@@ -401,13 +437,64 @@ const useWorkspaceConversationController = (
   options: WorkspaceConversationControllerOptions
 ): WorkspaceConversationController => {
   const optionsRef = useRef(options)
+  const resumeFollowUpRef = useRef<{ check: () => void; cancel: () => void } | undefined>(undefined)
+  const resumingSessionIds = useRef(new Set<string>())
   useLayoutEffect(() => {
     optionsRef.current = options
+    resumeFollowUpRef.current?.check()
   }, [options])
+  useEffect(() => () => resumeFollowUpRef.current?.cancel(), [])
   const inFlightDraftKeysRef = useRef(new Set<string>())
   const cancelledInFlightSessionRef = useRef<string | undefined>(undefined)
   const { activeSession, cancelInFlightRun, promptInFlightSessionIds, runtime } = options
   const activeSessionId = activeSession?.id
+  const notebookRefusals = useRef(new Map<string, NotebookExecutionRefusal>())
+  const { projectId, isPersistenceReady } = options
+  useEffect(() => {
+    const api = globalThis.window?.api?.notebook
+    if (!projectId || !api || !isPersistenceReady) return
+    const markers = new Map<string, NotebookExecutionRefusal>()
+    notebookRefusals.current = markers
+    let active = true
+    let generation: string | undefined
+    let retry: ReturnType<typeof setTimeout> | undefined
+    const retiredGenerations = new Set<string>()
+    const remember = (refusal: NotebookExecutionRefusal): void => {
+      if (refusal.projectId !== projectId || retiredGenerations.has(refusal.generation)) return
+      if (refusal.generation !== generation) {
+        if (generation) retiredGenerations.add(generation)
+        generation = refusal.generation
+        markers.clear()
+      }
+      if (refusal.order > (markers.get(refusal.sessionId)?.order ?? 0)) {
+        markers.set(refusal.sessionId, refusal)
+        resumeFollowUpRef.current?.check()
+      }
+    }
+    const unsubscribe = api.onExecutionRefused?.(remember)
+    const hydrate = (retryDelay = 1_000): void => {
+      const generationAtRequest = generation
+      void api
+        .getProjectActivity?.({ projectId })
+        .then((activity) => {
+          if (!active) return
+          for (const refusal of activity.executionRefusals ?? []) {
+            if (generation === generationAtRequest || refusal.generation === generation)
+              remember(refusal)
+          }
+        })
+        .catch(() => {
+          if (active) retry = setTimeout(() => hydrate(Math.min(retryDelay * 2, 5_000)), retryDelay)
+        })
+    }
+    hydrate()
+    return () => {
+      active = false
+      clearTimeout(retry)
+      unsubscribe?.()
+      markers.clear()
+    }
+  }, [projectId, isPersistenceReady])
   useEffect(() => {
     if (!cancelInFlightRun) {
       cancelledInFlightSessionRef.current = undefined
@@ -428,7 +515,37 @@ const useWorkspaceConversationController = (
         reportWorkspaceOperationError(activeSessionId, errorMessage(error))
       )
   }, [activeSessionId, cancelInFlightRun, promptInFlightSessionIds, runtime])
-  const [optimisticMessages, setOptimisticMessages] = useState<Record<string, ChatMessage>>({})
+  const activeProjectId = activeSession?.projectId
+  const sendPreview = runtime.sendPreview
+  const subscribePreview = useCallback(
+    (listener: () => void) => {
+      if (activeSessionId && sendPreview) return sendPreview.subscribe(activeSessionId, listener)
+      return () => {}
+    },
+    [activeSessionId, sendPreview]
+  )
+  const preview = useSyncExternalStore(subscribePreview, () =>
+    activeSessionId && activeProjectId
+      ? sendPreview?.read(activeProjectId, activeSessionId)
+      : undefined
+  )
+  const optimisticMessage = useMemo<ChatMessage | undefined>(
+    () =>
+      preview && {
+        id: preview.messageId,
+        role: 'user',
+        content: preview.text,
+        status: 'complete',
+        eventIds: [],
+        uploads: preview.snapshot.attachments,
+        annotations: preview.snapshot.annotations,
+        parts: preview.parts,
+        pdfContext: preview.snapshot.pdfContext,
+        createdAt: 0,
+        updatedAt: 0
+      },
+    [preview]
+  )
   const planProjectionRecoveryError = usePlanProjectionRecovery(
     options.activeSession,
     options.planProjectionRecovery
@@ -438,7 +555,6 @@ const useWorkspaceConversationController = (
     promptInFlightSessionIds: options.promptInFlightSessionIds,
     sendPreparationInFlightSessionIds: options.sendPreparationInFlightSessionIds,
     saveAsSkillInFlightSessionIds: options.saveAsSkillInFlightSessionIds,
-    isSideChatOpen: () => false,
     composer: {
       setError: options.composer.actions.setError,
       restoreQueuedDraft: (snapshot) =>
@@ -460,6 +576,21 @@ const useWorkspaceConversationController = (
     subscribeSessionChanges: options.subscribeSessionChanges
   })
   const [actions] = useState<WorkspaceConversationController['actions']>(() => {
+    const notebookSubmissionFor = (
+      current: WorkspaceConversationControllerOptions
+    ): Parameters<WorkspaceConversationRuntime['sendMessage']>[0]['notebookSubmission'] => {
+      const activeSession = current.activeSession
+      const graph = activeSession?.conversationGraph
+      const refusal = activeSession && notebookRefusals.current.get(activeSession.id)
+      return activeSession && refusal?.projectId === current.projectId
+        ? {
+            refusalId: refusal.refusalId,
+            sessionId: activeSession.id,
+            messageBranchId: graph?.frames.find(({ id }) => id === graph.activeFrameId)
+              ?.activeBranchId
+          }
+        : undefined
+    }
     const submitDraft = ({
       forcedSkillIds,
       mode = 'continue',
@@ -468,6 +599,7 @@ const useWorkspaceConversationController = (
       const current = optionsRef.current
       const { activeSession, composer, session, runtime } = current
       if (!current.agentConfiguration) return
+      const notebookSubmission = notebookSubmissionFor(current)
       const reconfigureRetry = mode === 'retry-reconfigure'
       if (reconfigureRetry && !session.actions.beginReconfigureRetry()) return
       const queueDraft = mode === 'continue' && canQueueDraft(current)
@@ -483,10 +615,11 @@ const useWorkspaceConversationController = (
       if (activeSession && session.lifecycle.isBarrierInFlight(activeSession.id)) return
       if (
         current.supportsImageInput !== true &&
-        (composer.view.attachments.some(
-          (attachment) =>
-            imageAttachmentMimeType(attachment.name, attachment.mimeType) !== undefined
-        ) ||
+        ((!current.uploadReferencesEnabled &&
+          composer.view.attachments.some(
+            (attachment) =>
+              imageAttachmentMimeType(attachment.name, attachment.mimeType) !== undefined
+          )) ||
           composer.view.annotations.some(annotationRequiresImageInput))
       ) {
         composer.actions.setError(VISION_MODEL_NOT_CONFIGURED_MESSAGE)
@@ -514,6 +647,7 @@ const useWorkspaceConversationController = (
             session: activeSession,
             snapshot,
             text: docToText(snapshot.doc),
+            notebookSubmission,
             forcedSkillIds,
             permissionProfile: current.permissionProfile,
             agentConfiguration: current.agentConfiguration,
@@ -527,7 +661,8 @@ const useWorkspaceConversationController = (
         return
       }
 
-      const snapshot = composer.lifecycle.captureSend(!branchInNewSession)
+      let snapshot: ComposerSendSnapshot | undefined =
+        composer.lifecycle.captureSend(!branchInNewSession)
       const retryOwner = snapshot.retrySessionOwner
         ? current.getSession(snapshot.retrySessionOwner.sessionId)
         : undefined
@@ -573,6 +708,9 @@ const useWorkspaceConversationController = (
         session.lifecycle.captureSendIntent(branchInNewSession)
 
       const dispatch = (sessionId: string | undefined): void => {
+        const submitted = snapshot
+        if (!submitted) return
+        let preparationStarted = false
         // Only Main admission consumes optimizer undo; optimistic append and preparation can fail.
         let accepted = false
         const acceptDraft = (): void => {
@@ -583,105 +721,109 @@ const useWorkspaceConversationController = (
         let preparationRejected = false
         let proseReadingConsumed = false
         const consumePdfProseReading = (): void => {
-          if (proseReadingConsumed || preparationRejected) return
+          if (!snapshot || proseReadingConsumed || preparationRejected) return
           proseReadingConsumed = true
           optionsRef.current.composer.lifecycle.consumePdfProseReading(snapshot)
-        }
-        const optimisticMessage = sessionId
-          ? {
-              id: `optimistic-${snapshot.draftKey}-${snapshot.version}`,
-              role: 'user' as const,
-              content: docToText(snapshot.doc),
-              status: 'complete' as const,
-              eventIds: [],
-              uploads: snapshot.attachments,
-              annotations: snapshot.annotations,
-              parts: docToMessageParts(snapshot.doc),
-              pdfContext: snapshot.pdfContext,
-              createdAt: 0,
-              updatedAt: 0
-            }
-          : undefined
-        const clearOptimisticMessage = (): void => {
-          if (!sessionId || !optimisticMessage) return
-          setOptimisticMessages((current) => {
-            if (current[sessionId] !== optimisticMessage) return current
-            const next = { ...current }
-            delete next[sessionId]
-            return next
-          })
-        }
-        if (sessionId && optimisticMessage) {
-          setOptimisticMessages((current) => ({ ...current, [sessionId]: optimisticMessage }))
         }
         const restorePreparation = (
           rejectedSessionId?: string,
           finalizedAttachments?: UploadedAttachment[],
-          message?: string
+          message?: string,
+          retryMessageId?: string
         ): void => {
           preparationRejected = true
-          clearOptimisticMessage()
+          if (!snapshot || !preparationStarted) return
           // Rejection is asynchronous: act on the composer as it is now, not as it was at submit.
           const latest = optionsRef.current
           const targetDraftKey =
             wasNewConversation || branchInNewSession
               ? (rejectedSessionId ?? snapshot.draftKey)
               : snapshot.draftKey
-          if (message && latest.currentDraftKey === targetDraftKey)
+          if (message && !retryMessageId && latest.currentDraftKey === targetDraftKey)
             latest.composer.actions.setError(message)
           const rejectedOwner = rejectedSessionId ? latest.getSession(rejectedSessionId) : undefined
           const retrySessionOwner =
             rejectedOwner && !rejectedOwner.isPending
-              ? { sessionId: rejectedOwner.id, projectId: rejectedOwner.projectId }
+              ? {
+                  sessionId: rejectedOwner.id,
+                  projectId: rejectedOwner.projectId,
+                  ...(retryMessageId ? { messageId: retryMessageId } : {})
+                }
               : snapshot.retrySessionOwner
           const byId = new Map(
             finalizedAttachments?.map((attachment) => [attachment.id, attachment])
           )
           latest.composer.lifecycle.restoreFailedSend(
-            {
-              ...snapshot,
-              retrySessionOwner,
-              // Native setup authority has already been bound to the retry Session.
-              ...(retrySessionOwner ? { setupSessionToken: undefined } : {}),
-              attachments: snapshot.attachments.map(
-                (attachment) => byId.get(attachment.id) ?? attachment
-              )
-            },
+            retrySessionOwner === snapshot.retrySessionOwner && !finalizedAttachments?.length
+              ? snapshot
+              : {
+                  ...snapshot,
+                  retrySessionOwner,
+                  ...(retrySessionOwner ? { setupSessionToken: undefined } : {}),
+                  attachments: finalizedAttachments?.length
+                    ? snapshot.attachments.map(
+                        (attachment) => byId.get(attachment.id) ?? attachment
+                      )
+                    : snapshot.attachments
+                },
             true,
             wasNewConversation || branchInNewSession ? rejectedSessionId : undefined,
             true
           )
+          snapshot = undefined
         }
+        if (wasNewConversation && !branchInNewSession && !retryOwner)
+          composer.lifecycle.preserveAdmissionContext(submitted)
         void runtime
           .sendMessage({
             sessionId,
+            composerSnapshot: submitted,
+            onPreparationStarted: () => {
+              preparationStarted = true
+              if (snapshot?.annotations.length === 0)
+                composer.lifecycle.clearDraft(snapshot.draftKey, snapshot.version)
+            },
+            onMessagePersisted: () => {
+              consumePdfProseReading()
+              if (snapshot?.annotations.length)
+                composer.lifecycle.clearDraft(snapshot.draftKey, snapshot.version)
+              snapshot = undefined
+            },
+            ...(submitted.retrySessionOwner?.messageId
+              ? { messageId: submitted.retrySessionOwner.messageId, retryStorageTimeout: true }
+              : {}),
+            notebookSubmission: mode === 'continue' && !retryOwner ? notebookSubmission : undefined,
             onPromptAccepted: acceptDraft,
             onMessageAppended: (message) => {
               consumePdfProseReading()
-              clearOptimisticMessage()
-              if (wasNewConversation && !sessionId && !branchInNewSession) {
+              if (snapshot && wasNewConversation && !sessionId && !branchInNewSession) {
                 optionsRef.current.composer.lifecycle.bindAdmissionContext(snapshot, message)
                 current.onNewSessionAppended?.(message)
               }
             },
-            onPreparationRejected: (message, rejectedSessionId, finalizedAttachments) =>
-              restorePreparation(rejectedSessionId, finalizedAttachments, message),
+            onPreparationRejected: (
+              message,
+              rejectedSessionId,
+              finalizedAttachments,
+              retryMessageId
+            ) =>
+              restorePreparation(rejectedSessionId, finalizedAttachments, message, retryMessageId),
             onPreparationCancelled: (cancelledSessionId, finalizedAttachments) =>
               restorePreparation(cancelledSessionId, finalizedAttachments),
             ...(branchInNewSession && activeSession
               ? { branchSourceSessionId: activeSession.id }
               : {}),
-            text: docToText(snapshot.doc),
-            attachments: snapshot.attachments,
-            annotations: snapshot.annotations,
-            referencedArtifacts: docToArtifactRefs(snapshot.doc),
-            parts: docToMessageParts(snapshot.doc),
-            pdfContext: snapshot.pdfContext,
-            pdfReadingPosition: snapshot.pdfReadingPosition,
-            pdfReadingPositionSource: snapshot.pdfReadingPositionSource,
-            pdfProseReadingSelections: snapshot.pdfProseReadingSelections,
-            pendingPdfContextAttachmentIds: snapshot.pendingPdfContextAttachmentIds,
-            pendingPdfContextVersions: snapshot.pendingPdfContextVersions,
+            text: docToText(submitted.doc),
+            attachments: submitted.attachments,
+            annotations: submitted.annotations,
+            referencedArtifacts: docToArtifactRefs(submitted.doc),
+            parts: docToMessageParts(submitted.doc),
+            pdfContext: submitted.pdfContext,
+            pdfReadingPosition: submitted.pdfReadingPosition,
+            pdfReadingPositionSource: submitted.pdfReadingPositionSource,
+            pdfProseReadingSelections: submitted.pdfProseReadingSelections,
+            pendingPdfContextAttachmentIds: submitted.pendingPdfContextAttachmentIds,
+            pendingPdfContextVersions: submitted.pendingPdfContextVersions,
             cwd: activeSession?.cwd,
             projectId: activeSession?.projectId ?? current.projectId,
             permissionProfile: current.permissionProfile,
@@ -694,8 +836,8 @@ const useWorkspaceConversationController = (
               current.newConversationDelegationPolicyOverride
             ),
             forcedSkillIds,
-            ...(wasNewConversation && snapshot.setupSessionToken
-              ? { setupSessionToken: snapshot.setupSessionToken }
+            ...(wasNewConversation && submitted.setupSessionToken
+              ? { setupSessionToken: submitted.setupSessionToken }
               : {}),
             ...(mode === 'plan-first' ? { turnIntent: 'plan-first' as const } : {}),
             specialistId: draftSpecialistId,
@@ -712,11 +854,13 @@ const useWorkspaceConversationController = (
           })
           .then((result) => {
             if (!result) {
-              if (!preparationRejected) composer.lifecycle.restoreFailedSend(snapshot)
+              if (snapshot && preparationStarted && !preparationRejected)
+                composer.lifecycle.restoreFailedSend(snapshot)
+              snapshot = undefined
               return
             }
             consumePdfProseReading()
-            if (snapshot.annotations.length > 0) {
+            if (snapshot?.annotations.length) {
               composer.lifecycle.clearDraft(snapshot.draftKey, snapshot.version)
             }
             current.resetNewConversationSettings()
@@ -724,7 +868,6 @@ const useWorkspaceConversationController = (
           })
           .finally(() => {
             inFlightDraftKeysRef.current.delete(submissionKey)
-            clearOptimisticMessage()
           })
       }
 
@@ -736,15 +879,11 @@ const useWorkspaceConversationController = (
               inFlightDraftKeysRef.current.delete(submissionKey)
               return
             }
-            if (snapshot.annotations.length === 0) composer.lifecycle.clearDraft(activeSession.id)
             dispatch(activeSession.id)
           })
         return
       }
 
-      if (wasNewConversation && !branchInNewSession && !retryOwner)
-        composer.lifecycle.preserveAdmissionContext(snapshot)
-      if (snapshot.annotations.length === 0) composer.lifecycle.clearDraft(current.currentDraftKey)
       dispatch(branchInNewSession ? undefined : (retryOwner?.id ?? activeSession?.id))
     }
 
@@ -773,12 +912,7 @@ const useWorkspaceConversationController = (
         draft: submitDraft,
         restoredPlan: submitRestoredPlan
       },
-      revise: async (
-        messageId,
-        doc,
-        annotations = [],
-        retryNotebookPreparation
-      ): Promise<EditedMessageSendResult> => {
+      revise: async (messageId, doc, annotations = []): Promise<EditedMessageSendResult> => {
         const current = optionsRef.current
         const sessionId = current.activeSession?.id
         if (
@@ -795,7 +929,6 @@ const useWorkspaceConversationController = (
         const queueRevision =
           messageQueue.lifecycle.blocksImmediateSend(sessionId) || canQueueRevision(current)
         if (queueRevision) {
-          if (retryNotebookPreparation) return { ok: false }
           if (!current.agentConfiguration || (!canRevise(current) && !canQueueRevision(current)))
             return { ok: false }
           const snapshot = current.composer.lifecycle.captureRevision(doc, annotations)
@@ -814,7 +947,6 @@ const useWorkspaceConversationController = (
         if (!canRevise(current)) return { ok: false }
         try {
           const sent = await current.runtime.resendEditedMessage(sessionId, messageId, {
-            ...(retryNotebookPreparation ? { retryNotebookPreparation } : {}),
             text: docToText(doc),
             annotations,
             parts: docToMessageParts(doc),
@@ -876,12 +1008,105 @@ const useWorkspaceConversationController = (
         }
       },
       reportSessionSizeLimit: (sessionId): void => optionsRef.current.onSessionSizeLimit(sessionId),
+      retry: async (promptMessageId: string): Promise<void> => {
+        const current = optionsRef.current
+        if (!canResume(current) || !current.activeSession)
+          throw new Error('Conversation is not ready for recovery.')
+        await current.runtime.retryMessage(current.activeSession.id, promptMessageId)
+      },
       resume: async (): Promise<void> => {
         const current = optionsRef.current
         if (!canResume(current) || !current.activeSession) return
-        await current.runtime.resumeInterruptedSession(current.activeSession.id)
+        const source = current.activeSession
+        const sessionId = source.id
+        if (resumingSessionIds.current.has(sessionId)) return
+        resumingSessionIds.current.add(sessionId)
+        const promptMessageId = source.resumeRecovery?.promptMessageId
+        const frameId = source.conversationGraph?.activeFrameId
+        const branchId = source.conversationGraph?.frames.find(
+          ({ id }) => id === frameId
+        )?.activeBranchId
+        try {
+          const recovery = await current.runtime.resumeInterruptedSession(sessionId)
+          const lostAuthority = recovery.resumeRecovery?.cause === 'notebook-authority-lost'
+          if (
+            !lostAuthority &&
+            !(recovery.continued && source.resumeRecovery?.cause === 'app-restart')
+          )
+            return
+          await new Promise<void>((resolve, reject) => {
+            const finish = (): void => {
+              if (resumeFollowUpRef.current?.check === check) resumeFollowUpRef.current = undefined
+              resolve()
+            }
+            const check = (): void => {
+              const latest = optionsRef.current
+              const target = latest.activeSession
+              const targetFrameId = target?.conversationGraph?.activeFrameId
+              const targetBranchId = target?.conversationGraph?.frames.find(
+                ({ id }) => id === targetFrameId
+              )?.activeBranchId
+              if (
+                target?.id !== sessionId ||
+                target.projectId !== source.projectId ||
+                target.createdAt !== source.createdAt ||
+                targetFrameId !== frameId ||
+                targetBranchId !== branchId ||
+                (target.resumeRecovery &&
+                  target.resumeRecovery.promptMessageId !== promptMessageId) ||
+                (target.activeRun && target.activeRun.promptMessageId !== promptMessageId)
+              )
+                return finish()
+              if (target.activeRun || hasRuntimeInteraction(latest)) return
+              const cause = target.resumeRecovery?.cause
+              if (cause !== 'notebook-authority-lost' && !lostAuthority) {
+                if (cause !== 'app-restart') finish()
+                return
+              }
+              if (
+                !canSubmitNotebookAuthorityRecovery(latest) ||
+                messageQueue.lifecycle.blocksImmediateSend(sessionId)
+              )
+                return
+              const notebookSubmission = notebookSubmissionFor(latest)
+              if (!notebookSubmission) return
+              resumeFollowUpRef.current = undefined
+              void latest.runtime
+                .sendMessage({
+                  sessionId,
+                  projectId: target.projectId,
+                  text: i18next.t('Continue the current task.'),
+                  forcedSkillIds: [],
+                  notebookSubmission,
+                  requireExistingSession: true
+                })
+                .then((sent) => {
+                  if (!sent) throw new Error('The continuation message was not accepted.')
+                  resolve()
+                })
+                .catch(reject)
+            }
+            resumeFollowUpRef.current?.cancel()
+            resumeFollowUpRef.current = { check, cancel: finish }
+            check()
+          })
+        } catch (error) {
+          reportWorkspaceOperationError(sessionId, getResumeFailureMessage(error), {
+            operation: 'resume',
+            rawError: error,
+            providerTarget: source.agentConfiguration
+          })
+        } finally {
+          resumingSessionIds.current.delete(sessionId)
+        }
+      },
+      recoverCodexSession: async (action): Promise<void> => {
+        const current = optionsRef.current
+        if (!canResume(current) || !current.activeSession) return
+        await current.runtime.recoverCodexSession(current.activeSession.id, action)
       },
       cancel: async (): Promise<void> => {
+        resumeFollowUpRef.current?.cancel()
         const current = optionsRef.current
         const session = current.activeSession
         if (!session) return
@@ -909,9 +1134,7 @@ const useWorkspaceConversationController = (
       options.activeSession && options.promptInFlightSessionIds.includes(options.activeSession.id)
     ),
     admitApplicationMessage: messageQueue.lifecycle.enqueueApplication,
-    optimisticMessage: options.activeSession
-      ? optimisticMessages[options.activeSession.id]
-      : undefined,
+    optimisticMessage,
     planProjectionRecoveryError,
     availability: {
       submit: submitImmediately || queueDraft,

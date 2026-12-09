@@ -111,8 +111,7 @@ const harness = async (
     provisionedConnectorSkillNames: vi.fn(async () => ['mcp-pubmed']),
     getConnectors: vi.fn(() => connectors.getConnectors()),
     skillsNeedingForceLoad: vi.fn(async () => []),
-    skillNudgeNamesForIds: vi.fn(async (ids: string[]) => ids),
-    rememberCodexAutoHttpsFallback: vi.fn(async () => false)
+    skillNudgeNamesForIds: vi.fn(async (ids: string[]) => ids)
   }
   const runtime = createAcpRuntime({
     appVersion: 'test',

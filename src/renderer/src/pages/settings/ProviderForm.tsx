@@ -54,6 +54,7 @@ import {
   customProviderRequiresKey,
   getCustomProviderBaseUrlError
 } from '../../../../shared/provider-url-policy'
+import { providerNetworkAuthority } from '../../../../shared/provider-network-authorization'
 
 import { getApiKeySecurityCopyKeys } from './provider-key-security'
 import { SelectedProviderCard } from './ProviderKindPicker'
@@ -356,6 +357,39 @@ const TokenLimitField = ({
   </div>
 )
 
+type CodexAuthMode = 'codex-shared' | 'codex-isolated'
+
+const CodexAuthSelect = ({
+  value,
+  disabled,
+  onChange
+}: {
+  value: CodexAuthMode
+  disabled?: boolean
+  onChange: (value: CodexAuthMode) => void
+}): React.JSX.Element => {
+  const { t } = useTranslation()
+  return (
+    <Select
+      value={value}
+      disabled={disabled}
+      onValueChange={(type) => onChange(type as CodexAuthMode)}
+    >
+      <SelectTrigger aria-label={t('Codex authentication')} disabled={disabled}>
+        <span>
+          {value === 'codex-shared'
+            ? t('Import existing Codex sign-in')
+            : t('Sign in with Open-Science')}
+        </span>
+      </SelectTrigger>
+      <SelectContent>
+        <SelectItem value="codex-shared">{t('Import existing Codex sign-in')}</SelectItem>
+        <SelectItem value="codex-isolated">{t('Sign in with Open-Science')}</SelectItem>
+      </SelectContent>
+    </Select>
+  )
+}
+
 // The form shares credential and model fields across custom, official, and preset connections.
 // Local presets keep the custom transport; cloud forms collect the coordinates their vendor needs.
 // The reveal control applies only to newly typed credentials held in the current draft.
@@ -409,7 +443,8 @@ const ProviderForm = ({
   const fileCredentialNotice = useFileCredentialNotice()
   const isCustom = value.type === 'custom'
   const isOfficial = value.type === 'official'
-  const isCodexSubscription = value.type === 'codex-shared' || value.type === 'codex-isolated'
+  const providerType = value.type
+  const isCodexSubscription = providerType === 'codex-shared' || providerType === 'codex-isolated'
   const isClaudeSubscription = value.type === 'claude-shared' || value.type === 'claude-isolated'
   const isCodeBuddySubscription = value.type === 'codebuddy-subscription'
   const isXaiSubscription = value.type === 'xai-subscription'
@@ -417,6 +452,11 @@ const ProviderForm = ({
   // A loopback custom gateway starts with the local-server presets visible, but the user can still
   // collapse them after that automatic reveal.
   const loopbackCustomGateway = isCustom && !customProviderRequiresKey(value.baseUrl)
+  const remoteHttpCustomGateway = Boolean(
+    isCustom &&
+    providerNetworkAuthority(value.baseUrl)?.protocol === 'http' &&
+    !loopbackCustomGateway
+  )
   const cloudflare =
     vendor?.id === 'cloudflare-ai-gateway'
       ? (value.cloudflare ?? DEFAULT_CLOUDFLARE_GATEWAY)
@@ -959,25 +999,11 @@ const ProviderForm = ({
           <div className="space-y-3 rounded-lg border border-border bg-muted/30 p-3">
             <div className="space-y-1.5">
               <span className={fieldLabelClassName}>{t('Codex authentication')}</span>
-              <Select
-                value={value.type}
+              <CodexAuthSelect
+                value={providerType}
                 disabled={disabled}
-                onValueChange={(type) =>
-                  onChange({ type: type as 'codex-shared' | 'codex-isolated' })
-                }
-              >
-                <SelectTrigger aria-label={t('Codex authentication')} disabled={disabled}>
-                  <span>
-                    {value.type === 'codex-shared'
-                      ? t('Import existing Codex sign-in')
-                      : t('Sign in with Open-Science')}
-                  </span>
-                </SelectTrigger>
-                <SelectContent>
-                  <SelectItem value="codex-shared">{t('Import existing Codex sign-in')}</SelectItem>
-                  <SelectItem value="codex-isolated">{t('Sign in with Open-Science')}</SelectItem>
-                </SelectContent>
-              </Select>
+                onChange={(type) => onChange({ type })}
+              />
             </div>
             <p className="text-xs text-muted-foreground">
               {value.type === 'codex-shared'
@@ -1206,6 +1232,13 @@ const ProviderForm = ({
                 {t(errors.baseUrl)}
               </p>
             ) : null}
+            {remoteHttpCustomGateway ? (
+              <p className="text-xs leading-relaxed text-amber-700 dark:text-amber-300">
+                {t(
+                  'Remote HTTP model endpoints are shared with Agent & Notebook network after you save this model. API keys and model traffic are not encrypted in transit.'
+                )}
+              </p>
+            ) : null}
           </div>
 
           <div className="space-y-1.5">
@@ -1260,9 +1293,12 @@ const ProviderForm = ({
               <ProviderModelsEditor
                 rows={value.localModels ?? []}
                 onChange={(localModels) => onChange({ localModels })}
+                syncedCatalog={modelCatalog?.models}
+                showCapabilities
                 disabled={disabled}
                 modelError={errors.model ? t(errors.model) : undefined}
                 contextError={errors.contextWindow ? t(errors.contextWindow) : undefined}
+                maxOutputError={errors.maxOutputTokens ? t(errors.maxOutputTokens) : undefined}
                 refreshButton={
                   <RefreshModelListButton
                     onClick={onRefreshModels}
@@ -1275,6 +1311,11 @@ const ProviderForm = ({
                   />
                 }
               />
+              {catalogNeedsSave && !errors.model ? (
+                <p className="text-xs text-muted-foreground">
+                  {t('Save to apply the refreshed model list.')}
+                </p>
+              ) : null}
               {catalogError ? (
                 <ErrorNotice
                   inline
@@ -1736,4 +1777,5 @@ const ProviderForm = ({
   )
 }
 
-export { ProviderForm }
+export { CodexAuthSelect, ProviderForm }
+export type { CodexAuthMode }

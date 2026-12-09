@@ -33,6 +33,7 @@ const TASK_RUN_REQUEST_FIELDS = {
   prompt: true,
   cwd: true,
   notebookRuntime: true,
+  uploadVersionIds: true,
   sessionId: true,
   permissionProfile: true,
   permissionPrompts: true,
@@ -220,11 +221,47 @@ describe('renderer surface compatibility matrix', () => {
     )
   })
 
+  it('exposes reproducibility workflows on localhost while keeping paired Web blocked', () => {
+    for (const publicPath of [
+      'artifacts.cancelReproducibilityCheck',
+      'artifacts.createEnvironmentFromLock',
+      'artifacts.describeEnvironmentLock',
+      'artifacts.getReproducibilityCheck',
+      'artifacts.getReproducibilityCheckLog',
+      'artifacts.getReproducibilityOutputStorage',
+      'artifacts.listReproducibilityReceipts',
+      'artifacts.readReproducibilityOutput',
+      'artifacts.sessionReproducibility',
+      'artifacts.startReproducibilityCheck'
+    ]) {
+      expect(
+        RENDERER_CONTRACT_CATALOG.find((entry) => entry.publicPath === publicPath)
+      ).toMatchObject({
+        surfaceInstallation: {
+          electron: 'preload',
+          localWeb: 'web-rpc',
+          remoteWeb: 'unavailable'
+        }
+      })
+    }
+    expect(
+      RENDERER_CONTRACT_CATALOG.find(
+        (entry) => entry.publicPath === 'artifacts.onReproducibilityCheckChanged'
+      )
+    ).toMatchObject({
+      surfaceInstallation: {
+        electron: 'preload',
+        localWeb: 'unavailable',
+        remoteWeb: 'unavailable'
+      }
+    })
+  })
+
   it('derives remote Web rejecting channels from the renderer catalog', () => {
     const expected = RENDERER_CONTRACT_CATALOG.flatMap(({ channel, surfaceInstallation }) =>
       channel !== null &&
       surfaceInstallation.localWeb === 'web-rpc' &&
-      surfaceInstallation.remoteWeb === 'rejecting-stub'
+      surfaceInstallation.remoteWeb !== 'web-rpc'
         ? [channel]
         : []
     ).sort()
@@ -237,23 +274,38 @@ describe('renderer surface compatibility matrix', () => {
     const eventPaths = Object.keys(WEB_EVENT_CHANNELS)
     expect(pathsWithPrefix(invokePaths, 'specialist.')).toEqual([
       'specialist.abortPackageUpload',
+      'specialist.addMarketplaceSource',
       'specialist.beginPackageUpload',
+      'specialist.cancelHandoff',
       'specialist.cancelMarketplaceCandidate',
       'specialist.cancelPackage',
+      'specialist.create',
       'specialist.delete',
+      'specialist.duplicate',
+      'specialist.exportSpecialist',
+      'specialist.getHandoffEvents',
+      'specialist.getMarketplaceDownloadProgress',
       'specialist.getMarketplaceRelease',
+      'specialist.inspectGitHubMarketplaceSource',
       'specialist.installMarketplace',
       'specialist.installPackage',
       'specialist.list',
       'specialist.listMarketplace',
       'specialist.prepareMarketplaceInstall',
       'specialist.previewDelete',
+      'specialist.previewExport',
       'specialist.previewPackageUpload',
+      'specialist.removeMarketplaceSource',
+      'specialist.resolveSessionSpecialist',
+      'specialist.retryHandoff',
       'specialist.setEnabled',
       'specialist.setSessionSpecialist',
       'specialist.update'
     ])
-    expect(pathsWithPrefix(eventPaths, 'specialist.')).toEqual(['specialist.onCatalogChanged'])
+    expect(pathsWithPrefix(eventPaths, 'specialist.')).toEqual([
+      'specialist.onCatalogChanged',
+      'specialist.onHandoffLifecycleEvent'
+    ])
     expect(isWebRpcChannel(SPECIALIST_IPC.SELECT_PACKAGE)).toBe(false)
     expect(isWebRpcChannel(SPECIALIST_IPC.SET_SESSION_SPECIALIST)).toBe(true)
     expect(isWebRpcEventChannel(SPECIALIST_IPC.CATALOG_CHANGED)).toBe(true)
@@ -349,7 +401,8 @@ describe('renderer surface compatibility matrix', () => {
       'sessionId',
       'skillIds',
       'specialist',
-      'turnIntent'
+      'turnIntent',
+      'uploadVersionIds'
     ])
   })
 

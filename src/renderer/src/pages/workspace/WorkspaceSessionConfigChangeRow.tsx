@@ -1,3 +1,4 @@
+import { providerDisplayName } from '@/lib/provider-display-name'
 import { MessageScrollerItem } from '@/components/ui/message-scroller'
 import { cn } from '@/lib/utils'
 import { useSettingsStore } from '@/stores/settings-store'
@@ -37,7 +38,7 @@ const WorkspaceSessionConfigChangeRow = ({
     : undefined
   // An omitted model is the provider default; the Composer model picker labels that entry with
   // the provider name rather than pinning a concrete catalog model.
-  const model = agentTarget.model ?? provider?.name ?? t('Default')
+  const model = agentTarget.model ?? (provider ? providerDisplayName(provider, t) : t('Default'))
   // The effort line reuses the Composer picker's resolution chain so both surfaces always agree.
   const effortControl = resolveReasoningEffortControl(
     agentTarget.reasoningEffort,

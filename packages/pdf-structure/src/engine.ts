@@ -32,11 +32,12 @@ export const createEngineAt = (
           .update(dependency)
           .update(await readFile(require.resolve(`${dependency}/package.json`)))
       }
-      for (const name of (await readdir(resources))
-        .filter((name) => name.endsWith('.mjs'))
-        .sort()) {
-        hash.update(name).update(await readFile(join(resources, name)))
-      }
+      // Mirrors resources/shared/resource-modules.mjs, which the extractor uses for its evidence.
+      const modules = (await readdir(resources, { recursive: true }))
+        .map((entry) => entry.split('\\').join('/'))
+        .filter((entry) => entry.endsWith('.mjs'))
+        .sort()
+      for (const name of modules) hash.update(name).update(await readFile(join(resources, name)))
       return { fingerprint: hash.digest('hex'), modelRevision: options.modelRecipe.revision }
     },
     start(request) {
@@ -51,6 +52,7 @@ export const createEngineAt = (
         return {
           thumbnails,
           result: Promise.reject(new Error('PDF resources or request limits are unsupported.')),
+          pid: null,
           stop: async () => undefined
         }
       }
@@ -139,7 +141,7 @@ export const createEngineAt = (
         return value
       })().finally(() => request.signal.removeEventListener('abort', abort))
       void result.catch(() => undefined)
-      return { result, thumbnails, stop }
+      return { result, thumbnails, pid: child.pid ?? null, stop }
     }
   }
 }

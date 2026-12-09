@@ -10,7 +10,13 @@ import {
   forkEditedConversationMessage,
   resolveActiveConversationMessages
 } from './conversation-graph'
-import type { PersistedChatMessage, PersistedChatSession } from './session-persistence'
+import {
+  sanitizeSession,
+  type PersistedChatMessage,
+  type PersistedChatSession
+} from './session-persistence'
+import { buildSessionHistoryReplay } from './session-history-replay'
+import { parseUploadVersionReference } from './uploads'
 import { createRuntimeAgentMessageId } from './runtime-message-identity'
 import {
   applyRuntimeSessionEvents,
@@ -63,6 +69,81 @@ const fixture = (): { session: PersistedChatSession; scope: RuntimeSessionScope 
 }
 
 describe('runtime Session business changes', () => {
+  it('persists confirmed steering once on the current prompt branch', () => {
+    const { session, scope } = fixture()
+    const steer = event('message', {
+      id: 'steering-event',
+      timestamp: 2,
+      messageId: 'steering-message',
+      promptMessageId: scope.promptMessageId,
+      role: 'user',
+      text: 'Change the analysis',
+      parts: [{ type: 'text', text: 'Change the analysis' }],
+      steering: true
+    })
+    const result = applyRuntimeSessionEvents(session, scope, [
+      { ...steer, id: 'stale-event', messageId: 'stale-message', promptMessageId: 'previous' },
+      steer,
+      { ...steer, id: 'repeated-event' }
+    ])
+    expect(result.messages).toMatchObject([
+      { id: scope.promptMessageId },
+      {
+        id: steer.messageId,
+        role: 'user',
+        responseToMessageId: scope.promptMessageId,
+        content: steer.text,
+        parts: steer.parts,
+        eventIds: [steer.id]
+      }
+    ])
+    expect(result.activeRun).toEqual(session.activeRun)
+    expect(result.conversationGraph!.branches[0].headMessageId).toBe(steer.messageId)
+  })
+
+  it('persists an attachment-only accepted steering event with its exact version', () => {
+    const { session, scope } = fixture()
+    const upload = {
+      id: 'upload-1',
+      versionId: 'version-1',
+      sessionId: session.id,
+      name: 'next.txt',
+      originalName: 'next.txt',
+      size: 3
+    }
+    const steer = event('message', {
+      id: 'steer-event',
+      timestamp: 2,
+      messageId: 'steer-message',
+      promptMessageId: scope.promptMessageId,
+      role: 'user',
+      text: '',
+      steering: true,
+      uploads: [upload]
+    })
+    const result = applyRuntimeSessionEvents(session, scope, [
+      steer,
+      { ...steer, id: 'retry-event' }
+    ])
+    expect(result.messages.filter((message) => message.id === 'steer-message')).toEqual([
+      expect.objectContaining({ content: '', uploads: [upload] })
+    ])
+    expect(result.conversationGraph!.branches[0].headMessageId).toBe('steer-message')
+    const restored = sanitizeSession(JSON.parse(JSON.stringify(result)))!
+    const replay = buildSessionHistoryReplay(
+      restored.messages,
+      { target: 'opencode' },
+      session.projectId
+    )!
+    expect(replay.historyAttachments).toHaveLength(1)
+    expect(parseUploadVersionReference(replay.historyAttachments[0]!.path)).toEqual({
+      projectId: session.projectId,
+      sessionId: session.id,
+      fileId: upload.id,
+      versionId: upload.versionId
+    })
+  })
+
   it('collects accepted original text events with canonical identities across messages and batches', () => {
     const initial = fixture()
     const first = event('message', {
@@ -632,6 +713,58 @@ describe('runtime Session structural sharing', () => {
 })
 
 describe('runtime Session projection', () => {
+  it('requires a new message only after a lost Notebook authority cancels the resumed turn', () => {
+    const { session, scope } = fixture()
+    const result = applyRuntimeSessionEvents(session, scope, [
+      event('message', {
+        id: 'partial-cold-response',
+        timestamp: 2,
+        messageId: 'cold-response',
+        role: 'assistant',
+        text: 'Partial response'
+      }),
+      event('tool', {
+        id: 'cold-tool',
+        timestamp: 3,
+        toolCallId: 'cold-tool',
+        title: 'Notebook',
+        status: 'in_progress'
+      }),
+      event('stop', {
+        id: 'cold-notebook-resume',
+        timestamp: 4,
+        text: 'cancelled',
+        interruptionCause: 'notebook-authority-lost'
+      })
+    ])
+    expect(result.resumeRecovery).toEqual({
+      kind: 'resume-required',
+      cause: 'notebook-authority-lost',
+      promptMessageId: scope.promptMessageId
+    })
+    expect(result.messages[0].turnOutcome).toMatchObject({
+      kind: 'interrupted',
+      cause: 'notebook-authority-lost',
+      recovery: 'resume'
+    })
+    expect(result.messages[1]).toMatchObject({ status: 'error', failedAt: 4 })
+    expect(result.activities?.[0]).toMatchObject({ status: 'failed', updatedAt: 4 })
+
+    const late = applyRuntimeSessionEvents(result, scope, [
+      event('thought', { id: 'late-cold-thought', timestamp: 5, text: 'late thought' }),
+      event('message', {
+        id: 'late-cold-response',
+        timestamp: 6,
+        messageId: 'late-cold-response',
+        role: 'assistant',
+        text: 'must not revive the interrupted turn'
+      })
+    ])
+    expect(late.messages).toHaveLength(2)
+    expect(late.messages[1].content).toBe('Partial response')
+    expect(late.activities).toHaveLength(1)
+  })
+
   it('projects an unexpected ACP close as a resumable, non-reportable interruption without provider wording', () => {
     const { session, scope } = fixture()
     const result = applyRuntimeSessionEvents(session, scope, [

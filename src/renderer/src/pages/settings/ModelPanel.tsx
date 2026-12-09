@@ -1,3 +1,4 @@
+import { localModelErrorDescription } from '@/lib/local-model-error'
 import { ImageServicesPanel } from './ImageModelSettings'
 import { LocalNarrationControl } from '@/components/local-narration-control'
 import { LocalOcrControl } from '@/components/local-ocr-control'
@@ -70,15 +71,7 @@ const LocalModelsPanel = (): React.JSX.Element => {
   }
   const installing = snapshot?.availability === 'installing'
   const error = snapshot?.error
-  const errorDescription = requestFailed
-    ? t('Could not access local models. Open the local app and try again.')
-    : error === 'incompatible'
-      ? t('These model files belong to an unsupported version. Update the app to manage them.')
-      : error === 'integrity'
-        ? t('Model verification failed. Retry to download a complete copy.')
-        : error === 'storage'
-          ? t('Model files could not be accessed. Check the data folder and available space.')
-          : t('Model download failed. Retry to resume when supported by the server.')
+  const errorDescription = localModelErrorDescription(t, requestFailed ? undefined : error)
   const status = installing
     ? t('Downloading…')
     : snapshot?.installedRevision
@@ -247,6 +240,9 @@ const LocalModelsPanel = (): React.JSX.Element => {
         )}
         <LocalOcrControl />
         <LocalNarrationControl />
+        {window.api.localModels?.transcribe && (
+          <LocalNarrationControl capability="speech-recognition" />
+        )}
       </SettingsSection>
     </div>
   )

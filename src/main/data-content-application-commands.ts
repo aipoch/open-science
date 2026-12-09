@@ -20,6 +20,11 @@ import type {
   ResearchVideoStatusRequest,
   ResearchVideoPresentationStatus
 } from '../shared/research-video-presentation'
+import {
+  filmPreviewRequestSchema,
+  type FilmClientStatus,
+  type FilmPreviewRequest
+} from '../shared/research-video-presentation'
 import type { createResearchVideoPresentationOwner } from './research-video/presentation'
 import type {
   ResearchVideoProgress,
@@ -73,7 +78,7 @@ import {
 } from '../shared/application-command-contract'
 import * as Artifacts from '../shared/artifacts'
 import type * as ConversationExport from '../shared/conversation-export'
-import * as OrgCases from '../shared/org-cases'
+import * as TeamCases from '../shared/team-cases'
 import * as SessionPackage from '../shared/session-package'
 import type * as SessionDiagnostics from '../shared/session-diagnostics'
 import { sessionDiagnosticCommandContracts } from '../shared/session-diagnostics-contracts'
@@ -260,11 +265,11 @@ type DataRootWrite = <Result>(operation: () => Promise<Result>) => Promise<Resul
 
 type DataContentApplicationCommandDependencies = Readonly<{
   useCaseCatalog: UseCaseCatalog
-  orgCases: {
-    listCases(query?: OrgCases.ListOrgCasesQuery): Promise<OrgCases.ListOrgCasesResult>
-    getCase(caseId: string): Promise<OrgCases.GetOrgCaseDetailResult>
-    importCase(caseId: string): Promise<OrgCases.ImportOrgCaseResult>
-    cancelImport(caseId?: string): OrgCases.CancelOrgCaseImportResult
+  teamCases: {
+    listCases(query?: TeamCases.ListTeamCasesQuery): Promise<TeamCases.ListTeamCasesResult>
+    getCase(caseId: string): Promise<TeamCases.GetTeamCaseDetailResult>
+    importCase(caseId: string): Promise<TeamCases.ImportTeamCaseResult>
+    cancelImport(caseId?: string): TeamCases.CancelTeamCaseImportResult
   }
   officePreviewCommands: OfficePreviewCommands
   pptxEditCommands: PptxEditCommands
@@ -312,26 +317,26 @@ const dataContentApplicationCommands = Object.freeze({
     readonly ['cached' | 'refreshed' | 'reload'],
     UseCase[]
   >('sessions:use-case-catalog', useCaseCatalogContract),
-  orgCasesList: defineApplicationCommand<
+  teamCasesList: defineApplicationCommand<
     'sessions:org-cases-list',
-    readonly [query?: OrgCases.ListOrgCasesQuery],
-    OrgCases.ListOrgCasesResult
-  >('sessions:org-cases-list', OrgCases.orgCaseCommandContracts.list),
-  orgCaseDetail: defineApplicationCommand<
+    readonly [query?: TeamCases.ListTeamCasesQuery],
+    TeamCases.ListTeamCasesResult
+  >('sessions:org-cases-list', TeamCases.teamCaseCommandContracts.list),
+  teamCaseDetail: defineApplicationCommand<
     'sessions:org-case-detail',
     readonly [caseId: string],
-    OrgCases.GetOrgCaseDetailResult
-  >('sessions:org-case-detail', OrgCases.orgCaseCommandContracts.detail),
-  orgCaseImport: defineApplicationCommand<
+    TeamCases.GetTeamCaseDetailResult
+  >('sessions:org-case-detail', TeamCases.teamCaseCommandContracts.detail),
+  teamCaseImport: defineApplicationCommand<
     'sessions:org-case-import',
     readonly [caseId: string],
-    OrgCases.ImportOrgCaseResult
-  >('sessions:org-case-import', OrgCases.orgCaseCommandContracts.import),
-  orgCaseCancelImport: defineApplicationCommand<
+    TeamCases.ImportTeamCaseResult
+  >('sessions:org-case-import', TeamCases.teamCaseCommandContracts.import),
+  teamCaseCancelImport: defineApplicationCommand<
     'sessions:org-case-cancel-import',
     readonly [caseId?: string],
-    OrgCases.CancelOrgCaseImportResult
-  >('sessions:org-case-cancel-import', OrgCases.orgCaseCommandContracts.cancelImport),
+    TeamCases.CancelTeamCaseImportResult
+  >('sessions:org-case-cancel-import', TeamCases.teamCaseCommandContracts.cancelImport),
   officePreviewOpen: invocationCommandFor<OfficePreviewCommands>()('office-preview:open', 'open'),
   officePreviewAttachFrame: invocationCommandFor<OfficePreviewCommands>()(
     'office-preview:attach-frame',
@@ -534,15 +539,20 @@ const dataContentApplicationCommands = Object.freeze({
     readonly [],
     readonly ResearchVideoActiveSession[]
   >('research-video:active-sessions'),
+  filmPreview: defineApplicationCommand<
+    'research-video:acquire-preview',
+    readonly [request: FilmPreviewRequest],
+    PreviewResources.ManagedPreviewResource
+  >('research-video:acquire-preview'),
   researchVideoPresentationStart: defineApplicationCommand<
     'research-video:start',
     readonly [request: ResearchVideoStartRequest],
-    ResearchVideoPresentationStatus
+    FilmClientStatus
   >('research-video:start'),
   researchVideoPresentationStatus: defineApplicationCommand<
     'research-video:status',
     readonly [request: ResearchVideoStatusRequest],
-    ResearchVideoPresentationStatus
+    FilmClientStatus
   >('research-video:status'),
   researchVideoPresentationRemove: defineApplicationCommand<
     'research-video:remove',
@@ -857,6 +867,7 @@ const dataContentApplicationCommandGroups = Object.freeze([
     dataContentApplicationCommands.imageTaskList,
     dataContentApplicationCommands.imageTaskCancel,
     dataContentApplicationCommands.researchVideoPresentationActive,
+    dataContentApplicationCommands.filmPreview,
     dataContentApplicationCommands.researchVideoPresentationStart,
     dataContentApplicationCommands.researchVideoPresentationStatus,
     dataContentApplicationCommands.researchVideoPresentationRemove,
@@ -901,10 +912,10 @@ const dataContentApplicationCommandGroups = Object.freeze([
     dataContentApplicationCommands.sessionExportPackage,
     dataContentApplicationCommands.sessionImportPackage,
     dataContentApplicationCommands.sessionPackageOperation,
-    dataContentApplicationCommands.orgCasesList,
-    dataContentApplicationCommands.orgCaseDetail,
-    dataContentApplicationCommands.orgCaseImport,
-    dataContentApplicationCommands.orgCaseCancelImport,
+    dataContentApplicationCommands.teamCasesList,
+    dataContentApplicationCommands.teamCaseDetail,
+    dataContentApplicationCommands.teamCaseImport,
+    dataContentApplicationCommands.teamCaseCancelImport,
     dataContentApplicationCommands.useCaseCatalog,
     dataContentApplicationCommands.useCaseIntroduction,
     dataContentApplicationCommands.sessionFilterPdfContextCandidates,
@@ -1022,6 +1033,43 @@ const assertElectronOrLocalWebCaller = (
   throw new Error(`Channel only available from the desktop app or local Web session: ${name}`)
 }
 
+const assertFilmCaller = (invocation: ApplicationInvocation<readonly unknown[]>): void => {
+  const { surface, isAuthorizationCurrent } = invocation.callerContext
+  if ((surface !== 'electron' && surface !== 'web') || !isAuthorizationCurrent())
+    throw new Error('Research film access is unavailable.')
+}
+
+async function filmStatusForCaller(
+  invocation: ApplicationInvocation<readonly unknown[]>,
+  read: () => Promise<ResearchVideoPresentationStatus>
+): Promise<FilmClientStatus> {
+  assertFilmCaller(invocation)
+  if (invocation.callerContext.location === 'local') return read()
+  try {
+    const { result, error, preflightError, generationBlock, progress, canResume, filmStep } =
+      await read()
+    return {
+      generationBlock,
+      progress,
+      canResume,
+      filmStep,
+      ...(error && { error: 'Research film generation failed.' }),
+      ...(preflightError && { preflightError: 'Research film generation is unavailable.' }),
+      ...(result && {
+        result: {
+          id: result.id,
+          title: result.title,
+          duration: result.duration,
+          scriptScore: result.scriptScore,
+          sessionAppMode: result.sessionAppMode
+        }
+      })
+    }
+  } catch {
+    throw new Error('Research film generation is unavailable.')
+  }
+}
+
 const assertSessionDelegationPolicyCaller = (
   invocation: ApplicationInvocation<readonly unknown[]>,
   name: string
@@ -1063,7 +1111,8 @@ const registerDataContentApplicationCommands = (
 ): ApplicationCommandInstallation => {
   const videoExports = createResearchVideoExportControl(
     dependencies.managedPreview,
-    dependencies.videoExportTools
+    dependencies.videoExportTools,
+    dependencies.researchVideoPresentation?.isSceneVideoFile
   )
   const scope = registrar.createScope()
   const runtimeWriter = dependencies.runtimeWriter ?? new RuntimeWriterOwner()
@@ -1140,6 +1189,22 @@ const registerDataContentApplicationCommands = (
       'preview:save': ({ args }) => dependencies.preview.save(args[0])
     })
     scope.registerGroup(dataContentApplicationCommandGroups[3], {
+      'research-video:acquire-preview': async (invocation) => {
+        assertFilmCaller(invocation)
+        const { filmId, ...scope } = filmPreviewRequestSchema.parse(invocation.args[0])
+        try {
+          const status = await dependencies.researchVideoPresentation?.status(scope)
+          if (!status?.result || status.result.id !== filmId) throw new Error()
+          assertFilmCaller(invocation)
+          return await dependencies.managedPreview.acquire(invocation.callerLease, {
+            source: 'local',
+            path: status.result.playerPath,
+            purpose: 'download'
+          })
+        } catch {
+          throw new Error('Research film preview is unavailable.')
+        }
+      },
       'preview-resources:acquire': (invocation) => {
         if (invocation.args[0].source === 'local') {
           assertLocalCaller(invocation, 'preview-resources:acquire')
@@ -1147,11 +1212,12 @@ const registerDataContentApplicationCommands = (
         return dependencies.managedPreview.acquire(invocation.callerLease, invocation.args[0])
       },
       'preview-resources:export-research-video': (invocation) => {
-        assertElectronCaller(invocation, 'preview-resources:export-research-video')
+        assertElectronOrLocalWebCaller(invocation, 'preview-resources:export-research-video')
         return videoExports.export(
           invocation.callerLease,
           invocation.args[0],
-          invocation.callerContext.clientId
+          invocation.callerContext.clientId,
+          invocation.callerContext.surface === 'web'
         )
       },
       'image-tasks:start': async (invocation) => {
@@ -1176,41 +1242,50 @@ const registerDataContentApplicationCommands = (
         return dependencies.imageTasks.cancel(invocation.args[0])
       },
       'research-video:active-sessions': (invocation) => {
-        assertElectronCaller(invocation, 'research-video:active-sessions')
+        assertElectronOrLocalWebCaller(invocation, 'research-video:active-sessions')
         if (!dependencies.researchVideoPresentation)
           throw new Error('Research explanation service is unavailable.')
         return dependencies.researchVideoPresentation.activeSessions()
       },
       'research-video:start': (invocation) => {
-        assertElectronCaller(invocation, 'research-video:start')
+        assertFilmCaller(invocation)
+        if (invocation.callerContext.location !== 'local' && invocation.args[0].installNarration)
+          throw new Error('Film component installation requires a local caller.')
         if (!dependencies.researchVideoPresentation)
           throw new Error('Research explanation service is unavailable.')
-        return dependencies.researchVideoPresentation.start(invocation.args[0])
+        const owner = dependencies.researchVideoPresentation
+        return filmStatusForCaller(invocation, () =>
+          owner.start(
+            invocation.args[0],
+            invocation.callerContext.surface === 'web' ? 'web' : 'electron'
+          )
+        )
       },
       'research-video:status': (invocation) => {
-        assertElectronCaller(invocation, 'research-video:status')
+        assertFilmCaller(invocation)
         if (!dependencies.researchVideoPresentation)
           throw new Error('Research explanation service is unavailable.')
-        return dependencies.researchVideoPresentation.status(invocation.args[0])
+        const owner = dependencies.researchVideoPresentation
+        return filmStatusForCaller(invocation, () => owner.status(invocation.args[0]))
       },
       'research-video:remove': (invocation) => {
-        assertElectronCaller(invocation, 'research-video:remove')
+        assertElectronOrLocalWebCaller(invocation, 'research-video:remove')
         if (!dependencies.researchVideoPresentation)
           throw new Error('Research explanation service is unavailable.')
         return dependencies.researchVideoPresentation.remove(invocation.args[0])
       },
       'research-video:cancel': (invocation) => {
-        assertElectronCaller(invocation, 'research-video:cancel')
+        assertFilmCaller(invocation)
         if (!dependencies.researchVideoPresentation)
           throw new Error('Research explanation service is unavailable.')
         return dependencies.researchVideoPresentation.cancel(invocation.args[0])
       },
       'preview-resources:research-video-progress': (invocation) => {
-        assertElectronCaller(invocation, 'preview-resources:research-video-progress')
+        assertElectronOrLocalWebCaller(invocation, 'preview-resources:research-video-progress')
         return videoExports.progress(invocation.callerLease, invocation.args[0])
       },
       'preview-resources:cancel-research-video-export': (invocation) => {
-        assertElectronCaller(invocation, 'preview-resources:cancel-research-video-export')
+        assertElectronOrLocalWebCaller(invocation, 'preview-resources:cancel-research-video-export')
         return videoExports.cancel(invocation.callerLease, invocation.args[0])
       },
       'preview-resources:read-range': ({ args, callerLease }) =>
@@ -1366,10 +1441,7 @@ const registerDataContentApplicationCommands = (
           })
         ),
       'sessions:export-conversation': (invocation) => {
-        assertElectronCaller(
-          invocation,
-          dataContentApplicationCommands.sessionExportConversation.name
-        )
+        assertLocalCaller(invocation, dataContentApplicationCommands.sessionExportConversation.name)
         return dependencies.electron.exportConversationFromInvokingWindow(invocation)
       },
       'sessions:inspect-diagnostics': (invocation) => {
@@ -1422,31 +1494,45 @@ const registerDataContentApplicationCommands = (
           : dependencies.useCaseCatalog.refresh(invocation.args[0] === 'reload')
       },
       'sessions:org-cases-list': (invocation) => {
-        assertElectronOrLocalWebCaller(invocation, dataContentApplicationCommands.orgCasesList.name)
-        return dependencies.orgCases.listCases(invocation.args[0])
+        assertElectronOrLocalWebCaller(
+          invocation,
+          dataContentApplicationCommands.teamCasesList.name
+        )
+        return dependencies.teamCases.listCases(invocation.args[0])
       },
       'sessions:org-case-detail': (invocation) => {
         assertElectronOrLocalWebCaller(
           invocation,
-          dataContentApplicationCommands.orgCaseDetail.name
+          dataContentApplicationCommands.teamCaseDetail.name
         )
-        return dependencies.orgCases.getCase(invocation.args[0])
+        return dependencies.teamCases.getCase(invocation.args[0])
       },
       'sessions:org-case-import': (invocation) => {
         assertElectronOrLocalWebCaller(
           invocation,
-          dataContentApplicationCommands.orgCaseImport.name
+          dataContentApplicationCommands.teamCaseImport.name
         )
-        return dependencies.orgCases.importCase(invocation.args[0])
+        return dependencies.teamCases.importCase(invocation.args[0])
       },
       'sessions:org-case-cancel-import': (invocation) => {
         assertElectronOrLocalWebCaller(
           invocation,
-          dataContentApplicationCommands.orgCaseCancelImport.name
+          dataContentApplicationCommands.teamCaseCancelImport.name
         )
-        return dependencies.orgCases.cancelImport(invocation.args[0])
+        return dependencies.teamCases.cancelImport(invocation.args[0])
       },
       'sessions:package-operation': (invocation) => {
+        if (invocation.args[0].action === 'lookup-agent-operation') {
+          if (
+            !canRelayTaskInteraction(invocation.callerContext) ||
+            !invocation.callerLease.isCurrent()
+          )
+            throw new ApplicationCommandError(
+              'command-unavailable',
+              'Looking up a package receipt requires the authenticated local Agent interface.'
+            )
+          return dependencies.electron.sessionPackageOperation(invocation)
+        }
         if (invocation.args[0].action === 'respond-export-review') {
           if (
             !canRelayTaskInteraction(invocation.callerContext) ||
@@ -1568,8 +1654,10 @@ const registerDataContentApplicationCommands = (
                 invocation.callerContext.surface === 'task'
                   ? undefined
                   : sanitizeRendererSaveSessionOptions(invocation.args[1], invocation.args[0])
-              const preparesPrompt = rendererOptions?.conversationCommands?.some(
-                ({ kind }) => kind === 'prepare-prompt'
+              const needsPreparationLease = rendererOptions?.conversationCommands?.some(
+                (command) =>
+                  command.kind === 'prepare-prompt' ||
+                  (command.kind === 'rollback-prompt' && command.cancelUnconfirmed === true)
               )
               result =
                 invocation.callerContext.surface === 'task'
@@ -1580,10 +1668,11 @@ const registerDataContentApplicationCommands = (
                         taskRunCommit: true
                       }
                     )
-                  : preparesPrompt
+                  : needsPreparationLease
                     ? await dependencies.sessions.saveSession(invocation.args[0], rendererOptions, {
                         taskRunCommit: false,
-                        callerSignal: invocation.callerLease.signal
+                        callerSignal: invocation.callerLease.signal,
+                        callerDocument: invocation.callerLease.owner ?? invocation.callerLease
                       })
                     : await dependencies.sessions.saveSession(invocation.args[0], rendererOptions)
             } catch (error) {
@@ -1760,8 +1849,7 @@ const registerDataContentApplicationCommands = (
         ) {
           throw new Error('Managed file version identity does not match the requested scope.')
         }
-        // Web can inspect versions, but its renderer has no edit or diff commands.
-        if (result.ok && invocation.callerContext.surface === 'web') {
+        if (result.ok && invocation.callerContext.location === 'remote') {
           return { ...result, value: { ...result.value, canEdit: false, canDiff: false } }
         }
         return result

@@ -11,16 +11,20 @@ import { SkillReplacementSummary } from './SkillImportCandidatePreview'
 export function SkillMarketplaceUpdateDialog({
   preview,
   version,
+  changelog,
   pending,
   error,
   onCancel,
+  onRefresh,
   onConfirm
 }: {
   preview: SkillMarketplaceUpdatePreview | undefined
   version: string
+  changelog?: string
   pending: boolean
   error?: string
   onCancel: () => void
+  onRefresh?: () => void
   onConfirm: () => void
 }): React.JSX.Element {
   const { t } = useTranslation()
@@ -58,6 +62,12 @@ export function SkillMarketplaceUpdateDialog({
                   to: version
                 })}
               </p>
+              {changelog ? (
+                <section className="mt-3 text-sm">
+                  <h3 className="font-medium">{t('Changelog')}</h3>
+                  <p className="whitespace-pre-wrap">{changelog}</p>
+                </section>
+              ) : null}
               <p className="mt-3 text-sm">
                 {t('Affected Specialists')}:{' '}
                 {dialogPreview.specialists.length
@@ -108,9 +118,15 @@ export function SkillMarketplaceUpdateDialog({
             <Button variant="outline" disabled={pending} onClick={onCancel}>
               {t('Cancel', { ns: 'common' })}
             </Button>
-            <Button disabled={pending || Boolean(error)} onClick={onConfirm}>
-              {pending ? t('Installing…') : t('Update existing Skill')}
-            </Button>
+            {error && onRefresh ? (
+              <Button disabled={pending} onClick={onRefresh}>
+                {t('Refresh')}
+              </Button>
+            ) : (
+              <Button disabled={pending || Boolean(error)} onClick={onConfirm}>
+                {pending ? t('Installing…') : t('Update existing Skill')}
+              </Button>
+            )}
           </div>
         </Dialog.Content>
       </Dialog.Portal>

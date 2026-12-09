@@ -127,6 +127,9 @@ b.x,
   width: max-content;
   gap: inherit;
 }
+.ar-16x9 .layout-side > .ov-group:has(.ov-col > .pn-stats) {
+  max-width: 100%;
+}
 .ov-main {
   display: flex;
   align-items: center;
@@ -319,11 +322,59 @@ b.x,
   z-index: 5;
 }
 
+.trend {
+  display: flex;
+  align-items: center;
+  gap: 16px;
+  background: rgba(255, 255, 255, 0.94);
+  border: 1px solid var(--s-border);
+  border-radius: 999px;
+  padding: 10px 26px 10px 12px;
+  box-shadow: 0 8px 30px rgba(0, 0, 0, 0.08);
+  font:
+    500 28px/1.25 Inter,
+    sans-serif;
+  color: var(--s-ink);
+  max-width: 1500px;
+}
+.trend-tag {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  background: #111;
+  color: #fff;
+  border-radius: 999px;
+  padding: 6px 16px 6px 12px;
+  font: var(--t-eyebrow);
+  letter-spacing: var(--t-eyebrow-track);
+  text-transform: uppercase;
+  white-space: nowrap;
+}
+.trend-tag i {
+  width: 10px;
+  height: 10px;
+  border-radius: 50%;
+  background: var(--s-gold);
+}
+.trend-text b.x {
+  color: var(--c-goldDeep, #915600);
+  font-weight: 600;
+}
+.ar-9x16 .trend {
+  flex-direction: column;
+  border-radius: 28px;
+  padding: 14px 24px;
+  font-size: 30px;
+  text-align: center;
+  max-width: 920px;
+}
+
 /* panel boxes */
 .pn {
   max-width: 100%;
 }
 .pn.card {
+  overflow-wrap: anywhere;
   background: #fff;
   border: 1px solid var(--s-border);
   border-radius: 28px;
@@ -441,13 +492,14 @@ b.x,
   min-height: 120px;
 }
 .st-row.split .st-item {
+  min-width: 0;
   padding: 0 24px;
   display: flex;
   flex-direction: column;
   justify-content: center;
-  white-space: nowrap;
 }
 .st-row.chips .st-item {
+  min-width: 0;
   flex: 1;
   background: var(--c-canvas);
   border: 1px solid var(--s-border);
@@ -502,6 +554,7 @@ b.x,
   border-radius: 12px;
 }
 .bar-lbl {
+  right: 20px;
   position: absolute;
   left: 20px;
   top: 0;
@@ -509,7 +562,6 @@ b.x,
   display: flex;
   align-items: center;
   gap: 14px;
-  white-space: nowrap;
 }
 .bar-lbl b {
   font-size: 30px;
@@ -654,7 +706,8 @@ b.x,
   border: 1px solid var(--s-border);
   border-radius: 14px;
   padding: 14px 24px;
-  white-space: nowrap;
+  white-space: normal;
+  overflow-wrap: anywhere;
 }
 .eq b.x {
   color: var(--c-accentText);

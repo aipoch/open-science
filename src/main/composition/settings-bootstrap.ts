@@ -373,7 +373,7 @@ export async function composeSettingsBootstrap({
       },
       resolveCodexProxyEnvironment: () =>
         Promise.resolve(networkProxyRuntime.getChildProcessProxyEnvironment()),
-      onLabStateChanged: async () => {
+      onTeamStateChanged: async () => {
         await settingsSnapshotCommits.projectAfter(Promise.resolve())
       }
     })
@@ -385,14 +385,15 @@ export async function composeSettingsBootstrap({
       disposeTimeoutMs: QUIT_SHUTDOWN_BUDGET_MS
     }
   })
+  await settingsService.initializeCodexAutoFallbackMigration()
   settingsServiceRef.current = settingsService
   const settingsSnapshotCommits = new SettingsSnapshotCommitOwner(
     settingsService,
     applicationEvents
   )
-  // Lab restore is fire-and-forget: a locked keychain or an offline Lab server must never delay
-  // application startup. The owner publishes its own status through onLabStateChanged when done.
-  void settingsService.initializeLab()
+  // Team restore is fire-and-forget: a locked keychain or an offline Team server must never delay
+  // application startup. The owner publishes its own status through onTeamStateChanged when done.
+  void settingsService.initializeTeam()
   const resolveSessionAgentTarget: SessionAgentTargetResolver = async (source) =>
     resolveValidatedSessionAgentTarget(source, await settingsService.getSettingsView())
   const resolveDefaultSessionAgentTarget = async (): Promise<AcpSessionAgentTarget> => {

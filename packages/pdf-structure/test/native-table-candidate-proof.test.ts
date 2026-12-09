@@ -4,13 +4,13 @@ import { pathToFileURL } from 'node:url'
 import { readPdfFixture } from './read-fixture'
 import { OPS } from 'pdfjs-dist/legacy/build/pdf.mjs'
 const { recoverNativeInteriorFenceTables, finalizeNativeInteriorFenceTable } = await import(
-  pathToFileURL(resolve('resources/literature-pdf-native-interior-fence-table.mjs')).href
+  pathToFileURL(resolve('resources/table/native-interior-fence-table.mjs')).href
 )
 const { collectTableRules } = await import(
-  pathToFileURL(resolve('resources/literature-pdf-graphics.mjs')).href
+  pathToFileURL(resolve('resources/paint/graphics.mjs')).href
 )
 const { tableTextToken } = await import(
-  pathToFileURL(resolve('resources/literature-pdf-orientation.mjs')).href
+  pathToFileURL(resolve('resources/shared/orientation.mjs')).href
 )
 const {
   recoverPriorCohortContinuation,
@@ -19,20 +19,16 @@ const {
   isNativeAuthorAffiliationRegion,
   recoverAdjacentStatisticalSections,
   groupNativeStatisticalSections
-} = await import(
-  pathToFileURL(resolve('resources/literature-pdf-native-table-candidates.mjs')).href
-)
+} = await import(pathToFileURL(resolve('resources/table/native-table-candidates.mjs')).href)
 const { refineTable, recoverRuledTable, hasTableEvidence } = await import(
-  pathToFileURL(resolve('resources/literature-pdf-table-refine.mjs')).href
+  pathToFileURL(resolve('resources/table/refine.mjs')).href
 )
 const { recoverWrappedCountTable } = await import(
-  pathToFileURL(resolve('resources/literature-pdf-wrapped-count-grid.mjs')).href
+  pathToFileURL(resolve('resources/table/grids/wrapped-count-grid.mjs')).href
 )
-const { groupTableParts } = await import(
-  pathToFileURL(resolve('resources/literature-pdf-table-group.mjs')).href
-)
+const { groupTableParts } = await import(pathToFileURL(resolve('resources/table/group.mjs')).href)
 const { groupRuledComparisonSections } = await import(
-  pathToFileURL(resolve('resources/literature-pdf-ruled-narrative-grid.mjs')).href
+  pathToFileURL(resolve('resources/table/grids/ruled-narrative-grid.mjs')).href
 )
 const load = (name: string): ReturnType<typeof readPdfFixture> =>
   readPdfFixture(resolve(`test/fixtures/${name}.jsonl`))
@@ -358,7 +354,7 @@ it('replaces four overlapping detector proposals with two complete native statis
     4, 5
   ])
 })
-it('requires both complete native frames, all probabilities, and uninterrupted ordinal records', () => {
+it('requires complete native frames and preserves independently positioned values', () => {
   for (const mutation of ['rule', 'leaf-rule', 'value', 'ordinal', 'caption']) {
     const f = statistics()
     if (mutation === 'rule') f.rules.splice(1, 1)
@@ -367,7 +363,8 @@ it('requires both complete native frames, all probabilities, and uninterrupted o
       f.tokens.find((i: { text: string }) => i.text === '0.968').text = 'missing'
     if (mutation === 'ordinal') f.tokens.find((i: { text: string }) => i.text === '6').text = '8'
     if (mutation === 'caption') f.captions = []
-    expect(split(f)).toBeUndefined()
+    if (mutation === 'value' || mutation === 'ordinal') expect(split(f)?.tables).toHaveLength(2)
+    else expect(split(f)).toBeUndefined()
   }
 })
 it('rejects source ink that is not fully and uniquely owned by either native section', () => {

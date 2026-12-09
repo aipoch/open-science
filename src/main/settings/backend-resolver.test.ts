@@ -1,3 +1,4 @@
+import * as codeBuddyProfile from './codebuddy-profile'
 import { codeBuddyAccounts } from '../../shared/codebuddy-subscription'
 import { ProviderRuntimeProjectionOwner } from './provider-runtime-projection'
 import { CODEX_BRIDGE_MODEL } from '../agent-framework/codex'
@@ -17,6 +18,7 @@ import type { AgentConfigFile, AgentFrameworkId } from '../agent-framework'
 import { opencodeTransportProviderId } from '../agent-framework/opencode'
 import { SKILL_IMPORT_SYSTEM_PROMPT_APPEND } from '../skills/mcp-server'
 import { OPEN_SCIENCE_SKILL_RUNTIME_SESSION_OPTION } from '../skills/runtime-mcp-server'
+import { buildTeamProviderRecord } from './team-provider'
 import type { ResolvedProvider } from './provider-env'
 import type { ProviderRuntimeTarget, RuntimeProviderModelSelection } from './provider-accounts'
 import type { StoredProvider, StoredSettings } from './types'
@@ -161,6 +163,7 @@ const makeProtocolForwardingBridgeDouble = (index: number): ProtocolForwardingBr
 
 type HarnessOptions = {
   storageRoot?: string
+  skillRuntimeMcpEntryPath?: string
   settings?: StoredSettings
   frameworkOverride?: string
   connectorIds?: string[]
@@ -339,7 +342,7 @@ const makeHarness = (options: HarnessOptions = {}) => {
     connectors,
     storageRoot: options.storageRoot ?? '/storage',
     userClaudeDir: '/user/.claude',
-    skillRuntimeMcpEntryPath: '/app/main.js',
+    skillRuntimeMcpEntryPath: options.skillRuntimeMcpEntryPath ?? '/app/main.js',
     readFrameworkOverride,
     createResponsesToChatCompletionsBridge,
     createNativeResponsesProxy,
@@ -439,6 +442,66 @@ describe('AgentBackendResolver construction and selection', () => {
     }
   )
 
+  it('validates a Codex subscription with its app-owned account and exact model', async () => {
+    const root = await mkdtemp(join(tmpdir(), 'subscription-validation-'))
+    const settings = makeSettings({ agentFrameworkId: 'codex' })
+    const harness = makeHarness({ settings, storageRoot: join(root, 'profile') })
+    let resolved: ResolvedAgentBackend | undefined
+    try {
+      resolved = await harness.resolver.resolveValidationTarget(
+        {
+          type: 'codex-isolated',
+          codexAuthMode: 'imported',
+          model: 'gpt-5.4',
+          apiEndpoints: ['responses']
+        },
+        settings,
+        join(root, 'probe')
+      )
+      expect(resolved.providerId).toBe('builtin-codex-subscription')
+      expect(resolved.contextUsageModel).toBe('gpt-5.4')
+      expect(resolved.env.CODEX_HOME).toBe(join(root, 'profile', 'codex-subscription'))
+      expect(harness.runtime.prepareAgentSkillDiscovery).not.toHaveBeenCalled()
+      expect(harness.readSettings).not.toHaveBeenCalled()
+    } finally {
+      if (resolved) await releaseResolvedAgentBackendLeases(resolved)
+      await rm(root, { recursive: true, force: true })
+    }
+  })
+
+  it.each(['internal', 'external'] as const)(
+    'validates the explicitly selected shared CodeBuddy site %s',
+    async (site) => {
+      const root = await mkdtemp(join(tmpdir(), 'subscription-validation-'))
+      const siteCheck = vi
+        .spyOn(codeBuddyProfile, 'sharedCodeBuddySiteMatches')
+        .mockReturnValue(true)
+      const settings = makeSettings({ agentFrameworkId: 'codebuddy' })
+      const harness = makeHarness({ settings, storageRoot: root })
+      let resolved: ResolvedAgentBackend | undefined
+      try {
+        resolved = await harness.resolver.resolveValidationTarget(
+          {
+            type: 'codebuddy-subscription',
+            codeBuddyAuthMode: 'shared',
+            codeBuddySite: site,
+            model: 'glm-4.7',
+            apiEndpoints: ['chat-completions']
+          },
+          settings,
+          join(root, 'probe')
+        )
+        expect(resolved.providerId).toBe(codeBuddyAccounts[site].id)
+        expect(resolved.contextUsageModel).toBe('glm-4.7')
+        expect(harness.runtime.prepareAgentSkillDiscovery).not.toHaveBeenCalled()
+      } finally {
+        siteCheck.mockRestore()
+        if (resolved) await releaseResolvedAgentBackendLeases(resolved)
+        await rm(root, { recursive: true, force: true })
+      }
+    }
+  )
+
   it('constructs without side effects and captures a secret-free framework selection', async () => {
     const harness = makeHarness({
       settings: makeSettings({ agentFrameworkId: 'codex' })
@@ -481,6 +544,35 @@ describe('AgentBackendResolver construction and selection', () => {
 })
 
 describe('AgentBackendResolver configured and explicit targets', () => {
+  it.each(['gemini', 'messages'] as const)(
+    'reports no compatible Team model before starting Codex when Team only advertises %s',
+    async (protocol) => {
+      const provider = buildTeamProviderRecord('https://lab.example.com', {
+        user: { id: 'member' },
+        device: { id: 'desktop' },
+        models: [{ id: 'model-a', protocols: [protocol] }]
+      })
+      const projection = new ProviderRuntimeProjectionOwner()
+      const harness = makeHarness({
+        settings: makeSettings({
+          providers: [provider],
+          activeProviderId: provider.id,
+          activeModel: undefined,
+          agentFrameworkId: 'codex'
+        })
+      })
+      harness.resolveRuntimeTarget.mockImplementation((record, selection, framework) =>
+        projection.resolveRuntimeTarget(record, selection, framework)
+      )
+
+      await expect(harness.resolver.resolveActiveBackend()).rejects.toThrow(
+        'team has no models compatible with the current agent.'
+      )
+      await expect(harness.resolver.resolveActiveModelChangeTarget()).resolves.toBeUndefined()
+      expectRuntimeNotStarted(harness.runtime)
+    }
+  )
+
   it('fails closed instead of rerouting an admitted backend after endpoint compatibility changes', async () => {
     let apiEndpoints: ProviderRuntimeTarget['apiEndpoints'] = ['chat-completions']
     const harness = makeHarness({
@@ -2532,5 +2624,20 @@ describe('independent built-in harness route', () => {
     expectRuntimeNotStarted(h.runtime)
     await backend.providerTransportLease?.release()
     expect(h.protocolForwardingBridges[0].close).toHaveBeenCalledOnce()
+  })
+
+  it('launches the bundled Agent from its own entry while Skills keep the backend entry', async () => {
+    const backendEntry = join('/app', 'out', 'backend', 'index.cjs')
+    const h = makeHarness({
+      settings: makeSettings({ agentFrameworkId: 'open-science-agent' }),
+      skillRuntimeMcpEntryPath: backendEntry,
+      targetOverride: () => ({ configRevision: 1 })
+    })
+    const backend = await h.resolver.resolveActiveBackend()
+    expect(backend.executablePath).toBe(join('/app', 'out', 'backend', 'internal-agent.cjs'))
+    expect(backend.sessionOptions?.[OPEN_SCIENCE_SKILL_RUNTIME_SESSION_OPTION]).toMatchObject({
+      entryPath: backendEntry
+    })
+    await backend.providerTransportLease?.release()
   })
 })

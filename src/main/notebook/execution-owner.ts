@@ -5,6 +5,7 @@ import { existsSync } from 'node:fs'
 import { join } from 'node:path'
 import { isDeepStrictEqual } from 'node:util'
 import { NotebookExecutionStopError } from '../../shared/notebook-execution-error'
+import { directNotebookExecutionScope } from './direct-execution-approval'
 import {
   NotebookExecutionAdmissionError,
   notebookExecutionAdmission,
@@ -257,6 +258,18 @@ const immutableInputIdentities = (
     }))
     .sort((left, right) => left.inputFileVersionId.localeCompare(right.inputFileVersionId))
 
+const observationInputs = (
+  admitted: readonly NotebookRunInputFile[] | undefined,
+  historical: readonly NotebookRunInputFile[] | undefined
+): { registeredInputFiles?: NotebookRunInputFile[] } => {
+  const inputs = new Map<string, NotebookRunInputFile>()
+  for (const input of [...(admitted ?? []), ...(historical ?? [])]) {
+    const key = `${input.sourceKind}\0${input.inputFileVersionId}`
+    if (!inputs.has(key)) inputs.set(key, input)
+  }
+  return inputs.size ? { registeredInputFiles: [...inputs.values()] } : {}
+}
+
 const dataRunFingerprint = (
   session: NotebookSessionAggregate,
   cell: Readonly<NotebookCell>,
@@ -270,6 +283,7 @@ const dataRunFingerprint = (
         lane: notebookLaneKey(session.lane),
         code: cell.code,
         language: cell.language,
+        ...(request.branchId === undefined ? {} : { branchId: request.branchId }),
         ...(request.background ? { executionMode: 'background' } : {}),
         timeoutMs: request.timeoutMs ?? null,
         source: request.source ?? 'agent',
@@ -353,6 +367,7 @@ const publicShellResult = (
   executionStarted: run.executionStarted,
   kernelDispatched: run.kernelDispatched,
   ...(run.shellRuntimeStatus ? { runtimeStatus: run.shellRuntimeStatus } : {}),
+  runId: run.runId,
   ...(run.shellErrorCode ? { errorCode: run.shellErrorCode } : {}),
   ...(run.recovery ? { recovery: run.recovery } : {}),
   ...((live ? live.truncated : run.truncated) ? { truncated: true } : {})
@@ -743,6 +758,7 @@ class NotebookExecutionOwner {
     helperModuleIds?: readonly string[],
     onAdmitted?: (run: NotebookRunRecord) => void
   ): Promise<{ run: NotebookRunRecord; dependencyProjection: NotebookDependencyProjection }> {
+    const directScope = directNotebookExecutionScope.getStore()
     if ((request.source ?? 'agent') === 'agent') {
       await this.options.prepareRuntimeSelection?.(session, cell.language, request, signal)
     }
@@ -756,11 +772,9 @@ class NotebookExecutionOwner {
     )
     const { environment, processKey } = admission.route
     const { binding, resolvedInterpreter } = admission
-    const kernelWasTerminatedAtAdmission =
-      session.isKernelTerminated(processKey) || session.kernelStatus(processKey) === 'terminated'
     const kernelEpoch = session.kernelEpoch(
       processKey,
-      kernelWasTerminatedAtAdmission,
+      false,
       notebookInterpreterIdentity(resolvedInterpreter)
     )
     const kernelEpochId = kernelEpoch.id
@@ -799,6 +813,8 @@ class NotebookExecutionOwner {
       executionCount,
       environment,
       ...(binding?.source === 'external' ? { runtimeId: binding.runtimeId } : {}),
+      // Direct branch ownership does not grant frame or prompt provenance.
+      ...(directScope ? { messageBranchId: directScope.branchId } : {}),
       ...request.provenanceContext,
       agentFrameId: runAgentFrameId(session, request.provenanceContext),
       text: { stdout: '', stderr: '', traceback: '', plain: [] },
@@ -825,6 +841,7 @@ class NotebookExecutionOwner {
         sessionId: session.sessionId
       })
     }
+    if (directScope) await directScope.assertActiveBranch()
     signal?.throwIfAborted()
     const durableAdmission = await this.options.runTerminalization.admit({
       session,
@@ -846,7 +863,8 @@ class NotebookExecutionOwner {
         processKey,
         async () => {
           // Admission freezes the target and inputs, not the process or directory that survives
-          // preceding executions. Resolve those facts again on this process's serialized turn.
+          // preceding executions. A termination may have arrived after this entry joined the FIFO.
+          await session.drainExecutorLifecycle()
           const cwdBefore = session.cwd
           const kernelStatusBefore = session.kernelStatus(processKey)
           const kernelWasTerminated =
@@ -884,6 +902,7 @@ class NotebookExecutionOwner {
           let reachedExecutor = false
           const terminalized = await this.options.runTerminalization.runAdmitted({
             session,
+            historicalInputCandidates: request.historicalInputCandidates,
             // Admission freezes the exact Version identities. The request-owned copies retain only
             // the monotonic access association gathered while that frozen Version is resolved.
             queuedRun: executionRun,
@@ -939,6 +958,14 @@ class NotebookExecutionOwner {
                       return errorToExecutionResult(error, cwdBefore)
                     throw error
                   }
+                  if (directScope) {
+                    try {
+                      await directScope.assertActiveBranch()
+                    } catch (error) {
+                      executedOnLiveKernel = false
+                      return errorToExecutionResult(error, cwdBefore)
+                    }
+                  }
                   signal?.throwIfAborted()
                   if (
                     session.currentKernelEpochId(processKey) !== kernelEpochId ||
@@ -976,9 +1003,10 @@ class NotebookExecutionOwner {
                       sessionId: session.sessionId,
                       projectId: session.projectId,
                       inputRunLeaseId: request.inputRunLeaseId,
-                      ...(durableAdmission.run.inputFiles?.length
-                        ? { registeredInputFiles: durableAdmission.run.inputFiles }
-                        : {}),
+                      ...observationInputs(
+                        durableAdmission.run.inputFiles,
+                        request.historicalInputCandidates
+                      ),
                       ...(sourceFileAccessContext ? { sourceFileAccessContext } : {})
                     })
                     .catch((error: unknown) => {
@@ -1392,18 +1420,21 @@ class NotebookExecutionOwner {
     const runId = queuedRun.runId
     const kernelEpochId = epoch.id
     const replEpochId = blockedMutation ? undefined : kernelEpochId
+    const assertCurrentEpoch = (): void => {
+      if (session.currentKernelEpochId('repl') !== kernelEpochId)
+        throw new Error('Notebook interpreter was stopped before execution. Run the code again.')
+    }
     const executionAdmission = guardNotebookExecutionAdmission(
       notebookExecutionAdmission(request),
       signal,
-      () => {
-        if (session.currentKernelEpochId('repl') !== kernelEpochId)
-          throw new Error('Notebook REPL epoch retired before dispatch.')
-      }
+      assertCurrentEpoch
     )
     let executedOnLiveKernel = !blockedMutation
     let reachedExecutor = false
+    const admittedInputs = queuedRun.inputFiles?.map((input) => ({ ...input }))
     const terminalized = await this.options.runTerminalization.runAdmitted({
       session,
+      historicalInputCandidates: request.historicalInputCandidates,
       queuedRun,
       startLive: () => {
         if (!blockedMutation) {
@@ -1437,9 +1468,7 @@ class NotebookExecutionOwner {
               )
               await prepareNotebookExecution(request, 'dispatch')
               signal?.throwIfAborted()
-              if (session.currentKernelEpochId('repl') !== epoch.id) {
-                throw new Error('Notebook REPL epoch retired before dispatch.')
-              }
+              assertCurrentEpoch()
               if (mcpRpc) session.retainControlInvocationConnection(runId, mcpRpc)
               const releaseControlInvocation = mcpRpc?.beginControlInvocation?.(
                 {
@@ -1466,7 +1495,27 @@ class NotebookExecutionOwner {
                       .map((input) => input.sourceFileId) ?? []
                 },
                 notebookExecutionIntent(request),
-                notebookExecutionCredential(request)
+                notebookExecutionCredential(request),
+                (input) => {
+                  if (input.sourceProjectId !== session.projectId) return
+                  // Terminalization uses this live array to retain inputs read by this Run.
+                  const inputs = (queuedRun.inputFiles ??= [])
+                  const existing = inputs.find(
+                    (candidate) =>
+                      candidate.sourceKind === input.sourceKind &&
+                      candidate.inputFileVersionId === input.inputFileVersionId
+                  )
+                  if (existing) {
+                    existing.association = 'resolver-accessed'
+                    existing.accessEvidence = 'resolver'
+                  } else {
+                    inputs.push({
+                      ...input,
+                      association: 'resolver-accessed',
+                      accessEvidence: 'resolver'
+                    })
+                  }
+                }
               )
               reachedExecutor = true
               return session
@@ -1493,6 +1542,7 @@ class NotebookExecutionOwner {
                   projectId: session.projectId,
                   workspaceCwd: request.workspaceCwd,
                   inputRunLeaseId: request.inputRunLeaseId,
+                  ...observationInputs(admittedInputs, request.historicalInputCandidates),
                   controlInvocationId: runId,
                   controlInvocationNonce: releaseControlInvocation?.nonce
                 })
@@ -1861,6 +1911,7 @@ class NotebookExecutionOwner {
         {
           const terminalized = await this.options.runTerminalization.runAdmitted({
             session,
+            historicalInputCandidates: request.historicalInputCandidates,
             queuedRun: {
               ...durableAdmission.run,
               inputFiles: queuedRun.inputFiles,
@@ -1886,10 +1937,15 @@ class NotebookExecutionOwner {
                 notebookSessionRoot: frozenShellContext.notebookSessionRoot,
                 ...this.fileEvidenceLocation(session),
                 runId: runId!,
+                ...observationInputs(
+                  durableAdmission.run.inputFiles,
+                  request.historicalInputCandidates
+                ),
                 signal: lifecycleSignal
               })
               let workingFiles: NotebookWorkingFile[] = []
               let fileEvidence: ExecutionFileEvidenceSummary | undefined
+              let confirmedReadPaths: string[] | undefined
               const blockedMutation = detectManagedRuntimeMutation({
                 source: request.command,
                 surface: runtimeBinding.kind === 'powershell' ? 'powershell' : 'bash',
@@ -1922,6 +1978,7 @@ class NotebookExecutionOwner {
                 )
                 workingFiles = observation.workingFiles
                 fileEvidence = observation.fileEvidence
+                confirmedReadPaths = observation.confirmedReadPaths
               }
               if (!shellResult)
                 throw new Error('Notebook shell execution completed without a result.')
@@ -1984,6 +2041,7 @@ class NotebookExecutionOwner {
                 truncated: shellResult.truncated,
                 workingFiles,
                 fileEvidence,
+                confirmedReadPaths,
                 exitCode: shellResult.exitCode,
                 runtimeStatus: shellResult.runtimeStatus,
                 errorCode: shellResult.errorCode,

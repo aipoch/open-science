@@ -24,6 +24,7 @@ import {
   importCodexAuthentication,
   inspectAppOwnedCodexAuthentication,
   openCodexAuthSession,
+  publishCodexSubscription,
   resolveEffectiveCodexSubscriptionTransport,
   type CodexAuthControllerPort,
   type CodexAuthStatus
@@ -86,6 +87,7 @@ class ProviderAuthLifecycleOwner {
   private readonly claudeIsolatedAuth: ClaudeIsolatedAuthControllerPort
   private readonly claudeSharedAuth: ClaudeSharedAuthControllerPort
   private accountMutationTail: Promise<void> = Promise.resolve()
+  private claudeSharedLoginGeneration = 0
   private codexIsolatedLoginGeneration = 0
   private codexHarnessCredentials = new AbortController()
   private codexSignInPending = false
@@ -258,7 +260,8 @@ class ProviderAuthLifecycleOwner {
   async prepareCodexProviderUpsert(
     request: UpsertProviderRequest,
     existing: StoredProvider | undefined,
-    onAuthenticationReimported: () => void
+    onAuthenticationReimported: () => void,
+    subscriptionOnly = false
   ): Promise<void> {
     if (isCodexSubscriptionProvider(request.type)) this.codexIsolatedLoginGeneration += 1
     const reimport = request.type === 'codex-shared' && request.reimportCodexAuthentication === true
@@ -266,7 +269,8 @@ class ProviderAuthLifecycleOwner {
       await this.codexAuth.cancelLogin()
       await importCodexAuthentication(
         this.options.userCodexDir,
-        codexSubscriptionStorageDir(this.options.storageRoot)
+        codexSubscriptionStorageDir(this.options.storageRoot),
+        subscriptionOnly
       )
       this.revokeCodexHarnessCredentials()
       if (reimport) onAuthenticationReimported()
@@ -281,7 +285,8 @@ class ProviderAuthLifecycleOwner {
       await ensureCodexAuthHome(
         request.type === 'codex-shared' ? 'shared' : 'isolated',
         this.options.storageRoot,
-        request.codexTransport ?? existing?.codexTransport ?? 'auto'
+        request.codexTransport ?? existing?.codexTransport ?? 'auto',
+        request.codexTransport !== undefined ? 'user-setting' : undefined
       )
     }
   }
@@ -301,12 +306,27 @@ class ProviderAuthLifecycleOwner {
     }
   }
 
+  async publishImportedCodexSubscription(
+    stagedHome: string,
+    saveProvider: () => Promise<unknown>
+  ): Promise<void> {
+    this.codexIsolatedLoginGeneration += 1
+    await this.codexAuth.cancelLogin()
+    await publishCodexSubscription(
+      stagedHome,
+      codexSubscriptionStorageDir(this.options.storageRoot),
+      saveProvider
+    )
+    this.revokeCodexHarnessCredentials()
+  }
+
   cancelCodexLogin(): void {
     this.codexIsolatedLoginGeneration += 1
     void this.codexAuth.cancelLogin()
   }
 
   cancelClaudeLogin(): void {
+    this.claudeSharedLoginGeneration++
     this.claudeSharedAuth.cancelLogin()
   }
 
@@ -508,12 +528,16 @@ class ProviderAuthLifecycleOwner {
   }
 
   async loginClaudeShared(): Promise<ValidateProviderResult> {
+    const generation = this.claudeSharedLoginGeneration
+    const cancelled = { ok: false, category: 'unknown', cancelled: true, applied: false } as const
     const loginTarget = await this.repository.getSettings()
     const targetProvider = loginTarget.providers.find(
       (candidate) => candidate.id === CLAUDE_SHARED_PROVIDER_ID
     )
     this.invalidateClaudeSharedAuthStatus()
+    if (generation !== this.claudeSharedLoginGeneration) return cancelled
     const authStatus = await this.claudeSharedAuth.loginShared()
+    if (generation !== this.claudeSharedLoginGeneration) return cancelled
     this.invalidateClaudeSharedAuthStatus()
     let result = this.claudeSharedAuthValidationResult(authStatus)
 
@@ -538,6 +562,7 @@ class ProviderAuthLifecycleOwner {
     if (result.ok) {
       result = await this.options.runClaudeSubscriptionProbe(resolvedTarget, settings)
     }
+    if (generation !== this.claudeSharedLoginGeneration) return cancelled
     const validationTarget = authStatus.authenticated
       ? targetForValidationResult(result, {
           model: resolvedTarget.model,
@@ -638,7 +663,8 @@ class ProviderAuthLifecycleOwner {
   async validateProviderAuth(
     provider: ResolvedProvider,
     settings: StoredSettings,
-    storedProvider?: StoredProvider
+    storedProvider?: StoredProvider,
+    subscriptionOnly = false
   ): Promise<ValidateProviderResult | undefined> {
     if (isCodexSubscriptionProvider(provider.type)) {
       if (settings.agentFrameworkId === 'open-science-agent') {
@@ -679,7 +705,7 @@ class ProviderAuthLifecycleOwner {
       )
     }
     if (provider.type === 'claude-shared') {
-      return this.validateClaudeSharedProvider(provider, settings, storedProvider)
+      return this.validateClaudeSharedProvider(provider, settings, storedProvider, subscriptionOnly)
     }
     if (provider.type === 'claude-isolated') return this.getClaudeIsolatedStatus()
     return undefined
@@ -749,19 +775,26 @@ class ProviderAuthLifecycleOwner {
   ): ValidateProviderResult {
     if (status.authenticated) return { ok: true, category: 'ok' }
 
-    return { ok: false, category: 'unknown', message: status.message ?? notSignedInMessage }
+    return {
+      ok: false,
+      category: 'unknown',
+      message: status.message ?? notSignedInMessage,
+      ...(status.cliLaunchFailed && { cliLaunchFailed: true })
+    }
   }
 
   private async validateClaudeSharedProvider(
     provider: ResolvedProvider,
     settings: StoredSettings,
-    storedProvider?: StoredProvider
+    storedProvider?: StoredProvider,
+    subscriptionOnly = false
   ): Promise<ValidateProviderResult> {
     if (storedProvider?.disconnectedAt !== undefined) {
       return { ok: false, category: 'auth', message: CLAUDE_SHARED_DISCONNECTED_MESSAGE }
     }
 
     const status = await this.claudeSharedAuth.getStatus()
+    if (subscriptionOnly && status.subscription !== true) return { ok: false, category: 'auth' }
     this.claudeSharedAuthStatusCache = {
       authenticated: status.authenticated,
       checkedAt: Date.now()

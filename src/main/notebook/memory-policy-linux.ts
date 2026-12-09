@@ -141,19 +141,25 @@ const safeInteger = (value: string): number => {
   return result
 }
 
-const decodePath = (value: string): string => {
-  const decoded = value.replace(/\\([0-7]{3})/g, (_match, octal: string) =>
-    String.fromCharCode(Number.parseInt(octal, 8))
-  )
+const validatePath = (path: string): string => {
   if (
-    !decoded.startsWith('/') ||
-    decoded.includes('\0') ||
-    decoded.includes('\\') ||
-    decoded.split('/').some((part) => part === '.' || part === '..')
+    !path.startsWith('/') ||
+    path.includes('\0') ||
+    path.split('/').some((part) => part === '.' || part === '..')
   ) {
     fail('The Linux cgroup path cannot be resolved safely.')
   }
-  return posix.normalize(decoded)
+  return posix.normalize(path)
+}
+
+// mountinfo escapes whitespace and backslashes. /proc/<pid>/cgroup emits the literal path.
+const decodeMountPath = (value: string): string => {
+  if (/\\(?!040|011|012|134)/.test(value)) fail('The Linux cgroup mount path is malformed.')
+  return validatePath(
+    value.replace(/\\([0-7]{3})/g, (_match, octal: string) =>
+      String.fromCharCode(Number.parseInt(octal, 8))
+    )
+  )
 }
 
 export const parseLinuxMemoryInfo = (contents: string): MemoryPolicyFacts => {
@@ -189,14 +195,14 @@ export const parseLinuxOvercommitMode = (contents: string): 0 | 1 | 2 => {
 
 export const parseLinuxCgroupMembership = (contents: string): CgroupMembership[] => {
   const result: CgroupMembership[] = []
-  for (const line of contents.trim().split('\n')) {
+  for (const line of contents.split('\n')) {
     if (!line) continue
     const match = /^(\d+):([^:]*):(.+)$/.exec(line)
     if (!match) fail('Linux cgroup membership is malformed.')
     result.push({
       hierarchy: match[1] === '0' && match[2] === '' ? 'v2' : 'v1',
       controllers: match[2] ? match[2].split(',') : [],
-      path: decodePath(match[3])
+      path: validatePath(match[3])
     })
   }
   return result
@@ -214,8 +220,8 @@ export const parseLinuxCgroupMounts = (contents: string): CgroupMount[] => {
       fail('Linux cgroup mount information is malformed.')
     result.push({
       hierarchy: filesystem[0] === 'cgroup2' ? 'v2' : 'v1',
-      root: decodePath(fields[3]),
-      mountPoint: decodePath(fields[4]),
+      root: decodeMountPath(fields[3]),
+      mountPoint: decodeMountPath(fields[4]),
       controllers:
         filesystem[0] === 'cgroup2'
           ? []

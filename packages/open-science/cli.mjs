@@ -4,8 +4,8 @@
 
 import { randomUUID } from 'node:crypto'
 import { closeSync, existsSync, openSync, realpathSync } from 'node:fs'
-import { lstat, mkdir, open, readFile } from 'node:fs/promises'
-import { basename, dirname, join, resolve } from 'node:path'
+import { lstat, mkdir, open, readFile, rename, rm, stat, writeFile } from 'node:fs/promises'
+import { extname, isAbsolute, join, resolve } from 'node:path'
 import { text as readStreamText } from 'node:stream/consumers'
 import { createInterface } from 'node:readline'
 import { Writable } from 'node:stream'
@@ -19,10 +19,20 @@ import {
   readWebToken,
   resolveConfigRoot
 } from './config-root.mjs'
-import { isMcpGroup, MCP_GROUP_IDS } from './agent-mcp-groups.mjs'
+import {
+  isMcpGroup,
+  MCP_CONFIG_SOURCE_ENV,
+  MCP_GROUP_IDS,
+  MCP_TRUST_STATUS_ENV
+} from './agent-mcp-groups.mjs'
 import { mcpCapabilityDigest } from './agent-mcp-readiness.mjs'
 import { codexLoginCommand } from './codex-login.mjs'
 import { connectToOpenScience, OpenScienceApiError } from './index.mjs'
+import {
+  hasHostNodeShim,
+  requireStandaloneStartupHandoff,
+  startService as startLocalService
+} from './service-control.mjs'
 import { locateBackend } from './locate-backend.mjs'
 import {
   checkMcpDependency,
@@ -31,8 +41,13 @@ import {
   isMissingMcpDependency,
   repairMcp
 } from './mcp-repair.mjs'
-import { openBrowser } from './agent-setup-action.mjs'
+import {
+  authenticatedSessionUrl,
+  computeHostKeyRecovery,
+  openBrowser
+} from './agent-setup-action.mjs'
 import { startLaunchLogReader } from './launch-log.mjs'
+import { REASONING_EFFORT_VALUES } from './reasoning-effort.mjs'
 import { protectInstallationStartup } from './installation-startup.cjs'
 import {
   requestExistingRuntimeWeb,
@@ -40,11 +55,22 @@ import {
   verifyServiceConfigRoot,
   waitForServiceStopped
 } from './runtime-control.mjs'
+import {
+  assertServiceVersion,
+  authenticatedBackendVersion,
+  describeUpgradeStatus,
+  observeCliInstallation,
+  readCliInstallation,
+  validateConnectedService
+} from './upgrade-diagnostics.mjs'
 
 const DEFAULT_PORT = 44100
+const passwordStores = ['gnome-libsecret', 'kwallet', 'kwallet5', 'kwallet6']
 const START_TIMEOUT_MS = 120_000
 // Cover the service's 40s authentication-aware stop budget plus exit-record observation.
 const STOP_TIMEOUT_MS = 42_000
+const ARTIFACT_REQUEST_TIMEOUT_MS = 5 * 60 * 1_000
+const MAX_TIMER_DELAY_MS = 2_147_483_647
 const usage = `Usage: open-science <command> [options]
 
 Commands:
@@ -53,9 +79,10 @@ Commands:
   paths       Show local CLI, Node and configuration discovery paths
   init        Create the local CLI configuration directory
   start       Start or connect to the local service and keep it running after the App exits
+  restart     Safely stop and start the selected Profile service
   stop        Revoke persistent running; stop if no App is connected (tasks may be interrupted)
   stop --force  Stop the local service even with an App connected; running tasks may be interrupted
-  status      Show local service status, App sessions, and persistent running
+  status      Show local service, CLI installation and MCP versions [--check-updates]
   url         Print the authenticated web URL
   mcp         Start or reuse the local service and serve research tools over MCP stdio (--group core|research|literature --profile <path>)
   repair mcp  Repair the MCP installation through its official distribution channel
@@ -76,28 +103,38 @@ Commands:
   connector remove <id> | test <id>
   credential list | add | update <id>  Read credential JSON from stdin for writes
   project list
+  project file upload <absolute-path> --project <id-or-name> --session <id> --request-id <id>
+  project file status --request-id <id>
   project create <name> [--description <text>] [--agent-context <text> | --agent-context-file <path>]
   project update <id-or-name> [--name <name>] [--description <text>] [--agent-context <text> | --agent-context-file <path> | --clear-agent-context]
   project session-defaults show <id-or-name>  Automation new-session defaults
   project session-defaults update <id-or-name> [session options]
-  run --project <id-or-name> (--prompt <text> | --prompt-file <path>) [--compute-host <provider-id>] [--wait]
+  run --project <id-or-name> (--prompt <text> | --prompt-file <path>) [--upload-version <id>] [--compute-host <provider-id>] [--wait]
   run status <run-id> | --request-id <request-id>
   run wait <run-id> | --request-id <request-id> [--timeout-ms <ms>]
   run cancel <run-id>
   session status <session-id>
+  session open --project <id-or-name> --session <id>
+  url [--project <project-id> --session <session-id>]
+  session film generate <session-id> [--project <id-or-name>] [--branch <id>] [--mode <mode>]
+  session film status <session-id> [--project <id-or-name>] [--branch <id>] [--mode <mode>]
+  session film cancel <session-id> [--project <id-or-name>] [--branch <id>] [--mode <mode>]
+  session film export <session-id> --film-id <id> --output <file.html|file.mp4> [--branch <id>] [--mode <mode>] [--resolution <720p|1080p|4k>]
   session config show <session-id>
   session config update <session-id> --revision <number> [session options]
   session fork <session-id> --project <id-or-name>
   session export <session-id> --project <id-or-name> --output <path>
   session import <path> [--project <id-or-name> | --new-project <name>] --non-interactive
+  notebook release --project <id-or-name> --session <session-id> [--confirm --activity-revision <observed>]
+  compute host list|add|update|set-password|test|remove
   settings agent-routing show
   settings agent-routing update [routing options]
   plan show <session-id>
   plan approve <session-id> --artifact-version <id> --revision <number> --branch <id>
   plan reject <session-id> --artifact-version <id> --revision <number> --branch <id>
   plan revise <session-id> --artifact-version <id> --revision <number> --branch <id> --feedback <text>
-  artifacts list <session-id>
-  artifacts download <download-id> --session <session-id> [--output <path>]
+  artifacts list <session-id> [--timeout-ms <ms>]
+  artifacts download <download-id> --session <session-id> [--output <path>] [--timeout-ms <ms>]
   literature search [query] [--project <id-or-name>] [--limit <n>] [--offset <n>]
   literature show <item-id>
   literature styles
@@ -113,6 +150,7 @@ Commands:
 
 Options:
   --port <port>          Web service port (default: 44100)
+  --host-port <port>     SSH Compute Host port (default: 22)
   --password-store <name>  Linux OS vault (gnome-libsecret, kwallet5, kwallet6)
   --config-root <path>   Config directory override
   --profile <path>       Alias for --config-root (portable CLI profile)
@@ -128,7 +166,9 @@ Options:
   --provider <provider-id>  Configured Main provider
   --model <model-id>       Main model
   --provider-default-model Follow the provider-owned default model
-  --reasoning-effort <effort>  default, low, medium, high, xhigh, or max
+  --reasoning-effort <effort>  default, low, medium, high, xhigh, max, or model:<level>
+                            Exact levels: none, minimal, low, medium, high, xhigh, max, ultra
+  --upload-version <id>  Attach an exact Project upload version to this Run (repeatable)
   --skill <id>           Force-load a skill for this run (repeatable)
   --compute-host <provider-id>  Select a Compute Host execution target (repeatable)
   --enable-compute-host <provider-id>  Enable a Compute Host without selecting it (repeatable)
@@ -151,7 +191,7 @@ Options:
   --request-id <id>      Stable submission identity for lookup and safe retries
   --wait                 Observe the Run until completion or attention (default: 10s, max: 30s)
   --return-on-attention  Accepted for older scripts; --wait now returns on attention
-  --timeout-ms <ms>      Bound startup or observation of a Run or package operation
+  --timeout-ms <ms>      Bound startup, Run observation, package, or Artifact requests
   --output <path>        Destination path (session export, artifacts download)
   --style <style-id>     Citation style (literature format)
   --locale <locale>      Citation locale: en-US (default) or zh-CN (literature format)
@@ -163,12 +203,15 @@ Options:
   --parent <id>          Parent collection (literature collection create)
   --new-project <name>   Import into a new Project with this name (session import)
   --non-interactive      Import without an interactive preview confirmation (session import)
+  --source-path <path>   Check a local .science package during doctor
+  --expected-profile <path>  Profile expected by a doctor package check
   --cancel-on-timeout    Cancel the server run when --timeout-ms expires
   --jsonl                With run --wait, stream one machine-readable event per line
   --credential-store <os|file>  Settings credential storage (Linux headless; start only)
   --no-open              Do not open the browser after start
   --no-sandbox           Disable Chromium's process sandbox (security risk; start only)
   --force                Stop the local service even with an App connected; also supports codex login
+  --require-idle         Stop only after the selected Profile passes the restart admission check
   --json                 Emit one machine-readable result
   -v, --version          Print the local application version and exit
   -h, --help             Show this help`
@@ -190,6 +233,8 @@ const VALUE_OPTIONS = {
   '--openalex-key-env': 'openAlexKeyEnv',
   '--project': 'project',
   '--session': 'session',
+  '--generation': 'generation',
+  '--activity-revision': 'activityRevision',
   '--cwd': 'cwd',
   '--prompt': 'prompt',
   '--prompt-file': 'promptFile',
@@ -220,6 +265,8 @@ const VALUE_OPTIONS = {
   '--agent-context-file': 'agentContextFile',
   '--output': 'output',
   '--new-project': 'newProject',
+  '--source-path': 'sourcePath',
+  '--expected-profile': 'expectedProfile',
   '--style': 'style',
   '--locale': 'locale',
   '--limit': 'limit',
@@ -227,7 +274,16 @@ const VALUE_OPTIONS = {
   '--duplicates': 'duplicates',
   '--collection': 'collection',
   '--parent': 'parent',
-  '--group': 'mcpGroup'
+  '--group': 'mcpGroup',
+  '--address': 'address',
+  '--display-name': 'displayName',
+  '--host-port': 'hostPort',
+  '--ssh-alias': 'sshAlias',
+  '--provider-id': 'providerId',
+  '--user': 'user',
+  '--identity-file': 'identityFile',
+  '--execution-mode': 'executionMode',
+  '--handoff-id': 'handoffId'
 }
 
 const TASK_COMMANDS = new Set([
@@ -245,7 +301,9 @@ const TASK_COMMANDS = new Set([
   'credential',
   'runtime',
   'provider',
-  'cli'
+  'cli',
+  'notebook',
+  'compute'
 ])
 const GROUP_COMMANDS = new Set([
   'codex',
@@ -262,13 +320,15 @@ const GROUP_COMMANDS = new Set([
   'credential',
   'runtime',
   'provider',
-  'cli'
+  'cli',
+  'notebook',
+  'compute'
 ])
 // Project create, update, and session-defaults intentionally remain unbounded because their
 // positional Project names may contain multiple unquoted words.
 const POSITIONAL_LIMITS = new Map([
   ['version', 0],
-  ['help', 1],
+  ['help', 2],
   ['paths', 0],
   ['mcp', 0],
   ['repair mcp', 0],
@@ -295,21 +355,27 @@ const POSITIONAL_LIMITS = new Map([
   ['credential update', 1],
 
   ['start', 0],
+  ['restart', 0],
   ['init', 0],
   ['stop', 0],
   ['status', 0],
   ['url', 0],
   ['codex login', 0],
   ['project list', 0],
+  ['project file', 2],
   ['run', 0],
   ['run status', 1],
   ['run wait', 1],
   ['run cancel', 1],
   ['session status', 1],
+  ['session open', 0],
   ['session config', 2],
+  ['session film', 2],
   ['session export', 1],
   ['session fork', 1],
   ['session import', 1],
+  ['notebook release', 0],
+  ['compute host', 1],
   ['settings agent-routing', 1],
   ['plan show', 1],
   ['plan approve', 1],
@@ -373,6 +439,8 @@ export const parseCliArgs = (argv) => {
                   '-h',
                   '--config-root',
                   '--profile',
+                  '--source-path',
+                  '--expected-profile',
                   ...(command === 'tools' ? ['--check-service'] : [])
                 ]
               : undefined
@@ -394,7 +462,16 @@ export const parseCliArgs = (argv) => {
     if (localOptions && arg.startsWith('-') && !localOptions.includes(arg) && !inlineMcpGroup) {
       throw new CliUsageError(`Unknown option for ${command}: ${arg}`)
     }
-    if (arg.startsWith('--credential-store=')) {
+    if (
+      command === 'session' &&
+      subcommand === 'film' &&
+      ['--mode', '--film-id', '--resolution'].includes(arg)
+    ) {
+      const value = args.shift()
+      if (!value || value.startsWith('--')) throw new CliUsageError(`${arg} requires a value.`)
+      options[{ '--mode': 'mode', '--film-id': 'filmId', '--resolution': 'resolution' }[arg]] =
+        value
+    } else if (arg.startsWith('--credential-store=')) {
       if (options.credentialStore !== undefined)
         throw new CliUsageError('Specify --credential-store only once.')
       options.credentialStore = arg.slice('--credential-store='.length)
@@ -405,7 +482,11 @@ export const parseCliArgs = (argv) => {
     else if (arg === '--no-sandbox') options.noSandbox = true
     else if (arg === '--json') options.json = true
     else if (arg === '--check-service' && command === 'tools') options.checkService = true
+    else if (arg === '--check-updates' && command === 'status') options.checkUpdates = true
     else if (arg === '--force') options.force = true
+    else if (arg === '--require-idle' && (command === 'stop' || command === 'restart'))
+      options.requireIdle = true
+    else if (arg === '--confirm') options.confirm = true
     else if (arg === '--jsonl') options.jsonl = true
     else if (arg === '--wait') options.wait = true
     else if (arg === '--return-on-attention') options.returnOnAttention = true
@@ -449,6 +530,11 @@ export const parseCliArgs = (argv) => {
       const value = args.shift()
       if (!value) throw new CliUsageError('--skill requires a value.')
       options.skills = [...(options.skills ?? []), value]
+    } else if (arg === '--upload-version') {
+      const value = args.shift()
+      if (!value || !/^[A-Za-z0-9_-]{1,256}$/u.test(value))
+        throw new CliUsageError('--upload-version requires an exact upload version ID.')
+      options.uploadVersionIds = [...(options.uploadVersionIds ?? []), value]
     } else if (arg === '--compute-host') {
       const value = args.shift()
       if (!value) throw new CliUsageError('--compute-host requires a value.')
@@ -486,6 +572,9 @@ export const parseCliArgs = (argv) => {
       throw new CliUsageError(`${command} requires --json.`)
     }
     assertPositionalLimit(command, subcommand, positionals)
+    if (command === 'help' && positionals.length === 2 && !GROUP_COMMANDS.has(positionals[0])) {
+      throw new CliUsageError(`Help for ${positionals[0]} does not accept a subcommand.`)
+    }
     return parsed
   }
   if (options.mcpGroup !== undefined) {
@@ -495,6 +584,10 @@ export const parseCliArgs = (argv) => {
   if (options.help) return parsed
   if (options.port !== undefined) {
     options.port = parsePortOption(options.port)
+  }
+  if (options.hostPort !== undefined) {
+    options.hostPort = parsePortOption(options.hostPort)
+    if (options.hostPort === 0) throw new CliUsageError('Invalid host port: 0')
   }
   if (options.permissionPrompts !== undefined && options.permissionPrompts !== 'none') {
     throw new CliUsageError('--permission-prompts must be none.')
@@ -519,7 +612,7 @@ export const parseCliArgs = (argv) => {
   }
   if (options.timeoutMs !== undefined) {
     const timeoutMs = Number(options.timeoutMs)
-    if (!Number.isInteger(timeoutMs) || timeoutMs <= 0) {
+    if (!Number.isInteger(timeoutMs) || timeoutMs <= 0 || timeoutMs > MAX_TIMER_DELAY_MS) {
       throw new CliUsageError(`Invalid timeout: ${options.timeoutMs}`)
     }
     options.timeoutMs = timeoutMs
@@ -539,10 +632,7 @@ export const parseCliArgs = (argv) => {
     ['--reviewer-effort', options.reviewerEffort],
     ['--subagent-effort', options.subagentEffort]
   ]) {
-    if (
-      value !== undefined &&
-      !['default', 'low', 'medium', 'high', 'xhigh', 'max'].includes(value)
-    ) {
+    if (value !== undefined && !REASONING_EFFORT_VALUES.includes(value)) {
       throw new CliUsageError(`Invalid ${label}: ${value}`)
     }
   }
@@ -573,13 +663,18 @@ export const parseCliArgs = (argv) => {
     )
   }
   if (options.requestId !== undefined) {
-    if (command !== 'run' || (subcommand && !['status', 'wait'].includes(subcommand)))
-      throw new CliUsageError('--request-id requires run, run status, or run wait.')
+    if (
+      !(command === 'project' && subcommand === 'file') &&
+      (command !== 'run' || (subcommand && !['status', 'wait'].includes(subcommand)))
+    )
+      throw new CliUsageError(
+        '--request-id requires run, run status, run wait, or project file upload.'
+      )
     if (!/^[A-Za-z0-9_-]{1,128}$/.test(options.requestId))
       throw new CliUsageError(
         'Request ID must contain 1–128 letters, digits, underscores or hyphens.'
       )
-    if (subcommand && positionals.length)
+    if (command === 'run' && subcommand && positionals.length)
       throw new CliUsageError('Use a Run ID or --request-id, not both.')
   }
   if (options.json && options.jsonl) {
@@ -605,14 +700,16 @@ export const parseCliArgs = (argv) => {
   }
   const isPackageTransfer =
     command === 'session' && ['export', 'import', 'fork'].includes(subcommand)
+  const isArtifactRequest = command === 'artifacts' && ['list', 'download'].includes(subcommand)
   if (
     options.timeoutMs !== undefined &&
     !isPackageTransfer &&
+    !isArtifactRequest &&
     command !== 'start' &&
     (command !== 'run' || (subcommand && subcommand !== 'wait') || !options.wait)
   ) {
     throw new CliUsageError(
-      '--timeout-ms requires start, run --wait, run wait or session export/import/fork.'
+      '--timeout-ms requires start, run --wait, run wait, session export/import/fork, or artifacts list/download.'
     )
   }
   if (command === 'session' && subcommand === 'import') {
@@ -643,8 +740,7 @@ export const parseCliArgs = (argv) => {
   }
   if (
     options.passwordStore !== undefined &&
-    (command !== 'start' ||
-      !['gnome-libsecret', 'kwallet', 'kwallet5', 'kwallet6'].includes(options.passwordStore))
+    (command !== 'start' || !passwordStores.includes(options.passwordStore))
   )
     throw new CliUsageError('--password-store requires start and a supported Linux OS vault.')
   if (options.credentialStore === 'file' && process.platform !== 'linux') {
@@ -653,7 +749,11 @@ export const parseCliArgs = (argv) => {
   if (options.noSandbox && command !== 'start') {
     throw new CliUsageError('--no-sandbox requires start.')
   }
-  if (options.force && command !== 'stop' && (command !== 'codex' || subcommand !== 'login')) {
+  if (
+    options.force &&
+    !['stop', 'restart'].includes(command) &&
+    (command !== 'codex' || subcommand !== 'login')
+  ) {
     throw new CliUsageError('--force requires stop or codex login.')
   }
   const isProviderSetup = command === 'provider' && subcommand === 'setup'
@@ -736,7 +836,8 @@ export const parseCliArgs = (argv) => {
     ['--plan-first', options.planFirst],
     ['--permission-prompts', options.permissionPrompts !== undefined],
     ['--interaction-mode', options.interactionMode !== undefined],
-    ['--skill', options.skills !== undefined]
+    ['--skill', options.skills !== undefined],
+    ['--upload-version', options.uploadVersionIds !== undefined]
   ]
   for (const [label, present] of runOnlyOptions) {
     if (present && !isRun) {
@@ -793,7 +894,7 @@ export const parseCliArgs = (argv) => {
     !isSessionConfigUpdate &&
     (options.artifactVersion !== undefined ||
       (options.revision !== undefined && !isSessionConfigUpdate) ||
-      options.branchId !== undefined ||
+      (options.branchId !== undefined && !(command === 'session' && subcommand === 'film')) ||
       options.feedback !== undefined)
   ) {
     throw new CliUsageError('Plan response options require a plan command.')
@@ -876,19 +977,53 @@ const authenticatedUrl = async (state, deps = DEFAULT_DEPS) => {
   return `http://127.0.0.1:${state.port}/?token=${encodeURIComponent(token)}`
 }
 
-const healthCheck = async (state, deps = DEFAULT_DEPS) => {
+// A plain login URL can be returned to an SDK or Agent. Use the independent
+// browser credential only for a direct launch on this computer.
+const openLocalWeb = async (state, deps) => {
+  const token = await deps.readWebToken(state.configRoot)
+  const response = await deps.fetch(`http://127.0.0.1:${state.port}/api/open-local-browser`, {
+    method: 'POST',
+    headers: { authorization: `Bearer ${token}` },
+    redirect: 'error'
+  })
+  if (response.status === 404 || response.status === 405) {
+    await openBrowser(await authenticatedUrl(state, deps))
+  } else if (!response.ok) {
+    throw new Error('Could not open the local browser.')
+  }
+}
+
+const readServiceBootstrap = async (state, deps = DEFAULT_DEPS) => {
   if (!state || !deps.isAlive(state.pid)) return false
   try {
     const token = await deps.readWebToken(state.configRoot)
     const response = await deps.fetch(`http://127.0.0.1:${state.port}/api/bootstrap`, {
       headers: { authorization: `Bearer ${token}` },
-      signal: AbortSignal.timeout(1_500)
+      signal: AbortSignal.timeout(1_500),
+      redirect: 'error'
     })
-    return response.ok
+    if (!response.ok) return false
+    const bootstrap = (await response.json?.()) ?? {}
+    if (bootstrap.configRoot)
+      await (deps.verifyServiceConfigRoot ?? verifyServiceConfigRoot)(
+        state.configRoot,
+        bootstrap.configRoot
+      )
+    return bootstrap
   } catch {
     return false
   }
 }
+
+const healthCheck = async (state, deps) => Boolean(await readServiceBootstrap(state, deps))
+
+const checkStartVersion = async (bootstrap, state, options) =>
+  assertServiceVersion({
+    profile: state.configRoot,
+    backendVersion: bootstrap?.configRoot ? authenticatedBackendVersion(bootstrap) : null,
+    installation: await observeCliInstallation(),
+    loadedVersion: options.mcpVersion
+  })
 
 const sleep = (milliseconds) =>
   new Promise((resolveSleep) => setTimeout(resolveSleep, milliseconds))
@@ -965,6 +1100,8 @@ const DEFAULT_DEPS = {
   readWebToken: (configRoot) => readWebToken(configRoot),
   isAlive: isProcessAlive,
   fetch: (input, init) => fetch(input, init),
+  connect: (options) =>
+    connectToOpenScience({ ...options, validateService: validateConnectedService }),
   sleep,
   now: () => Date.now(),
   log: (...args) => console.log(...args),
@@ -1010,18 +1147,146 @@ export const buildBackendLaunchArgs = (backend, options, port) => [
   `--serve=${port}`
 ]
 
-export const formatStartupFailure = (outcome, logTail) => {
-  if (outcome.kind === 'error') return `Could not start Open-Science: ${outcome.error.message}`
+export const buildBackendLaunchEnvironment = (env = process.env, overrides = {}) => {
+  const childEnv = { ...env, ...overrides }
+  for (const key of ['CODEBUDDY_SANDBOX_BROKER_TOOL_CALL_ID', 'ELECTRON_RUN_AS_NODE'])
+    delete childEnv[key]
+  if (hasHostNodeShim(childEnv.NODE_OPTIONS)) delete childEnv.NODE_OPTIONS
+  return childEnv
+}
+
+const startupStatusAction = (configRoot) => ({
+  action: 'get_service_status',
+  executable: process.execPath,
+  argv: [
+    fileURLToPath(import.meta.url),
+    'status',
+    '--json',
+    ...(configRoot ? ['--profile', configRoot] : [])
+  ]
+})
+
+export const classifyStartupFailure = (
+  outcome,
+  { configRoot, port, logPath, launcherPid, logTail = '', phase } = {}
+) => {
+  const error = outcome.kind === 'error' ? outcome.error : undefined
+  const detail = [error?.message, logTail].filter(Boolean).join('\n\n')
+  const addressInUse =
+    error?.code === 'EADDRINUSE' ||
+    /EADDRINUSE|address already in use|only one usage of each socket address/i.test(detail)
+  const profileFailure =
+    phase === 'profile' ||
+    /(?:profile|config root|configuration directory).*(?:not found|not readable|unreadable|invalid|access|permission|absolute)|(?:could not|cannot|failed).*(?:profile|config root|configuration directory)/i.test(
+      detail
+    )
+  const base = {
+    ...(configRoot ? { configRoot } : {}),
+    ...(port !== undefined ? { port } : {}),
+    ...(logPath ? { logPath } : {}),
+    ...(launcherPid !== undefined ? { launcherPid } : {}),
+    next: [startupStatusAction(configRoot)]
+  }
+  if (addressInUse)
+    return {
+      ...base,
+      code: 'service_port_conflict',
+      phase: 'bind',
+      message: `Open-Science could not bind Profile${configRoot ? ` ${configRoot}` : ''} to port ${port ?? 'the requested port'} because that port is already in use. Choose a free port or stop the owning process, then check the same Profile.`,
+      causeSummary:
+        'The requested loopback port is already in use. Inspect the local startup log for details.'
+    }
+  if (profileFailure)
+    return {
+      ...base,
+      code: 'profile_read_failed',
+      phase: 'profile',
+      message: `Open-Science could not read or use Profile${configRoot ? ` ${configRoot}` : ''}. Check that the path is absolute, exists, and is accessible, then check the same Profile.`,
+      causeSummary: 'The Profile could not be read. Inspect the local startup log for details.'
+    }
+  if (outcome.kind === 'error')
+    return {
+      ...base,
+      code: phase === 'cleanup' ? 'service_cleanup_blocked' : 'service_start_blocked',
+      phase: phase ?? 'launch',
+      message: `Open-Science startup was blocked before the service became healthy${configRoot ? ` for Profile ${configRoot}` : ''}. Check the selected installation and Profile before retrying.`,
+      causeSummary:
+        'The service process could not be started. Inspect the local startup log for details.'
+    }
 
   const exitStatus = outcome.signal
     ? ` after receiving ${outcome.signal}`
     : ` with exit code ${outcome.code ?? 'unknown'}`
-  return `Open-Science exited before becoming healthy${exitStatus}.${logTail ? `\n\n${logTail}` : ''}`
+  return {
+    ...base,
+    code: 'service_process_exit',
+    phase: 'process-exit',
+    message: `Open-Science exited before becoming healthy${exitStatus}. Inspect the local startup log for details.`,
+    causeSummary:
+      'The backend process exited before readiness was observed. Inspect the local startup log for details.'
+  }
+}
+
+export const formatStartupFailure = (outcome, logTail, context = {}) =>
+  classifyStartupFailure(outcome, { ...context, logTail }).message
+
+const attachStartupFailure = (failure) => Object.assign(new Error(failure.message), failure)
+
+const attachProfileFailure = (error, configRoot) =>
+  attachStartupFailure(
+    classifyStartupFailure({ kind: 'error', error }, { configRoot, phase: 'profile' })
+  )
+
+const attachLaunchFailure = (error, context) =>
+  attachStartupFailure(classifyStartupFailure({ kind: 'error', error }, context))
+
+const attachServiceStatusFailure = (error, configRoot) => {
+  if (
+    error instanceof SyntaxError ||
+    error?.message === 'The local service owner record is invalid.'
+  )
+    return attachProfileFailure(error, configRoot)
+  return Object.assign(
+    new Error(
+      `Open-Science could not confirm the local service status${configRoot ? ` for Profile ${configRoot}` : ''}. Check that the same service is reachable before retrying.`
+    ),
+    {
+      code: 'service_status_unconfirmed',
+      completionStatus: 'unconfirmed',
+      reason: 'process_unreachable',
+      configRoot,
+      causeSummary:
+        'The local service status could not be confirmed. Inspect the local service log for details.',
+      next: [startupStatusAction(configRoot)]
+    }
+  )
+}
+
+const checkRestartProfile = async (configRoot, deps) => {
+  if (!configRoot) return
+  try {
+    await (deps.requestServiceLifetime ?? requestServiceLifetime)(configRoot, 'status', deps.fetch)
+  } catch (error) {
+    throw attachServiceStatusFailure(error, configRoot)
+  }
+}
+
+const checkMissingStateProfile = async (state, options, deps) => {
+  if (state || !options.configRoot) return
+  await checkRestartProfile(options.configRoot, deps)
 }
 
 export const startCommand = async (options, deps = DEFAULT_DEPS) => {
-  const existing = await findCurrentState(options, deps)
-  if (await healthCheck(existing, deps)) {
+  requireStandaloneStartupHandoff({ configRoot: options.configRoot, operation: 'start' })
+  let existing
+  try {
+    existing = await findCurrentState(options, deps)
+  } catch (error) {
+    throw attachProfileFailure(error, options.configRoot)
+  }
+  const bootstrap = await readServiceBootstrap(existing, deps)
+  if (bootstrap) {
+    await checkStartVersion(bootstrap, existing, options)
     if (options.credentialStore !== undefined)
       throw new Error(
         'Open-Science is already running. Stop it before selecting a credential store.'
@@ -1031,7 +1296,6 @@ export const startCommand = async (options, deps = DEFAULT_DEPS) => {
       'start',
       deps.fetch
     )
-    const url = await authenticatedUrl(existing, deps)
     if (options.json)
       deps.log(
         JSON.stringify({
@@ -1047,19 +1311,36 @@ export const startCommand = async (options, deps = DEFAULT_DEPS) => {
           'Persistent running could not be confirmed for this older service. Stop it from its App and start a compatible service when persistent running is needed.'
         )
     }
-    if (options.open) openBrowser(url)
+    if (options.open) await openLocalWeb(existing, deps)
     else if (!options.json) deps.log('Run "open-science url" to print a browser login URL.')
     return { state: existing, started: false }
   }
-
+  if (existing && deps.isAlive(existing.pid))
+    throw Object.assign(
+      new Error(
+        `Open-Science status is unconfirmed for Profile ${existing.configRoot}. A recorded process is present but not ready; check the same Profile before starting another service.`
+      ),
+      {
+        code: 'service_status_unconfirmed',
+        completionStatus: 'unconfirmed',
+        reason: 'process_unreachable',
+        configRoot: existing.configRoot,
+        next: [startupStatusAction(existing.configRoot)]
+      }
+    )
   if (options.noSandbox)
     throw new Error(
       '--no-sandbox does not apply to the Node backend. Notebook and process sandbox protections remain enabled.'
     )
-  const reusedRoot = await requestExistingRuntimeWeb(options, deps.fetch)
+  const reusedRoot = await requestExistingRuntimeWeb(
+    { ...options, expectedVersion: (await observeCliInstallation()).version },
+    deps.fetch
+  )
   if (reusedRoot) {
     const state = await findCurrentState({ ...options, configRoot: reusedRoot }, deps)
-    if (await healthCheck(state, deps)) {
+    const bootstrap = await readServiceBootstrap(state, deps)
+    if (bootstrap) {
+      await checkStartVersion(bootstrap, state, options)
       const service = await (deps.requestServiceLifetime ?? requestServiceLifetime)(
         state.configRoot,
         'start',
@@ -1080,7 +1361,7 @@ export const startCommand = async (options, deps = DEFAULT_DEPS) => {
             'Persistent running could not be confirmed for this older service. Stop it from its App and start a compatible service when persistent running is needed.'
           )
       }
-      if (options.open) openBrowser(await authenticatedUrl(state, deps))
+      if (options.open) await openLocalWeb(state, deps)
       else if (!options.json) deps.log('Run "open-science url" to print a browser login URL.')
       return { state, started: false }
     }
@@ -1090,21 +1371,60 @@ export const startCommand = async (options, deps = DEFAULT_DEPS) => {
     throw new CliUsageError(
       '--app-path is no longer used for Node startup. Install the standalone backend package.'
     )
-  const backend = await (deps.locateBackend ?? locateBackend)()
-  const configRoot = resolveConfigRoot({
-    packaged: !backend.development,
-    override: options.configRoot
-  })
-  await mkdir(configRoot, { recursive: true, mode: 0o700 })
+  let backend
+  try {
+    backend = options.restartStartup?.backend ?? (await (deps.locateBackend ?? locateBackend)())
+  } catch (error) {
+    throw attachLaunchFailure(error, { configRoot: options.configRoot })
+  }
+  let configRoot
+  try {
+    configRoot = resolveConfigRoot({
+      packaged: !backend.development,
+      override: options.configRoot
+    })
+  } catch (error) {
+    throw attachProfileFailure(error, options.configRoot)
+  }
+  const restartFile = restartStartupFile(configRoot)
+  let savedRestart
+  try {
+    savedRestart = await readFile(restartFile, 'utf8').catch((error) => {
+      if (error.code !== 'ENOENT') throw error
+      return undefined
+    })
+  } catch (error) {
+    throw attachProfileFailure(error, configRoot)
+  }
+  let restartStartup
+  try {
+    restartStartup =
+      options.restartStartup ??
+      (savedRestart === undefined
+        ? undefined
+        : await prepareRestartStartup(configRoot, parseRestartStartup(savedRestart), deps, backend))
+  } catch (error) {
+    throw attachProfileFailure(error, configRoot)
+  }
+  try {
+    await mkdir(configRoot, { recursive: true, mode: 0o700 })
+  } catch (error) {
+    throw attachProfileFailure(error, configRoot)
+  }
   const logPath = join(configRoot, `cli-daemon-${randomUUID()}.log`)
   const environmentPort = process.env.OPEN_SCIENCE_WEB_PORT?.trim()
-  const port = options.port ?? (environmentPort ? parsePortOption(environmentPort) : DEFAULT_PORT)
-  const childEnv = {
-    ...process.env,
+  const port =
+    options.port ??
+    restartStartup?.port ??
+    options.defaultPort ??
+    (environmentPort ? parsePortOption(environmentPort) : DEFAULT_PORT)
+  const credentialStore = options.credentialStore ?? restartStartup?.credentialStore
+  const passwordStore = options.passwordStore ?? restartStartup?.passwordStore
+  const childEnv = buildBackendLaunchEnvironment(process.env, {
     OPEN_SCIENCE_CAPTURED_LAUNCH_OUTPUT: '1',
     OPEN_SCIENCE_LAUNCH_LOG_PIPE: '4',
     OPEN_SCIENCE_WEB_PORT: String(port)
-  }
+  })
   // A computed default is not an override: injecting it would make the backend select
   // <configRoot>/electron-profile instead of the existing desktop Electron profile.
   if (
@@ -1113,43 +1433,92 @@ export const startCommand = async (options, deps = DEFAULT_DEPS) => {
     process.env.OPEN_SCIENCE_STORAGE_ROOT
   )
     childEnv.OPEN_SCIENCE_CONFIG_ROOT = configRoot
+  if (restartStartup) {
+    const { profilePath, dataRoot, useConfigOverride } = restartStartup
+    if (useConfigOverride) {
+      childEnv.OPEN_SCIENCE_CONFIG_ROOT = configRoot
+    } else {
+      delete childEnv.OPEN_SCIENCE_CONFIG_ROOT
+      delete childEnv.OPEN_SCIENCE_STORAGE_ROOT
+    }
+    childEnv.OPEN_SCIENCE_USER_DATA = profilePath
+    childEnv.OPEN_SCIENCE_RESTART_DATA_ROOT = dataRoot
+  }
   delete childEnv.ELECTRON_RUN_AS_NODE
-  if (options.credentialStore === 'file')
+  if (credentialStore === 'file')
     deps.warn(
       'Settings credentials will be stored unencrypted in local files. Use this option at every start; existing encrypted credentials are not migrated. Compute credentials still require OS secure storage.'
     )
   let installationLease
-  const logFd = openLaunchLog(logPath)
+  let logFd
+  try {
+    logFd = openLaunchLog(logPath)
+  } catch (error) {
+    throw attachProfileFailure(error, configRoot)
+  }
   let capture
   let startup
   let launcherPid
   const startupTimeoutMs = options.timeoutMs ?? START_TIMEOUT_MS
+  let cleanupError
   try {
-    installationLease = protectInstallationStartup(backend.entry, configRoot)
-    capture = await startLaunchLogReader(backend.command, logFd, {
-      entryPath: backend.entry,
-      packaged: !backend.development
-    })
-    options.signal?.throwIfAborted()
-    const child = spawn(backend.command, buildBackendLaunchArgs(backend, options, port), {
-      detached: true,
-      stdio: ['ignore', capture.input, capture.input, 'ignore', capture.control],
-      windowsHide: true,
-      env: childEnv
-    })
-    launcherPid = child.pid
-    const startupPromise = waitForStartup(configRoot, child, deps, startupTimeoutMs, options.port)
-    child.unref()
-    capture.input.destroy()
-    capture.control.destroy()
+    try {
+      installationLease = protectInstallationStartup(backend.entry, configRoot)
+      capture = await startLaunchLogReader(backend.command, logFd, {
+        entryPath: backend.entry,
+        packaged: !backend.development
+      })
+      options.signal?.throwIfAborted()
+      const child = spawn(
+        backend.command,
+        buildBackendLaunchArgs(backend, { credentialStore, passwordStore }, port),
+        {
+          detached: true,
+          stdio: ['ignore', capture.input, capture.input, 'ignore', capture.control],
+          windowsHide: true,
+          env: childEnv
+        }
+      )
+      launcherPid = child.pid
+      const startupPromise = waitForStartup(
+        configRoot,
+        child,
+        deps,
+        startupTimeoutMs,
+        options.port ?? restartStartup?.port ?? options.defaultPort
+      )
+      child.unref()
+      capture.input.destroy()
+      capture.control.destroy()
 
-    startup = await startupPromise
+      startup = await startupPromise
+    } catch (error) {
+      if (options.signal?.aborted) throw error
+      throw attachLaunchFailure(error, {
+        configRoot,
+        port,
+        logPath,
+        launcherPid
+      })
+    }
   } finally {
-    capture?.input.destroy()
-    capture?.control.destroy()
-    closeSync(logFd)
-    installationLease?.release()
+    try {
+      capture?.input.destroy()
+      capture?.control.destroy()
+      closeSync(logFd)
+      installationLease?.release()
+    } catch (error) {
+      cleanupError = error
+    }
   }
+  if (cleanupError)
+    throw attachLaunchFailure(cleanupError, {
+      configRoot,
+      port,
+      logPath,
+      launcherPid,
+      phase: 'cleanup'
+    })
   if (startup.kind !== 'ready') {
     if (startup.kind === 'exit' || startup.kind === 'error') {
       // A surviving descendant may still hold the pipe. Give ordinary exits time to drain.
@@ -1166,9 +1535,16 @@ export const startCommand = async (options, deps = DEFAULT_DEPS) => {
       }
     }
     const logTail = await readLogTail(logPath)
-    if (startup.kind !== 'timeout') {
-      throw new Error(formatStartupFailure(startup, logTail, options))
-    }
+    if (startup.kind !== 'timeout')
+      throw attachStartupFailure(
+        classifyStartupFailure(startup, {
+          configRoot,
+          port,
+          logPath,
+          launcherPid,
+          logTail
+        })
+      )
     throw Object.assign(
       new Error(
         `Open-Science startup is unconfirmed after ${startupTimeoutMs / 1000}s. The service may still become ready. Check: open-science status --config-root ${JSON.stringify(configRoot)}. Log: ${logPath}${logTail ? `\n\n${logTail}` : ''}`
@@ -1183,7 +1559,13 @@ export const startCommand = async (options, deps = DEFAULT_DEPS) => {
     )
   }
   const state = startup.state
-  const url = await authenticatedUrl(state, deps)
+  if (
+    savedRestart !== undefined &&
+    (await readFile(restartFile, 'utf8').catch(() => undefined)) === savedRestart
+  )
+    await rm(restartFile, { force: true }).catch(() =>
+      deps.warn('Open-Science started, but its saved restart configuration could not be removed.')
+    )
   if (options.json) {
     const service = await (deps.requestServiceLifetime ?? requestServiceLifetime)(
       state.configRoot,
@@ -1194,7 +1576,7 @@ export const startCommand = async (options, deps = DEFAULT_DEPS) => {
       JSON.stringify({ result: 'started', ...state, lifetime: service?.lifetime ?? 'unknown' })
     )
   } else deps.log(`Open-Science started (PID ${state.pid}).`)
-  if (options.open) openBrowser(url)
+  if (options.open) await openLocalWeb(state, deps)
   else if (!options.json) deps.log('Run "open-science url" to print a browser login URL.')
   return { state, started: true }
 }
@@ -1216,27 +1598,99 @@ const findCurrentState = async (options, deps = DEFAULT_DEPS) => {
   return state ?? firstLiveState
 }
 
+const sameServiceInstance = (observed, current) =>
+  observed?.pid === current.pid &&
+  observed?.port === current.port &&
+  (observed?.generation === undefined ||
+    current?.generation === undefined ||
+    observed.generation === current.generation)
+
+export const toAgentStopServiceResult = (result, { mode, instance } = {}) => {
+  const status = result?.result ?? 'already-stopped'
+  return {
+    status,
+    mode,
+    instance: status === 'already-stopped' ? null : (instance ?? null),
+    ...(result?.completionStatus ? { completionStatus: result.completionStatus } : {}),
+    ...(result?.notice ? { notice: result.notice } : {})
+  }
+}
+
+const restartAdmissionUnavailable = () =>
+  Object.assign(
+    new Error(
+      'This service cannot confirm a safe restart. If Open-Science Desktop owns it, stop it from Desktop. For a standalone service, explicitly authorize a normal stop for the same Profile, which may interrupt tasks. Confirm exit before starting it again.'
+    ),
+    { code: 'restart_admission_unavailable' }
+  )
+
 export const stopCommand = async (options, deps = DEFAULT_DEPS) => {
+  requireStandaloneStartupHandoff({ configRoot: options.configRoot, operation: 'stop' })
   const state = await findCurrentState(options, deps)
   if (!state) {
-    deps.log(
-      options.json ? JSON.stringify({ result: 'already-stopped' }) : 'Open-Science is not running.'
-    )
-    return
+    const result = { result: 'already-stopped' }
+    deps.log(options.json ? JSON.stringify(result) : 'Open-Science is not running.')
+    return result
   }
-  const service = await (deps.requestServiceLifetime ?? requestServiceLifetime)(
+  if (options.instance && !sameServiceInstance(options.instance, state)) {
+    throw Object.assign(new Error('The observed service instance is no longer current.'), {
+      code: 'state_conflict',
+      status: 409
+    })
+  }
+  const requestLifetime = deps.requestServiceLifetime ?? requestServiceLifetime
+  const status =
+    options.requireIdle || options.force
+      ? await requestLifetime(state.configRoot, 'status', deps.fetch, options.signal)
+      : undefined
+  if (
+    status &&
+    (status.pid !== state.pid ||
+      ((options.instance?.generation ?? options.generation) &&
+        (options.instance?.generation ?? options.generation) !== status.lifetime?.generation) ||
+      (options.ownerGeneration && options.ownerGeneration !== status.identity?.generation))
+  )
+    throw Object.assign(new Error('The observed service instance is no longer current.'), {
+      code: 'state_conflict',
+      status: 409
+    })
+  if (
+    options.requireIdle &&
+    status?.launch === 'cli' &&
+    (status.restartAdmission === 'idle' || (options.force && status.restartAdmission === 'active'))
+  ) {
+    if (!options.restartStartup)
+      await prepareRestartStartup(state.configRoot, status.startupOptions, deps)
+    await saveRestartStartup(state.configRoot, status.startupOptions)
+  }
+  const service = await requestLifetime(
     state.configRoot,
-    options.force ? 'force-stop' : 'stop',
-    deps.fetch
+    options.requireIdle
+      ? options.force
+        ? 'stop-for-restart'
+        : 'stop-if-idle'
+      : options.force
+        ? 'force-stop'
+        : 'stop',
+    deps.fetch,
+    undefined,
+    status
+      ? {
+          pid: status.pid,
+          generation: status.lifetime?.generation,
+          ownerGeneration: status.identity?.generation
+        }
+      : undefined
   )
   if (service) {
     if (!service.lifetime.stopping) {
+      const result = { result: 'keep-alive-revoked', ...service }
       deps.log(
         options.json
-          ? JSON.stringify({ result: 'keep-alive-revoked', ...service })
+          ? JSON.stringify(result)
           : 'Persistent running revoked. The local service remains running while an App is connected.'
       )
-      return
+      return result
     }
     if (!options.json) deps.log('Stopping the local service. Running tasks may be interrupted.')
     const confirmation = await (deps.waitForServiceStopped ?? waitForServiceStopped)(service, {
@@ -1250,20 +1704,25 @@ export const stopCommand = async (options, deps = DEFAULT_DEPS) => {
     if (!confirmation.stopped)
       throw Object.assign(
         new Error(
-          `Local service exit is not confirmed (PID ${service.pid}, generation ${service.lifetime.generation}; ${confirmation.reason}). Inspect the service logs before retrying.`
+          `Local service exit is not confirmed (PID ${service.pid}, generation ${service.lifetime.generation}; ${confirmation.reason}). Check the status of the same Profile.`
         ),
-        { code: 'service_stop_unconfirmed' }
+        { code: 'service_stop_unconfirmed', completionStatus: 'unconfirmed' }
       )
+    const result = { result: 'stopped', ...service }
     deps.log(
       options.json
-        ? JSON.stringify({ result: 'stopped', ...service })
+        ? JSON.stringify(result)
         : 'Local service stopped. Cleanup details are available in the service logs.'
     )
-    return
+    return result
   }
+  if (options.requireIdle) throw restartAdmissionUnavailable()
   if (options.force)
-    throw new Error(
-      'This older service cannot record a force-stop intent. Stop it from its App or update it first.'
+    throw Object.assign(
+      new Error(
+        'This older service cannot record a force-stop intent. Stop it from its App or update it first.'
+      ),
+      { code: 'legacy_force_stop_unsupported' }
     )
   const token = await deps.readWebToken(state.configRoot)
   // Legacy shutdown has no lifetime intent. Authenticate its actual root before any mutation.
@@ -1318,24 +1777,270 @@ export const stopCommand = async (options, deps = DEFAULT_DEPS) => {
   )
   if (deps.setExitCode) deps.setExitCode(1)
   else process.exitCode = 1
+  return { result: 'shutdown-requested', completionStatus: 'unconfirmed', notice }
+}
+
+export const restartCommand = async (options, deps = DEFAULT_DEPS) => {
+  requireStandaloneStartupHandoff({ configRoot: options.configRoot, operation: 'restart' })
+  if (options.force && !options.generation)
+    throw new CliUsageError('restart --force requires --generation from status --json.')
+  const state = await findCurrentState(options, deps)
+  if (!state) {
+    await checkRestartProfile(options.configRoot, deps)
+    throw new Error('Open-Science is not running.')
+  }
+  const requestLifetime = deps.requestServiceLifetime ?? requestServiceLifetime
+  let observed
+  try {
+    observed = await requestLifetime(state.configRoot, 'status', deps.fetch)
+  } catch (error) {
+    throw attachServiceStatusFailure(error, state.configRoot)
+  }
+  if (!observed?.lifetime || !observed.identity) throw restartAdmissionUnavailable()
+  const instance = {
+    pid: observed.pid,
+    port: state.port,
+    generation: observed.lifetime.generation
+  }
+  if (
+    state.pid !== observed.pid ||
+    (options.instance && !sameServiceInstance(options.instance, instance)) ||
+    (options.force && instance.generation !== options.generation)
+  )
+    throw Object.assign(new Error('The observed service generation is no longer current.'), {
+      code: 'state_conflict',
+      status: 409
+    })
+  const refusal = {
+    desktop_owned: 'service_desktop_owned',
+    installation_busy: 'service_installation_busy',
+    ...(!options.force ? { active: 'service_busy', unknown: 'service_activity_unknown' } : {})
+  }[observed.restartAdmission]
+  if (refusal)
+    throw Object.assign(new Error('The local service refused the bound shutdown request.'), {
+      code: refusal,
+      status: 409
+    })
+  if (!options.force && observed.restartAdmission !== 'idle') throw restartAdmissionUnavailable()
+  const restartStartup = await prepareRestartStartup(
+    state.configRoot,
+    observed.startupOptions,
+    deps
+  )
+  const stopped = await stopCommand(
+    {
+      ...options,
+      configRoot: state.configRoot,
+      force: options.force === true,
+      requireIdle: true,
+      instance,
+      ownerGeneration: observed.identity.generation,
+      restartStartup,
+      open: false
+    },
+    { ...deps, log: () => {}, warn: () => {} }
+  )
+  if (stopped.result !== 'stopped')
+    throw Object.assign(
+      new Error('The observed service exit was not confirmed. Check its status.'),
+      {
+        code: 'service_stop_unconfirmed'
+      }
+    )
+  const started = await startCommand(
+    {
+      ...options,
+      configRoot: state.configRoot,
+      port: options.port ?? restartStartup.port,
+      credentialStore: restartStartup.credentialStore,
+      passwordStore: restartStartup.passwordStore,
+      restartStartup,
+      force: undefined,
+      open: false,
+      json: false
+    },
+    { ...deps, log: () => {}, warn: () => {} }
+  )
+  if (options.json) deps.log(JSON.stringify({ result: 'restarted', ...started.state }))
+  else if (options.open !== false) await openLocalWeb(started.state, deps)
+  return {
+    result: 'restarted',
+    ...started,
+    stopped: toAgentStopServiceResult(stopped, {
+      mode: options.force ? 'force' : 'normal',
+      instance
+    })
+  }
+}
+
+const restartStartupFile = (configRoot) => join(configRoot, 'cli-restart-startup.json')
+
+const saveRestartStartup = async (configRoot, startup) => {
+  const file = restartStartupFile(configRoot)
+  const temporary = `${file}.${randomUUID()}.tmp`
+  try {
+    await writeFile(temporary, JSON.stringify(startup), { flag: 'wx', mode: 0o600 })
+    await rename(temporary, file)
+  } finally {
+    await rm(temporary, { force: true })
+  }
+}
+
+const restartStartupUnavailable = () =>
+  Object.assign(
+    new Error(
+      'Cannot restore the service startup configuration. Check the selected Profile and its startup settings.'
+    ),
+    { code: 'restart_startup_options_unavailable' }
+  )
+
+const parseRestartStartup = (raw) => {
+  try {
+    return JSON.parse(raw)
+  } catch {
+    throw restartStartupUnavailable()
+  }
+}
+
+const prepareRestartStartup = async (configRoot, startup, deps, backend) => {
+  if (
+    !startup ||
+    startup.host !== '127.0.0.1' ||
+    !Number.isInteger(startup.port) ||
+    startup.port < 0 ||
+    startup.port > 65535 ||
+    !['os', 'file'].includes(startup.credentialStore) ||
+    (startup.credentialStore === 'file' && process.platform !== 'linux') ||
+    (startup.passwordStore !== undefined &&
+      (process.platform !== 'linux' || !passwordStores.includes(startup.passwordStore)))
+  )
+    throw restartStartupUnavailable()
+  try {
+    for (const path of [startup.configRoot, startup.profilePath, startup.dataRoot])
+      if (typeof path !== 'string' || !isAbsolute(path) || !(await stat(path)).isDirectory())
+        throw restartStartupUnavailable()
+    await verifyServiceConfigRoot(configRoot, startup.configRoot)
+  } catch {
+    throw restartStartupUnavailable()
+  }
+  backend ??= await (deps.locateBackend ?? locateBackend)()
+  const packaged = !backend.development
+  const defaultRoot = resolveConfigRoot({ packaged, env: {} })
+  const useConfigOverride =
+    configRoot !== defaultRoot ||
+    startup.dataRoot === join(configRoot, packaged ? 'Open-Science' : 'Open-Science-DEV')
+  return { ...startup, backend, useConfigOverride }
+}
+
+const restartAgentService = async (configRoot, { mode, instance, signal }) => {
+  const { stopped, state, started } = await restartCommand(
+    {
+      configRoot,
+      force: mode === 'force',
+      instance,
+      generation: instance.generation,
+      signal,
+      open: false
+    },
+    {
+      ...DEFAULT_DEPS,
+      log: () => {},
+      sleep: (ms) => delay(ms, undefined, { signal })
+    }
+  )
+  return {
+    stopped,
+    started: await startLocalService({
+      start: async () => ({ configRoot: state.configRoot, state, started })
+    }),
+    restarted: true,
+    next: [{ action: 'get_service_status' }]
+  }
 }
 
 export const statusCommand = async (options, deps = DEFAULT_DEPS) => {
   const state = await findCurrentState(options, deps)
-  const running = await healthCheck(state, deps)
+  await checkMissingStateProfile(state, options, deps)
+  const bootstrap = await readServiceBootstrap(state, deps)
+  const running = Boolean(bootstrap)
   const unreachable = !running && state && deps.isAlive(state.pid)
-  const service = running
-    ? await (deps.requestServiceLifetime ?? requestServiceLifetime)(
+  let service
+  if (running) {
+    try {
+      service = await (deps.requestServiceLifetime ?? requestServiceLifetime)(
         state.configRoot,
         'status',
         deps.fetch
       )
-    : undefined
+    } catch (error) {
+      throw attachServiceStatusFailure(error, state.configRoot)
+    }
+  }
+  const installation = await observeCliInstallation()
+  const getDigests = async () => {
+    try {
+      const { listMcpCapabilities } = await import('./agent-adapter.mjs')
+      return Object.fromEntries(
+        MCP_GROUP_IDS.map((group) => [
+          group,
+          mcpCapabilityDigest(listMcpCapabilities(group).map(({ name }) => name))
+        ])
+      )
+    } catch (error) {
+      if (error?.code !== 'ERR_MODULE_NOT_FOUND') throw error
+    }
+  }
+  const getRequirements = async () => {
+    try {
+      const { listMcpCapabilities } = await import('./agent-adapter.mjs')
+      return Object.fromEntries(
+        MCP_GROUP_IDS.map((group) => [
+          group,
+          [
+            ...new Set(
+              listMcpCapabilities(group)
+                .map(({ serviceCapability }) => serviceCapability)
+                .filter((value) => typeof value === 'string')
+            )
+          ]
+        ])
+      )
+    } catch (error) {
+      if (error?.code !== 'ERR_MODULE_NOT_FOUND') throw error
+    }
+  }
+  const upgrade = await describeUpgradeStatus({
+    installation,
+    service: {
+      status: running ? 'running' : unreachable ? 'unconfirmed' : 'stopped',
+      profile:
+        state?.configRoot ??
+        resolveConfigRoot({ packaged: !installation.development, override: options.configRoot }),
+      authenticatedVersion: bootstrap?.configRoot ? authenticatedBackendVersion(bootstrap) : null,
+      authenticatedCapabilities:
+        bootstrap?.configRoot && Array.isArray(bootstrap.taskCapabilities)
+          ? bootstrap.taskCapabilities.filter((name) => typeof name === 'string')
+          : undefined,
+      platform: bootstrap?.platform,
+      verifiedInstance:
+        service?.pid === state?.pid &&
+        service?.identity &&
+        service.lifetime?.generation &&
+        (state?.generation === undefined || state.generation === service.lifetime.generation)
+          ? { pid: service.pid, port: state.port, generation: service.lifetime.generation }
+          : null
+    },
+    capabilityDigests: await getDigests(),
+    capabilityRequirements: await getRequirements(),
+    checkUpdates: options.checkUpdates,
+    registryFetch: deps.registryFetch
+  })
   if (options.json) {
     deps.log(
       JSON.stringify(
         running
           ? {
+              upgrade,
               running: true,
               ...state,
               pid: service?.pid ?? state.pid,
@@ -1347,8 +2052,8 @@ export const statusCommand = async (options, deps = DEFAULT_DEPS) => {
                 : { lifetime: 'unknown' })
             }
           : unreachable
-            ? { ...state, running: null, status: 'unreachable', lifetime: 'unknown' }
-            : { running: false },
+            ? { ...state, running: null, status: 'unreachable', lifetime: 'unknown', upgrade }
+            : { running: false, upgrade },
         null,
         2
       )
@@ -1368,6 +2073,16 @@ export const statusCommand = async (options, deps = DEFAULT_DEPS) => {
   } else {
     deps.log('Open-Science is not running.')
   }
+  if (!options.json) {
+    deps.log(
+      `Selected CLI: ${upgrade.installation.version ?? 'unknown'} (${upgrade.installation.cliPath}). Backend: ${upgrade.backend.version ?? 'unknown'}.`
+    )
+    if (upgrade.compatibility === 'backend_older') deps.log('Restart this Profile when safe.')
+    if (upgrade.compatibility === 'backend_newer')
+      deps.log('Update the host’s CLI/MCP installation.')
+    if (options.checkUpdates)
+      deps.log(`Registry latest: ${upgrade.registry.latest ?? 'unavailable'}.`)
+  }
   if (!running) {
     if (deps.setExitCode) deps.setExitCode(1)
     else process.exitCode = 1
@@ -1377,6 +2092,20 @@ export const statusCommand = async (options, deps = DEFAULT_DEPS) => {
 export const urlCommand = async (options, deps = DEFAULT_DEPS) => {
   const state = await findCurrentState(options, deps)
   if (!(await healthCheck(state, deps))) throw new Error('Open-Science is not running.')
+  if (options.project || options.session) {
+    if (!options.project || !options.session)
+      throw new CliUsageError('--project and --session must be supplied together.')
+    const client = await deps.connect({ configRoot: state.configRoot })
+    const target = {
+      projectId: options.project,
+      sessionId: options.session
+    }
+    const url = await authenticatedSessionUrl(client, target, {
+      installation: await observeCliInstallation()
+    })
+    deps.log(url.href)
+    return { ...target, url: url.href, requiresLogin: false, access: 'local' }
+  }
   deps.log(await authenticatedUrl(state, deps))
 }
 
@@ -1415,6 +2144,8 @@ const TASK_DEPS = {
   log: (...args) => console.log(...args),
   warn: (...args) => console.warn(...args),
   stdinIsTTY: process.stdin.isTTY,
+  stderrIsTTY: process.stderr.isTTY,
+  readComputePassword: (target) => readComputePassword(target),
   setExitCode: (code) => {
     process.exitCode = code
   },
@@ -1449,6 +2180,40 @@ const outputValue = (value, options, deps) => {
             .filter(Boolean)
             .join('\t') || JSON.stringify(value)
     )
+  }
+}
+
+const printComputeHostKeyRecovery = (recovery, deps) => {
+  deps.warn(recovery.message)
+  if (recovery.terminal) {
+    const { executable, argv } = recovery.terminal
+    deps.warn(`Verify in your terminal: ${[executable, ...argv].join(' ')}`)
+  }
+}
+
+const outputComputePasswordHandoff = (handoff, options, deps) => {
+  if (handoff.status !== 'failed') {
+    outputValue(handoff, options, deps)
+    return
+  }
+  deps.setExitCode(1)
+  if (options.json || options.jsonl) {
+    outputValue(handoff, options, deps)
+    return
+  }
+  const code = /^[a-z][a-z0-9_]{1,63}$/u.test(handoff.errorCode ?? '')
+    ? handoff.errorCode
+    : 'request_failed'
+  deps.warn(`SSH password handoff failed (${code}).`)
+  const recovery = computeHostKeyRecovery(code, handoff, {
+    afterVerification: { action: 'set_compute_host_password', newHandoff: true }
+  })
+  if (recovery) {
+    printComputeHostKeyRecovery(recovery, deps)
+  } else if (code === 'authentication_failed') {
+    deps.warn('Verify the SSH username and password, then request a new handoff.')
+  } else {
+    deps.warn('Check the cause before requesting a new handoff. This handoff has already failed.')
   }
 }
 
@@ -1648,6 +2413,44 @@ const runAgentCommand = async ({ command, subcommand, positionals = [], options 
       mcpCapabilityDigest(listMcpCapabilities(group).map(({ name }) => name))
     ])
   )
+  const startService = async (signal) => {
+    const launchDeps = {
+      ...DEFAULT_DEPS,
+      log: () => {},
+      sleep: (ms) => delay(ms, undefined, { signal }),
+      fetch: (url, init) =>
+        fetch(url, {
+          ...init,
+          signal:
+            signal && init?.signal
+              ? AbortSignal.any([signal, init.signal])
+              : (signal ?? init?.signal)
+        })
+    }
+    const { state } = await startCommand(
+      { configRoot: options.configRoot, open: false, defaultPort: 0, signal },
+      launchDeps
+    )
+    return { configRoot: state.configRoot, state, started: true }
+  }
+  const stopService = async ({ mode, instance, requireIdle, signal } = {}) => {
+    const result = await stopCommand(
+      {
+        configRoot: options.configRoot,
+        force: mode === 'force',
+        json: true,
+        signal,
+        instance,
+        requireIdle
+      },
+      {
+        ...DEFAULT_DEPS,
+        log: () => {},
+        sleep: (ms) => delay(ms, undefined, { signal })
+      }
+    )
+    return toAgentStopServiceResult(result, { mode, instance })
+  }
   const [operand] = positionals
   if (command === 'doctor') {
     const dependency = await deps.checkMcpDependency()
@@ -1661,7 +2464,10 @@ const runAgentCommand = async ({ command, subcommand, positionals = [], options 
   let input
   if (command === 'doctor') {
     name = 'doctor'
-    input = {}
+    input = {
+      ...(options.sourcePath ? { sourcePath: resolve(options.sourcePath) } : {}),
+      ...(options.expectedProfile ? { expectedProfile: resolve(options.expectedProfile) } : {})
+    }
   } else if (subcommand === 'list') {
     name = 'list_capabilities'
     input = { group: operand, checkService: options.checkService }
@@ -1687,7 +2493,10 @@ const runAgentCommand = async ({ command, subcommand, positionals = [], options 
     configRoot: options.configRoot,
     connect: deps.connect,
     mcpVersion: version,
-    mcpCapabilityDigests
+    mcpCapabilityDigests,
+    startService,
+    stopService,
+    restartService: (request) => restartAgentService(options.configRoot, request)
   })
   deps.log(JSON.stringify({ result: result ?? null }))
 }
@@ -1713,6 +2522,27 @@ const readProviderKey = (target) =>
         `Model: ${JSON.stringify(target.model)} (${target.protocol})\n` +
         `Endpoint: ${JSON.stringify(target.endpoint)}\n` +
         'Enter API key (input hidden): '
+    )
+  })
+
+const readComputePassword = (target) =>
+  new Promise((resolve) => {
+    const output = new Writable({ write: (_chunk, _encoding, done) => done() })
+    const prompt = createInterface({ input: process.stdin, output, terminal: true, historySize: 0 })
+    let password
+    prompt.once('close', () => {
+      process.stderr.write('\n')
+      resolve(password)
+    })
+    prompt.once('SIGINT', () => prompt.close())
+    prompt.once('line', (line) => {
+      password = line
+      prompt.close()
+    })
+    process.stderr.write(
+      `Profile: ${JSON.stringify(target.profile)}\n` +
+        `Compute Host: ${JSON.stringify(target.providerId ?? target.sshAlias ?? target.address)}\n` +
+        'Enter SSH password (input hidden): '
     )
   })
 
@@ -1752,6 +2582,116 @@ export const runTaskCommand = async (parsed, dependencies = {}) => {
       signal,
       connect: async () => client
     })
+  }
+
+  if (command === 'session' && subcommand === 'open') {
+    if (!options.project || !options.session)
+      throw new CliUsageError('--project and --session are required.')
+    const projectId = await resolveCliProjectId(client, options.project)
+    outputValue(
+      await call('open_session', { projectId, sessionId: options.session }),
+      options,
+      deps
+    )
+    return
+  }
+  if (command === 'project' && subcommand === 'file') {
+    if (positionals[0] === 'status') {
+      if (positionals.length !== 1 || !options.requestId)
+        throw new CliUsageError('Use project file status --request-id <id>.')
+      outputValue(
+        await call('get_project_file_upload', { requestId: options.requestId }),
+        options,
+        deps
+      )
+      return
+    }
+    if (positionals[0] !== 'upload' || !positionals[1])
+      throw new CliUsageError('Use project file upload <absolute-path>.')
+    if (!options.project || !options.session || !options.requestId)
+      throw new CliUsageError('--project, --session and --request-id are required.')
+    const projectId = await resolveCliProjectId(client, options.project)
+    outputValue(
+      await call('upload_project_file', {
+        projectId,
+        sessionId: options.session,
+        sourcePath: positionals[1],
+        requestId: options.requestId
+      }),
+      options,
+      deps
+    )
+    return
+  }
+
+  if (command === 'compute' && subcommand === 'host') {
+    const action = positionals[0] ?? 'list'
+    if (action === 'list') {
+      outputValue(await call('list_compute_hosts', {}), options, deps)
+      return
+    }
+    if (action === 'test' || action === 'remove') {
+      if (!options.providerId) throw new CliUsageError('--provider-id is required.')
+      const result = await call(action === 'test' ? 'test_compute_host' : 'remove_compute_host', {
+        providerId: options.providerId
+      })
+      const recovery = result.next?.find(({ action }) => action === 'verify_ssh_host_key')
+      if (recovery) deps.setExitCode(1)
+      if (recovery && !options.json && !options.jsonl) {
+        deps.warn(`SSH connection test failed (${recovery.code}).`)
+        printComputeHostKeyRecovery(recovery, deps)
+      } else {
+        outputValue(result, options, deps)
+      }
+      return
+    }
+    if (action === 'set-password') {
+      if (!options.handoffId) throw new CliUsageError('--handoff-id is required.')
+      const handoff = await client.getComputeHostPasswordHandoff(options.handoffId)
+      if (handoff.status !== 'pending') {
+        outputComputePasswordHandoff(handoff, options, deps)
+        return
+      }
+      if (!deps.stdinIsTTY || !deps.stderrIsTTY)
+        throw new CliUsageError(
+          'Run compute host set-password in an interactive terminal so the password can be entered without echo.'
+        )
+      const passwordRequired =
+        handoff.action !== 'change' || handoff.authenticationMode === 'password'
+      const password = passwordRequired
+        ? await deps.readComputePassword({
+            profile: client.configRoot ?? options.configRoot,
+            providerId: handoff.providerId ?? handoff.sshAlias
+          })
+        : undefined
+      if (passwordRequired && !password) throw new CliUsageError('SSH password cannot be empty.')
+      outputComputePasswordHandoff(
+        await client.submitComputeHostPassword(options.handoffId, password),
+        options,
+        deps
+      )
+      return
+    }
+    if (action === 'handoff') {
+      throw new CliUsageError(
+        'Use tools call set_compute_host_password --json to create a hidden password handoff.'
+      )
+    }
+    if (action === 'add' || action === 'update') {
+      const request = {
+        ...(options.providerId === undefined ? {} : { providerId: options.providerId }),
+        ...(options.sshAlias === undefined ? {} : { sshAlias: options.sshAlias }),
+        ...(options.address === undefined ? {} : { address: options.address }),
+        ...(options.displayName === undefined ? {} : { displayName: options.displayName }),
+        ...(options.user === undefined ? {} : { user: options.user }),
+        ...(options.identityFile === undefined ? {} : { identityFile: options.identityFile }),
+        ...(options.hostPort === undefined ? {} : { port: options.hostPort }),
+        ...(options.executionMode === undefined ? {} : { executionMode: options.executionMode })
+      }
+      outputValue(await call('save_compute_host', request), options, deps)
+      return
+    }
+    throw new CliUsageError('Use compute host list, add, update, set-password, test, or remove.')
   }
 
   if (command === 'runtime' && subcommand === 'list') {
@@ -1999,6 +2939,54 @@ export const runTaskCommand = async (parsed, dependencies = {}) => {
     outputValue(await call('get_session', { sessionId }), options, deps)
     return
   }
+  if (command === 'session' && subcommand === 'film') {
+    const [action, sessionId] = positionals
+    if (!sessionId || !['status', 'generate', 'cancel', 'export'].includes(action))
+      throw new CliUsageError(
+        'Use session film generate, status, cancel or export with a Session ID.'
+      )
+    const scope = {
+      sessionId,
+      ...(options.project && { projectId: await resolveCliProjectId(client, options.project) }),
+      ...(options.branchId && { branchId: options.branchId }),
+      ...(options.mode && { mode: options.mode })
+    }
+    if (action !== 'export' && (options.filmId || options.output || options.resolution))
+      throw new CliUsageError('Film output options require session film export.')
+    let result
+    if (action === 'export') {
+      if (!options.output || !options.filmId)
+        throw new CliUsageError('Provide --film-id and --output.')
+      const outputPath = resolve(options.output)
+      result = await call('export_session_film', {
+        ...scope,
+        filmId: options.filmId,
+        outputPath,
+        format: extname(outputPath).toLowerCase().slice(1),
+        ...(options.resolution && { resolution: options.resolution })
+      })
+    } else if (action === 'cancel') {
+      const observed = await call('get_session_film', scope)
+      if (
+        !observed.progress ||
+        ['completed', 'cancelled', 'failed'].includes(observed.progress.phase)
+      )
+        throw new CliUsageError('No Film generation is active in this scope.')
+      result = await call('cancel_session_film', {
+        ...scope,
+        projectId: observed.projectId,
+        branchId: observed.branchId,
+        mode: observed.mode,
+        expectedStartedAt: observed.progress.startedAt
+      })
+    } else
+      result = await call(
+        action === 'generate' ? 'generate_session_film' : 'get_session_film',
+        scope
+      )
+    outputValue(result, options, deps)
+    return
+  }
   if (command === 'session' && subcommand === 'config') {
     const action = positionals[0]
     const sessionId = positionals[1]
@@ -2089,6 +3077,52 @@ export const runTaskCommand = async (parsed, dependencies = {}) => {
     else outputValue(result, options, deps)
     return
   }
+  if (command === 'notebook' && subcommand === 'release') {
+    if (!options.project) throw new CliUsageError('--project is required.')
+    if (!options.session) throw new CliUsageError('--session is required.')
+    const projectId = await resolveCliProjectId(client, options.project)
+    const current = await call('get_notebook_resources', {
+      projectId,
+      sessionId: options.session
+    })
+    const resources = current.resources ?? []
+    const activeResourceIds = resources
+      .filter((resource) => resource.phase === 'starting' || resource.phase === 'running')
+      .map((resource) => resource.id)
+    if (activeResourceIds.length || options.confirm || options.activityRevision) {
+      if (
+        !options.confirm ||
+        !options.activityRevision ||
+        options.activityRevision !== current.activityRevision
+      )
+        throw new CliUsageError(
+          'Read get_notebook_resources, ask the user about the observed Notebook work, then pass --confirm and its --activity-revision.'
+        )
+    }
+    if (!current.revision) {
+      outputValue(current, options, deps)
+      return
+    }
+    outputValue(
+      await call('release_notebook_resources', {
+        projectId,
+        sessionId: options.session,
+        revision: current.revision,
+        ...(options.confirm
+          ? {
+              confirmation: {
+                accepted: true,
+                resourceIds: activeResourceIds,
+                activityRevision: options.activityRevision
+              }
+            }
+          : {})
+      }),
+      options,
+      deps
+    )
+    return
+  }
   if (command === 'settings' && subcommand === 'agent-routing') {
     const action = positionals[0]
     if (action === 'show') {
@@ -2148,7 +3182,14 @@ export const runTaskCommand = async (parsed, dependencies = {}) => {
   if (command === 'artifacts' && subcommand === 'list') {
     const sessionId = positionals[0]
     if (!sessionId) throw new CliUsageError('Session id is required.')
-    outputValue(await call('list_artifacts', { sessionId }), options, deps)
+    outputValue(
+      await call('list_artifacts', {
+        sessionId,
+        timeoutMs: options.timeoutMs ?? ARTIFACT_REQUEST_TIMEOUT_MS
+      }),
+      options,
+      deps
+    )
     return
   }
   if (command === 'artifacts' && subcommand === 'download') {
@@ -2159,6 +3200,7 @@ export const runTaskCommand = async (parsed, dependencies = {}) => {
       await call('download_artifact', {
         sessionId: options.session,
         downloadId,
+        timeoutMs: options.timeoutMs ?? ARTIFACT_REQUEST_TIMEOUT_MS,
         ...(options.output ? { outputPath: resolve(options.output) } : {})
       }),
       options,
@@ -2414,6 +3456,7 @@ export const runTaskCommand = async (parsed, dependencies = {}) => {
               ...(options.session ? { sessionId: options.session } : {}),
               ...(options.approvalProfile ? { permissionProfile: options.approvalProfile } : {}),
               ...(options.skills?.length ? { skillIds: options.skills } : {}),
+              ...(options.uploadVersionIds ? { uploadVersionIds: options.uploadVersionIds } : {}),
               ...(options.permissionPrompts
                 ? { permissionPrompts: options.permissionPrompts }
                 : {}),
@@ -2574,6 +3617,16 @@ export const reportCliError = (error, argv = process.argv.slice(2), dependencies
             ].includes(code) || code === 'specialist_not_found'
           ? 4
           : 1)
+  const hasStartupDiagnostics = [
+    'startup_unconfirmed',
+    'service_status_unconfirmed',
+    'service_port_conflict',
+    'profile_read_failed',
+    'service_start_blocked',
+    'service_process_exit',
+    'service_cleanup_blocked',
+    'host_service_start_requires_handoff'
+  ].includes(code)
   if (argv.includes('--json') || argv.includes('--jsonl')) {
     deps.error(
       JSON.stringify({
@@ -2585,12 +3638,27 @@ export const reportCliError = (error, argv = process.argv.slice(2), dependencies
           ...(error?.completionStatus ? { completionStatus: error.completionStatus } : {}),
           ...(error?.runId ? { runId: error.runId } : {}),
           ...(error?.recoveryFile ? { recoveryFile: error.recoveryFile } : {}),
+          ...(['service_version_mismatch', 'session_browser_capability_missing'].includes(code)
+            ? error.details
+            : {}),
           ...(error?.code === 'startup_unconfirmed'
             ? {
                 configRoot: error.configRoot,
                 launcherPid: error.launcherPid,
                 logPath: error.logPath,
                 next: error.next
+              }
+            : {}),
+          ...(hasStartupDiagnostics
+            ? {
+                ...(error?.configRoot ? { configRoot: error.configRoot } : {}),
+                ...(error?.port !== undefined ? { port: error.port } : {}),
+                ...(error?.phase ? { phase: error.phase } : {}),
+                ...(error?.logPath ? { logPath: error.logPath } : {}),
+                ...(error?.launcherPid !== undefined ? { launcherPid: error.launcherPid } : {}),
+                ...(error?.causeSummary ? { causeSummary: error.causeSummary } : {}),
+                ...(error?.next ? { next: error.next } : {}),
+                ...(error?.handoff ? { handoff: error.handoff } : {})
               }
             : {})
         },
@@ -2604,41 +3672,34 @@ export const reportCliError = (error, argv = process.argv.slice(2), dependencies
   return exitCode
 }
 
-const commandHelp = (command) => {
+const commandHelp = (command, subcommand) => {
   if (!command || command === '-h' || command === '--help') return usage
   // Reuse the published command inventory rather than maintaining a second list.
+  const commandPath = [command, subcommand].filter(Boolean).join(' ')
   const commands = usage
     .split('Commands:\n')[1]
     .split('\n\nOptions:')[0]
     .split('\n')
-    .filter((line) => line.trimStart().startsWith(`${command} `))
+    .filter((line) => line.trimStart().startsWith(`${commandPath} `))
   if (!commands.length) throw new CliUsageError(`Unknown command: ${command}`)
-  return `Usage: open-science ${command}${GROUP_COMMANDS.has(command) ? ' <subcommand>' : ''} [options]
+  const details =
+    commandPath === 'session import'
+      ? `
+
+Import behavior:
+  Imports the package as a read-only Session. Use --non-interactive for automation.
+  After a timeout or disconnect, query the original operation with get_package_operation.
+  Import never runs the package Notebook or creates a writable Fork.`
+      : ''
+  return `Usage: open-science ${commandPath}${subcommand ? '' : GROUP_COMMANDS.has(command) ? ' <subcommand>' : ''} [options]
 
 Commands:
 ${commands.join('\n')}
 
-Run "open-science --help" for the complete option reference.`
+Run "open-science --help" for the complete option reference.${details}`
 }
 
-const readCliMetadata = async () => {
-  const here = dirname(fileURLToPath(import.meta.url))
-  // Source SDK metadata has its own version; installed CLI manifests carry the release version.
-  const development =
-    basename(here) === 'open-science' &&
-    basename(dirname(here)) === 'packages' &&
-    existsSync(join(here, '../../src/main/node-entry.ts'))
-  const manifestPath = join(development ? join(here, '../..') : here, 'package.json')
-  const manifest = JSON.parse(await readFile(manifestPath, 'utf8'))
-  if (
-    manifest.name !== (development ? 'open-science' : '@aipoch/open-science') ||
-    typeof manifest.version !== 'string' ||
-    !/^\d+\.\d+\.\d+(?:-[\da-zA-Z.-]+)?(?:\+[\da-zA-Z.-]+)?$/.test(manifest.version)
-  ) {
-    throw new Error(`Invalid Open-Science CLI metadata: ${manifestPath}`)
-  }
-  return { version: manifest.version, development }
-}
+const readCliMetadata = readCliInstallation
 
 const pathsCommand = async (options) => {
   const { development } = await readCliMetadata()
@@ -2675,7 +3736,12 @@ export const runCli = async (argv = process.argv.slice(2)) => {
   }
   const { command, options } = parsed
   if (options.help || !command || command === 'help' || command === '-h' || command === '--help') {
-    console.log(commandHelp(command === 'help' ? parsed.positionals?.[0] : command))
+    console.log(
+      commandHelp(
+        command === 'help' ? parsed.positionals?.[0] : command,
+        command === 'help' ? parsed.positionals?.[1] : parsed.subcommand
+      )
+    )
     return
   }
   if (command === 'version') {
@@ -2705,28 +3771,56 @@ export const runCli = async (argv = process.argv.slice(2)) => {
       configRoot: options.configRoot,
       version,
       group: options.mcpGroup,
+      configurationSource: process.env[MCP_CONFIG_SOURCE_ENV],
+      trustStatus: process.env[MCP_TRUST_STATUS_ENV],
+      restartService: (request) => restartAgentService(options.configRoot, request),
       startService: async (signal) => {
         // Let the kernel bind a free loopback port for a new MCP service. Reuse still uses the
         // authenticated profile's existing endpoint. stdout is reserved for MCP messages.
+        const launchDeps = {
+          ...DEFAULT_DEPS,
+          log: () => {},
+          sleep: (ms) => delay(ms, undefined, { signal }),
+          fetch: (url, init) =>
+            fetch(url, {
+              ...init,
+              signal:
+                signal && init?.signal
+                  ? AbortSignal.any([signal, init.signal])
+                  : (signal ?? init?.signal)
+            })
+        }
         const { state } = await startCommand(
-          { configRoot: options.configRoot, open: false, port: 0, signal },
           {
-            ...DEFAULT_DEPS,
-            log: () => {},
-            sleep: (ms) => delay(ms, undefined, { signal }),
-            fetch: (url, init) =>
-              fetch(url, {
-                ...init,
-                signal: init?.signal ? AbortSignal.any([signal, init.signal]) : signal
-              })
-          }
+            configRoot: options.configRoot,
+            open: false,
+            defaultPort: 0,
+            signal,
+            mcpVersion: version
+          },
+          launchDeps
         )
-        return state.configRoot
+        return { configRoot: state.configRoot, state, started: true }
+      },
+      stopService: async ({ mode, instance, requireIdle, signal }) => {
+        const result = await stopCommand(
+          {
+            configRoot: options.configRoot,
+            force: mode === 'force',
+            json: true,
+            signal,
+            instance,
+            requireIdle
+          },
+          { ...DEFAULT_DEPS, log: () => {}, sleep: (ms) => delay(ms, undefined, { signal }) }
+        )
+        return toAgentStopServiceResult(result, { mode, instance })
       }
     })
   } else if (command === 'init') await initCommand(options)
   else if (command === 'start') await startCommand(options)
   else if (command === 'stop') await stopCommand(options)
+  else if (command === 'restart') await restartCommand(options)
   else if (command === 'status') await statusCommand(options)
   else if (command === 'url') await urlCommand(options)
   else if (command === 'codex' && parsed.subcommand === 'login') await codexLoginCommand(options)

@@ -1,3 +1,5 @@
+import { TEAM_PROVIDER_TYPE } from '../../shared/team'
+import { providerNetworkDestinationIsTrusted } from '../../shared/provider-network-authorization'
 import { harnessFramework } from '../agent-framework/harness'
 import { createAgentRunner, type AgentStep, type TurnOutcome } from '@aipoch/agent-harness'
 import { isDeepStrictEqual } from 'node:util'
@@ -139,25 +141,32 @@ export class HarnessSessionOwner {
     this.entries.add(entry)
     lifetime.addEventListener('abort', onAbort, { once: true })
     try {
-      baseline = (await this.repository.getSettings()).providers.find(({ id }) => id === providerId)
+      const settings = await this.repository.getSettings()
+      baseline = settings.providers.find(({ id }) => id === providerId)
       controller.signal.throwIfAborted()
       if (
         !baseline ||
         baseline.disconnectedAt !== undefined ||
-        !['custom', 'official', 'xai-subscription', 'lab'].includes(baseline.type)
+        !['custom', 'official', 'xai-subscription', TEAM_PROVIDER_TYPE].includes(baseline.type)
       )
         throw new Error('Harness provider is unavailable')
       const target = this.projection.resolveRuntimeTarget(
         baseline,
         { kind: 'required', model },
-        harnessFramework
+        harnessFramework,
+        {
+          allowInsecureHttp: providerNetworkDestinationIsTrusted(
+            baseline.baseUrl ?? '',
+            settings.notebookNetwork?.trustedPrivateDestinations ?? []
+          )
+        }
       )
       // Pin the protocol at admission; later discovery only governs new sessions.
       endpoint = preferredEndpoint(target.apiEndpoints, harnessFramework.supportedApiTypes)
       if (!endpoint || providerValidationFailed(baseline, { model, endpoint }))
         throw new Error('Harness provider is unavailable')
       if (
-        !['xai-subscription', 'lab'].includes(baseline.type) &&
+        !['xai-subscription', TEAM_PROVIDER_TYPE].includes(baseline.type) &&
         baseline.keyRef &&
         !target.provider.key
       )

@@ -691,7 +691,7 @@ it.each([
   }
 )
 
-describe.each(['MiniMax-M3.1-Flash', 'MiniMax-M3.1-Flash-Preview'])(
+describe.each(['MiniMax-M4', 'MiniMax-M3.1-Flash', 'MiniMax-M3.1-Flash-Preview'])(
   '%s direct text generation',
   (model) => {
     describe.each(['chat-completions', 'messages', 'responses'] as const)(

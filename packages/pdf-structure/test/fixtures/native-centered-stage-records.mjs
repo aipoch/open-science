@@ -13,16 +13,13 @@ import { createRequire } from 'node:module'
 import { dirname, join } from 'node:path'
 import { createCanvas } from '@napi-rs/canvas'
 import { getDocument } from 'pdfjs-dist/legacy/build/pdf.mjs'
-import { tableTextToken } from '../../resources/literature-pdf-orientation.mjs'
-import {
-  collectGraphicsBounds,
-  collectTableRules
-} from '../../resources/literature-pdf-graphics.mjs'
+import { tableTextToken } from '../../resources/shared/orientation.mjs'
+import { collectGraphicsBounds, collectTableRules } from '../../resources/paint/graphics.mjs'
 import {
   recordPaintedOperationBounds,
   captureNativeFigureRenderContext,
   matchNativeFigureRenderContext
-} from '../../resources/literature-pdf-render-bounds.mjs'
+} from '../../resources/paint/render-bounds.mjs'
 
 // Simplified native PDF: two independent stages and one genuinely shared value.
 // PDF.js extracts and renders the same bytes; no glyph or operator stubs.

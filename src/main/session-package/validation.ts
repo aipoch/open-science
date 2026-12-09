@@ -1,6 +1,7 @@
 import { imageTaskEvidenceMatches } from '../../shared/image-task'
+import { createOwnedTemporaryDirectory, sweepOwnedTemporaryDirectories } from './cleanup'
 import { validateResearchFilms } from './research-films'
-import { copyFile, mkdir, mkdtemp, readdir, rm, stat } from 'node:fs/promises'
+import { copyFile, mkdir, rm } from 'node:fs/promises'
 import { rmSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
@@ -11,18 +12,20 @@ import { decodeReviewScopeSnapshot } from '../artifacts/provenance-snapshot-deco
 import { createProjectDbClient, migrateApplicationDatabase } from '../projects/prisma-client'
 import {
   environmentManifestChecksumForRun,
-  environmentManifestStorageKey
+  environmentManifestStorageKey,
+  isEnvironmentManifestStorageKey
 } from '../notebook/repository'
 import { createPackageMaterializer } from './materialize'
 import { executionEvidenceKeys, hasComputeLogEvidence } from './execution-evidence'
 import { validatePackageLiterature } from './literature'
 import {
+  immutableUploadKeys,
   nativeStorageKeys,
   prepareNativePublication,
   projectIncludedHeads,
   readPackageNotebooks
 } from './native-snapshot'
-import type { PackageRecords } from './records-contract'
+import type { NativeRow, PackageRecords } from './records-contract'
 import { installPackageReproducibility, validatePackageReproducibility } from './reproducibility'
 import { validatePackageRoCrateMetadata } from './ro-crate'
 import { assertNoExcludedContentCopies, validateExcludedFiles } from './selection'
@@ -41,26 +44,18 @@ process.once('exit', () => {
 const getValidationDatabaseSeed = (temporaryRoot: string): Promise<string> => {
   const existing = validationDatabaseSeeds.get(temporaryRoot)
   if (existing) return existing
-  const prune = async (): Promise<void> => {
-    const cutoff = Date.now() - 24 * 60 * 60 * 1000
-    const entries = await readdir(temporaryRoot, { withFileTypes: true }).catch(() => [])
-    for (const entry of entries) {
-      if (!entry.isDirectory() || !entry.name.startsWith('open-science-package-validation-seed-'))
-        continue
-      const root = join(temporaryRoot, entry.name)
-      if (validationDatabaseSeedRoots.has(root)) continue
-      try {
-        if ((await stat(root)).mtimeMs < cutoff)
-          await rm(root, { recursive: true, force: true, maxRetries: 2, retryDelay: 50 })
-      } catch {
-        // A racing process or unreadable entry must not block validation.
-      }
-    }
-  }
+  // Seeds live for the host's lifetime, so a live owner's seed is never reaped by age.
+  const prune = (): Promise<void> =>
+    sweepOwnedTemporaryDirectories(temporaryRoot, ['open-science-package-validation-seed-'], {
+      retain: (root) => validationDatabaseSeedRoots.has(root)
+    })
   const pending = (async () => {
     await mkdir(temporaryRoot, { recursive: true, mode: 0o700 })
     await prune()
-    const root = await mkdtemp(join(temporaryRoot, 'open-science-package-validation-seed-'))
+    const root = await createOwnedTemporaryDirectory(
+      temporaryRoot,
+      'open-science-package-validation-seed-'
+    )
     validationDatabaseSeedRoots.add(root)
     const client = createProjectDbClient(root)
     try {
@@ -82,14 +77,29 @@ const getValidationDatabaseSeed = (temporaryRoot: string): Promise<string> => {
   return pending
 }
 
+// A long-lived process can outlive its on-disk seed when temporary storage is pruned.
+const copyValidationDatabase = async (
+  temporaryRoot: string,
+  destination: string
+): Promise<void> => {
+  const pending = getValidationDatabaseSeed(temporaryRoot)
+  const source = await pending
+  try {
+    await copyFile(source, destination)
+  } catch (error) {
+    if ((error as NodeJS.ErrnoException).code !== 'ENOENT') throw error
+    if (validationDatabaseSeeds.get(temporaryRoot) === pending)
+      validationDatabaseSeeds.delete(temporaryRoot)
+    await copyFile(await getValidationDatabaseSeed(temporaryRoot), destination)
+  }
+}
+
 export const assertPortablePackageStorageKey = (key: string): void => {
   if (/^notebooks\/[^/]+\/[^/]+\/(?:frames\/[^/]+\/)?\.pending-runs(?:\/|$)/iu.test(key))
     throw new Error('Reserved Notebook pending Run path.')
   const segments = key.split('/')
-  const isEnvironmentManifest =
-    /^runtime\/provenance\/environment-manifests\/[a-f0-9]{64}\.json$/u.test(key)
   if (
-    (!isEnvironmentManifest &&
+    (!isEnvironmentManifestStorageKey(key) &&
       ![
         'artifacts',
         'uploads',
@@ -125,7 +135,8 @@ export const validatePackageRecords = async (
   sourceIdentity = manifest.source,
   temporaryRoot = tmpdir(),
   onProgress?: (progress: PackageProgress) => void,
-  destination = false
+  destination = false,
+  verifiedUploadKeys: ReadonlySet<string> = new Set()
 ): Promise<void> => {
   if (records.webEvidence) validatePackageWebEvidence(records.webEvidence)
   if (
@@ -230,20 +241,28 @@ export const validatePackageRecords = async (
   const validationStage = destination ? 'validate-import' : 'validate-preview'
   const reportValidation = (stageProgress: number): void =>
     onProgress?.({ phase: 'validating', importStage: validationStage, stageProgress })
-  const totalBytes = [...files.values()].reduce((sum, entry) => sum + entry.sizeBytes, 0)
+  const materialized = [...files.values()].filter(
+    (entry) => !verifiedUploadKeys.has(entry.storageKey!)
+  )
+  const totalBytes = materialized.reduce((sum, entry) => sum + entry.sizeBytes, 0)
   let completedBytes = 0
   onProgress?.({ phase: 'validating', importStage: materializeStage, completedBytes, totalBytes })
-  const root = await mkdtemp(join(temporaryRoot, 'open-science-package-validation-'))
+  const root = await createOwnedTemporaryDirectory(
+    temporaryRoot,
+    'open-science-package-validation-'
+  )
   let client: ReturnType<typeof createProjectDbClient> | undefined
   try {
     const materialize = await createPackageMaterializer(
       directory,
       root,
-      [...files.values()],
+      materialized,
       signal,
-      nativeStorageKeys(records)
+      nativeStorageKeys(records),
+      immutableUploadKeys(records)
     )
-    for (const [key, entry] of files) {
+    for (const entry of materialized) {
+      const key = entry.storageKey!
       await materialize(entry, key, (bytes) =>
         onProgress?.({
           phase: 'validating',
@@ -281,7 +300,7 @@ export const validatePackageRecords = async (
       if (records.imageTasks?.length) throw new Error('Image task source Version is missing.')
       return
     }
-    await copyFile(await getValidationDatabaseSeed(temporaryRoot), join(root, 'open-science.db'))
+    await copyValidationDatabase(temporaryRoot, join(root, 'open-science.db'))
     client = createProjectDbClient(root)
     reportValidation(0.6)
     const projectIds = new Set([manifest.source.projectId])
@@ -293,6 +312,12 @@ export const validatePackageRecords = async (
         await transaction.project.create({ data: { id, name: 'Package validation' } })
       await publishRecords(transaction)
     })
+    const byId = (rows: NativeRow[]): Map<NativeRow['id'], NativeRow> =>
+      new Map(rows.map((row) => [row.id, row]))
+    const lineages = byId(records.tables.ArtifactLineage)
+    const artifactVersions = byId(records.tables.ArtifactVersion)
+    const uploadVersions = byId(records.tables.UploadVersion)
+    const uploads = byId(records.tables.UploadFile)
     const tasksById = new Map(records.imageTasks?.map((task) => [task.id, task]))
     for (const task of records.imageTasks ?? []) {
       if (
@@ -304,12 +329,10 @@ export const validatePackageRecords = async (
         throw new Error('Invalid Session image task ownership or state.')
       const source = task.edit.source
       const artifactSource = source.sourceKind === 'artifact-version'
-      const sourceVersion = records.tables[
-        artifactSource ? 'ArtifactVersion' : 'UploadVersion'
-      ].find((row) => row.id === source.sourceVersionId)
-      const sourceFile = records.tables[artifactSource ? 'ArtifactLineage' : 'UploadFile'].find(
-        (row) => row.id === source.sourceFileId
+      const sourceVersion = (artifactSource ? artifactVersions : uploadVersions).get(
+        source.sourceVersionId
       )
+      const sourceFile = (artifactSource ? lineages : uploads).get(source.sourceFileId)
       if (
         !sourceVersion ||
         !sourceFile ||
@@ -321,8 +344,8 @@ export const validatePackageRecords = async (
         throw new Error('Image task source Version ownership does not match.')
       if (task.result) {
         const result = task.result
-        const output = records.tables.ArtifactVersion.find((row) => row.id === result.versionId)
-        const lineage = records.tables.ArtifactLineage.find((row) => row.id === result.artifactId)
+        const output = artifactVersions.get(result.versionId)
+        const lineage = lineages.get(result.artifactId)
         if (
           !output ||
           !lineage ||
@@ -348,7 +371,7 @@ export const validatePackageRecords = async (
     })
     for (const version of records.tables.ArtifactVersion) {
       signal?.throwIfAborted()
-      const lineage = records.tables.ArtifactLineage.find((row) => row.id === version.artifactId)
+      const lineage = lineages.get(version.artifactId)
       if (!lineage) throw new Error('Session package Artifact lineage is missing.')
       const identity = {
         projectId: String(lineage.projectId),

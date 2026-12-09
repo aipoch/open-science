@@ -13,18 +13,24 @@ import { join, resolve } from 'node:path'
 import { readdirSync } from 'node:fs'
 import { describe, expect, it, vi } from 'vitest'
 
+import type { ReasoningEffort } from './index'
 import { PUBLIC_TERMINAL_FIXTURE } from './test/fixtures'
 import {
+  buildBackendLaunchEnvironment,
+  classifyStartupFailure,
   CliUsageError,
   initCommand,
   parseCliArgs,
   reportCliError,
   repairMcpCommand,
+  restartCommand,
   runCli,
   runTaskCommand as dispatchTaskCommand,
   startCommand,
   stopCommand,
-  statusCommand
+  statusCommand,
+  toAgentStopServiceResult,
+  urlCommand
 } from './cli.mjs'
 
 const runTaskCommand = (
@@ -43,6 +49,191 @@ const acceptedSubmission = (runId = 'run-1'): ReturnType<typeof vi.fn> =>
 const running = { id: 'run-1', sessionId: 'session-1', status: 'running' }
 const artifactList = (): Promise<Array<{ id: string; name: string }>> =>
   Promise.resolve([{ id: 'artifact-1', name: 'report.md' }])
+
+it('classifies a port conflict with the selected Profile and recovery action', () => {
+  expect(
+    classifyStartupFailure(
+      { kind: 'exit', code: 1, signal: null },
+      {
+        configRoot: 'C:\\profiles\\research',
+        port: 44100,
+        logPath: 'C:\\profiles\\research\\cli-daemon.log',
+        launcherPid: 1234,
+        logTail: 'Error: listen EADDRINUSE: address already in use'
+      }
+    )
+  ).toMatchObject({
+    code: 'service_port_conflict',
+    phase: 'bind',
+    configRoot: 'C:\\profiles\\research',
+    port: 44100,
+    next: [
+      {
+        action: 'get_service_status',
+        executable: process.execPath,
+        argv: expect.arrayContaining(['status', '--json', '--profile', 'C:\\profiles\\research'])
+      }
+    ]
+  })
+})
+
+it('keeps profile failures and backend exits distinct', () => {
+  expect(
+    classifyStartupFailure(
+      {
+        kind: 'error',
+        error: Object.assign(new Error('Profile is not readable.'), { code: 'EACCES' })
+      },
+      { configRoot: 'C:\\profiles\\research', port: 44100, phase: 'profile' }
+    )
+  ).toMatchObject({ code: 'profile_read_failed', phase: 'profile' })
+  expect(
+    classifyStartupFailure(
+      { kind: 'exit', code: 1, signal: null },
+      { configRoot: 'C:\\profiles\\research', port: 44100 }
+    )
+  ).toMatchObject({ code: 'service_process_exit', phase: 'process-exit' })
+})
+
+it('removes only recognized host loaders and task broker markers from a backend environment', () => {
+  expect(
+    buildBackendLaunchEnvironment({
+      PATH: 'C:\\Windows\\System32',
+      NODE_OPTIONS: '--require C:\\host\\node-safe-delete-shim.cjs',
+      NODE_PATH: 'C:\\host\\node_modules',
+      CODEBUDDY_SANDBOX_BROKER_TOOL_CALL_ID: 'tool-call-1',
+      OPEN_SCIENCE_CONFIG_ROOT: 'C:\\profiles\\research'
+    })
+  ).toEqual({
+    PATH: 'C:\\Windows\\System32',
+    OPEN_SCIENCE_CONFIG_ROOT: 'C:\\profiles\\research',
+    NODE_PATH: 'C:\\host\\node_modules'
+  })
+  expect(
+    buildBackendLaunchEnvironment({
+      NODE_OPTIONS: '--preserve-symlinks --require C:\\host\\preload.cjs',
+      NODE_PATH: 'C:\\host\\node_modules'
+    })
+  ).toMatchObject({
+    NODE_OPTIONS: '--preserve-symlinks --require C:\\host\\preload.cjs',
+    NODE_PATH: 'C:\\host\\node_modules'
+  })
+})
+
+it('does not include startup log contents or arbitrary error text in Agent diagnostics', () => {
+  const failure = classifyStartupFailure(
+    { kind: 'exit', code: 1, signal: null },
+    {
+      configRoot: 'C:\\profiles\\research',
+      port: 44100,
+      logPath: 'C:\\profiles\\research\\cli-daemon.log',
+      logTail: 'private startup output'
+    }
+  )
+  expect(failure).toMatchObject({ code: 'service_process_exit', logPath: expect.any(String) })
+  expect(JSON.stringify(failure)).not.toContain('private startup output')
+})
+
+it.each([
+  { stage: 'recorded', code: 'host_key_unknown', json: false },
+  { stage: 'submitted', code: 'host_key_unknown', json: false },
+  { stage: 'submitted', code: 'host_key_changed', json: false },
+  { stage: 'recorded', code: 'host_key_unknown', json: true },
+  { stage: 'submitted', code: 'host_key_changed', json: true }
+])(
+  'reports the password handoff failure after $stage ($code, json=$json)',
+  async ({ stage, code, json }) => {
+    const failure = {
+      handoffId: 'handoff-1',
+      action: 'create',
+      status: 'failed',
+      errorCode: code,
+      sshAlias: 'cluster',
+      username: 'ubuntu',
+      port: 2222
+    }
+    const getComputeHostPasswordHandoff = vi.fn(async () =>
+      stage === 'recorded' ? failure : { ...failure, status: 'pending', errorCode: undefined }
+    )
+    const submitComputeHostPassword = vi.fn(async () => failure)
+    const readComputePassword = vi.fn(async () => 'synthetic test password')
+    const log = vi.fn()
+    const warn = vi.fn()
+    const setExitCode = vi.fn()
+    await runTaskCommand(
+      parseCliArgs([
+        'compute',
+        'host',
+        'set-password',
+        '--handoff-id',
+        failure.handoffId,
+        ...(json ? ['--json'] : [])
+      ]),
+      {
+        connect: vi.fn(async () => ({ getComputeHostPasswordHandoff, submitComputeHostPassword })),
+        stdinIsTTY: stage === 'submitted',
+        stderrIsTTY: stage === 'submitted',
+        readComputePassword,
+        log,
+        warn,
+        setExitCode
+      }
+    )
+    expect(setExitCode).toHaveBeenCalledWith(1)
+    expect(getComputeHostPasswordHandoff).toHaveBeenCalledOnce()
+    expect(submitComputeHostPassword).toHaveBeenCalledTimes(stage === 'submitted' ? 1 : 0)
+    expect(readComputePassword).toHaveBeenCalledTimes(stage === 'submitted' ? 1 : 0)
+    if (json) {
+      expect(JSON.parse(log.mock.calls[0][0])).toEqual(failure)
+      expect(warn).not.toHaveBeenCalled()
+    } else {
+      const message = warn.mock.calls.flat().join(' ')
+      expect(message).toContain(code)
+      expect(message).toContain('SHA-256 fingerprint')
+      expect(message).toContain('trusted')
+      expect(message).toContain('new handoff')
+      expect(message).toContain(
+        'ssh -o StrictHostKeyChecking=ask -o PreferredAuthentications=none -o ControlMaster=no -o ControlPath=none -p 2222 -l ubuntu cluster'
+      )
+      if (code === 'host_key_changed') expect(message).toContain('key rotation')
+      expect(message).not.toContain('synthetic test password')
+    }
+  }
+)
+
+it('uploads a file with an explicit Session and retained request ID', async () => {
+  const uploadProjectFile = vi.fn(async () => ({
+    status: 'completed',
+    sourceFileId: 'file-1',
+    sourceVersionId: 'version-1'
+  }))
+  const log = vi.fn()
+  await runTaskCommand(
+    parseCliArgs([
+      'project',
+      'file',
+      'upload',
+      '/selected/input.csv',
+      '--project',
+      'Research',
+      '--session',
+      'session-1',
+      '--request-id',
+      'upload-1',
+      '--json'
+    ]),
+    { connect: async () => ({ listProjects, uploadProjectFile }), log }
+  )
+  expect(uploadProjectFile).toHaveBeenCalledWith(
+    'project-1',
+    { sessionId: 'session-1', sourcePath: '/selected/input.csv', requestId: 'upload-1' },
+    expect.any(Object)
+  )
+  expect(JSON.parse(log.mock.calls[0][0])).toMatchObject({
+    status: 'completed',
+    sourceVersionId: 'version-1'
+  })
+})
 
 describe('CLI help', () => {
   it.each([undefined, 'run', 'project', 'version', 'paths', 'mcp', 'repair'])(
@@ -112,6 +303,35 @@ describe('CLI help', () => {
     })
   })
 
+  it('accepts each exact model reasoning level as a CLI option', () => {
+    const efforts: readonly ReasoningEffort[] = [
+      'model:none',
+      'model:minimal',
+      'model:low',
+      'model:medium',
+      'model:high',
+      'model:xhigh',
+      'model:max',
+      'model:ultra'
+    ]
+    for (const effort of efforts) {
+      const parsed = parseCliArgs([
+        'session',
+        'config',
+        'update',
+        'session-1',
+        '--revision',
+        '1',
+        '--reasoning-effort',
+        effort
+      ])
+      expect(parsed.options.reasoningEffort).toBe(effort)
+    }
+    expect(() =>
+      parseCliArgs(['run', '--project', 'demo', '--reasoning-effort', 'model:unknown'])
+    ).toThrow('Invalid --reasoning-effort')
+  })
+
   it('omits the application update command while retaining resource updates', async () => {
     const log = vi.spyOn(console, 'log').mockImplementation(() => undefined)
     try {
@@ -175,6 +395,27 @@ describe('CLI help', () => {
     try {
       await runCli(argv)
       expect(log).toHaveBeenCalledWith(expect.stringContaining(`Usage: open-science ${argv[0]}`))
+    } finally {
+      log.mockRestore()
+    }
+  })
+
+  it('renders import-specific help for both import help forms', async () => {
+    const log = vi.spyOn(console, 'log').mockImplementation(() => {})
+    try {
+      await runCli(['session', 'import', '--help'])
+      const importHelp = String(log.mock.calls.at(-1)?.[0])
+      await runCli(['help', 'session', 'import'])
+      const explicitImportHelp = String(log.mock.calls.at(-1)?.[0])
+      await runCli(['session', '--help'])
+      const sessionHelp = String(log.mock.calls.at(-1)?.[0])
+
+      expect(importHelp).toBe(explicitImportHelp)
+      expect(importHelp).toContain('session import <path>')
+      expect(importHelp).toContain('--non-interactive')
+      expect(importHelp).toContain('read-only')
+      expect(importHelp).toContain('get_package_operation')
+      expect(importHelp).not.toBe(sessionHelp)
     } finally {
       log.mockRestore()
     }
@@ -352,6 +593,54 @@ describe('task CLI', () => {
     })
   })
 
+  it('parses Compute Host password handoff without accepting a password flag', () => {
+    expect(
+      parseCliArgs(['compute', 'host', 'set-password', '--handoff-id', 'handoff-1'])
+    ).toMatchObject({
+      command: 'compute',
+      subcommand: 'host',
+      positionals: ['set-password'],
+      options: { handoffId: 'handoff-1' }
+    })
+    expect(() =>
+      parseCliArgs([
+        'compute',
+        'host',
+        'set-password',
+        '--handoff-id',
+        'handoff-1',
+        '--password',
+        'x'
+      ])
+    ).toThrow()
+  })
+
+  it('keeps the web service port separate from the SSH host port', () => {
+    expect(
+      parseCliArgs([
+        'compute',
+        'host',
+        'add',
+        '--address',
+        '122.51.204.160',
+        '--user',
+        'ubuntu',
+        '--host-port',
+        '22',
+        '--port',
+        '53333'
+      ])
+    ).toMatchObject({
+      options: { address: '122.51.204.160', user: 'ubuntu', hostPort: 22, port: 53333 }
+    })
+    expect(() => parseCliArgs(['compute', 'host', 'add', '--host-port', '0'])).toThrow(
+      'Invalid host port: 0'
+    )
+    expect(() => parseCliArgs(['compute', 'host', 'add', '--host-port', '22xyz'])).toThrow(
+      'Invalid port: 22xyz'
+    )
+  })
+
   it('prints runtime list in human-readable and JSON forms', async () => {
     const runtimes = [
       { framework: 'claude-code', status: 'ready', version: '2.1.0', source: 'managed' },
@@ -384,6 +673,19 @@ describe('task CLI', () => {
     expect(() => parseCliArgs(['start', '--port', '44100xyz'])).toThrow('Invalid port: 44100xyz')
     expect(parseCliArgs(['start', '--port', '0']).options.port).toBe(0)
     expect(() => parseCliArgs(['start', '--port', '-1'])).toThrow('Invalid port: -1')
+  })
+
+  it('parses guarded restart and idle-only stop options', () => {
+    expect(
+      parseCliArgs(['restart', '--force', '--generation', 'generation-1', '--profile', '/tmp/p'])
+    ).toMatchObject({
+      command: 'restart',
+      options: { force: true, generation: 'generation-1', configRoot: '/tmp/p' }
+    })
+    expect(parseCliArgs(['stop', '--require-idle', '--profile', '/tmp/p']).options).toMatchObject({
+      requireIdle: true,
+      configRoot: '/tmp/p'
+    })
   })
 
   it.each([
@@ -560,8 +862,27 @@ describe('task CLI', () => {
     expect(() => parseCliArgs(['run', '--jsonl'])).toThrow('--jsonl requires run --wait.')
     expect(() => parseCliArgs(['run', '--timeout-ms', '0', '--wait'])).toThrow('Invalid timeout: 0')
     expect(() => parseCliArgs(['run', '--timeout-ms', '1000'])).toThrow(
-      '--timeout-ms requires start, run --wait, run wait or session export/import/fork.'
+      '--timeout-ms requires start, run --wait, run wait, session export/import/fork, or artifacts list/download.'
     )
+    expect(
+      parseCliArgs(['artifacts', 'list', 'session-1', '--timeout-ms', '120000']).options.timeoutMs
+    ).toBe(120_000)
+    expect(
+      parseCliArgs(['artifacts', 'download', 'artifact-1', '--timeout-ms', '600000']).options
+        .timeoutMs
+    ).toBe(600_000)
+    expect(() => parseCliArgs(['artifacts', 'list', 'session-1', '--timeout-ms', '0'])).toThrow(
+      'Invalid timeout: 0'
+    )
+    for (const subcommand of ['list', 'download']) {
+      expect(
+        parseCliArgs(['artifacts', subcommand, 'artifact-1', '--timeout-ms', '2147483647']).options
+          .timeoutMs
+      ).toBe(2_147_483_647)
+      expect(() =>
+        parseCliArgs(['artifacts', subcommand, 'artifact-1', '--timeout-ms', '2147483648'])
+      ).toThrow('Invalid timeout: 2147483648')
+    }
     expect(() => parseCliArgs(['run', '--cancel-on-timeout', '--wait'])).toThrow(
       '--cancel-on-timeout requires --timeout-ms.'
     )
@@ -1212,6 +1533,57 @@ describe('task CLI', () => {
     expect(JSON.parse(log.mock.calls.at(-1)![0])).toEqual([
       { downloadId: 'artifact-1', name: 'report.md' }
     ])
+  })
+
+  it('uses the Artifact request budget for listing and download preflight, with CLI overrides', async () => {
+    const directory = await mkdtemp(join(tmpdir(), 'open-science-artifact-timeout-'))
+    try {
+      const client = {
+        listArtifacts: vi.fn().mockResolvedValue([{ id: 'artifact-1', name: 'report.md' }]),
+        downloadArtifact: vi.fn().mockResolvedValue(new Response('report'))
+      }
+      const deps = { connect: vi.fn().mockResolvedValue(client), log: vi.fn() }
+      await runTaskCommand(parseCliArgs(['artifacts', 'list', 'session-1', '--json']), deps)
+      expect(client.listArtifacts).toHaveBeenLastCalledWith(
+        'session-1',
+        expect.objectContaining({ timeoutMs: 300_000 })
+      )
+
+      await runTaskCommand(
+        parseCliArgs(['artifacts', 'list', 'session-1', '--timeout-ms', '120000', '--json']),
+        deps
+      )
+      expect(client.listArtifacts).toHaveBeenLastCalledWith(
+        'session-1',
+        expect.objectContaining({ timeoutMs: 120_000 })
+      )
+
+      await runTaskCommand(
+        parseCliArgs([
+          'artifacts',
+          'download',
+          'artifact-1',
+          '--session',
+          'session-1',
+          '--output',
+          join(directory, 'report.md'),
+          '--timeout-ms',
+          '600000',
+          '--json'
+        ]),
+        deps
+      )
+      expect(client.listArtifacts).toHaveBeenLastCalledWith(
+        'session-1',
+        expect.objectContaining({ timeoutMs: 600_000 })
+      )
+      expect(client.downloadArtifact).toHaveBeenCalledWith(
+        'artifact-1',
+        expect.objectContaining({ timeoutMs: 600_000 })
+      )
+    } finally {
+      await rm(directory, { recursive: true, force: true })
+    }
   })
 
   it('routes read-only literature commands and scopes their options', async () => {
@@ -2308,14 +2680,7 @@ describe('task CLI', () => {
   })
 
   it('keeps capability management surfaces outside the CLI', async () => {
-    for (const command of [
-      'permission',
-      'specialist',
-      'compute',
-      'notebook',
-      'notebook-env',
-      'reviewer'
-    ]) {
+    for (const command of ['permission', 'specialist', 'notebook-env', 'reviewer']) {
       await expect(runCli([command])).rejects.toThrow(`Unknown command: ${command}`)
     }
   })
@@ -2381,6 +2746,13 @@ describe('Session package CLI', () => {
         'Restored'
       ])
     ).toThrow('Use only one of --project and --new-project.')
+  })
+
+  it('accepts a source path for doctor import readiness', () => {
+    expect(
+      parseCliArgs(['doctor', '--json', '--source-path', 'C:\\packages\\research.science']).options
+        .sourcePath
+    ).toBe('C:\\packages\\research.science')
   })
 })
 
@@ -2612,6 +2984,88 @@ describe('service interruption results', () => {
 })
 
 describe('local service CLI status', () => {
+  it('does not launch a second backend while a recorded instance is still starting', async () => {
+    const state = { pid: 12345, port: 12345, configRoot: '/private-fixture' }
+    const locateBackend = vi.fn()
+    await expect(
+      startCommand(
+        { configRoot: state.configRoot, open: false },
+        {
+          findServiceState: async () => state,
+          isAlive: () => true,
+          fetch: async () => ({ ok: false }),
+          readWebToken: async () => 'fixture-token',
+          locateBackend
+        }
+      )
+    ).rejects.toMatchObject({
+      code: 'service_status_unconfirmed',
+      completionStatus: 'unconfirmed',
+      reason: 'process_unreachable'
+    })
+    expect(locateBackend).not.toHaveBeenCalled()
+  })
+
+  it('prints an authenticated URL for a validated target Session', async () => {
+    const log = vi.fn()
+    await urlCommand(
+      { project: 'project-1', session: 'session-1' },
+      {
+        findServiceState: async () => ({
+          pid: 12345,
+          port: 44100,
+          configRoot: tmpdir()
+        }),
+        isAlive: () => true,
+        readWebToken: async () => 'fixture-token',
+        fetch: async () => ({
+          ok: true,
+          json: async () => ({ configRoot: tmpdir() })
+        }),
+        connect: async () => ({
+          configRoot: tmpdir(),
+          baseUrl: 'http://127.0.0.1:44100',
+          token: 'fixture-token',
+          health: async () => ({ configRoot: tmpdir() }),
+          getSessionUrl: async () => ({
+            projectId: 'project-1',
+            sessionId: 'session-1',
+            url: 'http://127.0.0.1:44100/?project=project-1&session=session-1',
+            access: 'local',
+            requiresLogin: true
+          })
+        }),
+        log
+      }
+    )
+    expect(log).toHaveBeenCalledWith(
+      'http://127.0.0.1:44100/?token=fixture-token&project=project-1&session=session-1'
+    )
+  })
+
+  it('identifies unsupported legacy force-stop without falling back to shutdown', async () => {
+    const fetch = vi.fn()
+    await expect(
+      stopCommand(
+        { force: true },
+        {
+          findServiceState: async () => ({
+            pid: 12345,
+            port: 12345,
+            configRoot: '/private-fixture'
+          }),
+          isAlive: () => true,
+          requestServiceLifetime: async () => undefined,
+          fetch
+        }
+      )
+    ).rejects.toMatchObject({
+      code: 'legacy_force_stop_unsupported',
+      message: expect.stringContaining('Stop it from its App or update it first.')
+    })
+    expect(fetch).not.toHaveBeenCalled()
+  })
+
   it('does not send a legacy shutdown request when the authenticated bootstrap belongs to another root', async () => {
     const root = await mkdtemp(join(tmpdir(), 'cli-legacy-root-unit-'))
     const copy = await mkdtemp(join(tmpdir(), 'cli-legacy-copy-unit-'))
@@ -2723,8 +3177,11 @@ describe('local service CLI status', () => {
         }
       )
       if (exitAfter === undefined)
-        await expect(stopping).rejects.toMatchObject({ code: 'service_stop_unconfirmed' })
-      else await expect(stopping).resolves.toBeUndefined()
+        await expect(stopping).rejects.toMatchObject({
+          code: 'service_stop_unconfirmed',
+          completionStatus: 'unconfirmed'
+        })
+      else await expect(stopping).resolves.toMatchObject({ result: 'stopped' })
       expect(isAlive).toHaveBeenCalledWith(service.pid)
       if (exitAfter === undefined) expect(log).not.toHaveBeenCalled()
       else
@@ -2735,6 +3192,269 @@ describe('local service CLI status', () => {
       expect(clock).toBe(exitAfter ?? 42_000)
     }
   )
+
+  it('returns keep-alive revocation and binds agent stop to the observed instance', async () => {
+    const state = {
+      pid: 22222,
+      port: 12345,
+      generation: 'generation-1',
+      configRoot: '/private-fixture'
+    }
+    const service = {
+      pid: state.pid,
+      port: state.port,
+      generation: state.generation,
+      lifetime: { stopping: false }
+    }
+    const result = await stopCommand(
+      {
+        json: true,
+        instance: { pid: state.pid, port: state.port, generation: state.generation }
+      },
+      {
+        findServiceState: async () => state,
+        isAlive: () => true,
+        requestServiceLifetime: async () => service,
+        log: vi.fn()
+      }
+    )
+    expect(result).toMatchObject({ result: 'keep-alive-revoked' })
+    expect(toAgentStopServiceResult(result, { mode: 'normal', instance: state })).toEqual({
+      status: 'keep-alive-revoked',
+      mode: 'normal',
+      instance: state
+    })
+    await expect(
+      stopCommand(
+        {
+          json: true,
+          instance: { pid: state.pid, port: state.port + 1, generation: state.generation }
+        },
+        {
+          findServiceState: async () => state,
+          isAlive: () => true,
+          requestServiceLifetime: async () => service,
+          log: vi.fn()
+        }
+      )
+    ).rejects.toMatchObject({ code: 'state_conflict', status: 409 })
+  })
+
+  it.each([
+    ['start', startCommand],
+    ['restart', restartCommand]
+  ] as const)(
+    'asks for a host handoff before %s can touch a service from a WorkBuddy shell',
+    async (_command, run) => {
+      vi.stubEnv('CODEBUDDY_SANDBOX_BROKER_TOOL_CALL_ID', 'sandboxed-terminal-fixture')
+      const findServiceState = vi.fn(async () => {
+        throw new Error('Service discovery must not run from the sandboxed terminal.')
+      })
+      try {
+        await expect(run({ configRoot: '/fixture' }, { findServiceState })).rejects.toMatchObject({
+          code: 'host_service_start_requires_handoff'
+        })
+        expect(findServiceState).not.toHaveBeenCalled()
+      } finally {
+        vi.unstubAllEnvs()
+      }
+    }
+  )
+
+  it('rejects force restart when the authenticated service generation changed', async () => {
+    const state = { pid: 22222, port: 12345, configRoot: '/private-fixture' }
+    await expect(
+      restartCommand(
+        { force: true, generation: 'stale-generation', open: false, json: true },
+        {
+          findServiceState: async () => state,
+          isAlive: () => true,
+          readWebToken: async () => 'fixture-token',
+          fetch: async () => ({ ok: true, json: async () => ({}) }),
+          requestServiceLifetime: async () => ({
+            pid: state.pid,
+            lifetime: { generation: 'current-generation' },
+            identity: { generation: 'owner-generation' }
+          })
+        }
+      )
+    ).rejects.toMatchObject({ code: 'state_conflict', status: 409 })
+  })
+
+  it('checks that the launch configuration can be restored before stopping a service', async () => {
+    const state = { pid: 22222, port: 12345, configRoot: '/private-fixture' }
+    const requestServiceLifetime = vi.fn().mockResolvedValue({
+      pid: state.pid,
+      lifetime: { generation: 'current-generation' },
+      identity: { generation: 'owner-generation' },
+      launch: 'cli',
+      restartAdmission: 'idle'
+    })
+    const locateBackend = vi.fn()
+    await expect(
+      restartCommand(
+        { open: false },
+        {
+          findServiceState: async () => state,
+          isAlive: () => true,
+          readWebToken: async () => 'fixture-token',
+          fetch: async () => ({ ok: true, json: async () => ({}) }),
+          requestServiceLifetime,
+          locateBackend
+        }
+      )
+    ).rejects.toMatchObject({ code: 'restart_startup_options_unavailable' })
+    expect(requestServiceLifetime.mock.calls.map(([, operation]) => operation)).toEqual(['status'])
+    expect(locateBackend).not.toHaveBeenCalled()
+  })
+
+  it('keeps an unreachable service distinct from a corrupt Profile during restart', async () => {
+    const state = { pid: 22222, port: 12345, configRoot: '/private-fixture' }
+    await expect(
+      restartCommand(
+        { open: false },
+        {
+          findServiceState: async () => state,
+          isAlive: () => true,
+          readWebToken: async () => 'fixture-token',
+          fetch: async () => ({ ok: true, json: async () => ({}) }),
+          requestServiceLifetime: async () => {
+            throw new Error('fetch failed')
+          }
+        }
+      )
+    ).rejects.toMatchObject({
+      code: 'service_status_unconfirmed',
+      completionStatus: 'unconfirmed',
+      reason: 'process_unreachable'
+    })
+  })
+
+  it('does not classify a corrupt Profile without Local State as a stopped service', async () => {
+    await expect(
+      restartCommand(
+        { configRoot: '/private-fixture', open: false },
+        {
+          findServiceState: async () => undefined,
+          isAlive: () => false,
+          requestServiceLifetime: async () => {
+            throw new SyntaxError('Unexpected end of JSON input')
+          }
+        }
+      )
+    ).rejects.toMatchObject({ code: 'profile_read_failed', phase: 'profile' })
+  })
+
+  it('keeps a corrupt owner record classified as a Profile failure during restart', async () => {
+    const state = { pid: 22222, port: 12345, configRoot: '/private-fixture' }
+    await expect(
+      restartCommand(
+        { open: false },
+        {
+          findServiceState: async () => state,
+          isAlive: () => true,
+          readWebToken: async () => 'fixture-token',
+          fetch: async () => ({ ok: true, json: async () => ({}) }),
+          requestServiceLifetime: async () => {
+            throw new SyntaxError('Unexpected end of JSON input')
+          }
+        }
+      )
+    ).rejects.toMatchObject({ code: 'profile_read_failed', phase: 'profile' })
+  })
+
+  it('does not restart when the same service reports active work', async () => {
+    const state = { pid: 22222, port: 12345, configRoot: '/private-fixture' }
+    const generation = 'd1ed69cd-9883-452a-9ddd-e67c4a530a1e'
+    const serviceGeneration = '042a3798-beda-4e60-9d8a-179223668d45'
+    const startupOptions = {
+      configRoot: state.configRoot,
+      dataRoot: state.configRoot,
+      profilePath: state.configRoot,
+      host: '127.0.0.1',
+      port: 12345,
+      credentialStore: 'os'
+    }
+    await expect(
+      restartCommand(
+        { open: false },
+        {
+          findServiceState: async () => state,
+          isAlive: () => true,
+          readWebToken: async () => 'fixture-token',
+          fetch: async () => ({ ok: true, json: async () => ({}) }),
+          locateBackend: async () => {
+            throw new Error('busy restart must stop before locating a backend')
+          },
+          verifyServiceConfigRoot: async () => undefined,
+          requestServiceLifetime: async (_root, operation) => {
+            if (operation === 'status')
+              return {
+                pid: state.pid,
+                lifetime: { generation: serviceGeneration },
+                identity: { generation },
+                launch: 'cli',
+                restartAdmission: 'active',
+                startupOptions
+              }
+            throw Object.assign(
+              new Error('The local service refused the bound shutdown request.'),
+              {
+                code: 'service_busy',
+                status: 409
+              }
+            )
+          }
+        }
+      )
+    ).rejects.toMatchObject({ code: 'service_busy', status: 409 })
+  })
+
+  it('does not stop a service that becomes idle after the restart precheck', async () => {
+    const root = await mkdtemp(join(tmpdir(), 'open-science-restart-busy-'))
+    const state = { pid: 22222, port: 12345, configRoot: root }
+    const status = {
+      pid: state.pid,
+      lifetime: { generation: 'service-generation', stopping: false },
+      identity: { generation: 'owner-generation' },
+      launch: 'cli',
+      startupOptions: {
+        configRoot: root,
+        dataRoot: root,
+        profilePath: root,
+        host: '127.0.0.1',
+        port: state.port,
+        credentialStore: 'os'
+      }
+    }
+    let reads = 0
+    const requestServiceLifetime = vi.fn(async (_root, operation) => {
+      if (operation === 'status')
+        return { ...status, restartAdmission: ++reads === 1 ? 'active' : 'idle' }
+      return { ...status, lifetime: { ...status.lifetime, stopping: true } }
+    })
+    try {
+      await expect(
+        restartCommand(
+          { open: false },
+          {
+            findServiceState: async () => state,
+            isAlive: () => true,
+            readWebToken: async () => 'fixture-token',
+            fetch: async () => ({ ok: true, json: async () => ({}) }),
+            locateBackend: async () => ({ development: true, entry: 'fixture-backend' }),
+            waitForServiceStopped: async () => ({ stopped: true }),
+            requestServiceLifetime
+          }
+        )
+      ).rejects.toMatchObject({ code: 'service_busy', status: 409 })
+      expect(requestServiceLifetime.mock.calls.map(([, operation]) => operation)).toEqual([
+        'status'
+      ])
+    } finally {
+      await rm(root, { recursive: true, force: true })
+    }
+  })
 
   it('reports a live but unreachable service as unknown rather than stopped', async () => {
     const state = { pid: 12345, port: 12345, configRoot: '/private-fixture' }
@@ -2753,7 +3473,7 @@ describe('local service CLI status', () => {
         requestServiceLifetime
       }
     )
-    expect(JSON.parse(log.mock.calls[0][0])).toEqual({
+    expect(JSON.parse(log.mock.calls[0][0])).toMatchObject({
       ...state,
       running: null,
       status: 'unreachable',
@@ -2761,6 +3481,79 @@ describe('local service CLI status', () => {
     })
     expect(setExitCode).toHaveBeenCalledWith(1)
     expect(requestServiceLifetime).not.toHaveBeenCalled()
+  })
+
+  it('does not require Windows Notebook protection capabilities for a Unix status response', async () => {
+    const root = await mkdtemp(join(tmpdir(), 'open-science-status-unix-'))
+    const state = { pid: 12345, port: 12345, configRoot: root }
+    const log = vi.fn()
+    try {
+      await statusCommand(
+        { json: true },
+        {
+          findServiceState: async () => state,
+          isAlive: () => true,
+          readWebToken: async () => 'fixture-token',
+          fetch: async () => ({
+            ok: true,
+            json: async () => ({
+              configRoot: root,
+              platform: 'linux',
+              taskCapabilities: [],
+              identity: { version: '0.0.0' }
+            })
+          }),
+          log,
+          requestServiceLifetime: async () => ({
+            pid: state.pid,
+            lifetime: { generation: 'backend-a' },
+            identity: {}
+          })
+        }
+      )
+      const result = JSON.parse(log.mock.calls[0][0])
+      expect(result.upgrade.backend.platform).toBe('linux')
+      expect(result.upgrade.mcp.groups.core.missingCapabilities).not.toContain(
+        'notebook-network-protection-setup'
+      )
+    } finally {
+      await rm(root, { recursive: true, force: true })
+    }
+  })
+
+  it('does not report a corrupt Profile as stopped when Local State is absent', async () => {
+    await expect(
+      statusCommand(
+        { configRoot: '/private-fixture', json: true },
+        {
+          findServiceState: async () => undefined,
+          isAlive: () => false,
+          requestServiceLifetime: async () => {
+            throw new SyntaxError('Unexpected end of JSON input')
+          }
+        }
+      )
+    ).rejects.toMatchObject({ code: 'profile_read_failed', phase: 'profile' })
+  })
+
+  it('asks the host to launch the manual browser session without returning credentials', async () => {
+    const state = { pid: 12345, port: 12345, configRoot: '/private-fixture' }
+    const fetch = vi.fn().mockResolvedValue({ ok: true })
+    const log = vi.fn()
+    const result = await startCommand(parseCliArgs(['start', '--json']).options, {
+      findServiceState: async () => state,
+      isAlive: () => true,
+      readWebToken: async () => 'fixture-token',
+      fetch,
+      log,
+      requestServiceLifetime: async () => ({ lifetime: 'explicit' })
+    })
+    expect(fetch).toHaveBeenCalledWith('http://127.0.0.1:12345/api/open-local-browser', {
+      method: 'POST',
+      headers: { authorization: 'Bearer fixture-token' },
+      redirect: 'error'
+    })
+    expect(JSON.stringify([result, log.mock.calls])).not.toContain('fixture-token')
   })
 
   it('emits a single JSON result when start reuses an existing App service', async () => {

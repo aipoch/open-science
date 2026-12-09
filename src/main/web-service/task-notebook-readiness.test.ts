@@ -43,7 +43,7 @@ it('uses the Windows compatibility probe for ready Notebook isolation', async ()
   expect(invoke).toHaveBeenCalledWith('settings:get-notebook-network-status')
 })
 
-it('reports missing Windows protection as blocked instead of unconfirmed', async () => {
+it('reports executable Windows standard mode separately from optional protection', async () => {
   setPlatform('win32')
   const invoke = vi.fn(async (channel: string) => {
     if (channel === 'notebook-env:status') return environment
@@ -59,12 +59,37 @@ it('reports missing Windows protection as blocked instead of unconfirmed', async
   })
 
   await expect(readTaskNotebookReadiness(invoke)).resolves.toMatchObject({
-    dependencies: { status: 'blocked', reason: 'notebook_sandbox_unavailable' },
-    sandbox: { status: 'blocked', reason: 'notebook_sandbox_unavailable' }
+    executionMode: 'standard',
+    dependencies: { status: 'ready' },
+    sandbox: {
+      status: 'blocked',
+      reason: 'notebook_windows_protection_off',
+      diagnostics: ['windowsProfileMissing']
+    }
   })
 })
 
-it('retains Windows isolation unconfirmed when the probe cannot classify the result', async () => {
+it('blocks configured Windows protection if its native check fails', async () => {
+  setPlatform('win32')
+  const invoke = vi.fn(async (channel: string) => {
+    if (channel === 'notebook-env:status') return environment
+    if (channel === 'settings:get-notebook-network-status')
+      return { kind: 'error', reason: 'windowsNetworkFenceMissing' as const }
+    if (channel === 'notebook:memory-policy-state') return memory
+    throw new Error(`Unexpected channel: ${channel}`)
+  })
+
+  await expect(readTaskNotebookReadiness(invoke)).resolves.toMatchObject({
+    dependencies: { status: 'blocked', reason: 'notebook_windows_protection_repair_required' },
+    sandbox: {
+      status: 'blocked',
+      reason: 'notebook_windows_protection_repair_required',
+      diagnostics: ['windowsNetworkFenceMissing']
+    }
+  })
+})
+
+it('reports Windows protection runtime preparation failure with recovery diagnostics', async () => {
   setPlatform('win32')
   const invoke = vi.fn(async (channel: string) => {
     if (channel === 'notebook-env:status') return environment
@@ -75,10 +100,12 @@ it('retains Windows isolation unconfirmed when the probe cannot classify the res
   })
 
   await expect(readTaskNotebookReadiness(invoke)).resolves.toMatchObject({
-    dependencies: {
-      status: 'unconfirmed',
-      reason: 'notebook_windows_isolation_unconfirmed'
-    },
-    sandbox: { status: 'unconfirmed', reason: 'notebook_windows_isolation_unconfirmed' }
+    executionMode: 'protected',
+    dependencies: { status: 'blocked', reason: 'notebook_sandbox_unavailable' },
+    sandbox: {
+      status: 'blocked',
+      reason: 'notebook_sandbox_unavailable',
+      diagnostics: ['runtimeFailure']
+    }
   })
 })

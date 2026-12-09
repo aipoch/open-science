@@ -41,6 +41,9 @@ const { windowLogSpies } = vi.hoisted(() => ({
   }
 }))
 
+vi.mock('./dictation/models', () => ({
+  selectDictationEngines: () => ({ recommended: { revision: 'test', assets: [] } })
+}))
 vi.mock('@aipoch/diagnostics/node', async (importOriginal) => ({
   ...(await importOriginal<typeof import('@aipoch/diagnostics/node')>()),
   createLogger: () => windowLogSpies,
@@ -74,13 +77,13 @@ type PermissionRequestHandler = (
   webContents: unknown,
   permission: string,
   callback: (granted: boolean) => void,
-  details: { isMainFrame: boolean; requestingUrl: string }
+  details: { isMainFrame: boolean; requestingUrl: string; mediaTypes?: string[] }
 ) => void
 type PermissionCheckHandler = (
   webContents: unknown,
   permission: string,
   requestingOrigin: string,
-  details: { isMainFrame: boolean; requestingUrl?: string }
+  details: { isMainFrame: boolean; requestingUrl?: string; mediaType?: string }
 ) => boolean
 let permissionRequestHandler: PermissionRequestHandler | undefined
 let permissionCheckHandler: PermissionCheckHandler | undefined
@@ -123,6 +126,7 @@ class FakeBrowserWindow {
     }>
   }
   webContents = {
+    isDestroyed: (): boolean => this.destroyed,
     id: 101,
     setWindowOpenHandler: (handler: (details: WindowOpenDetails) => unknown): void => {
       windowOpenHandler = handler
@@ -134,7 +138,7 @@ class FakeBrowserWindow {
       if (this.webContentsHandlers.get(event) === handler) this.webContentsHandlers.delete(event)
     },
     send: (...args: unknown[]): void => this.sendMock(...args),
-    getZoomFactor: (): number => 1,
+    getZoomFactor: (): number => this.zoomFactor,
     getURL: (): string => 'file:///app/index.html',
     mainFrame: this.mainFrame,
     session: {
@@ -148,6 +152,10 @@ class FakeBrowserWindow {
       }
     }
   }
+
+  zoomFactor = 1
+  fullScreen = false
+  isFullScreen = (): boolean => this.fullScreen
 
   on(event: string, handler: (event: CloseEvent) => void): this {
     const list = this.handlers.get(event) ?? []
@@ -378,6 +386,28 @@ describe('window presentation', () => {
     )
   })
 
+  it('offsets the find overlay below the Windows titlebar and clears the inset in fullscreen', () => {
+    const platform = Object.getOwnPropertyDescriptor(process, 'platform')
+    Object.defineProperty(process, 'platform', { value: 'win32' })
+    try {
+      createMainWindow()
+    } finally {
+      Object.defineProperty(process, 'platform', platform!)
+    }
+
+    const deps = createFindOverlayManagerMock.mock.calls.at(-1)?.[0] as {
+      getTopInset?: () => number
+    }
+    expect(deps.getTopInset).toBeTypeOf('function')
+    expect(deps.getTopInset?.()).toBe(36)
+
+    lastWindow!.zoomFactor = 1.25
+    expect(deps.getTopInset?.()).toBe(45)
+
+    lastWindow!.fullScreen = true
+    expect(deps.getTopInset?.()).toBe(0)
+  })
+
   it('forwards trusted preview frame context menus only while the window is alive', async () => {
     createMainWindow()
     const window = lastWindow!
@@ -475,6 +505,37 @@ describe('window navigation policy', () => {
         isMainFrame: true,
         requestingUrl: 'file:///app/index.html'
       })
+    ).toBe(false)
+  })
+
+  it('grants only audio capture to the app window main frame', () => {
+    createMainWindow()
+    const sender = lastWindow!.webContents
+    const details = { isMainFrame: true, requestingUrl: sender.getURL() }
+    for (const [mediaTypes, expected] of [
+      [['audio'], true],
+      [['audio', 'video'], false],
+      [[], false]
+    ] as const) {
+      const decide = vi.fn()
+      permissionRequestHandler?.(sender, 'media', decide, {
+        ...details,
+        mediaTypes: [...mediaTypes]
+      })
+      expect(decide).toHaveBeenCalledWith(expected)
+    }
+    expect(
+      permissionCheckHandler?.(sender, 'media', 'file://', { ...details, mediaType: 'audio' })
+    ).toBe(true)
+    expect(
+      permissionCheckHandler?.(sender, 'media', 'file://', {
+        ...details,
+        isMainFrame: false,
+        mediaType: 'audio'
+      })
+    ).toBe(false)
+    expect(
+      permissionCheckHandler?.(sender, 'media', 'file://', { ...details, mediaType: 'video' })
     ).toBe(false)
   })
 

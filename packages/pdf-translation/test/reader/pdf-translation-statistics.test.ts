@@ -1,6 +1,7 @@
 import assert from 'node:assert/strict'
 import { it as test } from 'vitest'
-import { groupPdfTranslationPages, type PdfLayoutTextItem } from '../../src/reader/layout.js'
+import { groupPdfTranslationPages } from '../../src/reader/layout/layout.js'
+import { type PdfLayoutTextItem } from '../../src/reader/layout/types.js'
 
 test.each([
   'comparative ranges',

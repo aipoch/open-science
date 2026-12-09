@@ -86,10 +86,43 @@ describe('ClaudeSharedAuthController.getStatus', () => {
   it('reads loggedIn (not authenticated) from the CLI JSON output', async () => {
     nextSpawn = scriptChild('{"loggedIn":true,"authMethod":"oauth_token"}', '', 0)
     const ctrl = makeController()
-    await expect(ctrl.getStatus()).resolves.toEqual({ supported: true, authenticated: true })
+    await expect(ctrl.getStatus()).resolves.toEqual({
+      supported: true,
+      authenticated: true,
+      subscription: false
+    })
     expect(spawnCalls[0]?.windowsHide).toBe(true)
     expect(spawnCalls[0]?.args).toEqual(['auth', 'status', '--json'])
   })
+
+  it.each([
+    ['claude.ai', true, true],
+    ['claude.ai', false, false],
+    ['oauth_token', true, false],
+    ['api_key', true, false],
+    ['api_key_helper', true, false],
+    ['third_party', true, false],
+    ['none', false, false],
+    ['future-auth-method', true, false],
+    [undefined, true, false]
+  ])(
+    'projects stored subscription status for %s without exposing account data',
+    async (authMethod, loggedIn, subscription) => {
+      nextSpawn = scriptChild(
+        JSON.stringify({
+          loggedIn,
+          authMethod,
+          email: 'private@example.test',
+          token: 'private-test-token'
+        }),
+        '',
+        0
+      )
+      const status = await makeController().getStatus()
+      expect(status).toEqual({ supported: true, authenticated: loggedIn, subscription })
+      expect(JSON.stringify(status)).not.toContain('private')
+    }
+  )
 
   it('checks auth status in the configured shared profile directory', async () => {
     nextSpawn = scriptChild('{"loggedIn":true}', '', 0)

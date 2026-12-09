@@ -1,10 +1,15 @@
 import { createHash } from 'node:crypto'
-import type { AgentContext, McpServer } from '@agentclientprotocol/sdk'
+import type {
+  AgentContext,
+  McpServer,
+  RequestPermissionRequest,
+  RequestPermissionResponse
+} from '@agentclientprotocol/sdk'
 import { methods } from '@agentclientprotocol/sdk'
 import { Client } from '@modelcontextprotocol/sdk/client/index.js'
 import { StreamableHTTPClientTransport } from '@modelcontextprotocol/sdk/client/streamableHttp.js'
 import { AjvJsonSchemaValidator } from '@modelcontextprotocol/sdk/validation/ajv'
-import type { AgentTool, AgentSession, PendingTool, Json } from '@aipoch/agent-harness'
+import type { AgentTool, AgentSession, PendingTool, Json, ToolResult } from '@aipoch/agent-harness'
 import { ToolValidationError } from '@aipoch/agent-harness'
 import { loadMcpTools, mcpToolResult } from '@aipoch/agent-harness/mcp'
 import {
@@ -22,6 +27,46 @@ import { modelFacingAppMcpToolName } from '../agent-framework/app-mcp-names'
 import { fetchOverSocket } from '../local-rpc-transport'
 import { readReviewerMcpSocketPath } from '../agent-framework/reviewer-mcp-transport'
 
+const ARTIFACT_ARGUMENT_RECOVERY =
+  'The tool did not run. Retry at most once with corrected arguments. Preserve the existing file and any producerRunId. If you cannot correct the arguments or validation still fails, use an authorized alternative only if it can attach the same file with its required provenance. Otherwise, stop and report that the file was not attached.'
+
+const isJsonObject = (value: Json | undefined): value is Record<string, Json> =>
+  !!value && typeof value === 'object' && !Array.isArray(value)
+
+// Explain the app's artifact input using public schema fields and fixed copy only.
+function artifactArgumentIssues(value: Json): { path: string; expected: string }[] {
+  if (!isJsonObject(value)) return []
+  const issues: { path: string; expected: string }[] = []
+  if (typeof value.filename !== 'string' || !value.filename) {
+    issues.push({ path: '$.filename', expected: 'a non-empty filename at the top level' })
+  }
+  const { source, literature } = value
+  if (isJsonObject(source)) {
+    if (source.kind === 'inline' && typeof source.content !== 'string') {
+      issues.push(
+        typeof source.path === 'string'
+          ? { path: '$.source.kind', expected: '"localPath" when supplying a file path' }
+          : { path: '$.source.content', expected: 'a string for an inline source' }
+      )
+    } else if (source.kind === 'localPath' && (typeof source.path !== 'string' || !source.path)) {
+      issues.push({ path: '$.source.path', expected: 'a non-empty path to the saved file' })
+    } else if (source.kind !== 'inline' && source.kind !== 'localPath') {
+      issues.push({
+        path: '$.source.kind',
+        expected: '"localPath" with path for a saved file, or "inline" with content for text'
+      })
+    }
+  }
+  if (isJsonObject(literature) && !Object.hasOwn(literature, 'citations')) {
+    issues.push({
+      path: '$.literature.citations',
+      expected:
+        'citation inputs when using literature. Omit literature for a file without citations.'
+    })
+  }
+  return issues
+}
+
 /** Connection ownership and permission UX are host policy, not package loop policy. */
 export async function connectHarnessMcp(input: {
   servers: readonly McpServer[]
@@ -31,20 +76,43 @@ export async function connectHarnessMcp(input: {
   beforePermission(): Promise<void>
 }): Promise<{
   setScheduleTurn(ref: string | undefined): void
+  hasPendingPermission(): boolean
   tools: AgentTool[]
   toolNames: ReadonlyMap<string, string>
   close(): Promise<void>
   reconcile(session: AgentSession): Promise<void>
+  recoverTool(tool: PendingTool, signal: AbortSignal): Promise<ToolResult | undefined>
 }> {
   let scheduleTurn: string | undefined
+  let pendingPermissions = 0
+  const requestPermission = async (
+    request: RequestPermissionRequest,
+    signal: AbortSignal
+  ): Promise<RequestPermissionResponse> => {
+    pendingPermissions++
+    try {
+      // The broker correlates this request with the preceding tool-call notification.
+      await input.beforePermission()
+      signal.throwIfAborted()
+      return await input.context.request(methods.client.session.requestPermission, request, {
+        cancellationSignal: signal
+      })
+    } finally {
+      pendingPermissions--
+    }
+  }
   const scheduleInvocations = new Map<string, string>()
   const clients: Client[] = []
   const tools: AgentTool[] = []
   const toolNames = new Map<string, string>()
   const recoveries = new Map<
     string,
-    (pending: PendingTool, session: AgentSession) => Promise<void>
+    (pending: PendingTool, signal: AbortSignal) => Promise<ToolResult | undefined>
   >()
+  const recoverTool = async (
+    pending: PendingTool,
+    signal: AbortSignal
+  ): Promise<ToolResult | undefined> => recoveries.get(pending.call.name)?.(pending, signal)
   const close = async (): Promise<void> => {
     const results = await Promise.allSettled(clients.map((client) => client.close()))
     const errors = results.flatMap((result) =>
@@ -128,6 +196,8 @@ export async function connectHarnessMcp(input: {
         },
         bind(definition) {
           const parameters = structuredClone(definition.inputSchema) as Record<string, Json>
+          const artifactWrite =
+            server.name === 'open-science-artifacts' && definition.name === 'write_artifact_file'
           if (schedule) {
             const properties = parameters.properties as Record<string, Json>
             delete properties.turnRef
@@ -159,7 +229,7 @@ export async function connectHarnessMcp(input: {
               const result = validate(value)
               if (!result.valid) {
                 // Expose schema-owned field names only, never raw validator text or argument values.
-                const missing: { path: string; expected: string }[] = []
+                const issues = artifactWrite ? artifactArgumentIssues(value) : []
                 const collectMissing = (
                   schema: Json,
                   input: Json,
@@ -168,27 +238,21 @@ export async function connectHarnessMcp(input: {
                 ): void => {
                   if (
                     depth > 16 ||
-                    missing.length >= 8 ||
-                    !schema ||
-                    typeof schema !== 'object' ||
-                    Array.isArray(schema) ||
-                    !input ||
-                    typeof input !== 'object' ||
-                    Array.isArray(input)
+                    issues.length >= 8 ||
+                    !isJsonObject(schema) ||
+                    !isJsonObject(input)
                   )
                     return
                   if (Array.isArray(schema.required)) {
                     for (const key of schema.required) {
-                      if (
-                        typeof key === 'string' &&
-                        !Object.hasOwn(input, key) &&
-                        missing.length < 8
-                      )
-                        missing.push({ path: `${path}.${key}`, expected: 'required field' })
+                      if (typeof key !== 'string' || Object.hasOwn(input, key)) continue
+                      const fieldPath = `${path}.${key}`
+                      if (issues.length < 8 && !issues.some(({ path }) => path === fieldPath))
+                        issues.push({ path: fieldPath, expected: 'required field' })
                     }
                   }
                   const properties = schema.properties
-                  if (properties && typeof properties === 'object' && !Array.isArray(properties)) {
+                  if (isJsonObject(properties)) {
                     for (const [key, child] of Object.entries(properties)) {
                       if (Object.hasOwn(input, key))
                         collectMissing(child, input[key], `${path}.${key}`, depth + 1)
@@ -197,9 +261,10 @@ export async function connectHarnessMcp(input: {
                 }
                 collectMissing(parameters, value, '$', 0)
                 throw new ToolValidationError(
-                  missing.length
-                    ? missing
-                    : [{ path: '$', expected: 'arguments matching the tool schema' }]
+                  issues.length
+                    ? issues
+                    : [{ path: '$', expected: 'arguments matching the tool schema' }],
+                  artifactWrite ? ARTIFACT_ARGUMENT_RECOVERY : undefined
                 )
               }
               return result.data
@@ -214,11 +279,7 @@ export async function connectHarnessMcp(input: {
             async authorize(args, context) {
               const captured = scheduleTurn
               if (schedule && !captured) return false
-              // The broker correlates this request with the preceding tool-call notification.
-              await input.beforePermission()
-              context.signal.throwIfAborted()
-              const result = await input.context.request(
-                methods.client.session.requestPermission,
+              const result = await requestPermission(
                 {
                   sessionId: input.sessionId,
                   toolCall: {
@@ -249,7 +310,7 @@ export async function connectHarnessMcp(input: {
                     { optionId: 'deny', name: 'Reject', kind: 'reject_once' }
                   ]
                 },
-                { cancellationSignal: context.signal }
+                context.signal
               )
               context.signal.throwIfAborted()
               const allowed =
@@ -271,7 +332,7 @@ export async function connectHarnessMcp(input: {
         toolNames.set(name, canonical)
         tools.push({ ...tool, name })
         if (receipts)
-          recoveries.set(name, async (pending, session) => {
+          recoveries.set(name, async (pending, signal) => {
             if (pending.definition?.version !== tool.version) return
             const receipt = await client.request(
               {
@@ -283,18 +344,17 @@ export async function connectHarnessMcp(input: {
                 }
               },
               receiptResponseSchema,
-              { signal: input.signal }
+              { signal }
             )
-            if (receipt.status === 'completed' && receipt.result) {
-              tool.validate(pending.call.arguments)
-              const validateOutput = outputValidators.get(tool.name)
-              if (validateOutput && !receipt.result.isError) {
-                if (receipt.result.structuredContent === undefined)
-                  throw new Error('Missing MCP structured output')
-                validateOutput(receipt.result.structuredContent as Json)
-              }
-              await session.reconcile(pending.invocationId, mcpToolResult(receipt.result))
+            if (receipt.status !== 'completed' || !receipt.result) return undefined
+            tool.validate(pending.call.arguments)
+            const validateOutput = outputValidators.get(tool.name)
+            if (validateOutput && !receipt.result.isError) {
+              if (receipt.result.structuredContent === undefined)
+                throw new Error('Missing MCP structured output')
+              validateOutput(receipt.result.structuredContent as Json)
             }
+            return mcpToolResult(receipt.result)
           })
       }
     }
@@ -303,13 +363,16 @@ export async function connectHarnessMcp(input: {
         scheduleTurn = ref
         scheduleInvocations.clear()
       },
+      hasPendingPermission: () => pendingPermissions > 0,
       tools,
       toolNames,
       close,
+      recoverTool,
       async reconcile(session) {
         for (const pending of (await session.inspect()).pending) {
-          if (pending.status === 'unknown')
-            await recoveries.get(pending.call.name)?.(pending, session)
+          if (pending.status !== 'unknown') continue
+          const receipt = await recoverTool(pending, input.signal)
+          if (receipt) await session.reconcile(pending.invocationId, receipt)
         }
       }
     }

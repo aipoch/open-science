@@ -11,6 +11,12 @@ export type BootstrapRequest =
   | { action: 'status' | 'runtime' | 'codex-prepare' | 'codex-complete' }
   | { action: 'agent-runtime' | 'kilo-free'; framework: AgentFramework }
   | { action: 'provider-options'; framework?: AgentFramework }
+  | {
+      action: 'provider-import-subscription'
+      framework: 'codex' | 'claude-code' | 'codebuddy'
+      model: string
+      site?: 'internal' | 'external'
+    }
   | (BootstrapApiProviderDraft & { action: 'provider-credential-target'; providerId: string })
   | (BootstrapApiProviderDraft & {
       action: 'provider-save'
@@ -295,7 +301,14 @@ export type CredentialsSnapshot = DeviceCredentialsSnapshot
 export type PermissionProfile = 'ask' | 'auto' | 'full'
 export type DelegationPolicy = 'allow' | 'deny'
 export type TurnIntent = 'plan-first'
-export type ReasoningEffort = 'default' | 'low' | 'medium' | 'high' | 'xhigh' | 'max'
+export type ReasoningEffort =
+  | 'default'
+  | 'low'
+  | 'medium'
+  | 'high'
+  | 'xhigh'
+  | 'max'
+  | `model:${'none' | 'minimal' | 'low' | 'medium' | 'high' | 'xhigh' | 'max' | 'ultra'}`
 export type AgentFramework =
   'open-science-agent' | 'claude-code' | 'opencode' | 'codex' | 'codebuddy' | 'pi'
 export type ReadinessStatus = 'ready' | 'missing' | 'not_ready'
@@ -314,6 +327,7 @@ export type NotebookReadinessCheck = {
 }
 export type NotebookReadiness = {
   platform: string
+  executionMode?: 'standard' | 'protected'
   environment: NotebookReadinessCheck & {
     pythonReady?: boolean
     rReady?: boolean
@@ -321,8 +335,12 @@ export type NotebookReadiness = {
     r?: NotebookReadinessCheck
   }
   dependencies: NotebookReadinessCheck
-  sandbox: NotebookReadinessCheck
+  sandbox: NotebookReadinessCheck & { diagnostics?: readonly string[] }
   memoryPolicy: NotebookReadinessCheck & { source?: string; executionScope?: string }
+}
+export type NotebookProtectionOperation = {
+  operationId: string
+  status: 'preparing' | 'completed' | 'cancelled' | 'failed' | 'unconfirmed'
 }
 export type NotebookEnvironmentOperationTarget = {
   language: 'python' | 'r'
@@ -355,6 +373,32 @@ export type NotebookEnvironmentOperation = NotebookEnvironmentOperationTarget & 
   progress?: { phase: string; fraction: number }
   cancelRequested?: boolean
   reason?: 'notebook_setup_failed' | 'notebook_environment_recovery_required'
+}
+
+export type NotebookExecutionReceipt = {
+  runId: string
+  executionType: 'python-notebook-run' | 'r-notebook-run'
+  projectId: string
+  sessionId: string
+  status: 'queued' | 'running' | 'completed' | 'failed' | 'timeout' | 'interrupted' | 'cancelled'
+  acceptedAt: number
+  lifecycleScope: 'app-process'
+  submissionIdentity: string
+}
+
+export type NotebookRunResult = {
+  receipt: NotebookExecutionReceipt
+  run: Record<string, unknown>
+  followUpDelivery?: 'pending' | 'suppressed' | 'committed'
+}
+
+export type DirectNotebookExecutionStatus = {
+  requestId: string
+  status: 'starting' | 'waiting_for_user' | 'failed' | 'unconfirmed'
+  interactionId?: string
+  code?: 'notebook_review_declined' | 'notebook_execution_admission_failed'
+  reasonCode?: 'notebook_runtime_selection_required'
+  next?: { action: 'list_notebook_runtimes'; arguments: { language: 'python' | 'r' } }
 }
 
 export type DoctorReport = {
@@ -394,6 +438,8 @@ export type RunRequest = {
   cwd?: string
   sessionId?: string
   notebookRuntime?: NotebookRuntimeSelection
+  /** Exact same-Project uploaded file version IDs to attach to this research turn. */
+  uploadVersionIds?: string[]
   permissionProfile?: PermissionProfile
   skillIds?: string[]
   turnIntent?: TurnIntent
@@ -542,8 +588,47 @@ export type Project = {
   description: string
   hasAgentContext: boolean
   isExample: boolean
+  archivedAt?: number
+  archiveRevision?: number
   createdAt: number
   updatedAt: number
+}
+
+export type ProjectFileSource = 'artifact' | 'upload'
+export type ProjectFileItem = {
+  id: string
+  source: ProjectFileSource
+  sourceFileId: string
+  sourceVersionId: string
+  checksum?: string
+  projectId: string
+  sessionId: string
+  name: string
+  path: string
+  mimeType?: string
+  size: number
+  sortAtMs: number
+}
+export type ProjectFilesPage = {
+  items: ProjectFileItem[]
+  nextCursor?: string
+  totalCount: number
+}
+export type ReadProjectFileResult = {
+  projectId: string
+  source: ProjectFileSource
+  sourceFileId: string
+  sourceVersionId: string
+  name: string
+  mimeType?: string
+  sizeBytes: number
+  checksum: string
+  offset: number
+  returnedBytes: number
+  truncated: boolean
+  nextOffset?: number
+  encoding: 'utf8' | 'base64'
+  content: string
 }
 
 export type PlanLifecycle =
@@ -698,6 +783,22 @@ export type NotebookStopInteraction = TaskInteractionReference & {
   refusalId: string
   reason?: string
 }
+export type NotebookRunOutputSelection =
+  | { field: 'script' | 'stdout' | 'stderr' | 'traceback' }
+  | { field: 'output'; outputIndex: number; mimeType?: string }
+export type NotebookRunOutputPage = {
+  projectId: string
+  sessionId: string
+  branchId: string
+  runId: string
+  selection: NotebookRunOutputSelection
+  encoding: 'text' | 'json' | 'base64'
+  offset: number
+  totalCharacters: number
+  content: string
+  nextOffset?: number
+  truncated?: boolean
+}
 export type TaskInteraction =
   PlanInteraction | PermissionInteraction | QuestionInteraction | NotebookStopInteraction
 export type RunAttention =
@@ -762,6 +863,14 @@ export type PackageOperation = {
   id: string
   kind: 'export' | 'import' | 'fork'
   state: 'running' | 'awaiting-selection' | 'cancelling' | 'succeeded' | 'cancelled' | 'failed'
+  diagnostic?: {
+    stage: string
+    code: string
+    causeSummary?: string
+    retryable: boolean
+    published: boolean
+  }
+  cleanupPending?: boolean
   session?: { projectId: string; sessionId: string }
   importTarget?: { projectId?: string; projectName?: string }
   sensitiveExportReview?: {
@@ -789,6 +898,8 @@ export type PackageOperation = {
       | 'content-changed'
       | 'export-review-expired'
       | 'invalid-archive'
+      | 'invalid-member-name'
+      | 'ro-crate-mismatch'
       | 'source-unavailable'
       | 'requires-update'
       | 'import-unconfirmed'
@@ -836,6 +947,7 @@ export type Session = {
   specialistId?: string
   delegationPolicy: DelegationPolicy
   pinned: boolean
+  revision?: number
   archivedAt?: number
   createdAt: number
   updatedAt: number
@@ -907,6 +1019,101 @@ export type Artifact = {
   sha256?: string
 }
 
+export type ComputeHostAgentView = {
+  providerId: string
+  displayName: string
+  sshAlias: string
+  /** Effective non-secret target address resolved from the SSH alias, or the alias itself. */
+  address?: string
+  /** Effective SSH account resolved from the alias or an explicit user override. */
+  username?: string
+  /** Effective SSH port; defaults to 22 when the alias has no valid configured port. */
+  port?: number
+  shape: 'direct_ssh' | 'scheduler_cluster' | 'bridge_runner'
+  executionMode: 'direct_ssh' | 'slurm'
+  sshOverrides?: { user?: string; port?: number; identityFile?: string }
+  authentication?: {
+    mode: 'ssh_config' | 'password'
+    credentialStatus: 'configured' | 'missing' | 'unavailable'
+    revision: number
+    lastVerifiedAt?: number
+  }
+  probeResult?: {
+    ok: boolean
+    probedAt: string
+    exitCode: number | null
+    errorTail: string | null
+    authenticationCode?: string
+    authenticationRevision?: number
+    sshConnected?: boolean
+    commandExecutable?: boolean
+    scratchWritable?: boolean
+    schedulerAvailable?: boolean
+    scratchPath?: string
+    os?: string
+    cpus?: number
+    memMib?: number
+    gpus?: Array<{ type: string; count: number }>
+    detectedScheduler?: 'slurm' | 'pbs' | 'lsf' | 'none'
+    controllerAvailable?: boolean
+    accountingAvailable?: boolean
+  }
+}
+
+export type SaveComputeHostRequest = {
+  providerId?: string
+  sshAlias?: string
+  address?: string
+  displayName?: string
+  username?: string
+  user?: string
+  port?: number
+  identityFile?: string
+  executionMode?: 'direct_ssh' | 'slurm'
+}
+
+export type ComputeHostTestResult = {
+  providerId: string
+  probe: NonNullable<ComputeHostAgentView['probeResult']>
+}
+
+export type ListComputeHostsRequest = {
+  cursor?: string
+  limit?: number
+}
+
+export type ComputeHostPage = {
+  hosts: readonly ComputeHostAgentView[]
+  nextCursor?: string
+}
+
+export type ComputeHostRemovalResult = {
+  providerId: string
+  removed: boolean
+  blockedByJobs: boolean
+  blockingJobs?: Array<Record<string, unknown>>
+}
+
+export type ComputeHostPasswordHandoffStatus = {
+  handoffId: string
+  action: 'create' | 'reset' | 'change'
+  status: 'pending' | 'processing' | 'completed' | 'failed'
+  operationId: string
+  providerId?: string
+  sshAlias?: string
+  displayName?: string
+  username?: string
+  port?: number
+  identityFile?: string
+  executionMode?: 'direct_ssh' | 'slurm'
+  authenticationMode?: 'ssh_config' | 'password'
+  expectedRevision?: number
+  resultRevision?: number
+  errorCode?: string
+  createdAt: number
+  updatedAt: number
+}
+
 /** Service-owned Literature records; the schema follows the running service version. */
 export type LiteratureItem = { id: string; item: Record<string, unknown> } & Record<string, unknown>
 
@@ -928,6 +1135,26 @@ export type CitationLocale = 'en-US' | 'zh-CN'
 
 export type LiteratureDuplicatePolicy = 'reuse' | 'separate' | 'fill-missing'
 
+type LiteratureImportRequest = { selectedItemIndexes?: number[] } & (
+  { content: string; items?: never } | { items: Record<string, unknown>[]; content?: never }
+) &
+  (
+    | {
+        mode: 'preview'
+        duplicatePolicy?: never
+        onTrashedMatch?: never
+        collectionId?: never
+        projectId?: never
+      }
+    | {
+        mode: 'commit'
+        duplicatePolicy?: LiteratureDuplicatePolicy
+        onTrashedMatch?: 'reject'
+        collectionId?: string
+        projectId?: string
+      }
+  )
+
 export type LiteratureReadingStatus = 'unread' | 'reading' | 'read'
 
 export type LiteratureReceipt = { kind: 'item' | 'collection' | 'candidate'; id: string } & Record<
@@ -937,7 +1164,15 @@ export type LiteratureReceipt = { kind: 'item' | 'collection' | 'candidate'; id:
 
 export type LiteratureImportResult = {
   format: 'bibtex' | 'ris' | 'nbib' | 'items'
-  entries: Array<{ index: number; title: string; status: string } & Record<string, unknown>>
+  entries: Array<
+    {
+      index: number
+      title: string
+      status: string
+      existingItemId?: string
+      existingItemInTrash?: true
+    } & Record<string, unknown>
+  >
   errors: Array<{ preview: string; error: string }>
   truncated: boolean
   imported?: { itemIds: string[]; createdCount: number; reusedCount: number }
@@ -987,10 +1222,37 @@ export class OpenScienceClient {
     input: NotebookRuntimeSelection,
     options?: RequestOptions
   ): Promise<NotebookRuntime>
+  executeNotebook(
+    requestId: string,
+    input: {
+      projectId: string
+      sessionId: string
+      branchId: string
+      code: string
+      language: 'python' | 'r'
+      environment?: string
+      timeoutMs?: number
+      helperModules?: string[]
+    },
+    options?: RequestOptions
+  ): Promise<NotebookExecutionReceipt | DirectNotebookExecutionStatus>
+  getNotebookRun(
+    requestId: string,
+    scope: { projectId: string; sessionId: string; branchId: string },
+    options?: RequestOptions
+  ): Promise<NotebookRunResult | DirectNotebookExecutionStatus>
   startNotebookEnvironmentOperation(
     request: NotebookEnvironmentOperationRequest,
     options?: RequestOptions
   ): Promise<NotebookEnvironmentOperation>
+  startNotebookProtectionOperation(
+    operationId: string,
+    options?: RequestOptions
+  ): Promise<NotebookProtectionOperation>
+  getNotebookProtectionOperation(
+    operationId: string,
+    options?: RequestOptions
+  ): Promise<NotebookProtectionOperation>
   getNotebookEnvironmentOperation(
     target: NotebookEnvironmentOperationTarget,
     options?: RequestOptions
@@ -1000,6 +1262,29 @@ export class OpenScienceClient {
     options?: RequestOptions
   ): Promise<NotebookEnvironmentOperation>
   listRuntimes(options?: RequestOptions): Promise<AgentRuntime[]>
+  listComputeHosts(
+    request?: ListComputeHostsRequest,
+    options?: RequestOptions
+  ): Promise<ComputeHostPage>
+  saveComputeHost(
+    request: SaveComputeHostRequest,
+    options?: RequestOptions
+  ): Promise<ComputeHostAgentView>
+  testComputeHost(providerId: string, options?: RequestOptions): Promise<ComputeHostTestResult>
+  removeComputeHost(providerId: string, options?: RequestOptions): Promise<ComputeHostRemovalResult>
+  setComputeHostPassword(
+    request: Record<string, unknown>,
+    options?: RequestOptions
+  ): Promise<ComputeHostPasswordHandoffStatus>
+  getComputeHostPasswordHandoff(
+    handoffId: string,
+    options?: RequestOptions
+  ): Promise<ComputeHostPasswordHandoffStatus>
+  submitComputeHostPassword(
+    handoffId: string,
+    password?: string,
+    options?: RequestOptions
+  ): Promise<ComputeHostPasswordHandoffStatus>
   listConnectors(options?: RequestOptions): Promise<ConnectorsSnapshot>
   getConnector(
     id: string,
@@ -1031,7 +1316,29 @@ export class OpenScienceClient {
     request: { displayName?: string; secret?: string },
     options?: RequestOptions
   ): Promise<CredentialsSnapshot>
-  listProjects(options?: RequestOptions): Promise<Project[]>
+  listProjects(options?: RequestOptions & { includeArchived?: boolean }): Promise<Project[]>
+  listProjectFiles(
+    request: {
+      projectId: string
+      collection?:
+        { kind: 'all' } | { kind: 'uploads' } | { kind: 'sessionArtifacts'; sessionId: string }
+      search?: { filenameContains: string; excludedSessionIds?: string[] }
+      cursor?: string
+      limit?: number
+    },
+    options?: RequestOptions
+  ): Promise<ProjectFilesPage>
+  readProjectFile(
+    request: {
+      projectId: string
+      source: ProjectFileSource
+      sourceFileId: string
+      sourceVersionId: string
+      offset?: number
+      limit?: number
+    },
+    options?: RequestOptions
+  ): Promise<ReadProjectFileResult>
   createProject(
     request: {
       name: string
@@ -1048,6 +1355,11 @@ export class OpenScienceClient {
       description?: string
       agentContext?: string
     },
+    options?: RequestOptions
+  ): Promise<Project>
+  updateProjectArchive(
+    projectId: string,
+    request: { archived: boolean; expectedArchiveRevision: number },
     options?: RequestOptions
   ): Promise<Project>
   getProjectSessionDefaults(
@@ -1071,8 +1383,249 @@ export class OpenScienceClient {
     },
     options?: RequestOptions
   ): ReturnType<OpenScienceClient['getProjectSessionDefaults']>
-  listSessions(projectId?: string, options?: RequestOptions): Promise<Session[]>
+  listSessions(
+    projectId?: string,
+    options?: RequestOptions & { includeArchived?: boolean }
+  ): Promise<Session[]>
+  updateSessionArchive(
+    sessionId: string,
+    request: { projectId: string; archived: boolean; expectedRevision: number },
+    options?: RequestOptions
+  ): Promise<Session>
+  generateSessionFilm(
+    request: SessionFilmScope,
+    options?: RequestOptions
+  ): Promise<SessionFilmStatus>
+  getSessionFilm(request: SessionFilmScope, options?: RequestOptions): Promise<SessionFilmStatus>
+  cancelSessionFilm(
+    request: SessionFilmScope & { expectedStartedAt: number },
+    options?: RequestOptions
+  ): Promise<SessionFilmStatus>
+  exportSessionFilm(
+    request: SessionFilmScope & { filmId: string } & (
+        { format: 'html' } | { format: 'mp4'; resolution?: '720p' | '1080p' | '4k' }
+      ),
+    options?: RequestOptions
+  ): Promise<Response>
   getSession(sessionId: string, options?: RequestOptions & { projectId?: string }): Promise<Session>
+  getSessionUrl(
+    request: { projectId: string; sessionId: string },
+    options?: RequestOptions
+  ): Promise<{
+    projectId: string
+    sessionId: string
+    url: string
+    access: 'local'
+    requiresLogin: boolean
+  }>
+  uploadProjectFile(
+    projectId: string,
+    request: { sessionId: string; sourcePath: string; requestId: string; fileName?: string },
+    options?: RequestOptions
+  ): Promise<{
+    requestId: string
+    operationId: string
+    projectId: string
+    sessionId: string
+    source: 'upload'
+    sourceFileId: string
+    sourceVersionId: string
+    name: string
+    sizeBytes: number
+    checksum: string
+    status: 'completed'
+    /** Suggested arguments when the user requested analysis. Add a new requestId and prompt. */
+    next?: [
+      {
+        action: 'start_run'
+        arguments: { projectId: string; sessionId: string; uploadVersionIds: string[] }
+        message: string
+      }
+    ]
+  }>
+  getProjectFileUpload(
+    requestId: string,
+    options?: RequestOptions
+  ): Promise<{
+    requestId: string
+    operationId: string
+    projectId: string
+    sessionId: string
+    status: 'pending' | 'completed' | 'failed' | 'unconfirmed'
+    result?: Awaited<ReturnType<OpenScienceClient['uploadProjectFile']>>
+    error?: { code: string; message: string }
+  }>
+  listSessionBranches(
+    request: { projectId: string; sessionId: string; cursor?: string; limit?: number },
+    options?: RequestOptions
+  ): Promise<{
+    projectId: string
+    sessionId: string
+    revision: number
+    activeFrameId: string
+    activeBranchId?: string
+    items: Array<{
+      frameId: string
+      branchId: string
+      kind?: 'root' | 'reviewer' | 'delegate' | 'compatibility'
+      active: boolean
+    }>
+    nextCursor?: string
+  }>
+  listSessionHistory(
+    request: {
+      projectId: string
+      sessionId: string
+      branchId: string
+      beforeCursor?: string
+      limit?: number
+    },
+    options?: RequestOptions
+  ): Promise<{
+    projectId: string
+    sessionId: string
+    frameId: string
+    branchId: string
+    revision: number
+    items: Array<{
+      id: string
+      role: 'user' | 'agent'
+      status: 'complete' | 'streaming' | 'error'
+      content: string
+      createdAt: number
+      truncated: boolean
+    }>
+    beforeCursor?: string
+  }>
+  listNotebookRuns(
+    request: {
+      projectId: string
+      sessionId: string
+      branchId: string
+      cursor?: string
+      limit?: number
+    },
+    options?: RequestOptions
+  ): Promise<{
+    projectId: string
+    sessionId: string
+    branchId: string
+    items: Array<{
+      runId: string
+      cellId: string
+      source: 'agent' | 'user'
+      kernelKind: 'python' | 'r' | 'repl' | 'bash'
+      status: string
+      startedAt: number
+      endedAt?: number
+      messageBranchId?: string
+      hasOutput?: boolean
+      truncated?: boolean
+    }>
+    nextCursor?: string
+  }>
+  getNotebookRunDetail(
+    request: { projectId: string; sessionId: string; branchId: string; runId: string },
+    options?: RequestOptions
+  ): Promise<{
+    projectId: string
+    sessionId: string
+    branchId: string
+    runId: string
+    cellId: string
+    source: 'agent' | 'user'
+    kernelKind: 'python' | 'r' | 'repl' | 'bash'
+    status: string
+    startedAt: number
+    endedAt?: number
+    script: string
+    scriptTruncated: boolean
+    stdout: string
+    stderr: string
+    traceback: string
+    outputReferences: Array<{
+      index: number
+      type: string
+      mimeTypes?: string[]
+      deferredImageTypes?: string[]
+      truncated?: boolean
+    }>
+    textTruncated: boolean
+    outputTruncated: boolean
+    truncated?: boolean
+  }>
+  readNotebookRunOutput(
+    request: {
+      projectId: string
+      sessionId: string
+      branchId: string
+      runId: string
+      offset?: number
+    } & NotebookRunOutputSelection,
+    options?: RequestOptions
+  ): Promise<NotebookRunOutputPage>
+  getNotebookResources(
+    request: { projectId: string; sessionId: string; operationId?: string },
+    options?: RequestOptions
+  ): Promise<{
+    projectId: string
+    sessionId: string
+    revision?: string
+    activityRevision?: string
+    resources?: Array<{
+      id: string
+      activeWorkId?: string
+      group: string
+      kind?: string
+      phase: string
+      laneKey?: string
+      environment?: string
+    }>
+    pendingDecisions: Array<{ projectId: string; sessionId: string; refusalId: string }>
+    releaseBlockedReason?: string
+    operationId?: string
+    status?: 'unconfirmed'
+    next?: Array<{
+      action: 'get_notebook_resources'
+      arguments: { projectId: string; sessionId: string }
+    }>
+    releases?: Array<{ operationId: string; status: 'releasing' | 'released' | 'partial' }>
+    release?: {
+      operationId: string
+      projectId: string
+      sessionId: string
+      revision: string
+      status: 'releasing' | 'released' | 'partial'
+    }
+  }>
+  releaseNotebookResources(
+    request: {
+      projectId: string
+      sessionId: string
+      revision: string
+      confirmation?: { accepted: true; resourceIds: string[]; activityRevision?: string }
+    },
+    options?: RequestOptions
+  ): ReturnType<OpenScienceClient['getNotebookResources']>
+  switchSessionBranch(
+    request: {
+      projectId: string
+      sessionId: string
+      frameId: string
+      branchId: string
+      previousBranchId: string
+      expectedRevision: number
+    },
+    options?: RequestOptions
+  ): Promise<{
+    projectId: string
+    sessionId: string
+    frameId: string
+    branchId: string
+    previousBranchId: string
+    revision: number
+    changed: boolean
+  }>
   getSessionConfiguration(
     sessionId: string,
     options?: RequestOptions & { projectId?: string }
@@ -1169,7 +1722,13 @@ export class OpenScienceClient {
     correlationId: string,
     options?: RequestOptions
   ): Promise<PackageOperation>
-  getPackageOperation(options?: RequestOptions): Promise<PackageOperation | null>
+  getPackageOperation(
+    options?: RequestOptions & { operationId?: string; correlationId?: string }
+  ): Promise<PackageOperation | null>
+  retryPackageCleanup(
+    operationId: string,
+    options?: RequestOptions
+  ): Promise<PackageOperation | null>
   respondExportReview(
     request: ExportReviewDecisionRequest,
     options?: RequestOptions
@@ -1180,6 +1739,10 @@ export class OpenScienceClient {
     correlationId: string,
     options?: RequestOptions
   ): Promise<PackageOperation>
+  checkAgentPackageSource(
+    sourcePath: string,
+    options?: RequestOptions
+  ): Promise<{ profile: string; sourceReadable: boolean }>
   importSessionPackage(
     target: { projectId?: string; projectName?: string },
     sourcePath: string,
@@ -1234,6 +1797,23 @@ export class OpenScienceClient {
     request: { itemIds: string[]; styleId: string; locale: CitationLocale },
     options?: RequestOptions
   ): Promise<FormattedReferences>
+  /** Searches PubMed's first 9,999 matches; offset is 0–9,998 and limit is 1–50. */
+  searchLiteratureSource(
+    request: { source: 'pubmed'; query: string; offset?: number; limit?: number },
+    options?: RequestOptions
+  ): Promise<{
+    source: 'pubmed'
+    query: string
+    total: number
+    searchableTotal: number
+    offset: number
+    nextOffset: number | null
+    items: Record<string, unknown>[]
+    omittedPmids: string[]
+    /** Subset of omittedPmids identified as unsupported PubMed book or chapter records. */
+    unsupportedBookPmids?: string[]
+    unmatchedTerms?: string[]
+  }>
   /** Resolves a DOI, pmid:, pmcid: or arxiv: identifier through the service without saving it. */
   getReferenceMetadata(
     identifier: string,
@@ -1241,13 +1821,7 @@ export class OpenScienceClient {
   ): Promise<Record<string, unknown>>
   /** Preview never saves. Commit links imported records to projectId after import when supplied. */
   importLiterature(
-    request: { mode: 'preview' | 'commit'; selectedItemIndexes?: number[] } & (
-      { content: string; items?: never } | { items: Record<string, unknown>[]; content?: never }
-    ) & {
-        duplicatePolicy?: LiteratureDuplicatePolicy
-        collectionId?: string
-        projectId?: string
-      },
+    request: LiteratureImportRequest,
     options?: RequestOptions
   ): Promise<LiteratureImportResult>
   /** Resolves metadata, then adds or reuses the matching library record. */
@@ -1294,3 +1868,44 @@ export function connectToOpenScience(options?: {
   requestTimeoutMs?: number
   signal?: AbortSignal
 }): Promise<OpenScienceClient>
+
+export interface SessionFilmScope {
+  sessionId: string
+  projectId?: string
+  branchId?: string
+  mode?: 'research-explanation' | 'operation-replay' | 'scene-video'
+}
+export interface SessionFilmStatus extends SessionFilmScope {
+  projectId: string
+  mode: NonNullable<SessionFilmScope['mode']>
+  progress?: {
+    phase:
+      | 'preparing'
+      | 'writing'
+      | 'loading'
+      | 'voice'
+      | 'alignment'
+      | 'mixing'
+      | 'build'
+      | 'publishing'
+      | 'rendering'
+      | 'encoding'
+      | 'verifying'
+      | 'repairing'
+      | 'completed'
+      | 'cancelled'
+      | 'failed'
+    startedAt: number
+    endedAt?: number
+    completed?: number
+    total?: number
+    completedLines?: number
+    totalLines?: number
+  }
+  filmStep?: number
+  generationBlock?: 'unavailable' | 'empty' | 'awaiting-reply' | 'busy'
+  canResume?: boolean
+  error?: string
+  preflightError?: string
+  result?: { filmId: string; title: string; duration: number }
+}

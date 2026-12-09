@@ -7761,14 +7761,18 @@ it('keeps all accepted text marked unfilled when first PDF generation fails', as
   expect(f.results.units[0].translation).toBe('细胞')
 })
 
-it.each([false, true, 'automatic', 'automatic-cache'] as const)(
-  'retries one retained paragraph page with new pending results: %s',
-  async (pendingResults) => {
+it.each([false, true, 'automatic', 'automatic-cache', 'batch'] as const)(
+  'retries retained paragraph pages: %s',
+  async (mode) => {
+    const batch = mode === 'batch'
+    const pendingResults = batch ? false : mode
     const fixtures = Array.from({ length: 3 }, () => fixture())
     for (const f of fixtures) {
       f.originalPage.getTextContent.mockResolvedValue({ items: [{ ...f.item, str: 'cell' }] })
       f.targetPage.getTextContent.mockResolvedValue({ items: [{ ...f.item, str: 'cell' }] })
     }
+    if (batch)
+      fixtures[2].targetPage.getTextContent.mockResolvedValue({ items: [fixtures[2].item] })
     const source = createPdfTranslationSource({
       ...fixtures[0].results.source,
       pages: Array.from({ length: 3 }, () => ({ width: 600, height: 800 })),
@@ -7827,6 +7831,22 @@ it.each([false, true, 'automatic', 'automatic-cache'] as const)(
       }
     )
     await waitFor(() => expect(hook.result.current.state.status).toBe('ready'))
+    if (batch) {
+      expect(hook.result.current.isCurrent).toBe(true)
+      expect(hook.result.current.updateAvailable).toBe(false)
+      expect(hook.result.current.unfilledUnitIds).toEqual(['page-1', 'page-2'])
+      for (const f of fixtures.slice(0, 2))
+        f.targetPage.getTextContent.mockResolvedValue({ items: [f.item] })
+      act(() => hook.result.current.refresh())
+      await waitFor(() => expect(generatePdf).toHaveBeenCalledTimes(2))
+      await waitFor(() => expect(hook.result.current.unfilledUnitIds).toEqual([]))
+      expect(generatePdf.mock.calls[1][0]).toMatchObject({
+        incremental: { pageNumbers: [1, 2] },
+        units: results.units.map(({ translation }) => expect.objectContaining({ translation }))
+      })
+      expect(fixtures[2].targetPage.getTextContent).toHaveBeenCalledTimes(1)
+      return
+    }
     expect(hook.result.current.unfilledUnitIds).toEqual(
       pendingResults ? ['page-1', 'page-2'] : ['page-1', 'page-2', 'page-3']
     )

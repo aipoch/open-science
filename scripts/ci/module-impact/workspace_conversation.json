@@ -21,6 +21,8 @@
     "src/renderer/src/pages/workspace/ConversationExportDialog.tsx",
     "src/renderer/src/pages/workspace/ConversationPanel.interaction.test.tsx",
     "src/renderer/src/pages/workspace/ConversationPanel.tsx",
+    "src/renderer/src/pages/workspace/dictation/ComposerDictation.test.tsx",
+    "src/renderer/src/pages/workspace/dictation/ComposerDictation.tsx",
     "src/renderer/src/pages/workspace/EditMessageConfirmDialog.render.test.tsx",
     "src/renderer/src/pages/workspace/EditMessageConfirmDialog.tsx",
     "src/renderer/src/pages/workspace/EmptyConversationBanner.interaction.test.tsx",
@@ -55,6 +57,8 @@
     "src/renderer/src/pages/workspace/WorkspaceMessageScroller.interaction.test.tsx",
     "src/renderer/src/pages/workspace/WorkspaceMessageScroller.render.test.tsx",
     "src/renderer/src/pages/workspace/WorkspaceMessageScroller.tsx",
+    "src/renderer/src/pages/workspace/workspace-window-find.test.ts",
+    "src/renderer/src/pages/workspace/workspace-window-find.ts",
     "src/renderer/src/pages/workspace/WorkspaceSkillActivityRow.tsx",
     "src/renderer/src/pages/workspace/WorkspaceSubagentMessageRow.test.tsx",
     "src/renderer/src/pages/workspace/WorkspaceSubagentMessageRow.tsx",
@@ -126,6 +130,7 @@
   "consumerModules": [],
   "testFiles": {
     "owner": [
+      "src/renderer/src/pages/workspace/dictation/ComposerDictation.test.tsx",
       "src/renderer/src/lib/composer-notice/catalog.test.ts",
       "src/renderer/src/pages/workspace/ArtifactProvenanceMessages.integration.test.tsx",
       "src/renderer/src/pages/workspace/ComposerAgentControlsMenu.interaction.test.tsx",
@@ -155,6 +160,7 @@
       "src/renderer/src/pages/workspace/WorkspaceMessageScroller.annotations.test.tsx",
       "src/renderer/src/pages/workspace/WorkspaceMessageScroller.interaction.test.tsx",
       "src/renderer/src/pages/workspace/WorkspaceMessageScroller.render.test.tsx",
+      "src/renderer/src/pages/workspace/workspace-window-find.test.ts",
       "src/renderer/src/pages/workspace/WorkspaceSubagentMessageRow.test.tsx",
       "src/renderer/src/pages/workspace/agent-authentication-error.test.ts",
       "src/renderer/src/pages/workspace/message-draft-keyboard.test.ts",
