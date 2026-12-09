@@ -22,6 +22,7 @@ import {
   createUploadVersionReference,
   imageAttachmentMimeType,
   PENDING_UPLOAD_SESSION_ID,
+  uploadIdentityKey,
   type UploadedAttachment
 } from '../../shared/uploads'
 import {
@@ -442,7 +443,7 @@ class AcpPromptContentOwner {
           if (!resolved) continue
 
           if (resolved.unreadableImage && index >= input.historyUploads.length) {
-            const identity = `${resolved.attachment.id}\u0000${resolved.attachment.versionId ?? ''}`
+            const identity = uploadIdentityKey(resolved.attachment)
             unreadableUploads.set(identity, {
               id: resolved.attachment.id,
               ...(resolved.attachment.versionId ? { versionId: resolved.attachment.versionId } : {})

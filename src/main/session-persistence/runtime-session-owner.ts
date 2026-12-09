@@ -29,6 +29,7 @@ import {
 } from '../../shared/session-persistence'
 import type { AgentFrameworkId } from '../../shared/settings'
 import { DelegationSettlementAdmissionError } from '../../shared/task-continuation'
+import { uploadIdentityKey } from '../../shared/uploads'
 import { matchPlanDelivery } from '../session-plan/plan-delivery'
 import type { RuntimeSessionMutationOptions } from './runtime-session-mutation'
 
@@ -756,9 +757,7 @@ export class RuntimeSessionOwner {
     promptMessageId: string
     uploads: ReadonlyArray<Readonly<{ id: string; versionId?: string }>>
   }): Promise<void> {
-    const identities = new Set(
-      input.uploads.map((upload) => `${upload.id}\u0000${upload.versionId ?? ''}`)
-    )
+    const identities = new Set(input.uploads.map(uploadIdentityKey))
     if (identities.size === 0) return
     const scope: RuntimeSessionTurnScope = {
       projectId: input.projectId,
@@ -776,7 +775,7 @@ export class RuntimeSessionOwner {
     ): Message => {
       if (message.id !== input.promptMessageId) return message
       const matches = (upload: { id: string; versionId?: string }): boolean =>
-        identities.has(`${upload.id}\u0000${upload.versionId ?? ''}`)
+        identities.has(uploadIdentityKey(upload))
       if (!message.uploads?.some(matches)) return message
       return {
         ...message,

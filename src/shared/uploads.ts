@@ -155,6 +155,11 @@ export type PersistedUploadedAttachment = {
   imageUnreadable?: true
 }
 
+// A prepared prompt upload and a Message attachment are the same file only when both the logical
+// upload id and the immutable content version match. A newer Version must never inherit a warning.
+export const uploadIdentityKey = (upload: Readonly<{ id: string; versionId?: string }>): string =>
+  `${upload.id}\u0000${upload.versionId ?? ''}`
+
 export const toPersistedUploadedAttachment = (
   attachment: UploadedAttachment
 ): PersistedUploadedAttachment => ({
