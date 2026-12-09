@@ -7,13 +7,29 @@ import {
   readBoundedJsonBody,
   ResourceBudgetExceededError
 } from '../resource-budget'
-const replInput = z
-  .object({
-    code: z.string(),
-    background: z.boolean().optional(),
-    timeoutMs: z.number().int().positive().optional()
-  })
-  .strict()
+const notebookArguments = z.record(z.string(), z.unknown())
+const notebookApprovalTools = new Set([
+  'notebook_execute',
+  'repl_execute',
+  'bash_execute',
+  'request_network_access',
+  'notebook_bind_runtime',
+  'notebook_switch_runtime',
+  'notebook_restart',
+  'notebook_shutdown',
+  'manage_packages',
+  'manage_environments',
+  'remember_memory',
+  'wsl_setup_install_platform',
+  'wsl_setup_install_recommended_distro',
+  'wsl_setup_select_profile',
+  'wsl_setup_open_terminal'
+])
+const notebookProviderAuthorizationTools = new Set([
+  'notebook_execute',
+  'repl_execute',
+  'bash_execute'
+])
 
 const invocation = z
   .object({
@@ -31,7 +47,7 @@ type Turn = {
   promptMessageId: string
   client: Pick<Client, 'callTool' | 'listTools'>
   catalog?: Promise<Set<string>>
-  pending: Map<string, { tool: string; arguments: z.infer<typeof replInput> } | 'waiting' | 'spent'>
+  pending: Map<string, { tool: string; arguments: Record<string, unknown> } | 'waiting' | 'spent'>
   lifetime: AbortController
 }
 
@@ -152,19 +168,24 @@ export class OpenCodeNotebookRoute {
     },
     invocationId: string | undefined
   ): void {
-    if (!invocationId || approval.method !== 'executeControl') return
+    if (!invocationId || !['executeControl', 'execute', 'executeShell'].includes(approval.method))
+      return
     const turn = Array.from(this.turns.values()).find(
       (candidate) => candidate.sessionId === approval.sessionId
     )
-    if (
-      !turn ||
-      turn.promptMessageId !== approval.promptMessageId ||
-      turn.pending.get(approval.toolCallId) !== 'waiting'
-    )
-      return
-    const input = replInput.safeParse(approval.executionInput)
-    if (input.success)
-      turn.pending.set(approval.toolCallId, { tool: 'repl_execute', arguments: input.data })
+    const pending = turn?.pending.get(approval.toolCallId)
+    if (!turn || turn.promptMessageId !== approval.promptMessageId || !pending) return
+    const tool =
+      approval.method === 'executeControl'
+        ? 'repl_execute'
+        : approval.method === 'execute'
+          ? 'notebook_execute'
+          : approval.method === 'executeShell'
+            ? 'bash_execute'
+            : undefined
+    if (!tool) return
+    const input = notebookArguments.safeParse(approval.executionInput)
+    if (input.success) turn.pending.set(approval.toolCallId, { tool, arguments: input.data })
   }
 
   close(): void {
@@ -206,10 +227,17 @@ export class OpenCodeNotebookRoute {
         response.destroyed
       )
         return reply(response, 404, { error: 'Notebook tool unavailable.' })
-      if (tool === 'repl_execute') {
+      if (notebookApprovalTools.has(tool)) {
         if (turn.pending.has(callID))
           return reply(response, 409, { error: 'Call already pending.' })
-        turn.pending.set(callID, 'waiting')
+        const argumentsResult = notebookArguments.safeParse(input)
+        if (!argumentsResult.success) return reply(response, 400, { error: 'Invalid arguments.' })
+        turn.pending.set(
+          callID,
+          notebookProviderAuthorizationTools.has(tool)
+            ? 'waiting'
+            : { tool, arguments: argumentsResult.data }
+        )
         return reply(response, 200, { turn: turn.id })
       }
       return this.callTool(turn, response, callID, tool, input)

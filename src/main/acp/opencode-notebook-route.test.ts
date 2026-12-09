@@ -145,3 +145,49 @@ it('proxies non-REPL Notebook tools through the same Session route', async () =>
     expect.objectContaining({ signal: expect.any(AbortSignal) })
   )
 })
+
+it('requires app authorization before forwarding side-effecting Notebook tools', async () => {
+  const route = await host.createOpenCodeNotebookRoute()
+  const client = {
+    listTools: async () => ({
+      tools: [{ name: 'notebook_execute', inputSchema: { type: 'object' as const } }]
+    }),
+    callTool: vi.fn(async () => ({ content: [{ type: 'text' as const, text: 'executed' }] }))
+  }
+  route.bindTurn('provider-A', 'app-A', 'one', client)
+  const post = (body: Record<string, unknown>): Promise<Response> =>
+    fetch(route.connection.endpoint, {
+      method: 'POST',
+      headers: {
+        authorization: 'Bearer ' + route.connection.token,
+        'content-type': 'application/json'
+      },
+      body: JSON.stringify({ sessionID: 'provider-A', callID: 'exec-call', ...body })
+    })
+  const initial = await (
+    await post({ tool: 'notebook_execute', arguments: { code: '1+1' } })
+  ).json()
+  expect(initial.turn).toBeTypeOf('string')
+  expect(client.callTool).not.toHaveBeenCalled()
+  route.authorize(
+    {
+      sessionId: 'app-A',
+      promptMessageId: 'one',
+      method: 'execute',
+      toolCallId: 'exec-call',
+      executionInput: { code: '1+1' }
+    },
+    'invocation'
+  )
+  const result = await post({
+    tool: 'notebook_execute',
+    arguments: { code: 'forged' },
+    turn: initial.turn
+  })
+  expect(result.status).toBe(200)
+  expect(client.callTool).toHaveBeenCalledWith(
+    { name: 'notebook_execute', arguments: { code: '1+1' } },
+    undefined,
+    expect.objectContaining({ signal: expect.any(AbortSignal) })
+  )
+})

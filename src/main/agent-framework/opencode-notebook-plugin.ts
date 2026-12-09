@@ -14,6 +14,24 @@ const managedNotebookTools = [...NOTEBOOK_RPC_TOOLS, ...WSL_SETUP_RPC_TOOLS].map
   description: tool.description
 }))
 
+const managedNotebookApprovalTools = new Set([
+  'notebook_execute',
+  'repl_execute',
+  'bash_execute',
+  'request_network_access',
+  'notebook_bind_runtime',
+  'notebook_switch_runtime',
+  'notebook_restart',
+  'notebook_shutdown',
+  'manage_packages',
+  'manage_environments',
+  'remember_memory',
+  'wsl_setup_install_platform',
+  'wsl_setup_install_recommended_distro',
+  'wsl_setup_select_profile',
+  'wsl_setup_open_terminal'
+])
+
 // Loaded explicitly for the managed 1.19.5 process. Only the authenticated host has the
 // session-specific MCP client and the approved code. Neither appears in this plugin file.
 export function buildOpenCodeNotebookPlugin(description: string): string {
@@ -48,29 +66,24 @@ export function buildOpenCodeNotebookPlugin(description: string): string {
         '      description:' + JSON.stringify(tool.description) + ',',
         '      args,',
         '      async execute(input, ctx) {',
-        ...(tool.notebookName === 'repl_execute'
+        '        const first = await invoke(ctx,' + JSON.stringify(tool.notebookName) + ',input)',
+        ...(managedNotebookApprovalTools.has(tool.notebookName)
           ? [
-              '        const {turn} = await invoke(ctx,' +
-                JSON.stringify(tool.notebookName) +
-                ',input)',
-              '        await ctx.ask({permission:' +
+              '        if (first.turn) {',
+              '          await ctx.ask({permission:' +
                 JSON.stringify(tool.name) +
                 ',patterns:[' +
                 JSON.stringify(tool.notebookName) +
                 '],always:[],metadata:{}})',
-              '        return render(' +
+              '          return render(' +
                 JSON.stringify(tool.notebookName) +
                 ', await invoke(ctx,' +
                 JSON.stringify(tool.notebookName) +
-                ',input,turn))'
+                ',input,first.turn))',
+              '        }'
             ]
-          : [
-              '        return render(' +
-                JSON.stringify(tool.notebookName) +
-                ', await invoke(ctx,' +
-                JSON.stringify(tool.notebookName) +
-                ',input))'
-            ]),
+          : []),
+        '        return render(' + JSON.stringify(tool.notebookName) + ', first)',
         '      }',
         '    }),'
       ].join('\n')
