@@ -1338,6 +1338,70 @@ describe('standalone session capability journeys', () => {
     await session.dispose()
   })
 
+  it('updates the previous checkpoint once per request across consecutive automatic compactions', async () => {
+    const previous = summaryText('Retain decision D-42 and the rejected option.')
+    const updated = summaryText('Retain decision D-42 and the rejected option. Added result R-27.')
+    const summarize = vi.fn((_request: ModelRequest, index: number): ModelEvent[] => {
+      if (index === 0) return [done(previous)]
+      if (index === 1) return []
+      return [done(`\`\`\`markdown\n${updated}\n</previous-summary>\n\`\`\``)]
+    })
+    const replies = [
+      'Initial evidence. '.repeat(100),
+      'New result R-27. ' + 'Additional evidence. '.repeat(100),
+      'Continued after both compactions.'
+    ]
+    const session = await openAgentSession(
+      options({
+        model: model((_request, index) => [done(replies[index])]),
+        compaction: {
+          model: model(summarize, 'summary'),
+          inputBudget: 900,
+          keepRecentItems: 1,
+          keepRecentTokens: 1,
+          measure: (request) => JSON.stringify(request.messages).length,
+          maxOutputTokens: 80
+        }
+      })
+    )
+    try {
+      expect(await session.prompt(text('Record the initial decision.'))).toBe('complete')
+      expect(await session.prompt(text('Gather new evidence.'))).toBe('complete')
+      expect(await session.prompt(text('Continue from those results.'))).toBe('complete')
+
+      expect(summarize).toHaveBeenCalledTimes(3)
+      const [first, update, retry] = summarize.mock.calls.map(([request]) => request)
+      expect(first.messages.at(-1)?.content).toEqual(
+        text(expect.stringContaining('Build the initial checkpoint'))
+      )
+      expect(JSON.stringify(first.messages)).not.toContain('<previous-summary>')
+      expect(update.messages[0]).toMatchObject({
+        role: 'user',
+        content: text(`<previous-summary>\n${previous}\n</previous-summary>`)
+      })
+      expect(JSON.stringify(update.messages).match(/Retain decision D-42/g)).toHaveLength(1)
+      expect(JSON.stringify(update.messages.slice(1, -1))).toContain('New result R-27.')
+      expect(update.messages.at(-1)?.content).toEqual(
+        text(
+          expect.stringContaining('Update the existing checkpoint in the previous-summary block')
+        )
+      )
+      expect(retry.messages.slice(0, -1)).toEqual(update.messages.slice(0, -1))
+      expect(retry.messages.at(-1)?.content).toEqual(
+        text(
+          expect.stringContaining('Update the existing checkpoint in the previous-summary block')
+        )
+      )
+      const state = await session.snapshot()
+      expect(state.compactions.map(({ summary }) => summary.content)).toEqual([
+        text(previous),
+        text(updated)
+      ])
+    } finally {
+      await session.dispose()
+    }
+  })
+
   it('recovers using the previous checkpoint, historical instruction, and exact tool receipt', async () => {
     const store = createMemoryAgentStore()
     const execute = vi.fn(async () => ({ content: text('exact stored result') }))

@@ -547,6 +547,11 @@ export function createHarnessAcpAgent(
         16_384,
         Math.floor(config.contextWindow / 4)
       )
+      const summaryTarget = Math.min(
+        8192,
+        summaryCeiling,
+        Math.max(2048, Math.floor(config.contextWindow * 0.1) + outputReserve)
+      )
       const clearing = createToolResultClearing(inputBudget, meter)
       let overflow = false
       let summarizing = false
@@ -823,10 +828,10 @@ export function createHarnessAcpAgent(
         compaction: {
           inputBudget,
           keepRecentItems: 1,
-          maxOutputTokens: Math.min(2048, summaryCeiling),
+          maxOutputTokens: summaryTarget,
+          availableOutputTokens: (request) => target.contextWindow - meter.measure(request),
           model: compactionModel,
-          retryMaxOutputTokens: (request) =>
-            Math.min(summaryCeiling, target.contextWindow - meter.measure(request)),
+          retryMaxOutputTokens: summaryCeiling,
           measure: meter.measure,
           admit: (request) => {
             if (meter.measure(request) + request.maxOutputTokens > target.contextWindow)

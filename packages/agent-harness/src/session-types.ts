@@ -203,6 +203,8 @@ export type AutomaticCompactionOptions = {
   keepRecentTokens?: number
   measure(request: ModelRequest): number
   maxOutputTokens: number
+  /** Remaining output tokens for the complete summary request, before admission. */
+  availableOutputTokens?: (request: ModelRequest) => number
   /** Optional adapter used only for summary requests. */
   model?: AgentModel
   /** An expanded budget for one retry after truncation, measured against the retry request. */

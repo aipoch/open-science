@@ -184,7 +184,7 @@ it.each([
   async (outcome) => {
     const managed = await mcpServer()
     const reasoning = 'prior-provider-thinking'
-    const largeWindow = outcome === 'recovered'
+    const largeWindow = outcome === 'recovered' || outcome === 'truncated twice'
     const image = Buffer.from('historical-compaction-image').toString('base64')
     let seeded = false
     let summaries = 0
@@ -297,12 +297,12 @@ it.each([
     const response = await prompt(f.connection, sessionId, 'Continue the task.')
     expect(response.stopReason).toBe('end_turn')
     const expectedBudgets = {
-      recovered: [2048, 16_384],
+      recovered: [8192, 16_384],
       capped: [2048],
-      'truncated twice': [2048, 4096],
-      'missing finish': [2048, 2048],
-      'rejected parameters': [2048, 2048],
-      'rejected payload': [2048]
+      'truncated twice': [8192, 16_384],
+      'missing finish': [4096, 4096],
+      'rejected parameters': [4096, 4096],
+      'rejected payload': [4096]
     }[outcome]
     const fallbackReason = {
       recovered: undefined,
@@ -318,7 +318,7 @@ it.each([
     })
     const facts = await usage.finalize({ response })
     if (outcome === 'recovered')
-      expect(facts).toMatchObject({ modelTurnCount: 4, turnUsage: { outputTokens: 2078 } })
+      expect(facts).toMatchObject({ modelTurnCount: 4, turnUsage: { outputTokens: 8222 } })
     if (outcome === 'missing finish' || outcome === 'rejected payload') {
       expect(facts.modelCalls).toHaveLength(2)
       expect(facts.turnUsage).toBeUndefined()
@@ -348,6 +348,11 @@ it.each([
     if (fallbackReason)
       expect(JSON.stringify(state.compactions)).toContain('Automatic fallback checkpoint')
     const summaryReceipts = state.requests.filter((request) => request.purpose === 'compaction')
+    if (outcome === 'recovered')
+      expect(summaryReceipts[0]).toMatchObject({
+        status: 'failed',
+        usage: { inputTokens: 100, outputTokens: 8192 }
+      })
     expect(summaryReceipts.map(({ status }) => status)).toEqual(
       outcome === 'rejected parameters'
         ? ['completed']
@@ -372,6 +377,75 @@ it.each([
         })
       }
     ])
+  }
+)
+
+it.each([
+  { historyBytes: 104_000, hasRoom: true },
+  { historyBytes: 132_000, hasRoom: false }
+])(
+  'budgets an automatic summary in a 32k window with $historyBytes history bytes',
+  async ({ historyBytes, hasRoom }) => {
+    const checkpoint =
+      '## Goal\nContinue.\n## Progress\nHistory reviewed.\n## Evidence\nRetained.\n## Next\nAnswer.'
+    const model = await modelServer((body, response) => {
+      const tail = String(body.messages.at(-1)?.content)
+      finish(
+        response,
+        tail.startsWith('Create a compact continuation checkpoint') ? checkpoint : 'answer'
+      )
+    })
+    const seed = await fixture(model.endpoint, undefined, true, 65_536)
+    const { sessionId } = await seed.connection.agent.request(acp.methods.agent.session.new, {
+      cwd: seed.directory,
+      mcpServers: []
+    })
+    expect((await prompt(seed.connection, sessionId, 'x'.repeat(historyBytes))).stopReason).toBe(
+      'end_turn'
+    )
+    expect((await prompt(seed.connection, sessionId, 'r'.repeat(24_000))).stopReason).toBe(
+      'end_turn'
+    )
+    await seed.connection.agent.request(acp.methods.agent.session.close, { sessionId })
+    const f = await fixture(model.endpoint, seed.directory, true, 32_768)
+    await f.connection.agent.request(acp.methods.agent.session.resume, {
+      sessionId,
+      cwd: f.directory,
+      mcpServers: []
+    })
+
+    const start = model.requests.length
+    expect((await prompt(f.connection, sessionId, 'Continue the task.')).stopReason).toBe(
+      'end_turn'
+    )
+    const requests = model.requests.slice(start)
+    expect(requests).toHaveLength(hasRoom ? 2 : 1)
+    if (hasRoom) {
+      expect(requests[0].messages.at(-1)?.content).toContain(
+        'Create a compact continuation checkpoint'
+      )
+      expect(requests[0].max_tokens).toBeGreaterThan(0)
+      expect(requests[0].max_tokens).toBeLessThan(7372)
+    } else {
+      expect(f.updates.map(({ update }) => update._meta?.contextCompaction)).toContainEqual(
+        expect.objectContaining({
+          fallback: { kind: 'extractive', reason: 'input-budget' }
+        })
+      )
+    }
+    expect(requests.at(-1)?.messages).toContainEqual(
+      expect.objectContaining({
+        content: hasRoom ? checkpoint : expect.stringContaining('Automatic fallback checkpoint')
+      })
+    )
+
+    const state = await createJournalAgentStore({
+      directory: join(f.directory, 'checkpoints')
+    }).load(sessionId)
+    expect(state?.compactions).toHaveLength(1)
+    expect(state?.requests.filter(({ purpose }) => purpose === 'compaction')).toMatchObject(
+      hasRoom ? [{ status: 'completed' }] : []
+    )
   }
 )
 
