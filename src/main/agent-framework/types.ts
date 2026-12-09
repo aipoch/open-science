@@ -21,6 +21,7 @@ import type { ResolvedProvider } from '../settings/provider-env'
 import type {
   ResponsesConnection,
   ResponsesModelTarget,
+  ResponsesReplayOwner,
   ResponsesSkillCandidate,
   ResponsesSkillInput
 } from '../settings/responses-transport-contract'
@@ -422,9 +423,11 @@ export type ResolvedAgentBackend = {
     registerMcpSession?: (
       promptCacheKey: string,
       namespacedTools: ResponsesNamespacedTool[],
-      namespaces?: readonly string[]
+      namespaces?: readonly string[],
+      owner?: ResponsesReplayOwner
     ) => void
     unregisterMcpSession?: (promptCacheKey: string) => boolean
+    canResumeReasoning?: (promptCacheKey: string, owner: ResponsesReplayOwner) => boolean
     // Updates the concrete effort on this runtime's own bridged provider/model. Keeping it on the
     // lease prevents an active-model value from leaking into bridges owned by retiring generations.
     setReasoningEffort?: (effort?: ModelReasoningEffort) => void

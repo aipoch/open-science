@@ -625,6 +625,52 @@ ${fixtureSource}`
     await expect(stat(stalePath)).resolves.toBeDefined()
   })
 
+  it.each([
+    { name: 'NODE_OPTIONS', packaged: true },
+    { name: 'Node_Options', packaged: true },
+    { name: 'NODE_OPTIONS', packaged: false }
+  ])(
+    'applies the Node options policy for $name with packaged=$packaged',
+    async ({ name, packaged }) => {
+      const root = await mkdtemp(join(tmpdir(), 'desktop-launch-node-options-'))
+      roots.push(root)
+      const entry = join(root, 'fixture.cjs')
+      await writeFile(
+        entry,
+        `const optionsKeys = Object.keys(process.env).filter((name) => name.toUpperCase() === 'NODE_OPTIONS');
+require('node:fs').writeFileSync(
+  require('node:path').join(process.env.OPEN_SCIENCE_CONFIG_ROOT, 'node-options-observed.json'),
+  JSON.stringify(optionsKeys)
+);
+${fixtureSource}`
+      )
+      const previous = Object.entries(process.env).filter(
+        ([key]) => key.toUpperCase() === 'NODE_OPTIONS'
+      )
+      for (const [key] of previous) delete process.env[key]
+      process.env[name] = '--stack-trace-limit=17'
+      try {
+        await startOrAttachDesktopBackend({
+          configRoot: root,
+          profilePath: join(root, 'profile'),
+          version: 'test',
+          command: process.execPath,
+          entry,
+          packaged,
+          timeoutMs: 10000
+        })
+      } finally {
+        delete process.env[name]
+        for (const [key, value] of previous) {
+          if (value !== undefined) process.env[key] = value
+        }
+      }
+      expect(JSON.parse(await readFile(join(root, 'node-options-observed.json'), 'utf8'))).toEqual(
+        packaged ? [] : [name]
+      )
+    }
+  )
+
   it('removes a credential snapshot when startup fails before publishing an endpoint', async () => {
     const root = await mkdtemp(join(tmpdir(), 'desktop-launch-inventory-failure-'))
     roots.push(root)

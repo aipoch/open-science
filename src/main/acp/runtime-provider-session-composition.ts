@@ -162,6 +162,8 @@ const composeAcpRuntimeProviderSessionOwners = (
     ensureConnected,
     assertCurrentConnection,
     assertResumeAllowed: options.spawnAgent ? undefined : assertMainAgentSessionResumeAllowed,
+    hasBridgeReasoningCheckpoint: (connection, providerSessionId, owner) =>
+      base.connectionResources.hasBridgeReasoningCheckpoint(connection, providerSessionId, owner),
     disconnectTimedOutConnection: async () => {
       if (session.sessionRegistry.entries(true).length === 0) {
         await lifecycle.connectionClose.disconnect(false)

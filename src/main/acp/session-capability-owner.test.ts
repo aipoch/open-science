@@ -1350,7 +1350,8 @@ describe('ACP session capability owner', () => {
       expect(registerBridgeMcpSession).toHaveBeenLastCalledWith(
         'provider-2',
         replacement.bridgeMcpTools,
-        expect.arrayContaining(['mcp__open_science_images'])
+        expect.arrayContaining(['mcp__open_science_images']),
+        { projectId: 'project', sessionId: 'session-images' }
       )
       expect(unregisterBridgeMcpSession).toHaveBeenCalledWith('provider-1')
       owner.revokeSession('session-images')
@@ -2653,7 +2654,8 @@ describe('ACP session capability owner', () => {
       2,
       'provider-session-2',
       expect.any(Array),
-      expect.arrayContaining(['mcp__open_science_skills'])
+      expect.arrayContaining(['mcp__open_science_skills']),
+      { projectId: 'project', sessionId: 'session-1' }
     )
   })
 
@@ -2734,7 +2736,8 @@ describe('ACP session capability owner', () => {
     expect(registerBridgeMcpSession).toHaveBeenLastCalledWith(
       'provider-session-2',
       replacement.bridgeMcpTools,
-      expect.arrayContaining(['mcp__open_science_skills'])
+      expect.arrayContaining(['mcp__open_science_skills']),
+      { projectId: 'project', sessionId: 'session-1' }
     )
     owner.dispose()
   })

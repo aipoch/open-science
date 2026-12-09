@@ -13,6 +13,9 @@ import {
   ResponsesProtocolError
 } from './response'
 import type { ResponsesNamespacedTool } from './types'
+
+export type ReplayReply = { reasoning: string; callIds: string[]; messageId?: string }
+
 // Provider protocol objects are validated while each supported field is consumed.
 // eslint-disable-next-line @typescript-eslint/no-explicit-any
 type JsonObject = Record<string, any>
@@ -23,10 +26,7 @@ export function createResponseStreamState(
 ): {
   drain(): JsonObject[]
   consume(chunk: JsonObject): void
-  finish(
-    error: unknown,
-    sawDone: boolean
-  ): { reasoning: string; callIds: string[]; messageId?: string } | undefined
+  finish(error: unknown, sawDone: boolean): { reply: ReplayReply; completed: boolean } | undefined
 } {
   let events: JsonObject[] = []
   const emit = (type: string, sequence: number, fields: JsonObject = {}): void => {
@@ -273,9 +273,12 @@ export function createResponseStreamState(
 
       if (status === 'failed') return undefined
       return {
-        reasoning,
-        callIds: toolCalls.map((item) => String(item.call_id)),
-        ...(textItem ? { messageId: String(textItem.id) } : {})
+        completed: status === 'completed',
+        reply: {
+          reasoning,
+          callIds: toolCalls.map((item) => String(item.call_id)),
+          ...(textItem ? { messageId: String(textItem.id) } : {})
+        }
       }
     }
   }

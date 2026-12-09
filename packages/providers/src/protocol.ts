@@ -15,6 +15,7 @@ export {
 } from './protocols/reasoning'
 export type { ChatReasoningTransport } from './protocols/reasoning'
 export { createResponsesAdapter, convertResponsesRequest } from './responses/adapter'
+export type { ResponsesReasoningSnapshot } from './responses/replay'
 export type {
   ResponsesAdapterOptions,
   ResponsesTurnInput,
