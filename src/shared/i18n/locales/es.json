@@ -6250,6 +6250,7 @@
     "Required to preserve research evidence. These files cannot be excluded.": "Necesarios para preservar la evidencia de investigación. Estos archivos no se pueden excluir.",
     "Other files": "Otros archivos",
     "Drop one .science file at a time. No files were added.": "Arrastre un solo archivo .science a la vez. No se ha añadido ningún archivo.",
+    "Paste one .science file at a time. No files were added.": "Pegue un solo archivo .science a la vez. No se ha añadido ningún archivo.",
     "This Project is unavailable for import.": "No se puede importar a este proyecto en este momento.",
     "Drop a .science file to import into “{{project}}”": "Arrastre un archivo .science para importarlo a «{{project}}»",
     "Import previous research": "Importar investigación anterior",

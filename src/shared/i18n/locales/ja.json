@@ -5932,6 +5932,7 @@
     "Required to preserve research evidence. These files cannot be excluded.": "研究の証拠を保持するために必要です。これらのファイルは除外できません。",
     "Other files": "その他のファイル",
     "Drop one .science file at a time. No files were added.": ".science ファイルは一度に1つドロップしてください。ファイルは追加されていません。",
+    "Paste one .science file at a time. No files were added.": ".science ファイルは一度に1つ貼り付けてください。ファイルは追加されていません。",
     "This Project is unavailable for import.": "このプロジェクトには現在インポートできません。",
     "Drop a .science file to import into “{{project}}”": "「{{project}}」にインポートする .science ファイルをドロップ",
     "Import previous research": "以前の研究をインポート",
