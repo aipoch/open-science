@@ -20,10 +20,14 @@ export type TeamLiteratureRequestInput = WithoutConnectionKey<TeamLiteratureRequ
 
 type TeamResourcesSynced = TeamLiteratureResponse['syncTeamResources']
 
-// 同一连接只同步一次远端期刊与引用样式，避免每个挂载点重复下载。
+// 同一连接共享当前资源清单的同步请求。
 const resourceSyncs = new Map<
   string,
-  { request: Promise<TeamLiteratureResult<TeamResourcesSynced>>; finished?: boolean }
+  {
+    manifest: string
+    request: Promise<TeamLiteratureResult<TeamResourcesSynced>>
+    finished?: boolean
+  }
 >()
 const useTeamSummary = create<{
   connectionKey?: string
@@ -51,6 +55,7 @@ export type TeamLiteratureController = {
   summary: TeamLiteratureSummary | undefined
   summaryLoading: boolean
   summaryError: TeamLiteratureErrorCode | undefined
+  resourceError?: TeamLiteratureErrorCode
   status: TeamLibraryStatus
   syncedResources: TeamResourcesSynced | undefined
   refreshSummary: () => Promise<TeamLiteratureSummary | undefined>
@@ -121,6 +126,10 @@ export function teamErrorMessage(t: TFunction, code: TeamLiteratureErrorCode | '
       return t('This file is too large for the team library.')
     case 'REVISION_CONFLICT':
       return t('This item changed on the team server. Reload it and review the latest version.')
+    case 'LITERATURE_AMBIGUOUS_MATCH':
+      return t(
+        'Multiple team references match these identifiers. Review the duplicates before sharing.'
+      )
     case 'COLLECTION_NAME_CONFLICT':
       return t('A team collection with this name already exists.')
     case 'STYLE_ID_CONFLICT':
@@ -178,6 +187,7 @@ export function useTeamLiterature(options?: {
   const connection = useTeamConnection()
   const { connectionKey, isAuthenticated, summary, summaryError } = connection
   const [syncing, setSyncing] = useState(false)
+  const [resourceError, setResourceError] = useState<TeamLiteratureErrorCode>()
   const [syncedResources, setSyncedResources] = useState<TeamResourcesSynced>()
   const generation = useRef(0)
   const optionsRef = useRef(options)
@@ -190,6 +200,7 @@ export function useTeamLiterature(options?: {
     // eslint-disable-next-line react-hooks/set-state-in-effect -- 切换连接时清空资源同步状态。
     setSyncedResources(undefined)
     setSyncing(false)
+    setResourceError(undefined)
   }, [connectionKey])
 
   const teamCommand = hostApi.literature.team
@@ -237,14 +248,21 @@ export function useTeamLiterature(options?: {
 
   useEffect(() => {
     if (!isAuthenticated || summary === undefined) return
-    const sync = resourceSyncs.get(connectionKey) ?? {
-      request: execute({ action: 'syncTeamResources' })
-    }
+    const manifest = JSON.stringify([
+      summary.journal_datasets.map(({ id, revision, sha256 }) => [id, revision, sha256]),
+      summary.citation_styles.map(({ id, sha256 }) => [id, sha256])
+    ])
+    const previous = resourceSyncs.get(connectionKey)
+    const sync =
+      previous?.manifest === manifest
+        ? previous
+        : { manifest, request: execute({ action: 'syncTeamResources' }) }
     if (sync.finished) return
     resourceSyncs.set(connectionKey, sync)
     let current = true
     // eslint-disable-next-line react-hooks/set-state-in-effect -- 资源同步开始时显示状态指示。
     setSyncing(true)
+    setResourceError(undefined)
     void sync.request.then((result) => {
       if (resourceSyncs.get(connectionKey) === sync) {
         if (result.ok) sync.finished = true
@@ -252,7 +270,11 @@ export function useTeamLiterature(options?: {
       }
       if (!current) return
       setSyncing(false)
-      if (!result.ok || resourceSyncs.get(connectionKey) !== sync) return
+      if (!result.ok) {
+        if (result.error !== 'cancelled') setResourceError(result.error)
+        return
+      }
+      if (resourceSyncs.get(connectionKey) !== sync) return
       setSyncedResources(result.data)
       optionsRef.current?.onResourcesSynced?.(result.data)
     })
@@ -278,6 +300,7 @@ export function useTeamLiterature(options?: {
     ...connection,
     status,
     syncedResources,
+    resourceError,
     refreshSummary,
     execute,
     errorMessage: (code) => teamErrorMessage(t, code)

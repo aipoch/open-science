@@ -62,6 +62,7 @@ export function JournalEntriesTable({
   setPageSize: React.Dispatch<React.SetStateAction<100 | 25 | 50>>
 }): React.JSX.Element | null {
   const { t } = useTranslation()
+  const readOnly = dataset?.scope === 'team'
   return dataset ? (
     <ActionMenuProvider>
       <div className="isolate flex min-h-0 flex-1 flex-col overflow-hidden rounded-xl border border-border-300/80 bg-bg-000">
@@ -70,7 +71,7 @@ export function JournalEntriesTable({
             className="w-full table-fixed text-left text-xs"
             style={{
               minWidth:
-                388 +
+                (readOnly ? 308 : 388) +
                 (identityColumns.issn ? 180 : 0) +
                 (identityColumns.externalIds ? 160 : 0) +
                 dataset.fields
@@ -99,7 +100,7 @@ export function JournalEntriesTable({
                     }}
                   />
                 ))}
-              <col style={{ width: 80 }} />
+              {!readOnly ? <col style={{ width: 80 }} /> : null}
             </colgroup>
             <thead className="sticky top-0 z-40 border-b border-border-300/80 bg-bg-200 text-xs font-medium text-muted-foreground">
               <tr>
@@ -174,6 +175,7 @@ export function JournalEntriesTable({
                             : undefined
                         }
                         disabled={busy || editing || Boolean(entryDraft)}
+                        readOnly={readOnly}
                         onSort={(nextDescending) => {
                           setSortField(field.id)
                           setDescending(nextDescending)
@@ -195,7 +197,9 @@ export function JournalEntriesTable({
                       />
                     </th>
                   ))}
-                <th className="sticky right-0 z-30 w-20 min-w-20 max-w-20 border-l border-transparent bg-bg-200 group-data-[overflow-right=true]/journal-scroll:border-border-300/60 px-2 py-2.5 text-right before:pointer-events-none before:absolute before:inset-y-0 before:right-full before:w-2 before:bg-linear-to-l before:from-foreground/5 before:to-transparent before:opacity-0 group-data-[overflow-right=true]/journal-scroll:before:opacity-100" />
+                {!readOnly ? (
+                  <th className="sticky right-0 z-30 w-20 min-w-20 max-w-20 border-l border-transparent bg-bg-200 group-data-[overflow-right=true]/journal-scroll:border-border-300/60 px-2 py-2.5 text-right before:pointer-events-none before:absolute before:inset-y-0 before:right-full before:w-2 before:bg-linear-to-l before:from-foreground/5 before:to-transparent before:opacity-0 group-data-[overflow-right=true]/journal-scroll:before:opacity-100" />
+                ) : null}
               </tr>
             </thead>
             <tbody className="divide-y divide-border-300/70">
@@ -207,7 +211,7 @@ export function JournalEntriesTable({
                   dataset={dataset}
                   showIssn={identityColumns.issn}
                   showExternalIds={identityColumns.externalIds}
-                  draft={entryDraft?.id === entry.id ? entryDraft : undefined}
+                  draft={!readOnly && entryDraft?.id === entry.id ? entryDraft : undefined}
                   disabled={busy || editing || Boolean(entryDraft)}
                   busy={busy}
                   saveDisabled={entryDraft?.id === entry.id && Boolean(remoteDatasets)}

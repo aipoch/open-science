@@ -327,3 +327,39 @@ it('shares the summary and discards a previous account response after switching'
     useSettingsStore.setState({ team })
   }
 })
+
+it('syncs resources uploaded after the client connected when the team is refreshed', async () => {
+  let remote = summary
+  const synced = { journalsSynced: 0, journalsRemoved: 0, stylesSynced: 0, stylesRemoved: 0 }
+  teamCommand.mockImplementation(async (request: { action: string }) =>
+    request.action === 'summary' ? { ok: true, data: { ...remote } } : { ok: true, data: synced }
+  )
+  const onResourcesSynced = vi.fn()
+  const { result } = renderHook(() => useTeamLiterature({ onResourcesSynced }))
+  await waitFor(() => expect(onResourcesSynced).toHaveBeenCalledTimes(1))
+
+  remote = {
+    ...summary,
+    citation_styles: [
+      {
+        id: 'style',
+        style_id: 'urn:style:uploaded',
+        title: 'Uploaded style',
+        summary: '',
+        rights: '',
+        sha256: 'a'.repeat(64),
+        size_bytes: 10,
+        created_at: row.item.created_at,
+        updated_at: row.item.updated_at
+      }
+    ]
+  }
+  await act(async () => {
+    await result.current.refreshSummary()
+  })
+  await waitFor(() => expect(onResourcesSynced).toHaveBeenCalledTimes(2))
+  await act(async () => {
+    await result.current.refreshSummary()
+  })
+  expect(onResourcesSynced).toHaveBeenCalledTimes(2)
+})

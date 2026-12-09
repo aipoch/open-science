@@ -222,6 +222,7 @@ export async function composeResearchCatalog({
     getStorageRoot: resolveDataRoot,
     literatureCatalog,
     journalAttributes,
+    citationStyles: literatureCitationStyles,
     contentRepository,
     onChanged: (kind) => {
       if (kind !== 'library') literatureCitationStyles.invalidateTeamStyles()

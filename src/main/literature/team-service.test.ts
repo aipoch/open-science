@@ -5,6 +5,7 @@ import { gzipSync } from 'node:zlib'
 import type { PrismaClient } from '@prisma/client'
 import { afterEach, describe, expect, it, vi } from 'vitest'
 import { literatureItemInputSchema } from '@aipoch/literature-library/contracts'
+import { LiteratureCitationStyleLibrary } from '@aipoch/literature-citations/styles'
 import type { TeamView } from '../../shared/team'
 import { buildTeamConnectionKey } from '../../shared/team-cases'
 import type {
@@ -119,6 +120,7 @@ async function fixture(
   service: TeamLiteratureService
   catalog: LiteratureCatalog
   journals: JournalAttributes
+  citationStyles: LiteratureCitationStyleLibrary
   contentRepository: ContentRepository
   changed: ReturnType<typeof vi.fn>
   changeView: (view: TeamView) => void
@@ -147,6 +149,9 @@ async function fixture(
     () => service.getActiveTeamScopeKey()
   )
   const changed = vi.fn()
+  const citationStyles = new LiteratureCitationStyleLibrary(join(root, 'local-styles'), {
+    getTeamStylesDir: () => service.getActiveTeamStylesDir()
+  })
   const service = new TeamLiteratureService({
     teamAccountOwner: {
       getView: () => view,
@@ -157,6 +162,7 @@ async function fixture(
     getStorageRoot: () => root,
     literatureCatalog: catalog,
     journalAttributes: journals,
+    citationStyles,
     contentRepository,
     onChanged: changed,
     download: (url, signal) => fetchTeamLiteratureBlob(url, signal, download)
@@ -172,6 +178,7 @@ async function fixture(
     service,
     catalog,
     journals,
+    citationStyles,
     contentRepository,
     changed,
     changeView: (next: TeamView) => {
@@ -348,6 +355,93 @@ describe('Team literature service', () => {
     expect(download).toHaveBeenCalledTimes(1)
   })
 
+  it.each([false, true])(
+    'keeps saved metadata when a shared item is reimported (permanent: %s)',
+    async (permanent) => {
+      const remote = detail()
+      const provider = { provider: 'pubmed', externalId: '12345', rawMetadata: {} }
+      const fetch: typeof globalThis.fetch = async (_url, init) => {
+        if (init?.method === 'POST') {
+          const payload = JSON.parse(String(init.body))
+          expect(payload.duplicate_policy).toBe('update-existing')
+          expect(payload.item).toMatchObject({
+            container_title: 'Journal of Testing',
+            issued_text: '2025-01-02',
+            creators: [
+              { creatorType: 'author', nameMode: 'person', givenName: 'Alex', familyName: 'Chen' }
+            ],
+            identifiers: expect.arrayContaining([
+              { scheme: 'pmid', value: '12345', isPrimary: true }
+            ]),
+            type_fields: { volume: '10' }
+          })
+          remote.item = {
+            ...remote.item,
+            ...payload.item,
+            collection_ids: [],
+            metadata_revision: 2
+          }
+          remote.sources = payload.sources
+          return json({ ...remote, reused: true, metadata_updated: true })
+        }
+        return json(remote)
+      }
+      const { catalog, service } = await fixture(fetch)
+      const previous = literatureItemInputSchema.parse({
+        itemType: 'journalArticle',
+        title: 'Test paper',
+        containerTitle: 'J Test',
+        identifiers: [{ scheme: 'doi', value: '10.1234/test' }]
+      })
+      const {
+        itemIds: [localItemId]
+      } = await catalog.importItems([previous])
+      const local = await catalog.get(localItemId)
+      if (!local) throw new Error('Original reference missing')
+      const corrected = literatureItemInputSchema.parse({
+        ...previous,
+        containerTitle: 'Journal of Testing',
+        issuedText: '2025-01-02',
+        issuedYear: 2025,
+        creators: [
+          { creatorType: 'author', nameMode: 'person', givenName: 'Alex', familyName: 'Chen' }
+        ],
+        identifiers: [...previous.identifiers, { scheme: 'pmid', value: '12345', isPrimary: true }],
+        typeFields: { volume: '10' }
+      })
+      const saved = await catalog.applyMetadata({
+        itemId: localItemId,
+        expectedMetadataRevision: local.metadataRevision,
+        item: corrected,
+        source: provider
+      })
+      await expect(
+        service.execute({
+          action: 'shareFromLocal',
+          localItemIds: [localItemId],
+          duplicatePolicy: 'update-existing'
+        })
+      ).resolves.toMatchObject({
+        ok: true,
+        data: { items: [{ remoteItemId: itemId, metadataUpdated: true }] }
+      })
+      await catalog.transact({
+        kind: 'set-item-lifecycle',
+        itemIds: [localItemId],
+        state: 'deleted'
+      })
+      if (permanent)
+        await catalog.transact({ kind: 'delete-items-permanently', itemIds: [localItemId] })
+      const imported = await service.execute({ action: 'materializeToLocal', itemId })
+      if (!imported.ok) throw new Error('Reimport failed: ' + imported.error)
+      expect(imported.data.localItemId).not.toBe(localItemId)
+      expect((await catalog.get(imported.data.localItemId))?.item).toEqual(saved.item)
+      expect(await catalog.sources(imported.data.localItemId)).toContainEqual(
+        expect.objectContaining(provider)
+      )
+    }
+  )
+
   it('rejects corrupt downloads without publishing a cache file and reuses only verified bytes', async () => {
     const remote = detail()
     const payload = 'Good bytes'
@@ -473,7 +567,11 @@ describe('Team literature service', () => {
       ...asset(bundle),
       ...timestampFields
     }
-    const content = '<style xmlns="http://purl.org/net/xbiblio/csl">test</style>'
+    const content = `<style xmlns="http://purl.org/net/xbiblio/csl" version="1.0" class="in-text">
+      <info><title>Style</title><id>https://example.test/style</id></info>
+      <citation><layout><text variable="citation-number"/></layout></citation>
+      <bibliography><layout><text variable="title"/></layout></bibliography>
+    </style>`
     const style = {
       id: 'style_001',
       style_id: 'https://example.test/style',
@@ -502,7 +600,7 @@ describe('Team literature service', () => {
     const download = vi
       .fn<typeof globalThis.fetch>()
       .mockImplementation(async () => new Response(new Uint8Array(bundle)))
-    const { service, journals, changeView, db } = await fixture(fetch, download)
+    const { service, journals, citationStyles, changeView, db } = await fixture(fetch, download)
     await expect(service.execute({ action: 'syncTeamResources' })).resolves.toEqual({
       ok: true,
       data: { journalsSynced: 1, journalsRemoved: 0, stylesSynced: 1, stylesRemoved: 0 }
@@ -517,8 +615,24 @@ describe('Team literature service', () => {
       data: { journalsSynced: 0, journalsRemoved: 0, stylesSynced: 0, stylesRemoved: 0 }
     })
     expect(download).toHaveBeenCalledTimes(1)
+    const journalCopy = { action: 'importJournalDatasetToLocal', remoteDatasetId: remoteJournal.id }
+    const firstCopy = await service.execute(journalCopy)
+    expect(firstCopy).toMatchObject({
+      ok: true,
+      data: { datasetId: expect.any(String), created: true }
+    })
+    if (!firstCopy.ok || !('datasetId' in firstCopy.data)) throw new Error('Journal copy failed')
+    await expect(service.execute(journalCopy)).resolves.toEqual({
+      ok: true,
+      data: { datasetId: firstCopy.data.datasetId, created: false }
+    })
+    await expect(
+      service.execute({ action: 'importCitationStyleToLocal', remoteStyleId: style.id })
+    ).resolves.toEqual({ ok: true, data: { styleId: 'custom:' + digest(content) } })
     changeView({ ...signedIn, orgId: 'organization_002' })
-    expect(await journals.run({ action: 'list' })).toEqual({ datasets: [] })
+    expect(await journals.run({ action: 'list' })).toMatchObject({
+      datasets: [{ scope: 'local', source: 'Journal metrics', count: 1 }]
+    })
     await service.execute({ action: 'syncTeamResources' })
     expect(await db.teamJournalDatasetLink.count()).toBe(2)
     summary = emptySummary
@@ -528,6 +642,10 @@ describe('Team literature service', () => {
     })
     expect(await db.teamJournalDatasetLink.count()).toBe(1)
     expect(await readdir(firstStyles)).toEqual([digest(content) + '.csl'])
+    changeView({ state: 'signedOut', serverUrl })
+    expect(await citationStyles.list()).toContainEqual(
+      expect.objectContaining({ id: 'custom:' + digest(content), source: 'custom' })
+    )
   })
 
   it('returns the current remote detail on a metadata revision conflict', async () => {

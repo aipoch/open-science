@@ -31,7 +31,13 @@ const attachmentKind = z.enum(['fullText', 'supplement', 'other'])
 const readingStatus = z.enum(['unread', 'reading', 'read'])
 const status = z.enum(['active', 'deleted'])
 const rating = count.max(5)
-const duplicatePolicy = z.enum(['reuse', 'separate', 'fill-missing'])
+export const teamLiteratureDuplicatePolicySchema = z.enum([
+  'reuse',
+  'separate',
+  'fill-missing',
+  'update-existing'
+])
+export type TeamLiteratureDuplicatePolicy = z.infer<typeof teamLiteratureDuplicatePolicySchema>
 const itemType = z.enum([
   'journalArticle',
   'book',
@@ -50,7 +56,8 @@ const itemType = z.enum([
 const person = z.strictObject({ id, display_name: z.string() })
 const identifier = z.strictObject({
   scheme: boundedText(32).refine((value) => value.trim().length > 0),
-  value: boundedText(2048).refine((value) => value.trim().length > 0)
+  value: boundedText(2048).refine((value) => value.trim().length > 0),
+  isPrimary: z.boolean().optional()
 })
 
 const bibliography = z.strictObject({
@@ -229,7 +236,10 @@ export const teamLiteratureWireResponses = {
   list: page.extend({ items: z.array(teamLiteratureItemDetailSchema) }),
   get: teamLiteratureItemDetailSchema,
   lookup: z.strictObject({ matches: z.array(teamLiteratureLookupMatchSchema) }),
-  create: teamLiteratureItemDetailSchema.extend({ reused: z.boolean() }),
+  create: teamLiteratureItemDetailSchema.extend({
+    reused: z.boolean(),
+    metadata_updated: z.boolean().optional()
+  }),
   patch: teamLiteratureItemDetailSchema,
   delete: z.strictObject({}),
   createCollection: collectionResponse,
@@ -291,7 +301,7 @@ export const teamLiteratureRequestSchema = z.discriminatedUnion('action', [
     item: teamLiteratureItemInputSchema,
     sources: objectList.optional(),
     clientRequestId: z.string().min(1).max(200).optional(),
-    duplicatePolicy: duplicatePolicy.optional()
+    duplicatePolicy: teamLiteratureDuplicatePolicySchema.optional()
   }),
   operation('patch')
     .extend({
@@ -330,7 +340,7 @@ export const teamLiteratureRequestSchema = z.discriminatedUnion('action', [
     localItemIds: z.array(localId).min(1).max(200),
     collectionIds: z.array(id).max(200).optional(),
     includeAttachments: z.boolean().optional(),
-    duplicatePolicy: duplicatePolicy.optional()
+    duplicatePolicy: teamLiteratureDuplicatePolicySchema.optional()
   }),
   operation('uploadAttachment').extend({
     itemId: id,
@@ -347,6 +357,8 @@ export const teamLiteratureRequestSchema = z.discriminatedUnion('action', [
     includeAttachments: z.boolean().optional()
   }),
   operation('syncTeamResources'),
+  operation('importJournalDatasetToLocal').extend({ remoteDatasetId: id }),
+  operation('importCitationStyleToLocal').extend({ remoteStyleId: id }),
   operation('publishJournalDataset').extend({ datasetId: localId }),
   operation('deleteJournalDataset').extend({ remoteDatasetId: id }),
   operation('publishCitationStyle')
@@ -364,7 +376,10 @@ export const teamLiteratureResponses = {
   list: page.extend({ items: z.array(itemWithLocalState) }),
   get: itemWithLocalState,
   lookup: teamLiteratureWireResponses.lookup,
-  create: itemWithLocalState.extend({ reused: z.boolean() }),
+  create: itemWithLocalState.extend({
+    reused: z.boolean(),
+    metadata_updated: z.boolean().optional()
+  }),
   patch: itemWithLocalState,
   delete: teamLiteratureWireResponses.delete,
   createCollection: collectionResponse,
@@ -376,6 +391,7 @@ export const teamLiteratureResponses = {
         localItemId: localId,
         remoteItemId: id,
         reused: z.boolean(),
+        metadataUpdated: z.boolean().optional(),
         attachmentsUploaded: count
       })
     )
@@ -401,6 +417,8 @@ export const teamLiteratureResponses = {
     stylesSynced: count,
     stylesRemoved: count
   }),
+  importJournalDatasetToLocal: z.strictObject({ datasetId: localId, created: z.boolean() }),
+  importCitationStyleToLocal: z.strictObject({ styleId: localId }),
   publishJournalDataset: teamLiteratureWireResponses.publishJournalDataset,
   deleteJournalDataset: teamLiteratureWireResponses.deleteAsset,
   publishCitationStyle: teamLiteratureWireResponses.publishCitationStyle,
@@ -418,6 +436,7 @@ export const teamLiteratureServerErrorSchema = z.enum([
   'ASSET_NOT_FOUND',
   'UPLOAD_TIMEOUT',
   'REVISION_CONFLICT',
+  'LITERATURE_AMBIGUOUS_MATCH',
   'COLLECTION_NAME_CONFLICT',
   'STYLE_ID_CONFLICT',
   'LITERATURE_SESSION_CHANGED',

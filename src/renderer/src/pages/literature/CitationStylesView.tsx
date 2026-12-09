@@ -2,7 +2,16 @@ import { useLiteratureHost } from './renderer-host'
 import { ErrorNotice } from '@/components/error-notice'
 /* Hallmark · pre-emit critique: P5 H5 E5 S5 R5 V5 */
 /* Hallmark · component: citation style manager · genre: modern-minimal · theme: existing Open-Science tokens · enrichment: none */
-import { ArrowLeft, BookOpenText, Eye, FileText, LoaderCircle, Trash2, Upload } from 'lucide-react'
+import {
+  ArrowLeft,
+  BookOpenText,
+  Eye,
+  FileText,
+  LoaderCircle,
+  RefreshCw,
+  Trash2,
+  Upload
+} from 'lucide-react'
 import { useCallback, useEffect, useRef, useState } from 'react'
 import { useTranslation } from 'react-i18next'
 
@@ -74,13 +83,20 @@ function CitationStylesContent({
   const [loading, setLoading] = useState(styles === undefined)
   const [teamImporting, setTeamImporting] = useState(false)
   const [teamError, setTeamError] = useState<string>()
+  const [copyingStyleId, setCopyingStyleId] = useState<string>()
+  const [localCopySaved, setLocalCopySaved] = useState(false)
   const [teamConflictContent, setTeamConflictContent] = useState<string>()
   const [teamStylePendingDelete, setTeamStylePendingDelete] =
     useState<LiteratureCitationStyleView>()
   const [deletingTeamStyle, setDeletingTeamStyle] = useState(false)
   const [importing, setImporting] = useState(false)
   const [deletingId, setDeletingId] = useState<string>()
-  const mutating = importing || deletingId !== undefined || teamImporting || deletingTeamStyle
+  const mutating =
+    importing ||
+    deletingId !== undefined ||
+    teamImporting ||
+    deletingTeamStyle ||
+    copyingStyleId !== undefined
   const [previewStates, setPreviewStates] = useState<Record<string, CitationStylePreviewState>>({})
   const [error, setError] = useState<
     | ApplicationCommandError
@@ -295,8 +311,6 @@ function CitationStylesContent({
       return
     }
     setTeamConflictContent(undefined)
-    await team.execute({ action: 'syncTeamResources' })
-    await reloadLocalStyles()
     void team.refreshSummary()
   }
 
@@ -306,6 +320,31 @@ function CitationStylesContent({
     style.id.startsWith('team:')
       ? team?.summary?.citation_styles.find((entry) => `team:${entry.sha256}` === style.id)
       : undefined
+
+  const importLocalCopy = async (style: LiteratureCitationStyleView): Promise<void> => {
+    if (!team?.isAuthenticated || mutating) return
+    const remote = remoteStyleFor(style)
+    if (!remote) return
+    setTeamError(undefined)
+    setLocalCopySaved(false)
+    setCopyingStyleId(style.id)
+    try {
+      const result = await team.execute({
+        action: 'importCitationStyleToLocal',
+        remoteStyleId: remote.id
+      })
+      if (!result.ok) {
+        if (result.error !== 'cancelled') setTeamError(team.errorMessage(result.error))
+        return
+      }
+      await reloadLocalStyles()
+      setLocalCopySaved(true)
+    } catch {
+      setError('load-failed')
+    } finally {
+      setCopyingStyleId(undefined)
+    }
+  }
 
   const deleteTeamStyle = async (): Promise<void> => {
     if (!team?.isAuthenticated || !teamStylePendingDelete || deletingTeamStyle) return
@@ -327,8 +366,6 @@ function CitationStylesContent({
       setTeamError(team.errorMessage(result.error))
       return
     }
-    await team.execute({ action: 'syncTeamResources' })
-    await reloadLocalStyles()
     void team.refreshSummary()
   }
 
@@ -374,6 +411,8 @@ function CitationStylesContent({
 
   const builtIn = styles?.filter(({ source }) => source === 'built-in') ?? []
   const teamStyles = styles?.filter(({ source }) => source === 'team') ?? []
+  const refreshingTeam = team?.summaryLoading || team?.status === 'syncing'
+  const teamRefreshError = team?.summaryError ?? team?.resourceError
   const imported = styles?.filter(({ source }) => source === 'custom') ?? []
 
   const renderStyle = (style: LiteratureCitationStyleView): React.JSX.Element => {
@@ -537,6 +576,19 @@ function CitationStylesContent({
           <Eye className="size-3.5" aria-hidden="true" />
           {t('Preview')}
         </span>
+        {style.source === 'team' && team?.isAuthenticated && remoteStyleFor(style) ? (
+          <Button
+            variant="outline"
+            size="sm"
+            disabled={mutating}
+            aria-busy={copyingStyleId === style.id}
+            onClick={() => void importLocalCopy(style)}
+          >
+            <span key={String(copyingStyleId === style.id)} className="button-feedback">
+              {copyingStyleId === style.id ? t('Importing…') : t('Import to local')}
+            </span>
+          </Button>
+        ) : null}
         {style.source === 'custom' ? (
           <Button
             type="button"
@@ -648,6 +700,20 @@ function CitationStylesContent({
         {teamError ? (
           <ErrorNotice inline role="alert" tone="amber" className="mt-5" description={teamError} />
         ) : null}
+        {team && teamRefreshError && teamRefreshError !== 'cancelled' ? (
+          <ErrorNotice
+            inline
+            role="alert"
+            tone="amber"
+            className="mt-5"
+            description={team.errorMessage(teamRefreshError)}
+          />
+        ) : null}
+        {localCopySaved ? (
+          <p role="status" className="mt-5 text-sm">
+            {t('Saved locally')}
+          </p>
+        ) : null}
 
         {loading && styles === undefined ? (
           <div role="status" className="mt-8 flex items-center gap-2 text-sm text-muted-foreground">
@@ -685,50 +751,73 @@ function CitationStylesContent({
                       </span>
                     ) : null}
                   </h3>
-                  {team.isTeamAdmin ? (
-                    <div className="flex items-center gap-2">
-                      <input
-                        ref={teamInputRef}
-                        type="file"
-                        disabled={mutating}
-                        accept=".csl,application/xml,text/xml"
-                        className="sr-only"
-                        aria-label={t('Import team style')}
-                        onChange={(event) => {
-                          const file = event.currentTarget.files?.[0]
-                          event.currentTarget.value = ''
-                          if (!file) return
-                          if (!file.name.toLowerCase().endsWith('.csl')) {
-                            setTeamError(t('Choose a .csl file.'))
-                            return
-                          }
-                          if (file.size > LITERATURE_CSL_MAX_BYTES) {
-                            setTeamError(t('The CSL file must be 1 MB or smaller.'))
-                            return
-                          }
-                          void file.text().then((content) => importTeamStyle(content))
-                        }}
-                      />
+                  <div className="flex flex-wrap items-center gap-2">
+                    {team.isAuthenticated ? (
                       <Button
-                        type="button"
                         variant="outline"
                         size="sm"
-                        disabled={mutating}
-                        aria-busy={teamImporting}
-                        onClick={() => teamInputRef.current?.click()}
+                        disabled={mutating || refreshingTeam}
+                        aria-busy={refreshingTeam}
+                        onClick={() => void team.refreshSummary()}
                       >
-                        {teamImporting ? (
-                          <LoaderCircle
-                            className="size-4 animate-spin motion-reduce:animate-none"
+                        <span key={String(refreshingTeam)} className="button-feedback">
+                          <RefreshCw
+                            className={
+                              refreshingTeam
+                                ? 'size-4 animate-spin motion-reduce:animate-none'
+                                : 'size-4'
+                            }
                             aria-hidden="true"
                           />
-                        ) : (
-                          <Upload className="size-4" aria-hidden="true" />
-                        )}
-                        {teamImporting ? t('Importing…') : t('Import team style')}
+                          {refreshingTeam ? t('Refreshing…') : t('Refresh team resources')}
+                        </span>
                       </Button>
-                    </div>
-                  ) : null}
+                    ) : null}
+                    {team.isTeamAdmin ? (
+                      <>
+                        <input
+                          ref={teamInputRef}
+                          type="file"
+                          disabled={mutating}
+                          accept=".csl,application/xml,text/xml"
+                          className="sr-only"
+                          aria-label={t('Import team style')}
+                          onChange={(event) => {
+                            const file = event.currentTarget.files?.[0]
+                            event.currentTarget.value = ''
+                            if (!file) return
+                            if (!file.name.toLowerCase().endsWith('.csl')) {
+                              setTeamError(t('Choose a .csl file.'))
+                              return
+                            }
+                            if (file.size > LITERATURE_CSL_MAX_BYTES) {
+                              setTeamError(t('The CSL file must be 1 MB or smaller.'))
+                              return
+                            }
+                            void file.text().then((content) => importTeamStyle(content))
+                          }}
+                        />
+                        <Button
+                          type="button"
+                          variant="outline"
+                          size="sm"
+                          disabled={mutating}
+                          aria-busy={teamImporting}
+                          onClick={() => teamInputRef.current?.click()}
+                        >
+                          {teamImporting ? (
+                            <LoaderCircle
+                              className="size-4 animate-spin motion-reduce:animate-none"
+                              aria-hidden="true"
+                            />
+                          ) : (
+                            <Upload className="size-4" aria-hidden="true" />
+                          )}
+                          {teamImporting ? t('Importing…') : t('Import team style')}
+                        </Button>
+                      </>
+                    ) : null}
+                  </div>
                 </div>
                 {teamStyles.length > 0 ? (
                   <ul className="divide-y divide-border-300/80 overflow-hidden rounded-xl border border-border-300/80 bg-bg-000">

@@ -2,8 +2,13 @@ import { gzip, gunzip } from 'node:zlib'
 import { promisify } from 'node:util'
 import { readFile, readdir, rm, stat } from 'node:fs/promises'
 import { basename, isAbsolute, join } from 'node:path'
-import { exportJournalBundle } from '@aipoch/journal-catalog/files'
-import { journalBundleSchema } from '@aipoch/journal-catalog/contracts'
+import { exportJournalBundle, importJournalBundle } from '@aipoch/journal-catalog/files'
+import {
+  journalBundleSchema,
+  type JournalBundle,
+  type JournalDataset
+} from '@aipoch/journal-catalog/contracts'
+import type { LiteratureCitationStyleLibrary } from '@aipoch/literature-citations'
 import { LITERATURE_CSL_MAX_BYTES } from '@aipoch/literature-citations/contracts'
 import { literaturePublicationCheckSnapshotSchema } from '@aipoch/literature-discovery/contracts'
 import { createLogger } from '@aipoch/diagnostics/node'
@@ -14,6 +19,7 @@ import {
   teamLiteratureRequestSchema,
   teamLiteratureServerErrorSchema,
   type TeamLiteratureAttachment,
+  type TeamLiteratureCitationStyle,
   type TeamLiteratureItemDetail,
   type TeamLiteratureJournalDataset,
   type TeamLiteratureRequest,
@@ -72,6 +78,7 @@ type Dependencies = {
     'get' | 'sources' | 'importLinkedItem' | 'applyMetadata' | 'attachContent' | 'transact'
   >
   journalAttributes: Pick<JournalAttributes, 'run' | 'importTeamDataset' | 'removeTeamDatasets'>
+  citationStyles: Pick<LiteratureCitationStyleLibrary, 'importTeamCopy'>
   contentRepository: Pick<ContentRepository, 'openLease' | 'withPublishedContent'>
   onChanged?: (kind: 'connection' | 'resources' | 'library') => void
   download: TeamBlobDownload
@@ -302,6 +309,14 @@ export class TeamLiteratureService {
         return this.locked(run, 'items', () => this.materialize(request, run))
       case 'syncTeamResources':
         return this.locked(run, 'resources', () => this.syncResources(run))
+      case 'importJournalDatasetToLocal':
+        return this.locked(run, 'resources', () =>
+          this.importLocalJournal(request.remoteDatasetId, run)
+        )
+      case 'importCitationStyleToLocal':
+        return this.locked(run, 'resources', () =>
+          this.importLocalStyle(request.remoteStyleId, run)
+        )
       case 'publishJournalDataset':
         return this.locked(run, 'resources', () => this.publishJournal(request.datasetId, run))
       case 'publishCitationStyle':
@@ -507,6 +522,7 @@ export class TeamLiteratureService {
         localItemId: local.id,
         remoteItemId: remote.item.id,
         reused: remote.reused,
+        ...(remote.metadata_updated ? { metadataUpdated: true } : {}),
         attachmentsUploaded
       })
     }
@@ -734,20 +750,8 @@ export class TeamLiteratureService {
     const directory = join(run.root, 'styles')
     const live = new Set(styles.map(({ sha256 }) => sha256 + '.csl'))
     for (const style of styles) {
-      const name = style.sha256 + '.csl'
-      const path = join(directory, name)
-      if (style.size_bytes > LITERATURE_CSL_MAX_BYTES)
-        throw new TeamLiteratureFailure('ASSET_TOO_LARGE')
-      if (await hasVerifiedTeamFile(path, style, run.signal)) continue
-      const download = await this.api({ action: 'downloadStyle', id: style.id }, run)
-      if (
-        download.id !== style.id ||
-        download.sha256 !== style.sha256 ||
-        download.size_bytes !== style.size_bytes
-      )
-        throw new TeamLiteratureFailure('invalid-download')
-      await cacheTeamStyle(path, download.content, style, run.signal)
-      stylesSynced++
+      const { downloaded } = await this.cacheStyle(style, run)
+      if (downloaded) stylesSynced++
     }
     const files = await readdir(directory, { withFileTypes: true }).catch(
       (error: NodeJS.ErrnoException) => {
@@ -765,7 +769,29 @@ export class TeamLiteratureService {
     return { journalsSynced, journalsRemoved, stylesSynced, stylesRemoved }
   }
 
-  private async syncJournal(dataset: TeamLiteratureJournalDataset, run: Run): Promise<void> {
+  private async cacheStyle(
+    style: TeamLiteratureCitationStyle,
+    run: Run
+  ): Promise<{ path: string; downloaded: boolean }> {
+    const path = join(run.root, 'styles', style.sha256 + '.csl')
+    if (style.size_bytes > LITERATURE_CSL_MAX_BYTES)
+      throw new TeamLiteratureFailure('ASSET_TOO_LARGE')
+    if (await hasVerifiedTeamFile(path, style, run.signal)) return { path, downloaded: false }
+    const download = await this.api({ action: 'downloadStyle', id: style.id }, run)
+    if (
+      download.id !== style.id ||
+      download.sha256 !== style.sha256 ||
+      download.size_bytes !== style.size_bytes
+    )
+      throw new TeamLiteratureFailure('invalid-download')
+    await cacheTeamStyle(path, download.content, style, run.signal)
+    return { path, downloaded: true }
+  }
+
+  private async loadJournalBundle(
+    dataset: TeamLiteratureJournalDataset,
+    run: Run
+  ): Promise<JournalBundle> {
     if (dataset.size_bytes > TEAM_LITERATURE_FILE_LIMITS.journal)
       throw new TeamLiteratureFailure('ASSET_TOO_LARGE')
     const path = await this.cacheBlob('journal', dataset, run)
@@ -786,6 +812,11 @@ export class TeamLiteratureService {
       bundle.rows.length !== dataset.entry_count
     )
       throw new TeamLiteratureFailure('INVALID_JOURNAL_BUNDLE')
+    return bundle
+  }
+
+  private async syncJournal(dataset: TeamLiteratureJournalDataset, run: Run): Promise<void> {
+    const bundle = await this.loadJournalBundle(dataset, run)
     run.signal.throwIfAborted()
     await this.deps.journalAttributes.importTeamDataset(
       bundle,
@@ -798,6 +829,42 @@ export class TeamLiteratureService {
       },
       run.signal
     )
+  }
+
+  private async importLocalJournal(
+    remoteDatasetId: string,
+    run: Run
+  ): Promise<TeamLiteratureResponse['importJournalDatasetToLocal']> {
+    const summary = await this.api({ action: 'summary' }, run)
+    const remote = summary.journal_datasets.find(({ id }) => id === remoteDatasetId)
+    if (!remote) throw new TeamLiteratureFailure('ASSET_NOT_FOUND')
+    const journals = this.deps.journalAttributes
+    const matchesLocal = ({ scope, source, year }: JournalDataset): boolean =>
+      scope !== 'team' && source === remote.source && year === remote.year
+    const existing = (await journals.run({ action: 'list' })).datasets?.find(matchesLocal)
+    if (existing) return { datasetId: existing.id, created: false }
+    const bundle = await this.loadJournalBundle(remote, run)
+    const { datasets } = await importJournalBundle(
+      (request) => journals.run(request),
+      bundle,
+      () => run.signal.aborted
+    )
+    const local = datasets?.find(matchesLocal)
+    if (!local) throw new TeamLiteratureFailure('unknown')
+    return { datasetId: local.id, created: true }
+  }
+
+  private async importLocalStyle(
+    remoteStyleId: string,
+    run: Run
+  ): Promise<TeamLiteratureResponse['importCitationStyleToLocal']> {
+    const summary = await this.api({ action: 'summary' }, run)
+    const style = summary.citation_styles.find(({ id }) => id === remoteStyleId)
+    if (!style) throw new TeamLiteratureFailure('ASSET_NOT_FOUND')
+    const { path } = await this.cacheStyle(style, run)
+    const content = await readFile(path, { encoding: 'utf8', signal: run.signal })
+    const styleId = await this.deps.citationStyles.importTeamCopy(content, run.signal)
+    return { styleId }
   }
 
   private async publishJournal(

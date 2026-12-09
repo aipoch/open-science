@@ -97,7 +97,7 @@ it('shares personal references with private reading data excluded', async () => 
       localItemIds: ['local-1'],
       collectionIds: ['collection-1'],
       includeAttachments: true,
-      duplicatePolicy: 'reuse'
+      duplicatePolicy: 'update-existing'
     })
   )
   expect(await screen.findByText('Share complete')).not.toBeNull()

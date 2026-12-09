@@ -26,6 +26,7 @@ import { useEffect, useState } from 'react'
 import { useTranslation } from 'react-i18next'
 import type {
   TeamLiteratureCollection,
+  TeamLiteratureDuplicatePolicy,
   TeamLiteratureErrorCode,
   TeamLiteratureResponse
 } from '../../../../../shared/team-literature'
@@ -53,9 +54,8 @@ export function LiteratureShareToTeamDialog({
 }>): React.JSX.Element {
   const { t } = useTranslation()
   const [collectionIds, setCollectionIds] = useState<readonly string[]>([])
-  const [duplicatePolicy, setDuplicatePolicy] = useState<'reuse' | 'fill-missing' | 'separate'>(
-    'reuse'
-  )
+  const [duplicatePolicy, setDuplicatePolicy] =
+    useState<TeamLiteratureDuplicatePolicy>('update-existing')
   const [includeAttachments, setIncludeAttachments] = useState(true)
   const [sharing, setSharing] = useState(false)
   const [error, setError] = useState<TeamLiteratureErrorCode>()
@@ -65,7 +65,7 @@ export function LiteratureShareToTeamDialog({
     if (!open) return
     // eslint-disable-next-line react-hooks/set-state-in-effect -- 每次打开对话框都重置共享选项。
     setCollectionIds([])
-    setDuplicatePolicy('reuse')
+    setDuplicatePolicy('update-existing')
     setIncludeAttachments(true)
     setSharing(false)
     setError(undefined)
@@ -176,7 +176,11 @@ export function LiteratureShareToTeamDialog({
                         {describeItem?.(item.localItemId) ?? t('Reference')}
                       </span>
                       <Badge variant={item.reused ? 'secondary' : 'outline'}>
-                        {item.reused ? t('Reused') : t('Shared')}
+                        {item.metadataUpdated
+                          ? t('Updated')
+                          : item.reused
+                            ? t('Reused')
+                            : t('Shared')}
                       </Badge>
                     </li>
                   ))}
@@ -232,7 +236,7 @@ export function LiteratureShareToTeamDialog({
                     value={duplicatePolicy}
                     disabled={sharing}
                     onValueChange={(value) =>
-                      setDuplicatePolicy(value as 'reuse' | 'fill-missing' | 'separate')
+                      setDuplicatePolicy(value as TeamLiteratureDuplicatePolicy)
                     }
                   >
                     <SelectTrigger
@@ -242,11 +246,21 @@ export function LiteratureShareToTeamDialog({
                       <SelectValue />
                     </SelectTrigger>
                     <SelectContent>
+                      <SelectItem value="update-existing">
+                        {t('Sync local bibliographic details')}
+                      </SelectItem>
                       <SelectItem value="reuse">{t('Reuse existing')}</SelectItem>
                       <SelectItem value="fill-missing">{t('Fill missing fields')}</SelectItem>
                       <SelectItem value="separate">{t('Keep separate')}</SelectItem>
                     </SelectContent>
                   </Select>
+                  {duplicatePolicy === 'update-existing' ? (
+                    <p className="mt-2 text-xs text-muted-foreground">
+                      {t(
+                        'Filled fields from this device update the matching team reference. Other team values are kept.'
+                      )}
+                    </p>
+                  ) : null}
                 </div>
                 <div className="flex items-center gap-3">
                   <Switch

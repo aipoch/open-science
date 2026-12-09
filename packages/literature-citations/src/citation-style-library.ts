@@ -278,11 +278,20 @@ class LiteratureCitationStyleLibrary {
   }
 
   async import(content: string): Promise<string> {
+    return this.save(content)
+  }
+
+  async importTeamCopy(content: string, signal: AbortSignal): Promise<string> {
+    return this.save(content, signal)
+  }
+
+  private async save(content: string, teamCopySignal?: AbortSignal): Promise<string> {
+    teamCopySignal?.throwIfAborted()
     const digest = createHash('sha256').update(content).digest('hex')
     const styleId = `custom:${digest}`
     const { canonicalId } = parseCitationStyle(content, styleId, 'custom')
     const directory = this.getTeamStylesDir()
-    if (directory) {
+    if (directory && !teamCopySignal) {
       const teamStyles = await this.directorySources(directory, 'team')
       if (
         directory === this.getTeamStylesDir() &&
@@ -306,6 +315,7 @@ class LiteratureCitationStyleLibrary {
       if (error.code !== 'ENOENT') throw error
       return undefined
     })
+    teamCopySignal?.throwIfAborted()
     if (existing?.equals(Buffer.from(content, 'utf8'))) {
       this.currentRevision += 1
       return styleId
@@ -314,6 +324,7 @@ class LiteratureCitationStyleLibrary {
     const temporaryPath = `${path}.${randomUUID()}.tmp`
     try {
       await writeFile(temporaryPath, content, { encoding: 'utf8', flag: 'wx', mode: 0o600 })
+      teamCopySignal?.throwIfAborted()
       await rename(temporaryPath, path)
     } finally {
       await rm(temporaryPath, { force: true })

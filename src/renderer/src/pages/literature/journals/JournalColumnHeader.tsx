@@ -35,6 +35,7 @@ export function JournalColumnHeader({
   icon: Icon,
   direction,
   disabled,
+  readOnly = false,
   onSort,
   field,
   onSave,
@@ -45,6 +46,7 @@ export function JournalColumnHeader({
   icon: LucideIcon
   direction?: 'ascending' | 'descending'
   disabled: boolean
+  readOnly?: boolean
   onSort: (descending: boolean) => void
   field: JournalField
   onSave: (field: JournalField) => Promise<string | undefined>
@@ -68,7 +70,7 @@ export function JournalColumnHeader({
     multiSelect: t('Multiple choices')
   }
   const save = async (): Promise<void> => {
-    if (!draft || saving || !draft.label.trim()) return
+    if (readOnly || !draft || saving || !draft.label.trim()) return
     setSaving(true)
     try {
       const message = await saveSnapshot.current({ ...draft, label: draft.label.trim() })
@@ -85,7 +87,7 @@ export function JournalColumnHeader({
     direction === 'ascending' ? ArrowUp : direction === 'descending' ? ArrowDown : ArrowUpDown
   return (
     <Popover
-      open={Boolean(draft)}
+      open={!readOnly && Boolean(draft)}
       onOpenChange={(open) => {
         if (!open && !saving) setDraft(undefined)
       }}
@@ -115,6 +117,7 @@ export function JournalColumnHeader({
           ]}
           bindings={{
             edit: {
+              hidden: readOnly,
               disabled,
               execute: () => {
                 editingRequested.current = true
@@ -123,7 +126,7 @@ export function JournalColumnHeader({
                 saveSnapshot.current = onSave
               }
             },
-            hide: { disabled, execute: onHide },
+            hide: { hidden: readOnly, disabled, execute: onHide },
             ascending: { disabled, execute: () => onSort(false) },
             descending: { disabled, execute: () => onSort(true) }
           }}

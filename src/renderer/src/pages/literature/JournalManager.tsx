@@ -24,6 +24,7 @@ import {
   Download,
   LoaderCircle,
   Plus,
+  RefreshCw,
   Settings2,
   Trash2,
   Upload
@@ -115,6 +116,7 @@ function JournalManagerContent({
   }, [isActive])
   const [remoteDatasets, setRemoteDatasets] = useState<JournalDataset[]>()
   const [publishing, setPublishing] = useState(false)
+  const [importingTeamDataset, setImportingTeamDataset] = useState(false)
   const [teamActionError, setTeamActionError] = useState<string>()
   const [teamDatasetPendingDelete, setTeamDatasetPendingDelete] = useState<JournalDataset>()
   const [deletingTeamDataset, setDeletingTeamDataset] = useState(false)
@@ -524,6 +526,43 @@ function JournalManagerContent({
         (entry.displaySource ?? entry.source).trim() === remote.source.trim()
     )
 
+  const importTeamDataset = async (): Promise<void> => {
+    if (!dataset || !team?.isAuthenticated || importingTeamDataset) return
+    const remote = remoteDatasetFor(dataset)
+    if (!remote) return
+    setTeamActionError(undefined)
+    setImportingTeamDataset(true)
+    try {
+      const result = await team.execute({
+        action: 'importJournalDatasetToLocal',
+        remoteDatasetId: remote.id
+      })
+      if (!mounted.current) return
+      if (!result.ok) {
+        if (result.error !== 'cancelled') setTeamActionError(team.errorMessage(result.error))
+        return
+      }
+      const { datasets: next } = await api({ action: 'list' })
+      if (!mounted.current) return
+      catalogGeneration.current++
+      setDatasets(next ?? [])
+      setSelected(result.data.datasetId)
+      setOffset(0)
+      setQuery('')
+      setSortField(undefined)
+      setMessage(
+        result.data.created
+          ? t('Saved locally')
+          : t('A dataset with this source and year already exists.')
+      )
+      refreshJournalAttributes()
+    } catch (error) {
+      if (mounted.current) fail(error)
+    } finally {
+      if (mounted.current) setImportingTeamDataset(false)
+    }
+  }
+
   const deleteTeamDataset = async (): Promise<void> => {
     if (!dataset || !teamDatasetPendingDelete || deletingTeamDataset) return
     if (!team?.isAuthenticated) return
@@ -553,7 +592,15 @@ function JournalManagerContent({
   }
 
   const { isDragging, dropZoneProps } = useFileDropZone({
-    enabled: isActive && !busy && !sheet && !review && !editing && !entryEditing && !remoteDatasets,
+    enabled:
+      isActive &&
+      !busy &&
+      !teamManaged &&
+      !sheet &&
+      !review &&
+      !editing &&
+      !entryEditing &&
+      !remoteDatasets,
     onFiles: (files) => {
       if (files.length !== 1) {
         setError(t('Choose one journal file at a time.'))
@@ -818,7 +865,7 @@ function JournalManagerContent({
   const datasetSelector = datasets.length ? (
     <Select
       value={selected || 'new'}
-      disabled={busy || editing || Boolean(entryDraft)}
+      disabled={busy || importingTeamDataset || editing || Boolean(entryDraft)}
       onValueChange={(value) => {
         setSelected(value === 'new' ? '' : value)
         setOffset(0)
@@ -870,6 +917,24 @@ function JournalManagerContent({
       </SelectContent>
     </Select>
   ) : null
+  const refreshingTeam = team?.summaryLoading || team?.status === 'syncing'
+  const refreshTeamButton = team?.isAuthenticated ? (
+    <Button
+      variant="outline"
+      disabled={busy || importingTeamDataset || refreshingTeam}
+      aria-busy={refreshingTeam}
+      onClick={() => void team.refreshSummary()}
+    >
+      <span key={String(refreshingTeam)} className="button-feedback">
+        <RefreshCw
+          className={refreshingTeam ? 'size-4 animate-spin motion-reduce:animate-none' : 'size-4'}
+          aria-hidden="true"
+        />
+        {refreshingTeam ? t('Refreshing…') : t('Refresh team resources')}
+      </span>
+    </Button>
+  ) : null
+  const teamRefreshError = team?.summaryError ?? team?.resourceError
   const datasetVisibility = dataset ? (
     <div className="flex items-center gap-2 text-sm">
       <Switch
@@ -924,7 +989,8 @@ function JournalManagerContent({
           </div>
           {!sheet ? (
             <div className="flex flex-wrap items-center gap-2">
-              {datasets.length > 0 ? (
+              {refreshTeamButton}
+              {datasets.length > 0 && !teamManaged ? (
                 <Button
                   disabled={busy || editing || Boolean(entryDraft)}
                   onClick={() => fileInput.current?.click()}
@@ -944,6 +1010,9 @@ function JournalManagerContent({
             </div>
           ) : null}
         </div>
+      ) : null}
+      {team && teamRefreshError && teamRefreshError !== 'cancelled' ? (
+        <LiteratureErrorNotice tone="amber" title={team.errorMessage(teamRefreshError)} />
       ) : null}
       {remoteDatasets ? (
         <LiteratureErrorNotice
@@ -1041,13 +1110,16 @@ function JournalManagerContent({
               <>
                 {datasetSelector}
                 {datasetVisibility}
-                <Button
-                  disabled={busy || editing || Boolean(entryDraft)}
-                  onClick={() => fileInput.current?.click()}
-                >
-                  <Upload className="size-4" aria-hidden="true" />
-                  {dataset ? t('Update dataset') : t('Import attributes')}
-                </Button>
+                {refreshTeamButton}
+                {!teamManaged ? (
+                  <Button
+                    disabled={busy || editing || Boolean(entryDraft)}
+                    onClick={() => fileInput.current?.click()}
+                  >
+                    <Upload className="size-4" aria-hidden="true" />
+                    {dataset ? t('Update dataset') : t('Import attributes')}
+                  </Button>
+                ) : null}
                 <Button
                   variant="outline"
                   disabled={busy || Boolean(entryDraft)}
@@ -1130,7 +1202,25 @@ function JournalManagerContent({
                     setOffset(0)
                   }}
                 />
-                {teamManaged ? <Badge variant="outline">{t('Team')}</Badge> : null}
+                {teamManaged ? (
+                  <Badge variant="outline">
+                    <span>{t('Team')}</span>
+                    <span aria-hidden="true">·</span>
+                    <span>{t('Read-only')}</span>
+                  </Badge>
+                ) : null}
+                {teamManaged && team?.isAuthenticated && remoteDatasetFor(dataset) ? (
+                  <Button
+                    variant="outline"
+                    disabled={busy || importingTeamDataset || deletingTeamDataset}
+                    aria-busy={importingTeamDataset}
+                    onClick={() => void importTeamDataset()}
+                  >
+                    <span key={String(importingTeamDataset)} className="button-feedback">
+                      {importingTeamDataset ? t('Importing…') : t('Import to local')}
+                    </span>
+                  </Button>
+                ) : null}
                 <Button
                   variant="outline"
                   disabled={busy || Boolean(entryDraft) || teamManaged}
@@ -1181,7 +1271,7 @@ function JournalManagerContent({
                   <Button
                     variant="outline"
                     className="text-danger-000"
-                    disabled={busy || deletingTeamDataset}
+                    disabled={busy || importingTeamDataset || deletingTeamDataset}
                     onClick={() => setTeamDatasetPendingDelete(dataset)}
                   >
                     <Trash2 className="size-4" aria-hidden="true" />

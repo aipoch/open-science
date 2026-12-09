@@ -1493,9 +1493,13 @@ it('keeps category colors in a compact popover and discards edits on cancel', as
   )
 })
 
-it.each([false, true])(
-  'exposes journal admin actions from the summary (embedded: %s)',
-  async (embedded) => {
+it.each([
+  [false, 'org_admin'],
+  [true, 'org_admin'],
+  [true, 'member']
+] as const)(
+  'keeps team journals read-only and respects the summary role (embedded: %s, role: %s)',
+  async (embedded, role) => {
     const teamDataset: JournalDataset = {
       ...dataset,
       id: 'team-dataset',
@@ -1511,11 +1515,24 @@ it.each([false, true])(
     }
     const journals = vi.fn(async (request: JournalRequest): Promise<JournalResult> => {
       if (request.action === 'list') return { datasets: [teamDataset, localDataset] }
-      if (request.action === 'entries') return { entries: [], total: 0 }
+      if (request.action === 'entries')
+        return {
+          entries: [
+            {
+              id: 'journal-1',
+              row: 1,
+              name: 'Test Journal',
+              aliases: [],
+              issns: [],
+              values: { signal: '4' }
+            }
+          ],
+          total: 1
+        }
       return { datasets: [teamDataset, localDataset] }
     })
     const summary: TeamLiteratureSummary = {
-      role: 'org_admin',
+      role,
       quota_bytes: 1024,
       used_bytes: 0,
       max_attachment_bytes: 1024,
@@ -1561,16 +1578,33 @@ it.each([false, true])(
       expect(await screen.findByRole('group', { name: 'Team' })).not.toBeNull()
       expect(screen.getByRole('group', { name: 'Local' })).not.toBeNull()
       fireEvent.click(await screen.findByRole('option', { name: 'Local source' }))
-      fireEvent.click(await screen.findByRole('button', { name: 'Publish to team' }))
-      await waitFor(() =>
-        expect(execute).toHaveBeenCalledWith(
-          expect.objectContaining({ action: 'publishJournalDataset', datasetId: 'local-dataset' })
+      expect(await screen.findByRole('button', { name: 'Edit journal attributes' })).toBeTruthy()
+      if (role === 'org_admin') {
+        fireEvent.click(await screen.findByRole('button', { name: 'Publish to team' }))
+        await waitFor(() =>
+          expect(execute).toHaveBeenCalledWith(
+            expect.objectContaining({ action: 'publishJournalDataset', datasetId: 'local-dataset' })
+          )
         )
-      )
+      } else {
+        expect(screen.queryByRole('button', { name: 'Publish to team' })).toBeNull()
+      }
 
       fireEvent.click(screen.getByRole('combobox', { name: 'Journal dataset' }))
       fireEvent.click(await screen.findByRole('option', { name: 'Team source 2031' }))
-      expect(await screen.findByText('Team')).not.toBeNull()
+      expect(await screen.findByText('Read-only')).toBeTruthy()
+      expect(await screen.findByText('Test Journal')).toBeTruthy()
+      expect(screen.queryByRole('button', { name: 'Edit journal attributes' })).toBeNull()
+      expect(screen.getByRole('button', { name: 'Import to local' })).toBeTruthy()
+      fireEvent.click(screen.getByRole('button', { name: 'Column actions for Signal index' }))
+      const sort = await screen.findByRole('menuitem', { name: 'Sort descending' })
+      expect(screen.queryByRole('menuitem', { name: 'Edit column' })).toBeNull()
+      expect(screen.queryByRole('menuitem', { name: 'Hide column' })).toBeNull()
+      fireEvent.click(sort)
+      if (role === 'member') {
+        expect(screen.queryByRole('button', { name: 'Delete from team' })).toBeNull()
+        return
+      }
       fireEvent.click(screen.getByRole('button', { name: 'Delete from team' }))
       const confirm = await screen.findByRole('alertdialog', {
         name: 'Delete team journal dataset?'

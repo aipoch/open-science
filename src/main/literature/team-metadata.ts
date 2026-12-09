@@ -73,7 +73,11 @@ export function toSharedLiteratureItem(
     citation_key: item.citationKey,
     extra: item.extra,
     creators: item.creators.map(sharedLiteratureObject),
-    identifiers: item.identifiers.map(({ scheme, value }) => ({ scheme, value })),
+    identifiers: item.identifiers.map(({ scheme, value, isPrimary }) => ({
+      scheme,
+      value,
+      ...(isPrimary ? { isPrimary } : {})
+    })),
     type_fields: sharedLiteratureObject(item.typeFields),
     collection_ids: collections
   })
@@ -120,11 +124,12 @@ export function toLocalLiteratureItem(
       const creator = literatureCreatorInputSchema.safeParse(entry)
       return creator.success ? [creator.data] : []
     }),
-    identifiers: item.identifiers.map(({ scheme, value }) => ({
+    identifiers: item.identifiers.map(({ scheme, value, isPrimary }) => ({
       scheme: LITERATURE_IDENTIFIER_SCHEMES.find((known) => known === scheme) ?? 'other',
       value: LITERATURE_IDENTIFIER_SCHEMES.some((known) => known === scheme)
         ? value
-        : scheme + ':' + value
+        : scheme + ':' + value,
+      isPrimary
     })),
     rating: existing?.rating,
     personalNote: existing?.personalNote
