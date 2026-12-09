@@ -137,17 +137,17 @@ export function DesktopRuntimeRecovery({
       ? interrupted.length
         ? t('Local service restarted')
         : t('Diagnostics')
-      : state.reason === 'crash-limit'
-        ? t('Local service keeps stopping')
-        : state.reason === 'recovery-timeout'
-          ? t('Unable to restore the local service connection')
-          : state.reason === 'service-stopped'
-            ? t('Local service stopped')
-            : busy && state.reason === 'process-exited'
-              ? t('Restarting local service…')
-              : busy
-                ? t('Restoring local service connection…')
-                : t('Local service connection lost')
+      : busy
+        ? state.reason === 'process-exited'
+          ? t('Restarting local service…')
+          : t('Restoring local service connection…')
+        : state.reason === 'crash-limit'
+          ? t('Local service keeps stopping')
+          : state.reason === 'recovery-timeout'
+            ? t('Unable to restore the local service connection')
+            : state.reason === 'service-stopped'
+              ? t('Local service stopped')
+              : t('Local service connection lost')
   const notice = (
     <ErrorNotice
       inline
@@ -155,7 +155,11 @@ export function DesktopRuntimeRecovery({
       iconClassName={
         busy || state.shutdownProgress ? 'animate-spin motion-reduce:animate-none' : undefined
       }
-      tone={state.reason === 'crash-limit' || state.reason === 'recovery-timeout' ? 'red' : 'amber'}
+      tone={
+        !busy && (state.reason === 'crash-limit' || state.reason === 'recovery-timeout')
+          ? 'red'
+          : 'amber'
+      }
       role="status"
       title={title}
       description={
@@ -165,11 +169,11 @@ export function DesktopRuntimeRecovery({
             ? interrupted.length
               ? t('Some tasks were interrupted. Open them to resume.')
               : undefined
-            : state.reason === 'crash-limit'
+            : !busy && state.reason === 'crash-limit'
               ? t(
                   'Automatic recovery has paused. Your drafts, projects and saved records are kept. You can retry now.'
                 )
-              : state.reason === 'service-stopped'
+              : !busy && state.reason === 'service-stopped'
                 ? t(
                     'Your windows and drafts are kept. The local service will not restart automatically. Reconnect to check task status.'
                   )

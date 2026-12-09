@@ -100,7 +100,8 @@ export function createDesktopRuntimeRecovery(options: {
     (startupChild.exitCode !== null || startupChild.signalCode !== null)
   const publishFailure = (
     timedOut: boolean,
-    stopReason?: RuntimeRecoveryStoppedError['reason']
+    stopReason?: RuntimeRecoveryStoppedError['reason'],
+    unavailable = false
   ): void => {
     const diagnostics = {
       generation,
@@ -118,7 +119,7 @@ export function createDesktopRuntimeRecovery(options: {
       phase:
         options.automatic && !stopped && !timedOut && !state.closing
           ? 'reconnecting'
-          : (!timedOut && state.phase === 'unavailable') || !childAlive()
+          : (!timedOut && (unavailable || state.phase === 'unavailable')) || !childAlive()
             ? 'unavailable'
             : 'disconnected'
     })
@@ -222,8 +223,14 @@ export function createDesktopRuntimeRecovery(options: {
         ...state,
         phase: 'reconnecting',
         epoch: state.epoch + 1,
-        reason: state.reason === 'recovery-timeout' ? undefined : state.reason,
-        diagnostics: undefined
+        ...(!automatic
+          ? {
+              reason: childAlive() ? 'connection-lost' : 'process-exited',
+              diagnostics: undefined
+            }
+          : state.reason === 'recovery-timeout'
+            ? { reason: undefined }
+            : {})
       })
       // Defer execution until attempt is assigned. A synchronous crash-limit/stop rejection must
       // not clear the slot before assignment leaves a settled Promise permanently occupying it.
@@ -299,7 +306,6 @@ export function createDesktopRuntimeRecovery(options: {
             discovered ||
             (operation === 'repair' && candidatePid !== processId)
           if ((replacement && !mayReplace) || !isRuntimeProcessAlive(candidatePid)) {
-            publish({ ...state, phase: 'unavailable' })
             throw new Error('The original desktop backend is no longer available.')
           }
           if (replacement) {
@@ -382,20 +388,23 @@ export function createDesktopRuntimeRecovery(options: {
               ...(credential.success ? { credentialDiagnostic: credential.data } : {})
             }
           }
-          if (error instanceof RuntimeRecoveryStoppedError) stopped = true
+          const nonTransientStartupFailure = Boolean(
+            startup && (startup.credentialFailure !== undefined || startup.dataDirectoryUnavailable)
+          )
+          if (error instanceof RuntimeRecoveryStoppedError || nonTransientStartupFailure)
+            stopped = true
           if (candidate) options.discard?.(candidate)
           candidate?.close()
-          if (
+          const unavailable =
             !controller.signal.aborted &&
             error instanceof Error &&
             /(?:403|ENOENT|ECONNREFUSED|original desktop backend)/.test(error.message)
-          )
-            publish({ ...state, phase: 'unavailable' })
           const canceled = controller.signal.aborted && controller.signal.reason !== deadlineReached
           if (canceled || !finishExpired())
             publishFailure(
               false,
-              error instanceof RuntimeRecoveryStoppedError ? error.reason : undefined
+              error instanceof RuntimeRecoveryStoppedError ? error.reason : undefined,
+              unavailable
             )
         } finally {
           clearTimeout(timer)

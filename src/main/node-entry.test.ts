@@ -8,6 +8,9 @@ import { createElectronCallerContext } from './caller-context'
 import { ApplicationCallerLeaseRegistry } from './caller-lifecycle'
 
 const f = vi.hoisted(() => ({
+  identity: { backend: 'mac-keychain', appName: 'Open Science', exists: true } as
+    | { backend: 'mac-keychain'; appName: string; exists: boolean }
+    | { backend: 'windows-dpapi'; appName: string },
   initLogs: vi.fn(),
   resourceInit: vi.fn(),
   resourceStore: vi.fn(),
@@ -234,9 +237,8 @@ vi.mock('./credential-identity/node-cipher', () => ({
   })
 }))
 vi.mock('./credential-identity/bootstrap', () => {
-  const identity = { backend: 'mac-keychain', appName: 'Open Science', exists: true } as const
   return {
-    selectStartupCredentialIdentity: () => identity,
+    selectStartupCredentialIdentity: () => f.identity,
     prepareCredentialValidation: (...args: unknown[]) => {
       f.prepareValidation(...args)
       return (
@@ -246,7 +248,7 @@ vi.mock('./credential-identity/bootstrap', () => {
         if (f.inventoryFailure) throw f.inventoryFailure
         if (f.healthyCredentials) return
         f.credentialAccess!({
-          identity,
+          identity: f.identity,
           cipher,
           probe: () => ({ status: 'exists' }),
           recover
@@ -325,6 +327,7 @@ beforeEach(async () => {
   vi.clearAllMocks()
   f.bindLaunchLogReader.mockReset().mockResolvedValue(undefined)
   f.captureUpdateProcesses.mockReturnValue(f.reapUpdateProcesses)
+  f.identity = { backend: 'mac-keychain', appName: 'Open Science', exists: true }
   f.healthyCredentials = false
   f.inventoryFailure = undefined
   f.startupFailure = false
@@ -661,6 +664,20 @@ it('keeps the captured desktop credential inventory bound to its selected profil
     [captured]
   )
   expect(f.readCredentialCiphertexts).not.toHaveBeenCalled()
+  f.lifecycle.mock.calls[0][0].quit()
+  await vi.waitFor(() => expect(process.exitCode).toBe(0))
+})
+
+it('allows locked Windows cookies during Node startup when no preloaded desktop inventory is present', async () => {
+  f.identity = { backend: 'windows-dpapi', appName: 'Open-Science' }
+  const send = await startHealthyRuntime()
+  await waitForReady(send)
+  expect(f.prepareValidation).toHaveBeenCalledWith(
+    f.identity,
+    { configRoot: '/isolated-fixture/config', profilePath: '/isolated-fixture/profile' },
+    undefined,
+    { allowLockedWindowsCookies: true }
+  )
   f.lifecycle.mock.calls[0][0].quit()
   await vi.waitFor(() => expect(process.exitCode).toBe(0))
 })

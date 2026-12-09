@@ -20,12 +20,32 @@ import {
 
 const MAX_DOCUMENT_BYTES = 64 * 1024 * 1024
 
+export type CredentialCiphertextInventory = {
+  ciphertexts: Buffer[]
+  lockedCookies: boolean
+}
+
 // Read the original documents directly: the normal durable store may promote crash-recovery temps
 // or sanitize fields. Neither action is allowed before the selected key proves it can read them.
-const readCiphertexts = (options: { configRoot: string; profilePath?: string }): Buffer[] => {
+const readCiphertexts = (options: {
+  configRoot: string
+  profilePath?: string
+  allowLockedWindowsCookies?: boolean
+  platform?: NodeJS.Platform
+}): CredentialCiphertextInventory => {
   const values: Buffer[] = []
+  let lockedCookies = false
   let source: InventoryDiagnostic['source'] = 'configuration'
   let stage: InventoryDiagnostic['stage'] = 'read-files'
+  const isLockedWindowsCookieError = (error: unknown): boolean =>
+    Boolean(options.allowLockedWindowsCookies) &&
+    (options.platform ?? process.platform) === 'win32' &&
+    error instanceof CredentialInventoryFailure &&
+    error.reason === 'operation-failed' &&
+    error.systemCode === 'EBUSY' &&
+    (error.stage === 'read-files' ||
+      error.stage === 'check-journal' ||
+      error.stage === 'copy-snapshot')
   function fail(reason: InventoryDiagnostic['reason'], message: string): never {
     throw new CredentialInventoryFailure(stage, reason, message)
   }
@@ -201,7 +221,7 @@ const readCiphertexts = (options: { configRoot: string; profilePath?: string }):
         }
       }
     })
-    if (options.profilePath === undefined) return values
+    if (options.profilePath === undefined) return { ciphertexts: values, lockedCookies }
     // Electron stores persistent partitions alongside its default profile. Opening either in
     // Chromium before this check can discard cookies which the newly selected key cannot decrypt.
     const profiles = [options.profilePath]
@@ -218,18 +238,26 @@ const readCiphertexts = (options: { configRoot: string; profilePath?: string }):
       for (const relative of ['Cookies', 'Network/Cookies']) {
         source = 'cookies'
         stage = 'read-database'
-        database(join(profile, relative), (db) => {
-          for (const row of db
-            .prepare('SELECT encrypted_value FROM cookies WHERE length(encrypted_value) > 0')
-            .iterate()) {
-            if (!(row.encrypted_value instanceof Uint8Array))
-              fail('invalid-ciphertext', 'Invalid encrypted cookie')
-            values.push(Buffer.from(row.encrypted_value))
+        try {
+          database(join(profile, relative), (db) => {
+            for (const row of db
+              .prepare('SELECT encrypted_value FROM cookies WHERE length(encrypted_value) > 0')
+              .iterate()) {
+              if (!(row.encrypted_value instanceof Uint8Array))
+                fail('invalid-ciphertext', 'Invalid encrypted cookie')
+              values.push(Buffer.from(row.encrypted_value))
+            }
+          })
+        } catch (error) {
+          if (isLockedWindowsCookieError(error)) {
+            lockedCookies = true
+            continue
           }
-        })
+          throw error
+        }
       }
     }
-    return values
+    return { ciphertexts: values, lockedCookies }
   } catch (error) {
     if (error instanceof Error && error.name === 'SettingsDocumentReadError') throw error
     const failure = error instanceof CredentialInventoryFailure ? error : undefined
@@ -246,13 +274,23 @@ const readCiphertexts = (options: { configRoot: string; profilePath?: string }):
 // Shared application credentials determine which profile key an older CLI requires. Cookies in
 // an unselected browser profile keep their own key and must not be assigned to another profile.
 export const readConfigurationCredentialCiphertexts = (configRoot: string): Buffer[] =>
-  readCiphertexts({ configRoot })
+  readCiphertexts({ configRoot }).ciphertexts
 
 // Startup always validates the complete inventory of the profile it will actually open.
 export const readCredentialCiphertexts = (options: {
   configRoot: string
   profilePath: string
-}): Buffer[] => readCiphertexts(options)
+}): Buffer[] => readCiphertexts(options).ciphertexts
+
+// Non-Chromium Node backend launches on Windows may encounter Chromium's exclusive share lock
+// (EBUSY) on Cookies while the desktop shell is running. Record that locked cookies exist so
+// callers still require an existing valid profile key and never initialize a replacement key.
+export const readCredentialCiphertextInventory = (options: {
+  configRoot: string
+  profilePath: string
+  allowLockedWindowsCookies?: boolean
+  platform?: NodeJS.Platform
+}): CredentialCiphertextInventory => readCiphertexts(options)
 
 // This is a real secret-read phase, deliberately separate from metadata probing. The caller runs
 // it only after Electron has bound OSCrypt to the selected identity, before any app/profile writer.

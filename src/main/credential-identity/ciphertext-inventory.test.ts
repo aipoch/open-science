@@ -568,3 +568,189 @@ it('inventories managed compute accounts and Ray tokens and preserves interrupte
   writeFileSync(join(paths.configRoot, name + '.pending.tmp'), '{}')
   expect(() => readCredentialCiphertexts(paths)).toThrow()
 })
+
+describe('Windows locked cookie tolerance for Node backend startup', () => {
+  afterEach(() => {
+    vi.doUnmock('./sqlite-snapshot')
+    vi.doUnmock('./windows-profile-key')
+    vi.resetModules()
+  })
+
+  it('keeps Electron cold-start strict while letting Windows Node startups tolerate EBUSY on Cookies', async () => {
+    vi.resetModules()
+    const paths = fixture()
+    const lockedCookie = join(paths.profilePath, 'Network', 'Cookies')
+    const partitionDir = join(paths.profilePath, 'Partitions', 'persist')
+    mkdirSync(join(paths.profilePath, 'Network'), { recursive: true })
+    mkdirSync(partitionDir, { recursive: true })
+    writeFileSync(
+      join(paths.configRoot, 'settings.json'),
+      JSON.stringify({ version: 1, providers: [{ keyRef: ref('settings-secret') }] })
+    )
+    const partitionDb = new DatabaseSync(join(partitionDir, 'Cookies'))
+    partitionDb.exec('CREATE TABLE cookies(encrypted_value BLOB)')
+    partitionDb.prepare('INSERT INTO cookies VALUES (?)').run(Buffer.from('partition-cookie'))
+    partitionDb.close()
+    writeFileSync(lockedCookie, 'locked-by-chromium')
+
+    const { CredentialInventoryFailure } = await import('./diagnostic')
+    const actualSnapshot =
+      await vi.importActual<typeof import('./sqlite-snapshot')>('./sqlite-snapshot')
+    const injectedCode: { value: 'EBUSY' | 'EACCES' } = { value: 'EBUSY' }
+    let lockAppDb = false
+    vi.doMock('./sqlite-snapshot', () => ({
+      withReadOnlySqliteSnapshot: (
+        target: string,
+        read: Parameters<typeof actualSnapshot.withReadOnlySqliteSnapshot>[1]
+      ) => {
+        if (target === lockedCookie) {
+          throw new CredentialInventoryFailure(
+            'read-files',
+            'operation-failed',
+            'SQLite snapshot inspection failed',
+            Object.assign(new Error('resource busy'), { code: injectedCode.value })
+          )
+        }
+        if (lockAppDb && target === join(paths.configRoot, 'open-science.db')) {
+          throw new CredentialInventoryFailure(
+            'read-files',
+            'operation-failed',
+            'SQLite snapshot inspection failed',
+            Object.assign(new Error('resource busy'), { code: 'EBUSY' })
+          )
+        }
+        return actualSnapshot.withReadOnlySqliteSnapshot(target, read)
+      }
+    }))
+
+    const { readCredentialCiphertexts: strictRead, readCredentialCiphertextInventory } =
+      await import('./ciphertext-inventory')
+
+    // Electron cold start (default strict mode) must still fail closed on cookie EBUSY.
+    expect(() => strictRead(paths)).toThrow(
+      expect.objectContaining({
+        reason: 'ciphertext-inventory-unavailable',
+        diagnostic: expect.objectContaining({
+          code: 'inventory-failed',
+          source: 'cookies',
+          stage: 'read-files',
+          systemCode: 'EBUSY'
+        })
+      })
+    )
+
+    // Non-Windows platforms must not ignore EBUSY on cookies.
+    expect(() =>
+      readCredentialCiphertextInventory({
+        ...paths,
+        allowLockedWindowsCookies: true,
+        platform: 'darwin'
+      })
+    ).toThrow(expect.objectContaining({ reason: 'ciphertext-inventory-unavailable' }))
+
+    // Windows Node startup tolerates locked Network/Cookies, preserves config + unlocked partitions.
+    const inventory = readCredentialCiphertextInventory({
+      ...paths,
+      allowLockedWindowsCookies: true,
+      platform: 'win32'
+    })
+    expect(inventory.lockedCookies).toBe(true)
+    expect(inventory.ciphertexts.map((value) => value.toString())).toEqual([
+      'settings-secret',
+      'partition-cookie'
+    ])
+
+    // Non-EBUSY cookie errors (e.g. EACCES) still fail closed.
+    injectedCode.value = 'EACCES'
+    expect(() =>
+      readCredentialCiphertextInventory({
+        ...paths,
+        allowLockedWindowsCookies: true,
+        platform: 'win32'
+      })
+    ).toThrow(
+      expect.objectContaining({
+        diagnostic: expect.objectContaining({ source: 'cookies', systemCode: 'EACCES' })
+      })
+    )
+
+    // EBUSY on open-science.db still fails closed.
+    injectedCode.value = 'EBUSY'
+    lockAppDb = true
+    expect(() =>
+      readCredentialCiphertextInventory({
+        ...paths,
+        allowLockedWindowsCookies: true,
+        platform: 'win32'
+      })
+    ).toThrow(
+      expect.objectContaining({
+        diagnostic: expect.objectContaining({ source: 'application-database', systemCode: 'EBUSY' })
+      })
+    )
+  })
+
+  it('still requires an existing valid Windows Local State key when Cookies is EBUSY and config has no ciphertexts', async () => {
+    vi.resetModules()
+    const paths = fixture()
+    const lockedCookie = join(paths.profilePath, 'Network', 'Cookies')
+    mkdirSync(join(paths.profilePath, 'Network'), { recursive: true })
+    writeFileSync(lockedCookie, 'locked-by-chromium')
+
+    const { CredentialInventoryFailure } = await import('./diagnostic')
+    const actualSnapshot =
+      await vi.importActual<typeof import('./sqlite-snapshot')>('./sqlite-snapshot')
+    vi.doMock('./sqlite-snapshot', () => ({
+      withReadOnlySqliteSnapshot: (
+        target: string,
+        read: Parameters<typeof actualSnapshot.withReadOnlySqliteSnapshot>[1]
+      ) => {
+        if (target === lockedCookie) {
+          throw new CredentialInventoryFailure(
+            'read-files',
+            'operation-failed',
+            'SQLite snapshot inspection failed',
+            Object.assign(new Error('resource busy'), { code: 'EBUSY' })
+          )
+        }
+        return actualSnapshot.withReadOnlySqliteSnapshot(target, read)
+      }
+    }))
+    const actualKey =
+      await vi.importActual<typeof import('./windows-profile-key')>('./windows-profile-key')
+    vi.doMock('./windows-profile-key', () => ({
+      ...actualKey,
+      validateWindowsProfileKey: (
+        opts: Parameters<typeof actualKey.validateWindowsProfileKey>[0]
+      ) => actualKey.validateWindowsProfileKey({ ...opts, validate: () => ({ status: 'valid' }) })
+    }))
+
+    const { prepareCredentialValidation: prepare } = await import('./bootstrap')
+    const identity = { backend: 'windows-dpapi', appName: 'Open-Science' } as const
+
+    // Missing Local State must fail closed even though settings.json has zero ciphertexts.
+    expect(() =>
+      prepare(identity, paths, undefined, { allowLockedWindowsCookies: true, platform: 'win32' })
+    ).toThrow(
+      expect.objectContaining({
+        reason: 'windows-profile-key-unavailable',
+        diagnostic: { code: 'profile-read-failed', systemCode: 'ENOENT' }
+      })
+    )
+
+    // Existing valid Local State succeeds without modifying or opening locked Cookies.
+    writeFileSync(
+      join(paths.profilePath, 'Local State'),
+      JSON.stringify({
+        os_crypt: {
+          encrypted_key: Buffer.concat([Buffer.from('DPAPI'), Buffer.alloc(32, 0x22)]).toString(
+            'base64'
+          )
+        }
+      })
+    )
+    expect(() =>
+      prepare(identity, paths, undefined, { allowLockedWindowsCookies: true, platform: 'win32' })
+    ).not.toThrow()
+  })
+})
