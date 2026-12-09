@@ -399,6 +399,16 @@ describe('AcpPromptContentOwner', () => {
       expect(
         blocks.some((block) => block.type === 'resource' || block.type === 'resource_link')
       ).toBe(false)
+      // The upload-reference filter must not hide the reason a native image was omitted.
+      const omitted = blocks.find(
+        (block) => block.type === 'text' && block.text.includes('<omitted_image>')
+      )
+      if (omitted?.type !== 'text') throw new Error('Expected an omitted-image notice.')
+      expect(omitted.text).toContain('"plot.png"')
+      expect(omitted.text).toContain('could not be read')
+      expect(prepared.unreadableUploads).toEqual([
+        { id: corrupt.attachment.id, versionId: corrupt.attachment.versionId }
+      ])
       expect(prepared.uploadReferences).toEqual(
         [history, ...uploads].map(({ attachment }) => attachment)
       )

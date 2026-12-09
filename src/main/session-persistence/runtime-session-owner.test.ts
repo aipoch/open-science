@@ -547,6 +547,30 @@ describe('RuntimeSessionOwner', () => {
       runtimeSegmentId: turn.runtimeSegmentId,
       uploads: [newVersionOfSameFile]
     })
+    initial.messages.push({
+      id: 'older-message',
+      role: 'user',
+      content: 'Older',
+      status: 'complete',
+      eventIds: [],
+      createdAt: -1,
+      updatedAt: -1,
+      uploads: [broken]
+    })
+    initial.conversationGraph!.messages.push({
+      id: 'older-message',
+      role: 'user',
+      content: 'Older',
+      status: 'complete',
+      eventIds: [],
+      createdAt: -1,
+      updatedAt: -1,
+      agentFrameId: turn.agentFrameId,
+      introducedOnBranchId: turn.messageBranchId,
+      revisionRootMessageId: 'older-message',
+      runtimeSegmentId: turn.runtimeSegmentId,
+      uploads: [broken]
+    })
     const { owner, sessions, mutateSession } = harness([initial])
 
     await owner.markPromptUploadsUnreadable({
@@ -563,6 +587,9 @@ describe('RuntimeSessionOwner', () => {
     // The same logical upload at a newer Version is healthy and must not inherit the marker.
     expect(durable.messages[1]!.uploads).toEqual([newVersionOfSameFile])
     expect(durable.conversationGraph!.messages[1]!.uploads).toEqual([newVersionOfSameFile])
+    // The same Version in another message is outside this prompt and must not be marked.
+    expect(durable.messages[2]!.uploads).toEqual([broken])
+    expect(durable.conversationGraph!.messages[2]!.uploads).toEqual([broken])
     expect(mutateSession).toHaveBeenCalledOnce()
 
     await owner.markPromptUploadsUnreadable({

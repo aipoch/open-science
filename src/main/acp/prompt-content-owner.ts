@@ -441,7 +441,7 @@ class AcpPromptContentOwner {
           })
           if (!resolved) continue
 
-          if (resolved.unreadableImage) {
+          if (resolved.unreadableImage && index >= input.historyUploads.length) {
             const identity = `${resolved.attachment.id}\u0000${resolved.attachment.versionId ?? ''}`
             unreadableUploads.set(identity, {
               id: resolved.attachment.id,
@@ -474,7 +474,11 @@ class AcpPromptContentOwner {
             }
             if (
               input.uploadReferencesOnly &&
-              !(block.type === 'text' && block.text.includes('<attached_skill_package>'))
+              !(
+                block.type === 'text' &&
+                (block.text.includes('<attached_skill_package>') ||
+                  block.text.includes('<omitted_image>'))
+              )
             )
               continue
             const previousImageCount = imageSources.length
@@ -1019,6 +1023,13 @@ class AcpPromptContentOwner {
         '</attached_local_file>'
       ].join('\n')
     })
+    // The upload-reference filter must keep an omitted-image explanation while still dropping
+    // ordinary attachment blocks. The tag is internal framing for that filter; the Agent reads
+    // the notice inside it.
+    const omittedImageNotice = (notice: string): ContentBlock => ({
+      type: 'text',
+      text: ['<omitted_image>', notice, '</omitted_image>'].join('\n')
+    })
 
     const normalizedName = name.toLowerCase()
     const normalizedMimeType = mimeEssence(mimeType)
@@ -1076,10 +1087,7 @@ class AcpPromptContentOwner {
         }
         if (input.imageCompatibilityRelay) return [resourceLink]
         return [
-          {
-            type: 'text',
-            text: buildDeferredMediaNotice({ name, size, kind: 'image' })
-          },
+          omittedImageNotice(buildDeferredMediaNotice({ name, size, kind: 'image' })),
           resourceLink
         ]
       }
@@ -1113,12 +1121,11 @@ class AcpPromptContentOwner {
         })
         if (unreadable) onUnreadableImage?.()
         return [
-          {
-            type: 'text',
-            text: unreadable
+          omittedImageNotice(
+            unreadable
               ? buildUnreadableImageNotice({ name, size: omittedBytes })
               : buildOversizedImageNotice({ name, size: omittedBytes })
-          }
+          )
         ]
       }
       const { data, mimeType: outMimeType } = imageData

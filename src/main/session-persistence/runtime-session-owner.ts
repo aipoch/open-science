@@ -769,9 +769,12 @@ export class RuntimeSessionOwner {
       runtimeSegmentId: '',
       executionId: `attachment-integrity:${input.promptMessageId}`
     }
-    const markMessage = <Message extends { uploads?: Array<{ id: string; versionId?: string }> }>(
+    const markMessage = <
+      Message extends { id: string; uploads?: Array<{ id: string; versionId?: string }> }
+    >(
       message: Message
     ): Message => {
+      if (message.id !== input.promptMessageId) return message
       const matches = (upload: { id: string; versionId?: string }): boolean =>
         identities.has(`${upload.id}\u0000${upload.versionId ?? ''}`)
       if (!message.uploads?.some(matches)) return message
