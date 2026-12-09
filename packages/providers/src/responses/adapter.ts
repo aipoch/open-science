@@ -76,12 +76,20 @@ export function createResponsesAdapter(options: ResponsesAdapterOptions = {}): R
       )
       // A rejected request must not prune valid replay history.
       replay.reconcile(scope, body.input)
+      const replayHistory = input.onReasoningCheckpoint ? replay.forRequest(scope) : undefined
+      const checkpointHistory = replayHistory && new WeakRef(replayHistory)
       const streaming = request.stream === true
       const model = String(request.model ?? '')
       let converted = false
       const record = (reply: ReplayReply, completed: boolean): void => {
         if (disposed || epoch !== generation || !scope) return
-        if (replay.record(scope, reply.reasoning, reply.callIds, reply.messageId) && completed) {
+        // Another session can evict this history while the upstream response is in flight.
+        const currentHistory = replay.forRequest(scope)
+        const historyIntact =
+          !checkpointHistory ||
+          (currentHistory !== undefined && currentHistory === checkpointHistory.deref())
+        const recorded = replay.record(scope, reply.reasoning, reply.callIds, reply.messageId)
+        if (recorded && completed && historyIntact) {
           input.onReasoningCheckpoint?.(replay.snapshot(scope))
         }
       }

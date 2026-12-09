@@ -13,7 +13,7 @@ type Json = Record<string, unknown>
 const replayTarget = { baseUrl: 'https://provider.example/v1', model: 'deepseek-flash' }
 
 const createReplayHarness = async (
-  replies: Array<{ id?: string; message: Json }>,
+  replies: Array<{ id?: string; message: Json; beforeReply?: () => Promise<void> }>,
   options: ConstructorParameters<typeof ResponsesToChatCompletionsBridge>[2] = {}
 ): Promise<{
   bridge: ResponsesToChatCompletionsBridge
@@ -26,6 +26,7 @@ const createReplayHarness = async (
     async (_url, init) => {
       requests.push(JSON.parse(String(init?.body)))
       const reply = replies[requests.length - 1]
+      await reply?.beforeReply?.()
       return Response.json({
         id: reply?.id,
         choices: [{ message: reply?.message ?? { role: 'assistant', content: 'done' } }]
@@ -416,6 +417,58 @@ describe('thinking-mode history through the Responses bridge', () => {
       }
     }
   )
+
+  it('rejects a checkpoint when a concurrent turn evicts its reasoning history', async () => {
+    const dataRoot = await mkdtemp(join(tmpdir(), 'responses-replay-'))
+    const owner = { projectId: 'project', sessionId: 'app-session' }
+    const input = { type: 'message', role: 'user', content: 'Read the image.' }
+    const started = Promise.withResolvers<void>()
+    const release = Promise.withResolvers<void>()
+    const reasoningReply = {
+      role: 'assistant',
+      content: 'The image is blue.',
+      reasoning_content: 'Read the image pixels.'
+    }
+    const h = await createReplayHarness(
+      [
+        { message: reasoningReply },
+        {
+          message: { role: 'assistant', content: 'The image is still blue.' },
+          beforeReply: async () => {
+            started.resolve()
+            await release.promise
+          }
+        },
+        { message: reasoningReply }
+      ],
+      {
+        reasoningCacheMaxEntries: 1,
+        reasoningReplayStore: new ResponsesReasoningReplayStore(dataRoot)
+      }
+    )
+    try {
+      h.bridge.registerMcpSession('session-a', [], [], owner)
+      h.bridge.registerMcpSession('session-b', [], [], { ...owner, sessionId: 'other-session' })
+      const output = await h.post([input])
+      expect(h.bridge.canResumeReasoning('session-a', owner)).toBe(true)
+      const continuation = h.post([input, ...output, input])
+      await Promise.race([started.promise, continuation])
+      try {
+        expect(h.requests[1].messages.find(({ role }) => role === 'assistant')).toHaveProperty(
+          'reasoning_content',
+          reasoningReply.reasoning_content
+        )
+        await h.post([input], 'session-b')
+      } finally {
+        release.resolve()
+        await continuation
+      }
+      expect(h.bridge.canResumeReasoning('session-a', owner)).toBe(false)
+    } finally {
+      await h.bridge.close()
+      await rm(dataRoot, { recursive: true, force: true })
+    }
+  })
 
   it('rejects interrupted, evicted, corrupt and deleted checkpoints', async () => {
     const dataRoot = await mkdtemp(join(tmpdir(), 'responses-replay-'))
