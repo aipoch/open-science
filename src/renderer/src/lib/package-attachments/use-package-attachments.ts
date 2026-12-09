@@ -28,7 +28,7 @@ function createProjectQuery(projectId: string): ProjectQuery {
       .list({ projectId })
       .then(
         (groups) => ({ groups }),
-        (error) => ({ groups: [], error: String(error) })
+        (error) => ({ groups: result.groups, error: String(error) })
       )
       .then((next) => {
         loading = false

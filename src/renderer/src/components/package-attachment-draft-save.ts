@@ -4,6 +4,7 @@ export function createPackageAttachmentDraftSave<T>(
 ): {
   enqueue: (draft: T) => void
   flush: () => Promise<boolean>
+  isSaving: () => boolean
   hasUnsavedChanges: () => boolean
 } {
   let pending: { draft: T } | undefined
@@ -34,6 +35,7 @@ export function createPackageAttachmentDraftSave<T>(
       while (running) await running
       return !failure
     },
+    isSaving: () => Boolean(running),
     hasUnsavedChanges: () => Boolean(running || failure)
   }
 }

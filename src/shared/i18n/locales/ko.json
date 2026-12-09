@@ -262,6 +262,7 @@
     "Wait for the application handoff to finish before transferring research.": "연구 데이터를 전송하기 전에 애플리케이션 인계가 완료될 때까지 기다려 주세요."
   },
   "renderer": {
+    "This permanently deletes the attachment from this Session.": "이 세션에서 첨부 파일을 영구적으로 삭제합니다.",
     "Science package attachments": "연구 패키지 첨부 파일",
     "These supplemental files and resources were shared with the research package to help you review the methods and results.": "연구 패키지에 포함된 보충 파일과 리소스로 연구 방법과 결과를 검토할 수 있습니다.",
     "Open introduction.md for notes on what is included and how to use it.": "introduction.md를 열어 포함된 자료와 사용 방법을 확인하세요.",
@@ -276,7 +277,9 @@
     "Upload files": "파일 업로드",
     "Upload local file": "로컬 파일 업로드",
     "Some folders were skipped. Check their names and the category limit.": "일부 폴더를 건너뛰었습니다. 폴더 이름과 카테고리 개수 제한을 확인하세요.",
-    "This drop contains too many items. Choose a smaller folder or fewer files.": "끌어다 놓은 항목이 너무 많습니다. 더 작은 폴더를 선택하거나 파일 수를 줄이세요.",
+    "Add up to {{limit}} files to the package, including introduction.md.": "패키지에 introduction.md를 포함하여 파일을 최대 {{limit}}개까지 추가할 수 있습니다.",
+    "Processing selected files…": "선택한 파일을 처리하는 중…",
+    "This selection contains too many items. Choose a smaller folder or fewer files.": "선택한 항목이 너무 많습니다. 더 작은 폴더를 선택하거나 파일 수를 줄이세요.",
     "Check the selected files and try again.": "선택한 파일을 확인한 후 다시 시도하세요.",
     "Skipped {{name}} because it is already attached.": "이미 첨부된 {{name}} 항목을 건너뛰었습니다.",
     "This file does not meet the Skill format requirements. Choose another file and try again.": "이 파일은 스킬 형식 요구 사항을 충족하지 않습니다. 다른 파일을 선택해 다시 시도하세요.",
@@ -5299,6 +5302,7 @@
     "PDF not validated: exceeds the 50 MiB automatic processing limit.": "PDF 검증 안 됨: 자동 처리 한도 50 MiB를 초과합니다.",
     "PDF structure not yet validated.": "PDF 구조가 아직 검증되지 않았습니다.",
     "Attachment unavailable": "첨부 파일 사용 불가",
+    "The linked attachment could not be found in this package.": "이 링크가 가리키는 첨부 파일을 이 패키지에서 찾을 수 없습니다.",
     "This PDF is referenced by a chat or its message history and cannot be removed. Unlinking the current chat does not remove historical references.": "이 PDF는 채팅 또는 메시지 기록에서 참조되고 있어 제거할 수 없습니다. 현재 채팅에서 연결을 해제해도 기록의 참조는 제거되지 않습니다.",
     "File credential storage is enabled. New and updated credentials are stored unencrypted in local application files. Existing encrypted credentials are not migrated.": "파일 자격 증명 저장이 활성화되어 있습니다. 새 자격 증명과 업데이트된 자격 증명은 로컬 앱 파일에 암호화되지 않은 상태로 저장됩니다. 기존 암호화된 자격 증명은 이전되지 않습니다.",
     "Dismissed": "무시됨",

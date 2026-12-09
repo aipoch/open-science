@@ -49,7 +49,8 @@ export async function snapshotPackageAttachments(
   root: string,
   session: SessionPackageRequest,
   destination: string,
-  excludedResourceKeys: readonly string[] = []
+  excludedResourceKeys: readonly string[] = [],
+  archiveIdentity: SessionPackageRequest = session
 ): Promise<PackageAttachmentIndex | null> {
   sessionPackageRequestSchema.parse(session)
   const key = `uploads/attachment/${session.projectId}/${session.sessionId}`
@@ -68,6 +69,8 @@ export async function snapshotPackageAttachments(
   const excluded = new Set(excludedResourceKeys)
   const index = {
     ...stored,
+    projectId: archiveIdentity.projectId,
+    sessionId: archiveIdentity.sessionId,
     files: stored.files.filter(
       ({ resource }) => !resource || !excluded.has(packageResourceKey(resource))
     ),

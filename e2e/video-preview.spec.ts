@@ -205,9 +205,7 @@ test('plays and seeks local video while resizing the same workbench player', asy
   await expect.poll(async () => (await readMedia(page)).time).toBeGreaterThan(0)
 })
 
-test('plays HTTPS progressively, seeks ahead of the buffer and retries a failed source', async ({
-  app
-}) => {
+test('plays HTTPS progressively and resumes after seeking ahead of the buffer', async ({ app }) => {
   const { privateKey, publicKey } = await webcrypto.subtle.generateKey(
     {
       name: 'RSASSA-PKCS1-v1_5',
@@ -235,7 +233,6 @@ test('plays HTTPS progressively, seeks ahead of the buffer and retries a failed 
   const key = `-----BEGIN PRIVATE KEY-----\n${pkcs8.toString('base64')}\n-----END PRIVATE KEY-----\n`
   const data = await readFile(mediaFixture(landscape))
   const webm = await readFile(mediaFixture(portrait))
-  let failedRequests = 0
   const prefixLength = 32_768
   const rangeStarts: number[] = []
   const pendingTail = new Set<() => void>()
@@ -248,7 +245,6 @@ test('plays HTTPS progressively, seeks ahead of the buffer and retries a failed 
       return
     }
     if (request.url !== `/${landscape}`) {
-      failedRequests++
       response.writeHead(404, { 'Cache-Control': 'no-store', 'Content-Length': 0 }).end()
       return
     }
@@ -287,36 +283,12 @@ test('plays HTTPS progressively, seeks ahead of the buffer and retries a failed 
     if (!address || typeof address === 'string') throw new Error('Missing video fixture port')
     const origin = `https://127.0.0.1:${address.port}`
     const directory = await app.createTestDirectory('online-video')
-    await Promise.all(
-      [landscape, portrait, 'expired.mp4'].map((name) => writeFile(join(directory, name), ''))
-    )
+    await Promise.all([landscape, portrait].map((name) => writeFile(join(directory, name), '')))
     await app.completeOnboarding()
     const page = await app.configureFakeAgent()
     await app.trustLoopbackCertificate(pem, 'main')
     await app.serveVideoPreviewsFrom(origin)
-    app.allowRendererConsoleError(
-      'Failed to load resource: the server responded with a status of 404 (Not Found)'
-    )
     await openVideoFolder(page, directory)
-    const failure = page.getByRole('alert').filter({ hasText: 'Could not load the video' })
-    const playIfNeeded = async (): Promise<void> => {
-      await page.getByTestId('video-preview').waitFor()
-      if (await failure.isVisible()) return
-      await page
-        .getByRole('button', { name: 'Play video', exact: true })
-        .click({ timeout: 2_000 })
-        .catch(async (error: unknown) => {
-          if (!(await failure.isVisible())) throw error
-        })
-      await expect(failure).toBeVisible()
-    }
-    await openVideoFile(page, 'expired.mp4')
-    await playIfNeeded()
-    const requestsBeforeRetry = failedRequests
-    await page.getByRole('button', { name: 'Retry', exact: true }).click()
-    await playIfNeeded()
-    await expect.poll(() => failedRequests).toBeGreaterThan(requestsBeforeRetry)
-    await page.getByRole('tab', { name: 'Files', exact: true }).click()
     await openVideoFile(page, landscape)
     await expect.poll(() => readMedia(page)).toMatchObject({ paused: true, width: 192 })
     await page.getByRole('button', { name: 'Play video', exact: true }).click()

@@ -29,6 +29,7 @@ import { getFileExtension } from '../../preview-support'
 import { PreviewLoadingContent } from '../PreviewFallback'
 import { useManagedPreviewResource } from '../useManagedPreviewResource'
 import { usePreviewResourceKey } from '../usePreviewResourceGeneration'
+import { usePreviewRuntime } from '../preview-runtime-context'
 import { useVideoControlsVisibility } from '../use-video-controls-visibility'
 import { VideoPreviewPresentation } from '../video-preview-presentation'
 
@@ -304,6 +305,7 @@ export function VideoPreview({
     return () => {
       disposed = true
       URL.revokeObjectURL(url)
+      setObjectSource((current) => (current?.url === url ? undefined : current))
     }
   }, [file])
 
@@ -322,7 +324,7 @@ export function VideoPreview({
         loading={loading || Boolean(file && !url)}
         onMediaError={onMediaError}
         onRetry={() => {
-          if (loadFailed) onRetryLoad?.()
+          if (onRetryLoad) onRetryLoad()
           else setAttempt((current) => current + 1)
         }}
       />
@@ -362,11 +364,15 @@ function ManagedVideoPreview({
 
 export function VideoPreviewRenderer({ item }: { item: PreviewFileItem }): React.JSX.Element {
   const [attempt, setAttempt] = useState(0)
+  const runtime = usePreviewRuntime()
   return (
     <ManagedVideoPreview
       key={attempt}
       item={item}
-      retry={() => setAttempt((current) => current + 1)}
+      retry={() => {
+        runtime?.retry()
+        setAttempt((current) => current + 1)
+      }}
     />
   )
 }

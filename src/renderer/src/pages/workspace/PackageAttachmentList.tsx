@@ -1,9 +1,11 @@
-import { useState } from 'react'
+import { useRef, useState } from 'react'
 import { useTranslation } from 'react-i18next'
+import { redactSensitiveText } from '@aipoch/diagnostics'
 import { Eye, MessageSquarePlus, Trash2 } from 'lucide-react'
 import { ActionMenuProvider, ActionMenuTarget } from '@/components/action-menu'
 import { ErrorNotice } from '@/components/error-notice'
 import { Button } from '@/components/ui/button'
+import { ConfirmActionDialog } from '@/components/ui/confirm-action-dialog'
 import {
   PACKAGE_NOTE_FILENAME,
   packageAttachmentCategoryPath,
@@ -30,12 +32,60 @@ export function PackageAttachmentList({
   error?: string
 }): React.JSX.Element {
   const { t } = useTranslation()
-  const [failure, setFailure] = useState('')
-  const [removal, setRemoval] = useState<PackageAttachmentReference & { expectedSha256: string }>()
+  const [failure, setFailure] = useState<string>()
+  const [removal, setRemoval] = useState<{
+    name: string
+    request: PackageAttachmentReference & { expectedSha256: string }
+  }>()
+  const [removalError, setRemovalError] = useState<string>()
+  const [removing, setRemoving] = useState(false)
+  const removalPending = useRef(false)
+  const remove = async (): Promise<void> => {
+    if (!removal || removalPending.current) return
+    removalPending.current = true
+    setRemoving(true)
+    setRemovalError(undefined)
+    try {
+      await window.api.packageAttachments.delete(removal.request)
+      setRemoval(undefined)
+      refresh()
+    } catch (error) {
+      setRemovalError(redactSensitiveText(String(error)).slice(0, 4096))
+    } finally {
+      removalPending.current = false
+      setRemoving(false)
+    }
+  }
+  const reportFailure = (error: unknown): void =>
+    setFailure(redactSensitiveText(String(error)).slice(0, 4096))
   return (
-    <ActionMenuProvider onActionError={(e) => setFailure(String(e))}>
+    <ActionMenuProvider onActionError={reportFailure}>
       <div className="min-h-0 flex-1 overflow-auto px-4">
-        {(failure || error) && <ErrorNotice inline role="alert" description={failure || error} />}
+        {(failure || error) && (
+          <ErrorNotice
+            inline
+            role="alert"
+            description={
+              failure
+                ? t('Could not attach the file. Try again.')
+                : t('Could not load project files')
+            }
+            errorCode={failure ?? (error && redactSensitiveText(error).slice(0, 4096))}
+            diagnosticsLabel={t('Technical details')}
+            primaryButton={error && !failure ? { label: t('Retry'), onClick: refresh } : undefined}
+            dismissButton={
+              failure
+                ? {
+                    label: t('Dismiss'),
+                    onClick: () => setFailure(undefined)
+                  }
+                : undefined
+            }
+          />
+        )}
+        {!error && !groups.some(({ index }) => index.files.length) && (
+          <p className="py-4 text-sm text-muted-foreground">{t('No results found')}</p>
+        )}
         {groups.map((group) => {
           const { projectId, sessionId, files } = group.index
           if (!files.length) return null
@@ -65,8 +115,12 @@ export function PackageAttachmentList({
                     {c.files.map((f) => {
                       const ref = { projectId, sessionId, attachmentId: f.id }
                       const confirmRemoval = (): void => {
-                        setFailure('')
-                        setRemoval({ ...ref, expectedSha256: f.sha256 })
+                        setFailure(undefined)
+                        setRemovalError(undefined)
+                        setRemoval({
+                          name: f.originalName,
+                          request: { ...ref, expectedSha256: f.sha256 }
+                        })
                       }
                       const preview = (): void => openPackageAttachment(group, f)
                       const chat = async (): Promise<void> => {
@@ -77,7 +131,7 @@ export function PackageAttachmentList({
                         <ActionMenuTarget
                           key={f.id}
                           asChild
-                          targetId={f.id}
+                          targetId={`${sessionId}:${f.id}`}
                           identityKey={JSON.stringify([projectId, sessionId, f.id, f.sha256])}
                           invocation={ref}
                           catalog={catalog}
@@ -107,7 +161,7 @@ export function PackageAttachmentList({
                             <Button
                               size="sm"
                               variant="ghost"
-                              onClick={() => void chat().catch((e) => setFailure(String(e)))}
+                              onClick={() => void chat().catch(reportFailure)}
                             >
                               {t('Add to chat')}
                             </Button>
@@ -125,31 +179,30 @@ export function PackageAttachmentList({
             </section>
           )
         })}
-        {removal && (
-          <div role="group">
-            <Button
-              onClick={() =>
-                void window.api.packageAttachments.delete(removal).then(
-                  () => {
-                    setRemoval(undefined)
-                    refresh()
-                  },
-                  (e) => {
-                    setFailure(String(e))
-                    setRemoval(undefined)
-                    refresh()
-                  }
-                )
-              }
-            >
-              {t('Confirm')}
-            </Button>
-            <Button variant="ghost" onClick={() => setRemoval(undefined)}>
-              {t('Cancel')}
-            </Button>
-          </div>
-        )}
       </div>
+      <ConfirmActionDialog
+        open={Boolean(removal)}
+        title={t('Remove “{{name}}”?', { name: removal?.name ?? '' })}
+        description={t('This permanently deletes the attachment from this Session.')}
+        cancelLabel={t('Cancel')}
+        confirmLabel={t('Delete')}
+        loading={removing}
+        destructive
+        onCancel={() => {
+          if (!removalPending.current) setRemoval(undefined)
+        }}
+        onConfirm={() => void remove()}
+      >
+        {removalError && (
+          <ErrorNotice
+            inline
+            role="alert"
+            description={t('Could not remove the attachment. Try again.')}
+            errorCode={removalError}
+            diagnosticsLabel={t('Technical details')}
+          />
+        )}
+      </ConfirmActionDialog>
     </ActionMenuProvider>
   )
 }

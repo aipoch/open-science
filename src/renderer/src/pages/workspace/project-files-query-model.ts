@@ -537,7 +537,7 @@ const useProjectFilesQueryModel = (activeProjectId: string | undefined): Project
       selectedFilterOption.originSession
     ]
   )
-  const attachmentQuery = searchQuery.toLowerCase()
+  const attachmentQuery = searchQuery.trim().toLowerCase()
   const visibleAttachmentGroups = useMemo(
     () =>
       effectiveFilterId === 'package-attachments' && attachmentQuery

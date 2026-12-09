@@ -14,6 +14,21 @@ import {
 
 describe('managed preview protocol', () => {
   it.each([
+    ['text/html; charset=utf-8', 'sandbox allow-scripts'],
+    ['image/svg+xml', "default-src 'none'; sandbox"]
+  ])('isolates direct HTTP previews served as %s', async (mimeType, policy) => {
+    const resources = {
+      resolveProtocolResource: vi.fn().mockResolvedValue({ filePath: '/preview', mimeType })
+    } as unknown as ManagedPreviewResources
+    const handle = createManagedPreviewProtocolHandler(
+      resources,
+      async () => new Response('preview')
+    )
+    const response = await handle(new Request('open-science-preview://resource/file'))
+    expect(response.headers.get('content-security-policy')).toContain(policy)
+    expect(response.headers.get('content-security-policy')).not.toContain('allow-same-origin')
+  })
+  it.each([
     ['bytes=-4', 'GHIJ', 'bytes 6-9/10'],
     ['bytes=-99', 'ABCDEFGHIJ', 'bytes 0-9/10']
   ])(

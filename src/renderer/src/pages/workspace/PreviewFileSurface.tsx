@@ -1,4 +1,5 @@
 import { addPackageAttachmentToChat } from './project-file-mention-transfer'
+import { parsePackageAttachmentPreviewPath } from '../../../../shared/package-attachment'
 import { PdfExportProvider } from './pdf-annotations/PdfExportProvider'
 import { useVersionHistoryPages } from './use-version-history-pages'
 import { VersionHistoryLoadButton } from './VersionHistoryLoadButton'
@@ -836,6 +837,7 @@ const PreviewFileSurfaceContent = forwardRef<PreviewFileSurfaceHandle, PreviewFi
     const [copied, setCopied] = useState(false)
     const [saveAsArtifactState, setSaveAsArtifactState] = useState<SaveAsArtifactState>('idle')
     const [localActionFailure, setLocalActionFailure] = useState<LocalFileActionFailure>()
+    const [attachmentActionFailed, setAttachmentActionFailed] = useState(false)
     const copiedTimer = useRef<ReturnType<typeof setTimeout>>(undefined)
     const contextMenuComposerFocusRequestedRef = useRef(false)
     const [versionOverride, setVersionOverride] = useState<{
@@ -1841,14 +1843,17 @@ const PreviewFileSurfaceContent = forwardRef<PreviewFileSurfaceHandle, PreviewFi
         ? {
             'add-to-chat': {
               execute: async () => {
+                setAttachmentActionFailed(false)
                 if (
                   !(await addPackageAttachmentToChat({
                     projectId: resolvedPreviewItem.projectId!,
                     sessionId: resolvedPreviewItem.sessionId,
-                    attachmentId: resolvedPreviewItem.path
+                    attachmentId: parsePackageAttachmentPreviewPath(resolvedPreviewItem.path)
+                      .attachmentId
                   }))
                 )
                   throw new Error(t('Could not attach the file. Try again.'))
+                contextMenuComposerFocusRequestedRef.current = true
               }
             },
             close: { execute: closePreview }
@@ -1935,6 +1940,11 @@ const PreviewFileSurfaceContent = forwardRef<PreviewFileSurfaceHandle, PreviewFi
       <ActionMenuProvider
         testId="preview-content-context-menu"
         contentClassName={actionMenuContentClassName}
+        onActionError={(error, { actionId }) => {
+          if (resolvedPreviewItem.source === 'packageAttachment' && actionId === 'add-to-chat')
+            setAttachmentActionFailed(true)
+          else console.error('Failed to execute preview content action', error)
+        }}
         onOpenChange={(_targetId, open) => {
           if (open) contextMenuComposerFocusRequestedRef.current = false
         }}
@@ -2202,6 +2212,17 @@ const PreviewFileSurfaceContent = forwardRef<PreviewFileSurfaceHandle, PreviewFi
                   />
                 </div>
               ) : null}
+              {attachmentActionFailed && (
+                <ErrorNotice
+                  inline
+                  role="alert"
+                  description={t('Could not attach the file. Try again.')}
+                  dismissButton={{
+                    label: t('Dismiss error'),
+                    onClick: () => setAttachmentActionFailed(false)
+                  }}
+                />
+              )}
               <PreviewProvenanceSplit
                 mode={showProvenance ? (widePreview ? 'split' : 'provenance') : 'content'}
                 provenance={

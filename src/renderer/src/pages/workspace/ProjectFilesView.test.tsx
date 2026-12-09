@@ -1,5 +1,5 @@
 // @vitest-environment jsdom
-import { waitFor } from '@testing-library/react'
+import { fireEvent, waitFor, within } from '@testing-library/react'
 import { act, StrictMode, type ReactElement } from 'react'
 import { createRoot, type Root } from 'react-dom/client'
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
@@ -24,6 +24,7 @@ import {
 } from '@/stores/session-store'
 import type { ArtifactPreviewResult } from '../../../../shared/artifacts'
 import type { ProjectFileItem, ProjectFilesChangedEvent } from '../../../../shared/project-files'
+import type { PackageAttachmentGroup } from '../../../../shared/package-attachment'
 import {
   createUploadVersionReference,
   getUploadedAttachmentName,
@@ -634,12 +635,90 @@ describe('ProjectFilesView', () => {
       'value'
     )!.set!
     await act(async () => {
-      setValue.call(search, 'NOTES')
+      setValue.call(search, ' NOTES ')
       search.dispatchEvent(new Event('input', { bubbles: true }))
     })
     expect(container.textContent).toContain('notes.md')
     expect(container.textContent).not.toContain('results.csv')
     expect(container.textContent).toContain('1 file')
+    await act(async () => {
+      setValue.call(search, 'no such attachment')
+      search.dispatchEvent(new Event('input', { bubbles: true }))
+    })
+    expect(container.textContent).toContain('No results found')
+  })
+
+  it('opens each copy’s attachment menu and confirms deletion for the writable session', async () => {
+    const { PackageAttachmentList } = await import('./PackageAttachmentList')
+    const group = (
+      sessionId: string,
+      title: string,
+      readOnly: boolean
+    ): PackageAttachmentGroup => ({
+      title,
+      readOnly,
+      index: {
+        schemaVersion: 1,
+        projectId: 'default',
+        sessionId,
+        revision: 1,
+        categories: [],
+        files: [
+          {
+            id: 'att_shared',
+            name: 'notes.txt',
+            originalName: 'notes.txt',
+            categoryId: null,
+            size: 1,
+            sha256: 'a'.repeat(64),
+            mimeType: 'text/plain',
+            addedAt: '2026-01-01T00:00:00Z'
+          }
+        ]
+      }
+    })
+    const deferred = Promise.withResolvers<void>()
+    const remove = vi.fn(() => deferred.promise)
+    const refresh = vi.fn()
+    window.api.packageAttachments = {
+      list: vi.fn(),
+      read: vi.fn(),
+      delete: remove,
+      stageForChat: vi.fn()
+    }
+    container = document.createElement('div')
+    document.body.append(container)
+    root = createRoot(container)
+    await act(async () =>
+      root.render(
+        <PackageAttachmentList
+          groups={[group('import', 'Imported', true), group('copy', 'Writable copy', false)]}
+          refresh={refresh}
+        />
+      )
+    )
+    const [first, second] = within(container).getAllByRole('button', { name: 'notes.txt' })
+    const ui = within(document.body)
+    await act(async () => fireEvent.contextMenu(first))
+    expect(ui.getByRole('menuitem', { name: 'Preview' })).toBeDefined()
+    expect(ui.queryByRole('menuitem', { name: 'Delete' })).toBeNull()
+    await act(async () => fireEvent.keyDown(ui.getByRole('menu'), { key: 'Escape' }))
+    await act(async () => fireEvent.contextMenu(second))
+    await act(async () => ui.getByRole('menuitem', { name: 'Delete' }).click())
+    const prompt = within(ui.getByRole('alertdialog', { name: 'Remove “notes.txt”?' }))
+    const confirm = prompt.getByRole('button', { name: 'Delete' })
+    await act(async () => {
+      confirm.click()
+      confirm.click()
+    })
+    expect(remove).toHaveBeenCalledExactlyOnceWith({
+      projectId: 'default',
+      sessionId: 'copy',
+      attachmentId: 'att_shared',
+      expectedSha256: 'a'.repeat(64)
+    })
+    await act(async () => deferred.resolve())
+    expect(refresh).toHaveBeenCalledOnce()
   })
 
   it('mirrors the repository ASCII-only case folding in search results', async () => {

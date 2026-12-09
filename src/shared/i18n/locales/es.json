@@ -264,6 +264,7 @@
     "Wait for the application handoff to finish before transferring research.": "Espere a que finalice la transferencia de la aplicación antes de transferir datos de investigación."
   },
   "renderer": {
+    "This permanently deletes the attachment from this Session.": "El archivo adjunto se eliminará de forma permanente de esta sesión.",
     "Science package attachments": "Archivos adjuntos del paquete Science",
     "These supplemental files and resources were shared with the research package to help you review the methods and results.": "El paquete Science incluye estos archivos y recursos complementarios para facilitar la revisión de los métodos y resultados.",
     "Open introduction.md for notes on what is included and how to use it.": "Abra introduction.md para consultar qué se incluye y cómo utilizarlo.",
@@ -278,7 +279,9 @@
     "Upload files": "Subir archivos",
     "Upload local file": "Subir un archivo local",
     "Some folders were skipped. Check their names and the category limit.": "Se omitieron algunas carpetas. Revise sus nombres y el límite de categorías.",
-    "This drop contains too many items. Choose a smaller folder or fewer files.": "La selección contiene demasiados elementos. Elija una carpeta más pequeña o menos archivos.",
+    "Add up to {{limit}} files to the package, including introduction.md.": "Añade hasta {{limit}} archivos al paquete, incluido introduction.md.",
+    "Processing selected files…": "Procesando los archivos seleccionados…",
+    "This selection contains too many items. Choose a smaller folder or fewer files.": "La selección contiene demasiados elementos. Elige una carpeta más pequeña o menos archivos.",
     "Check the selected files and try again.": "Comprueba los archivos seleccionados y vuelve a intentarlo.",
     "Skipped {{name}} because it is already attached.": "Se omitió {{name}} porque ya está adjunto.",
     "This file does not meet the Skill format requirements. Choose another file and try again.": "Este archivo no cumple los requisitos de formato de las habilidades. Seleccione otro archivo y vuelva a intentarlo.",
@@ -5617,6 +5620,7 @@
     "PDF not validated: exceeds the 50 MiB automatic processing limit.": "PDF no validado: supera el límite de procesamiento automático de 50 MiB.",
     "PDF structure not yet validated.": "Estructura del PDF aún no validada.",
     "Attachment unavailable": "Adjunto no disponible",
+    "The linked attachment could not be found in this package.": "No se encontró el adjunto enlazado en este paquete.",
     "This PDF is referenced by a chat or its message history and cannot be removed. Unlinking the current chat does not remove historical references.": "Un chat o su historial de mensajes hace referencia a este PDF, por lo que no se puede eliminar. Desvincularlo del chat actual no elimina las referencias del historial.",
     "File credential storage is enabled. New and updated credentials are stored unencrypted in local application files. Existing encrypted credentials are not migrated.": "El almacenamiento de credenciales en archivos está activado. Las credenciales nuevas y actualizadas se guardan sin cifrar en archivos locales de la aplicación. Las credenciales cifradas existentes no se migran.",
     "Dismissed": "Ignoradas",

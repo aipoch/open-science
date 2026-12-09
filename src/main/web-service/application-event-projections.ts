@@ -39,17 +39,7 @@ const projectWebRendererEvent = (event: ApplicationEvent): WebRendererEvent | un
     ? {
         protocolVersion: WEB_RPC_PROTOCOL_VERSION,
         channel: event.channel,
-        payload:
-          event.channel === 'sessions:package-operation-changed' &&
-          (event.payload.packageAttachmentDraft || event.payload.summary?.packageAttachments)
-            ? {
-                ...event.payload,
-                packageAttachmentDraft: undefined,
-                summary: event.payload.summary
-                  ? { ...event.payload.summary, packageAttachments: undefined }
-                  : undefined
-              }
-            : (event.payload ?? null)
+        payload: event.payload ?? null
       }
     : undefined
 

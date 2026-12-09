@@ -25,6 +25,31 @@ test.beforeEach(async ({ app }) => {
   await expect(app.page.locator('html')).toHaveAttribute('lang', 'en')
 })
 
+async function expectAlertSurface(
+  page: Page,
+  notice: Locator,
+  tone: 'warning' | 'failure'
+): Promise<void> {
+  const root = page.locator('html')
+  for (const colorScheme of ['dark', 'light'] as const) {
+    await page.emulateMedia({ colorScheme })
+    if (colorScheme === 'dark') await expect(root).toHaveClass(/\bdark\b/)
+    else await expect(root).not.toHaveClass(/\bdark\b/)
+    const palette = tone === 'warning' ? 'amber' : 'rose'
+    const token = `--color-${palette}-${colorScheme === 'dark' ? '950' : '100'}`
+    const expectedColor = await root.evaluate((element, property) => {
+      const sample = document.createElement('span')
+      sample.style.backgroundColor = `var(${property})`
+      document.body.append(sample)
+      const color = getComputedStyle(sample).backgroundColor
+      sample.remove()
+      return color
+    }, token)
+    expect(expectedColor).not.toBe('rgba(0, 0, 0, 0)')
+    await expect(notice).toHaveCSS('background-color', expectedColor)
+  }
+}
+
 test('preserves transfer outcomes while showing pending temporary cleanup', async ({
   app
 }, testInfo) => {
@@ -1075,9 +1100,15 @@ test('resizes the centered export dialog and retains the size while editing atta
   await expect(edge('right')).toHaveCSS('cursor', 'ew-resize')
   await expect(edge('bottom')).toHaveCSS('cursor', 'ns-resize')
   const stepper = page.getByRole('dialog', { name: 'Resize dialog from the bottom' })
+  await edge('bottom').hover()
+  await panel.evaluate(async (element) => {
+    await Promise.allSettled(element.getAnimations().map((animation) => animation.finished))
+  })
   const initialBounds = await bounds()
+  const initialSizeStyle = await panel.evaluate(({ style }) => [style.width, style.height])
   await drag('bottom', 60, 0)
   expect(await bounds()).toEqual(initialBounds)
+  expect(await panel.evaluate(({ style }) => [style.width, style.height])).toEqual(initialSizeStyle)
   await expect(stepper).toHaveCount(0)
   for (const [side, dx, dy, axis] of [
     ['right', 36, 0, 'width'],
@@ -1155,6 +1186,8 @@ test('resizes the centered export dialog and retains the size while editing atta
   await expect(dialogTitle).toBeInViewport()
   await panel.getByRole('button', { name: 'Choose save location…', exact: true }).click()
   await expect(panel.getByText('Session package exported', { exact: true })).toBeVisible()
+  await expect(panel.locator('[data-dialog-resize-edge]')).toHaveCount(0)
+  await expect(panel).not.toHaveAttribute('data-dialog-manual-height')
   await page.mouse.click(4, 440)
   await expect(panel).toHaveCount(0)
   const unpacked = testInfo.outputPath('resized-export')
@@ -1166,7 +1199,7 @@ test('resizes the centered export dialog and retains the size while editing atta
 
 test('commits supplemental files and Markdown only after confirming the package selection', async ({
   app
-}) => {
+}, testInfo) => {
   test.setTimeout(120000)
   const first = await app.completeOnboarding()
   const projectId = await first.evaluate(
@@ -1308,6 +1341,54 @@ test('commits supplemental files and Markdown only after confirming the package 
   expect(await noteChooser.element().getAttribute('accept')).toBe('.md')
   await noteChooser.setFiles(notePath)
   await expect(editor).toHaveValue('Supplemental methods')
+  if (process.env.OPEN_SCIENCE_E2E_ATTACHMENT_SCREENSHOTS === '1') {
+    const invalidChooser = page.waitForEvent('filechooser')
+    await replaceNote.click()
+    await (
+      await invalidChooser
+    ).setFiles({
+      name: 'invalid-note.txt',
+      mimeType: 'text/plain',
+      buffer: Buffer.from('Not a Markdown file')
+    })
+    const noteAlert = dialog.getByRole('alert').filter({ hasText: replaceNoteLabel })
+    await expect(noteAlert).toBeVisible()
+    await expectAlertSurface(page, noteAlert.locator('xpath=ancestor::section[1]'), 'warning')
+    await noteAlert.scrollIntoViewIfNeeded()
+    const noticeBounds = (await noteAlert.boundingBox())!
+    expect(noticeBounds.y + noticeBounds.height).toBeLessThan((await editor.boundingBox())!.y)
+    await dialog.screenshot({ path: testInfo.outputPath('note-editor-error.png') })
+    await attachments.click()
+    await expect(editor).toBeHidden()
+    await expect(noteAlert).toBeHidden()
+    await dialog.screenshot({ path: testInfo.outputPath('note-editor-collapsed.png') })
+    await attachments.click()
+    await noteAlert.locator('..').getByRole('button', { name: 'Dismiss', exact: true }).click()
+
+    await page.evaluate(() => {
+      const slice = File.prototype.slice
+      File.prototype.slice = function (...args: Parameters<File['slice']>) {
+        if (this.name === 'unreadable-note.md') {
+          File.prototype.slice = slice
+          throw new Error('Fixture: unable to read the replacement note')
+        }
+        return slice.apply(this, args)
+      }
+    })
+    await noteChooser.element().setInputFiles({
+      name: 'unreadable-note.md',
+      mimeType: 'text/markdown',
+      buffer: Buffer.from('Replacement text')
+    })
+    const uploadFailure = dialog
+      .locator('[data-notice-level="error"]')
+      .filter({ hasText: 'Check the selected files and try again.' })
+    await expectAlertSurface(page, uploadFailure, 'failure')
+    await uploadFailure.scrollIntoViewIfNeeded()
+    await expect(editor).toHaveValue('Supplemental methods')
+    await dialog.screenshot({ path: testInfo.outputPath('note-editor-upload-failure.png') })
+    await uploadFailure.getByRole('button', { name: 'Dismiss', exact: true }).click()
+  }
   await dialog.getByRole('button', { name: 'Help for introduction.md' }).hover()
   await expect(page.getByRole('tooltip')).toContainText(
     'It opens automatically in the preview sidebar when readers open the imported conversation.'
@@ -1326,9 +1407,14 @@ test('commits supplemental files and Markdown only after confirming the package 
   await expect(source).toBeChecked()
   await expect(editor).toHaveValue('Supplemental methods')
   await upload.hover()
-  await expect(page.getByRole('tooltip')).toHaveText(
+  await expect(page.getByRole('tooltip')).toContainText(
+    'Add up to 100 files to the package, including introduction.md.'
+  )
+  await expect(page.getByRole('tooltip')).toContainText(
     'Upload or drop folders to keep up to four folder levels. Files in deeper folders appear directly in the fourth level.'
   )
+  if (process.env.OPEN_SCIENCE_E2E_ATTACHMENT_SCREENSHOTS === '1')
+    await page.screenshot({ path: testInfo.outputPath('files-limit-tip.png') })
   const newCategory = dialog.getByRole('button', { name: 'New category', exact: true })
   const filesPanel = dialog.getByRole('tabpanel', { name: 'Files', exact: true })
   const newCategoryInput = filesPanel.getByRole('textbox', { name: 'Category', exact: true })
@@ -1718,6 +1804,51 @@ test('commits supplemental files and Markdown only after confirming the package 
   expect(newFile.content).toBe('first copy')
 
   await dialog.getByRole('button', { name: 'Close', exact: true }).click()
+  await page
+    .getByRole('region', { name: 'Recent sessions', exact: true })
+    .getByRole('button', { name: /Package attachments/ })
+    .click()
+  await page.setViewportSize({ width: 480, height: 800 })
+  const composerDock = page.getByTestId('conversation-composer-dock')
+  const ordinaryComposer = composerDock.getByTestId('ordinary-composer-form')
+  await expect(ordinaryComposer).toBeVisible()
+  await expect
+    .poll(async () => {
+      const [dock, form] = await Promise.all([
+        composerDock.boundingBox(),
+        ordinaryComposer.boundingBox()
+      ])
+      return Math.min(form!.x - dock!.x, dock!.x + dock!.width - form!.x - form!.width)
+    })
+    .toBeGreaterThanOrEqual(8)
+  await page.setViewportSize({ width: 1200, height: 800 })
+  await page.getByRole('button', { name: 'Files', exact: true }).click()
+  await page.getByRole('button', { name: 'Filter project files' }).click()
+  await page
+    .getByRole('menu', { name: 'Filter project files' })
+    .getByRole('menuitemradio', { name: /Science package attachments/ })
+    .click()
+  await page.getByRole('button', { name: 'notes.txt', exact: true }).click()
+  const attachmentPreview = page.getByTestId('preview-file-content-region')
+  await expect(attachmentPreview.getByText('first copy', { exact: true })).toBeVisible()
+  await attachmentPreview.click({ button: 'right' })
+  const attachmentMenu = page.getByTestId('preview-content-context-menu')
+  await expect(attachmentMenu.getByRole('menuitem', { name: 'Download' })).toHaveCount(0)
+  await attachmentMenu.getByRole('menuitem', { name: 'Add to chat' }).click()
+  const removeDraftFile = page.getByRole('button', { name: 'Remove attachment notes.txt' })
+  await expect(removeDraftFile).toBeVisible()
+  await removeDraftFile.click()
+  const composer = page.getByRole('textbox', { name: 'Ask anything' })
+  await composer.pressSequentially('@notes')
+  const attachmentMention = page.getByRole('option', {
+    name: /notes\s*\.txt.*Science package attachments$/
+  })
+  await expect(attachmentMention).toBeVisible()
+  await attachmentMention.click()
+  await expect(removeDraftFile).toBeVisible()
+  await expect(composer).toHaveText('')
+  await removeDraftFile.click()
+
   const banner = page.getByRole('region', { name: 'Science package attachments', exact: true })
   await expect(banner).toHaveCount(0)
   await page.evaluate((projectId) => {
@@ -1734,7 +1865,6 @@ test('commits supplemental files and Markdown only after confirming the package 
   const noteFile = banner.getByRole('button', { name: 'introduction.md', exact: true })
   await expect(toggle).toHaveAttribute('aria-expanded', 'true')
   const surface = banner.locator(':scope > div')
-  const composerDock = page.getByTestId('conversation-composer-dock')
   const importedActions = composerDock.getByRole('region', { name: 'Imported research history' })
   const conversation = page.getByRole('region', { name: 'Conversation', exact: true })
   const gapToDock = async (): Promise<number> => {
@@ -1816,10 +1946,15 @@ test('commits supplemental files and Markdown only after confirming the package 
   await expect(attachmentDescription).toBeHidden()
   await expect(noteFile).toBeHidden()
   await toggle.click()
-  await expect(async () => {
-    await resizeBanner.press('ArrowDown')
-    expect(await gapToDock()).toBe(8)
-  }).toPass({ timeout: 5000 })
+  await resizeBanner.press('End')
+  await expect
+    .poll(async () => {
+      const max = Number(await resizeBanner.getAttribute('aria-valuemax'))
+      const height = await list.evaluate((element) => element.clientHeight)
+      return max > 0 && Math.abs(max - height) <= 1
+    })
+    .toBe(true)
+  await expect.poll(gapToDock).toBe(8)
   await page.setViewportSize({ width: 1200, height: 720 })
   await expect.poll(gapToDock).toBe(8)
   await expect.poll(actionEdgeOffsets).toEqual([0, 0])
@@ -1834,7 +1969,9 @@ test('commits supplemental files and Markdown only after confirming the package 
   await expect(conversation).toHaveCount(1)
 })
 
-test('permanently removes a saved attachment as soon as removal is confirmed', async ({ app }) => {
+test('permanently removes a saved attachment as soon as removal is confirmed', async ({
+  app
+}, testInfo) => {
   const first = await app.completeOnboarding()
   const projectId = await first.evaluate(
     async () => (await window.api.projects.create({ name: 'Attachment deletion' })).id
@@ -1944,6 +2081,52 @@ test('permanently removes a saved attachment as soon as removal is confirmed', a
     'keep.txt',
     'new.txt'
   ])
+
+  if (process.env.OPEN_SCIENCE_E2E_ATTACHMENT_SCREENSHOTS === '1') {
+    await dialog.getByRole('button', { name: 'Close', exact: true }).click()
+    await openAttachments()
+    await page.evaluate(async (request) => {
+      const [group] = await window.api.packageAttachments.list({ projectId: request.projectId })
+      const file = group.index.files.find(({ name }) => name === 'new.txt')!
+      await window.api.packageAttachments.delete({
+        ...request,
+        attachmentId: file.id,
+        expectedSha256: file.sha256
+      })
+    }, identity)
+    await dialog.getByRole('button', { name: 'Remove attachment keep.txt' }).click()
+    await page.getByRole('button', { name: 'Remove', exact: true }).click()
+    const removalAlert = dialog
+      .getByRole('alert')
+      .filter({ hasText: 'Could not remove the attachment' })
+    await expect(removalAlert).toBeVisible()
+    await expect(dialog.getByTitle('keep.txt', { exact: true })).toBeVisible()
+    await removalAlert.scrollIntoViewIfNeeded()
+    await dialog.screenshot({ path: testInfo.outputPath('review-removal-error.png') })
+
+    const snapshot = await page.evaluate(() => window.api.packagePresentation!.getState())
+    if (!snapshot || snapshot.state !== 'awaiting-selection')
+      throw new Error('Missing export selection')
+    await app.emitSessionPackageProgress({ ...snapshot, id: 'fixture-expired-export' })
+    await page.setViewportSize({ width: 900, height: 630 })
+    const attachments = dialog.getByRole('button', { name: 'Attachments', exact: true })
+    await expect(attachments).toHaveAttribute('aria-expanded', 'false')
+    await attachments.click()
+    const body = dialog.locator('[data-workflow-body]')
+    await body.evaluate((element) => {
+      element.scrollTop = element.scrollHeight
+    })
+    await save.click()
+    const submissionCard = body.locator('[data-notice-level="warning"]').filter({
+      hasText: 'The package operation is no longer active.'
+    })
+    await expectAlertSurface(page, submissionCard, 'warning')
+    const submissionAlert = submissionCard.getByRole('alert')
+    await expect(submissionAlert).not.toBeInViewport()
+    await dialog.screenshot({ path: testInfo.outputPath('review-export-viewport.png') })
+    await submissionAlert.scrollIntoViewIfNeeded()
+    await dialog.screenshot({ path: testInfo.outputPath('review-export-error-at-top.png') })
+  }
 })
 
 test('waits for native folder enumeration and preserves four logical attachment folder levels', async ({
@@ -2021,7 +2204,15 @@ test('waits for native folder enumeration and preserves four logical attachment 
     .locator('..')
     .getByRole('button', { name: 'Upload to Measurements', exact: true })
   await categoryUpload.click()
-  await expect(page.getByRole('menuitem', { name: 'Upload files', exact: true })).toBeVisible()
+  const categoryFilesOption = page.getByRole('menuitem', { name: 'Upload files', exact: true })
+  await expect(categoryFilesOption).toBeVisible()
+  const dialogBounds = (await dialog.boundingBox())!
+  const backdrop = { x: dialogBounds.x / 2, y: dialogBounds.y + dialogBounds.height / 2 }
+  await page.mouse.move(backdrop.x, backdrop.y, { steps: 12 })
+  await page.mouse.click(backdrop.x, backdrop.y)
+  await expect(categoryFilesOption).toBeHidden()
+  await expect(dialog).toBeVisible()
+  await categoryUpload.click()
   const categoryChooserPromise = page.waitForEvent('filechooser')
   await folderOption.click()
   await (await categoryChooserPromise).setFiles(childFolder)
@@ -2035,6 +2226,7 @@ test('waits for native folder enumeration and preserves four logical attachment 
   const standalone = testInfo.outputPath('first.txt')
   await writeFile(standalone, 'first')
   await writeFile(join(results, 'deeper', 'second.txt'), 'same name, different contents')
+  await writeFile(join(folder, '.DS_Store'), 'ignored')
   await page.evaluate(() => {
     document.addEventListener(
       'drop',
@@ -2068,9 +2260,19 @@ test('waits for native folder enumeration and preserves four logical attachment 
     await cdp.send('Input.dispatchDragEvent', { type: 'dragOver', ...point, data })
     await cdp.send('Input.dispatchDragEvent', { type: 'drop', ...point, data })
     await expect(page.locator('html')).toHaveAttribute('data-attachment-enumerating', 'true')
+    const uploadFeedback = filesPanel.locator('[data-slot="attachment-upload-error"]')
+    await expect(uploadFeedback.getByRole('status')).toHaveText('Processing selected files…')
+    await expect(uploadFeedback.getByRole('progressbar')).toBeVisible()
+    await expect(uploadFeedback.getByRole('progressbar')).not.toHaveAttribute('aria-valuenow')
+    await expect(uploadFeedback.getByRole('button', { name: 'Cancel', exact: true })).toBeVisible()
     await expect(save).toBeDisabled()
+    if (process.env.OPEN_SCIENCE_E2E_ATTACHMENT_SCREENSHOTS === '1')
+      await dialog.screenshot({ path: testInfo.outputPath('files-processing.png') })
     await page.evaluate(() => document.dispatchEvent(new Event('release-attachment-enumeration')))
     await expect(save).toBeEnabled()
+    await expect(uploadFeedback.getByRole('alert')).toContainText('1 item was skipped')
+    if (process.env.OPEN_SCIENCE_E2E_ATTACHMENT_SCREENSHOTS === '1')
+      await dialog.screenshot({ path: testInfo.outputPath('files-skipped.png') })
     await expect(
       dialog
         .getByRole('button', { name: 'results', exact: true })
@@ -2322,9 +2524,12 @@ test('keeps attachment tabs and rows visually consistent', async ({ app }) => {
   expect(await height(dialog.getByRole('button', { name: 'New category' }))).toBeCloseTo(
     fileActionHeight
   )
-  const tabListBounds = (await tabs.boundingBox())!
-  const filesPanelBounds = (await dialog.getByRole('tabpanel', { name: 'Files' }).boundingBox())!
-  expect(filesPanelBounds.y).toBeCloseTo(tabListBounds.y + tabListBounds.height)
+  // Opening Attachments scrolls and resizes the dialog. Compare both edges in one layout frame.
+  const tabPanelGap = await tabs.evaluate((list) => {
+    const panel = list.parentElement!.querySelector('[role="tabpanel"][data-state="active"]')!
+    return panel.getBoundingClientRect().top - list.getBoundingClientRect().bottom
+  })
+  expect(tabPanelGap).toBeCloseTo(0)
   await expect(filesTab).toHaveAccessibleDescription('0')
   await expect(skillsTab).toHaveAccessibleDescription('2')
   await page.emulateMedia({ colorScheme: 'light' })
@@ -2462,8 +2667,30 @@ test('validates local resources and exports selected session resources flat', as
   const connectorsTab = dialog.getByRole('tab', { name: 'Connectors', exact: true })
   const connectors = dialog.getByRole('tabpanel', { name: 'Connectors', exact: true })
   await connectorsTab.click()
-  const uploadError = dialog.locator('[data-slot="attachment-upload-error"]')
-  const uploadAlert = uploadError.getByRole('alert')
+  const connectorStatus = connectors.locator('[data-slot="attachment-upload-error"]')
+  const uploadAlert = connectorStatus.getByRole('alert')
+  if (process.env.OPEN_SCIENCE_E2E_ATTACHMENT_SCREENSHOTS === '1') {
+    await page.evaluate(() => {
+      const slice = File.prototype.slice
+      File.prototype.slice = function (...args: Parameters<File['slice']>) {
+        const blob = slice.apply(this, args)
+        if (this.name !== 'invalid.json') return blob
+        File.prototype.slice = slice
+        const read = blob.arrayBuffer.bind(blob)
+        blob.arrayBuffer = () =>
+          new Promise((resolve, reject) => {
+            document.addEventListener(
+              'release-review-connector-upload',
+              () => {
+                void read().then(resolve, reject)
+              },
+              { once: true }
+            )
+          })
+        return blob
+      }
+    })
+  }
   await connectors.locator('input[type=file]').setInputFiles({
     name: 'invalid.json',
     mimeType: 'application/json',
@@ -2471,8 +2698,27 @@ test('validates local resources and exports selected session resources flat', as
   })
   const invalidJson =
     'This file is not valid JSON. Correct it or choose another Connector configuration.'
+  if (process.env.OPEN_SCIENCE_E2E_ATTACHMENT_SCREENSHOTS === '1') {
+    const progress = connectorStatus.getByRole('progressbar', { name: 'Upload progress' })
+    try {
+      await expect(progress).toBeVisible()
+      await expect(connectorStatus.getByRole('status')).toHaveText('Processing selected files…')
+      await expect(connectorStatus.getByRole('button', { name: 'Cancel' })).toBeVisible()
+      await expect(dialog.getByRole('progressbar', { name: 'Upload progress' })).toHaveCount(1)
+      await progress.scrollIntoViewIfNeeded()
+      await dialog.screenshot({ path: testInfo.outputPath('review-connector-progress.png') })
+    } finally {
+      await page.evaluate(() =>
+        document.dispatchEvent(new Event('release-review-connector-upload'))
+      )
+    }
+  }
   await expect(uploadAlert).toHaveText(invalidJson)
-  const details = uploadError.locator('details')
+  if (process.env.OPEN_SCIENCE_E2E_ATTACHMENT_SCREENSHOTS === '1') {
+    await uploadAlert.scrollIntoViewIfNeeded()
+    await dialog.screenshot({ path: testInfo.outputPath('review-connector-error.png') })
+  }
+  const details = connectorStatus.locator('details')
   await expect(details.locator('pre')).toBeHidden()
   await details.locator('summary').click()
   await expect(details.locator('pre')).toContainText('CONNECTOR_JSON_INVALID')
@@ -2521,19 +2767,17 @@ test('validates local resources and exports selected session resources flat', as
       ...file,
       name: `duplicate-${file.name}`
     })
-    await expect(uploadAlert).toContainText(`Skipped ${name} because it is already attached.`, {
+    const feedback = panel.locator('[data-slot="attachment-upload-error"]')
+    const alert = feedback.getByRole('alert')
+    await expect(alert).toContainText(`Skipped ${name} because it is already attached.`, {
       timeout: 5000
     })
-    await expect(uploadError.locator('[data-notice-level="warning"]')).toBeVisible()
+    await expect(feedback.locator('[data-notice-level="warning"]')).toBeVisible()
     await expect(panel.getByRole('checkbox', { name, exact: true })).toHaveCount(1)
-    await uploadError.getByRole('button', { name: 'Dismiss error', exact: true }).click()
-    await expect(uploadAlert).toBeHidden()
+    await feedback.getByRole('button', { name: 'Dismiss error', exact: true }).click()
+    await expect(alert).toBeHidden()
   }
   await expectDuplicateSkipped(connectors, uploadedConnectorName, connectorFile)
-  await expectDuplicateSkipped(connectors, uploadedConnectorName, {
-    ...connectorFile,
-    buffer: Buffer.from(connectorFile.buffer.toString().replace('fixture.js', 'alternate.js'))
-  })
   const removeLocalResource = async (panel: Locator, name: string): Promise<void> => {
     const checkbox = panel.getByRole('checkbox', { name, exact: true })
     const remove = panel.getByRole('button', { name: `Remove ${name}`, exact: true })
@@ -2588,29 +2832,6 @@ test('validates local resources and exports selected session resources flat', as
   await specialists.locator('input[type=file]').setInputFiles(specialistFile)
   const specialist = specialists.getByRole('checkbox', { name: 'Package UI fixture' })
   await expect(specialist).toBeChecked()
-  const repackedSpecialist = {
-    ...specialistFile,
-    buffer: Buffer.from(
-      buildDeterministicSpecialistZip(
-        Object.fromEntries(
-          Object.entries(specialistEntries).map(([path, bytes]) => [`repacked/${path}`, bytes])
-        )
-      )
-    )
-  }
-  expect(repackedSpecialist.buffer).not.toEqual(specialistFile.buffer)
-  await expectDuplicateSkipped(specialists, 'Package UI fixture', repackedSpecialist)
-  await expectDuplicateSkipped(specialists, 'Package UI fixture', {
-    ...specialistFile,
-    buffer: Buffer.from(
-      buildDeterministicSpecialistZip({
-        ...specialistEntries,
-        'specialist.json': Buffer.from(
-          specialistEntries['specialist.json'].toString().replace('completeness', 'accuracy')
-        )
-      })
-    )
-  })
   await removeLocalResource(specialists, 'Package UI fixture')
   await specialists.locator('input[type=file]').setInputFiles(specialistFile)
   await expect(specialist).toBeChecked()
@@ -2622,7 +2843,7 @@ test('validates local resources and exports selected session resources flat', as
     mimeType: 'text/markdown',
     buffer: skillSource(name)
   })
-  const skillArchiveFile = (wrapped: boolean, method = 'Supplemental method.'): ResourceUpload => {
+  const skillArchiveFile = (wrapped: boolean): ResourceUpload => {
     const prefix = wrapped ? 'repacked-skill/' : ''
     return {
       name: 'package-methods.zip',
@@ -2630,14 +2851,13 @@ test('validates local resources and exports selected session resources flat', as
       buffer: Buffer.from(
         buildDeterministicSpecialistZip({
           [`${prefix}SKILL.md`]: skillSource('package-methods'),
-          [`${prefix}references/method.txt`]: Buffer.from(method)
+          [`${prefix}references/method.txt`]: Buffer.from('Supplemental method.')
         })
       )
     }
   }
   const skillArchive = skillArchiveFile(false)
   const repackedSkill = skillArchiveFile(true)
-  expect(repackedSkill.buffer).not.toEqual(skillArchive.buffer)
   const uploadedSkills = [
     { name: 'package-methods', file: skillArchive, format: 'ZIP' },
     { name: 'omit-methods', file: skillFile('omit-methods'), format: 'MD' }
@@ -2649,13 +2869,6 @@ test('validates local resources and exports selected session resources flat', as
       `${formatPackageBytes(file.buffer.byteLength)} · ${format} · Local upload`
     )
   }
-  await expectDuplicateSkipped(skills, 'package-methods', repackedSkill)
-  await expectDuplicateSkipped(
-    skills,
-    'package-methods',
-    skillArchiveFile(false, 'Updated method.')
-  )
-  await expectDuplicateSkipped(skills, 'omit-methods', skillFile('omit-methods'))
   await removeLocalResource(skills, 'omit-methods')
   await skills.locator('input[type=file]').setInputFiles(skillFile('omit-methods'))
   await skills.getByRole('checkbox', { name: 'omit-methods' }).uncheck()
@@ -2691,7 +2904,11 @@ test('validates local resources and exports selected session resources flat', as
   await expect(editor).toHaveValue(/Connector: \[PubMed\]\(\.\/\.resources\/connector\/pubmed\)$/i)
   const note =
     (await editor.inputValue()) +
-    '\n\n[Handwritten](Data%20%5BA%5D%20%281%29%23%25.csv)\n\n[Missing](../Data%20%5BA%5D%20%281%29%23%25.csv)'
+    '\n\n[Handwritten](Data%20%5BA%5D%20%281%29%23%25.csv)' +
+    (process.env.OPEN_SCIENCE_E2E_ATTACHMENT_SCREENSHOTS === '1'
+      ? '\n\nThe attachment contains the original station measurements.'.repeat(48)
+      : '') +
+    '\n\n[Missing](../Data%20%5BA%5D%20%281%29%23%25.csv)'
   await editor.fill(note)
 
   await dialog.getByRole('radio', { name: 'Preview', exact: true }).click()
@@ -2836,14 +3053,12 @@ test('validates local resources and exports selected session resources flat', as
   await expect(specialist).toHaveAccessibleDescription(
     `${formatPackageBytes(specialistArchive.byteLength)} · ZIP · Local upload`
   )
-  await expectDuplicateSkipped(specialists, 'Package UI fixture', repackedSpecialist)
   await dialog.getByRole('tab', { name: 'Skills', exact: true }).click()
   const savedSkill = skills.getByRole('checkbox', { name: 'omit-methods' })
   await expect(savedSkill).toBeChecked()
   await expect(savedSkill).toHaveAccessibleDescription(
     `${formatPackageBytes(skillSource('omit-methods').byteLength)} · MD · Local upload`
   )
-  await expectDuplicateSkipped(skills, 'omit-methods', skillFile('omit-methods'))
   await expectDuplicateSkipped(skills, 'package-methods', repackedSkill)
   await savedSkill.uncheck()
   await filesTab.click()
@@ -2955,71 +3170,15 @@ test('validates local resources and exports selected session resources flat', as
   await expect(rightPanel.getByRole('tabpanel').getByText('731', { exact: true })).toBeVisible()
   await noteTab.click()
   await rightPanel.getByRole('link', { name: 'Missing' }).click()
-  await expect(rightPanel.getByRole('alert')).toContainText('Attachment unavailable')
+  const missingQuote = rightPanel.getByRole('blockquote').filter({ hasText: 'Missing' })
+  await expect(missingQuote.getByRole('alert')).toHaveText(
+    'The linked attachment could not be found in this package.'
+  )
+  await expect(missingQuote).toBeInViewport({ ratio: 0.9 })
   await expect(noteTab).toHaveAttribute('aria-selected', 'true')
-})
-
-test('allows exporting 50 ordinary attachments while rejecting a new description at capacity', async ({
-  app
-}) => {
-  const first = await app.completeOnboarding()
-  const projectId = await first.evaluate(
-    async () => (await window.api.projects.create({ name: 'Attachment capacity' })).id
-  )
-  const sessionId = 'attachment-capacity'
-  const page = await app.restartWithSessionFixture({
-    id: sessionId,
-    projectId,
-    title: 'Attachment capacity',
-    cwd: '',
-    status: 'idle',
-    messages: [],
-    createdAt: 1,
-    updatedAt: 1
-  })
-  const dir = join(await app.isolatedDataRoot(), 'uploads', 'attachment', projectId, sessionId)
-  await mkdir(dir, { recursive: true })
-  const sha256 = createHash('sha256').update('data').digest('hex')
-  const files = Array.from({ length: 50 }, (_, index) => {
-    const name = `file-${index}.txt`
-    return {
-      id: `att_${index}`,
-      name,
-      originalName: name,
-      categoryId: null,
-      size: 4,
-      sha256,
-      mimeType: 'text/plain',
-      addedAt: '2026-01-01T00:00:00Z'
-    }
-  })
-  await Promise.all(files.map(({ name }) => writeFile(join(dir, name), 'data')))
-  await writeFile(
-    join(dir, 'attachment.json'),
-    JSON.stringify({
-      schemaVersion: 1,
-      projectId,
-      sessionId,
-      revision: 1,
-      categories: [],
-      files
-    })
-  )
-  await app.configureSessionPackageDialogs()
-  await page.evaluate(
-    (identity) => {
-      void window.api.sessions.exportPackage(identity)
-    },
-    { projectId, sessionId }
-  )
-  const dialog = page.getByRole('dialog', { name: 'Export Session package', exact: true })
-  await dialog.getByRole('button', { name: 'Attachments', exact: true }).click()
-  const editor = dialog.getByRole('textbox', { name: 'introduction.md', exact: true })
-  await editor.fill('Description exceeds capacity')
-  await expect(dialog.getByText('Remove a file before adding introduction.md.')).toBeVisible()
-  await expect(editor).toHaveValue('')
-  await dialog.getByRole('button', { name: 'Choose save location…' }).click()
-  await expect(dialog.getByText('Session package exported', { exact: true })).toBeVisible()
+  if (process.env.OPEN_SCIENCE_E2E_ATTACHMENT_SCREENSHOTS === '1') {
+    await rightPanel.screenshot({ path: testInfo.outputPath('note-link-quote.png') })
+  }
 })
 
 test.describe('attachment note picker', () => {

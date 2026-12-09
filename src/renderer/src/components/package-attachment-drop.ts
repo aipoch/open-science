@@ -6,7 +6,7 @@ import {
 
 type DropInput = { roots: File[]; entries: (FileSystemEntry | null)[] }
 export type PackageAttachmentFileInput = { file: File; folders?: readonly string[] }
-type DropOutput = {
+export type PackageAttachmentFileSelection = {
   items: PackageAttachmentFileInput[]
   skipped: number
   limitReached?: true
@@ -15,7 +15,9 @@ type DropOutput = {
 const skipEntry = (name: string): boolean =>
   name.startsWith('.') || name.toLowerCase() === 'thumbs.db'
 
-export function readPackageAttachmentFolderSelection(files: File[]): DropOutput {
+export function readPackageAttachmentFolderSelection(
+  files: File[]
+): PackageAttachmentFileSelection {
   if (files.length > PACKAGE_ATTACHMENT_DROP_VISIT_LIMIT)
     return { items: [], skipped: 0, limitReached: true }
   const items = files.flatMap((file) => {
@@ -56,8 +58,8 @@ function indexAllowedDrop(
 export async function readPackageAttachmentDrop(
   { roots, entries }: DropInput,
   signal: AbortSignal
-): Promise<DropOutput> {
-  const limited: DropOutput = { items: [], skipped: 0, limitReached: true }
+): Promise<PackageAttachmentFileSelection> {
+  const limited: PackageAttachmentFileSelection = { items: [], skipped: 0, limitReached: true }
   if (Math.max(roots.length, entries.length) > PACKAGE_ATTACHMENT_DROP_VISIT_LIMIT) return limited
   const api = window.api.packageAttachments
   const id = crypto.randomUUID()
@@ -75,7 +77,7 @@ export async function readPackageAttachmentDrop(
   signal.throwIfAborted()
   if (allowed?.limitReached) return limited
   const allowedRoots = allowed && indexAllowedDrop(allowed)
-  const items: DropOutput['items'] = []
+  const items: PackageAttachmentFileSelection['items'] = []
   let skipped = 0
   let remaining = PACKAGE_ATTACHMENT_DROP_VISIT_LIMIT
   const visit = async (

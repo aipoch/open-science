@@ -264,6 +264,7 @@
     "Wait for the application handoff to finish before transferring research.": "Attendez la fin du transfert de l’application avant de transférer des travaux de recherche."
   },
   "renderer": {
+    "This permanently deletes the attachment from this Session.": "La pièce jointe sera définitivement supprimée de cette session.",
     "Science package attachments": "Pièces jointes du paquet Science",
     "These supplemental files and resources were shared with the research package to help you review the methods and results.": "Les fichiers et ressources complémentaires de ce paquet Science vous aident à examiner les méthodes et les résultats.",
     "Open introduction.md for notes on what is included and how to use it.": "Ouvrez introduction.md pour savoir ce que contient le paquet et comment l’utiliser.",
@@ -278,7 +279,9 @@
     "Upload files": "Téléverser des fichiers",
     "Upload local file": "Téléverser un fichier local",
     "Some folders were skipped. Check their names and the category limit.": "Certains dossiers ont été ignorés. Vérifiez leurs noms et le nombre maximal de catégories.",
-    "This drop contains too many items. Choose a smaller folder or fewer files.": "La sélection contient trop d’éléments. Choisissez un dossier plus petit ou moins de fichiers.",
+    "Add up to {{limit}} files to the package, including introduction.md.": "Ajoutez jusqu’à {{limit}} fichiers au paquet, dont introduction.md.",
+    "Processing selected files…": "Traitement des fichiers sélectionnés…",
+    "This selection contains too many items. Choose a smaller folder or fewer files.": "La sélection contient trop d’éléments. Choisissez un dossier plus petit ou moins de fichiers.",
     "Check the selected files and try again.": "Vérifiez les fichiers sélectionnés et réessayez.",
     "Skipped {{name}} because it is already attached.": "{{name}} a été ignoré, car cette ressource est déjà jointe.",
     "This file does not meet the Skill format requirements. Choose another file and try again.": "Ce fichier ne respecte pas le format requis pour une compétence. Choisissez un autre fichier et réessayez.",
@@ -5617,6 +5620,7 @@
     "PDF not validated: exceeds the 50 MiB automatic processing limit.": "PDF non validé : dépasse la limite de traitement automatique de 50 MiB.",
     "PDF structure not yet validated.": "Structure du PDF pas encore validée.",
     "Attachment unavailable": "Pièce jointe indisponible",
+    "The linked attachment could not be found in this package.": "La pièce jointe indiquée par le lien est introuvable dans ce paquet.",
     "This PDF is referenced by a chat or its message history and cannot be removed. Unlinking the current chat does not remove historical references.": "Ce PDF est référencé par une discussion ou son historique de messages et ne peut pas être supprimé. Le dissocier de la discussion actuelle ne supprime pas les références de l’historique.",
     "File credential storage is enabled. New and updated credentials are stored unencrypted in local application files. Existing encrypted credentials are not migrated.": "Le stockage des identifiants dans des fichiers est activé. Les identifiants nouveaux et mis à jour sont enregistrés sans chiffrement dans les fichiers locaux de l’application. Les identifiants chiffrés existants ne sont pas migrés.",
     "Dismissed": "Ignorées",

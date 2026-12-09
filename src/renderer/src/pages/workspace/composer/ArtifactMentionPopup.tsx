@@ -54,6 +54,7 @@ type ArtifactMentionPopupProps = {
   listboxId?: string
   onActiveOptionIdChange?: (optionId: string | undefined) => void
   onSelect: (ref: PickedMention) => void
+  onAttachmentSelected?: () => void
   onClose: () => void
 }
 
@@ -95,6 +96,7 @@ export const ArtifactMentionPopup = ({
   listboxId,
   onActiveOptionIdChange,
   onSelect,
+  onAttachmentSelected,
   onClose
 }: ArtifactMentionPopupProps): React.JSX.Element | null => {
   const { t } = useTranslation()
@@ -103,6 +105,7 @@ export const ArtifactMentionPopup = ({
   const generatedListboxId = useId()
   const resolvedListboxId = listboxId ?? generatedListboxId
   const selectionRevisionRef = useRef(0)
+  const stagingAttachment = useRef(false)
   const [selectionError, setSelectionError] = useState<string>()
   const [projectFiles, setProjectFiles] = useState<{
     projectId?: string
@@ -366,11 +369,21 @@ export const ArtifactMentionPopup = ({
       if (row.projectId !== useNavigationStore.getState().activeProjectId || !matches.includes(row))
         return
       if (row.attachment) {
+        if (stagingAttachment.current) return
+        const revision = ++selectionRevisionRef.current
+        stagingAttachment.current = true
+        setSelectionError(undefined)
         try {
-          if (await addPackageAttachmentToChat(row.attachment)) onClose()
+          const attached = await addPackageAttachmentToChat(row.attachment)
+          if (revision !== selectionRevisionRef.current || epoch !== getDesktopRuntimeEpoch())
+            return
+          if (attached) (onAttachmentSelected ?? onClose)()
           else setSelectionError(t('Could not attach the file. Try again.'))
-        } catch (e) {
-          setSelectionError(String(e))
+        } catch {
+          if (revision === selectionRevisionRef.current && epoch === getDesktopRuntimeEpoch())
+            setSelectionError(t('Could not attach the file. Try again.'))
+        } finally {
+          stagingAttachment.current = false
         }
         return
       }
@@ -424,7 +437,7 @@ export const ArtifactMentionPopup = ({
         setSelectionError(t('Could not resolve file version.'))
       }
     },
-    [matches, onSelect, onClose, t]
+    [matches, onSelect, onAttachmentSelected, onClose, t]
   )
 
   useLayoutEffect(
@@ -559,7 +572,9 @@ export const ArtifactMentionPopup = ({
                 ? t('Collections')
                 : row.tag === 'library'
                   ? t('Reference')
-                  : t('Library')}
+                  : row.tag === 'packageAttachment'
+                    ? t('Science package attachments')
+                    : t('Library')}
         </span>
       </li>
     )

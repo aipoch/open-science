@@ -667,7 +667,12 @@ describe('Data and content application commands', () => {
     expect(owner.list).toHaveBeenCalledWith(project)
     expect(owner.read).toHaveBeenCalledWith(file)
     expect(owner.delete).toHaveBeenCalledWith(removal)
-    expect(owner.stageForChat).toHaveBeenCalledWith(stage)
+    expect(owner.stageForChat).toHaveBeenCalledWith(
+      expect.objectContaining({
+        args: [stage],
+        callerContext: expect.objectContaining({ surface: 'electron', principalKind: 'human' })
+      })
+    )
   })
   it('publishes a path-free Film card and acquires only the matching scoped player for paired callers', async () => {
     const deps = createDependencies()

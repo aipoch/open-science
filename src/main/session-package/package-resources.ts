@@ -17,6 +17,7 @@ import {
   type PackageResourceUpload
 } from '../../shared/package-attachment'
 import type { PersistedChatSession } from '../../shared/session-persistence'
+import type { NotebookRunDocument } from '../../shared/notebook'
 import { packageResourceInputLimit } from '../../shared/package-resource-input'
 import { customConnectorSkillName } from '../../shared/custom-connector'
 import type { SpecialistListItem } from '../../shared/specialist'
@@ -191,9 +192,18 @@ export class SessionPackageResources {
     ]
   }
 
-  async list(session: PersistedChatSession): Promise<PackageResourceCandidate[]> {
+  async list(
+    session: PersistedChatSession,
+    notebooks: readonly NotebookRunDocument[] = []
+  ): Promise<PackageResourceCandidate[]> {
     const used = sessionPackageResourceEvidence(session)
-    if (!Object.values(used).some((ids) => ids.size)) return []
+    const notebookConnectors = new Set<string>()
+    for (const { runs } of notebooks) {
+      for (const { connectorAttempts } of runs) {
+        for (const id of connectorAttempts ?? []) notebookConnectors.add(id)
+      }
+    }
+    if (!notebookConnectors.size && !Object.values(used).some((ids) => ids.size)) return []
     const catalog = await this.catalog()
     const matches = new Map<string, CatalogResource>()
     for (const kind of ['skill', 'connector', 'specialist'] as const) {
@@ -216,7 +226,10 @@ export class SessionPackageResources {
       }
       if (kind === 'connector') {
         for (const connector of candidates) {
-          if (connector.aliases.some((name) => used.skill.has(customConnectorSkillName(name))))
+          if (
+            notebookConnectors.has(connector.id) ||
+            connector.aliases.some((name) => used.skill.has(customConnectorSkillName(name)))
+          )
             matches.set(packageResourceKey(connector), connector)
         }
       }

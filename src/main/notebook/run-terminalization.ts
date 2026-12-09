@@ -53,6 +53,7 @@ type NotebookRunTerminalResult = {
   kernelDispatched?: boolean
   // False proves no user source began execution; absent evidence remains conservative.
   executionStarted?: boolean
+  connectorAttempts?: NotebookRunRecord['connectorAttempts']
   helperModules?: NotebookHelperModuleEvidence[]
   helperEvidenceStatus?: NotebookHelperEvidenceStatus
 }
@@ -493,6 +494,9 @@ class NotebookRunTerminalizationOwner {
         : {}),
       ...(limitedResult.kernelDispatched !== undefined
         ? { kernelDispatched: limitedResult.kernelDispatched }
+        : {}),
+      ...(limitedResult.connectorAttempts
+        ? { connectorAttempts: limitedResult.connectorAttempts }
         : {}),
       ...(limitedResult.helperModules ? { helperModules: limitedResult.helperModules } : {}),
       ...(limitedResult.helperEvidenceStatus

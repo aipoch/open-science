@@ -16,7 +16,8 @@ import { readBoundedManagedFilePreview } from '../managed-file-preview'
 import type { ProjectRepository } from '../projects/repository'
 import type { SessionRepository } from '../session-persistence/repository'
 import { isImportedResearchSession } from '../storage/session-package-state'
-import type { UploadRepository } from '../uploads/repository'
+import type { UploadCommandOwner } from '../uploads/command-owner'
+import type { ApplicationInvocation } from '../application-command-router'
 import { fileChecksum } from './archive'
 import type { SessionPackageService } from './service'
 
@@ -28,9 +29,13 @@ export function createPackageAttachmentCommands(
       options: Pick<SessionPackageService['options'], 'storageRoot'>
     }
   },
-  uploads: Pick<UploadRepository, 'stageLocalFile' | 'deleteUpload'>,
+  uploads: Pick<UploadCommandOwner, 'stageVerifiedDraft'>,
   onDeleted: (projectId: string) => void
-): PackageAttachmentApi {
+): Omit<PackageAttachmentApi, 'stageForChat'> & {
+  stageForChat(
+    invocation: ApplicationInvocation<Readonly<Parameters<PackageAttachmentApi['stageForChat']>>>
+  ): ReturnType<PackageAttachmentApi['stageForChat']>
+} {
   const session = async (projectId: string, sessionId: string): Promise<PersistedChatSession> => {
     const project = await surfaces.projectRepository.get(projectId)
     if (!project || project.archivedAt !== undefined) throw new Error('Project unavailable.')
@@ -108,9 +113,9 @@ export function createPackageAttachmentCommands(
       )
       onDeleted(projectId)
     },
-    async stageForChat(raw) {
+    async stageForChat(invocation) {
       const { projectId, sessionId, attachmentId, targetSessionId } =
-        packageAttachmentStageSchema.parse(raw)
+        packageAttachmentStageSchema.parse(invocation.args[0])
       await session(projectId, sessionId)
       const target = await session(projectId, targetSessionId)
       if (target.packageOrigin) throw new Error('Imported Session is read-only.')
@@ -118,21 +123,24 @@ export function createPackageAttachmentCommands(
         { projectId, sessionId },
         attachmentId
       )
-      const staged = await uploads.stageLocalFile({
-        transferId: randomUUID(),
-        name: file.originalName,
-        sourcePath: path,
-        size: file.size,
-        mimeType: file.mimeType
-      })
-      try {
-        if ((await fileChecksum(staged.path)) !== file.sha256)
-          throw new Error('Package attachment checksum mismatch.')
-        return staged
-      } catch (error) {
-        await uploads.deleteUpload({ path: staged.path })
-        throw error
-      }
+      return uploads.stageVerifiedDraft(
+        {
+          ...invocation,
+          args: [
+            {
+              transferId: randomUUID(),
+              name: file.originalName,
+              sourcePath: path,
+              size: file.size,
+              mimeType: file.mimeType
+            }
+          ]
+        },
+        async (staged) => {
+          if ((await fileChecksum(staged.path, invocation.callerLease.signal)) !== file.sha256)
+            throw new Error('Package attachment checksum mismatch.')
+        }
+      )
     }
   }
 }

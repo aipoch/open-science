@@ -13,7 +13,7 @@ type InternalWebEvent = Readonly<{
   payload: unknown
 }>
 
-// Both visibility scopes retain the same payload snapshot with independent cursors.
+// Streams with the same projection can reuse the serialized payload.
 export function serializeWebEventPayload(event: InternalWebEvent): string {
   const json = JSON.stringify(event.payload ?? null) ?? 'null'
   if (event.channel !== 'session:created' && event.channel !== 'session:updated') return json

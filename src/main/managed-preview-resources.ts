@@ -75,6 +75,8 @@ const normalizeMimeType = (value: string | undefined): string | undefined => {
 }
 
 const CASE_ATTACHMENT_PREVIEW_MIME_TYPES = new Set([
+  'text/plain',
+  'text/markdown',
   ...Object.values(MIME_TYPES_BY_EXTENSION),
   ...VIDEO_PREVIEW_MIME_BY_EXTENSION.values()
 ])
@@ -133,6 +135,9 @@ type ManagedPreviewResourcesOptions = {
   ) => Promise<ManagedPreviewTrustedLease>
   openLiterature?: (reference: string) => Promise<ManagedPreviewTrustedLease>
   openCaseAttachment?: (ownerId: number, path: string) => Promise<ManagedPreviewTrustedLease>
+  openPackageAttachment?: (
+    request: Extract<AcquireManagedPreviewRequest, { source: 'packageAttachment' }>
+  ) => Promise<ManagedPreviewTrustedLease>
   openStagedEdit?: (key: string) => Promise<ManagedPreviewTrustedLease>
   createId?: () => string
 }
@@ -170,6 +175,7 @@ type ResourceEntry = ManagedPreviewResource & {
   trustedLease?: ManagedPreviewTrustedLease
   detachRevocation?: () => void
   localOnly?: boolean
+  sandboxedAttachment?: boolean
   imagePreview?: ResizedImagePreview
   activeReaders?: number
   releasePath?: () => void
@@ -191,7 +197,7 @@ type PreviewProtocolResource = Pick<ManagedPreviewResource, 'sceneFilmPlayer'> &
         mimeType: string
         size: number
         signal?: AbortSignal
-        caseAttachment?: true
+        sandboxedAttachment?: boolean
         verifyUnchanged: () => Promise<void>
       }
   )
@@ -374,7 +380,9 @@ class ManagedPreviewResources {
           ? 'application/octet-stream'
           : inferMimeType(
               filePath,
-              request.source === 'caseAttachment' ? trustedLease?.mimeType : request.mimeType,
+              request.source === 'caseAttachment' || request.source === 'packageAttachment'
+                ? trustedLease?.mimeType
+                : request.mimeType,
               {
                 preferTrustedHtmlMime: request.source === 'artifact' || request.source === 'upload'
               }
@@ -505,6 +513,9 @@ class ManagedPreviewResources {
         ...(trustedLease ? { trustedLease } : {}),
         ...(signal ? { detachRevocation: () => signal.removeEventListener('abort', revoke) } : {}),
         ...(request.source === 'caseAttachment' ? { localOnly: true } : {}),
+        ...(request.source === 'caseAttachment' || request.source === 'packageAttachment'
+          ? { sandboxedAttachment: true }
+          : {}),
         ...(imagePreview ? { imagePreview } : {}),
         // Capability identity is independent of an optional whole-file admission limit.
         ...(!trustedLease
@@ -664,9 +675,10 @@ class ManagedPreviewResources {
       throw new Error('Managed preview resource is not available.')
     }
 
-    const previewScope = resource.localOnly
-      ? { caseAttachment: true as const, signal: resource.trustedLease?.signal }
-      : {}
+    const previewScope = {
+      sandboxedAttachment: resource.sandboxedAttachment,
+      signal: resource.trustedLease?.signal
+    }
 
     if (resource.imagePreview) {
       let data: Buffer | undefined = resource.imagePreview.data
@@ -858,6 +870,11 @@ class ManagedPreviewResources {
     request: AcquireManagedPreviewRequest,
     ownerId?: number
   ): Promise<ManagedPreviewTrustedLease | undefined> {
+    if (request.source === 'packageAttachment') {
+      if (!this.options.openPackageAttachment || request.purpose === 'download')
+        return Promise.reject(new Error('Package attachment preview is unavailable.'))
+      return this.options.openPackageAttachment(request)
+    }
     if (request.source === 'caseAttachment') {
       if (
         ownerId === undefined ||

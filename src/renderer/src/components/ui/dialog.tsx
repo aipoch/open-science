@@ -33,11 +33,13 @@ function Content({
   children,
   asChild,
   resizable = false,
+  resizeResetKey,
   onInteractOutside,
   onEscapeKeyDown,
   ...props
 }: React.ComponentProps<typeof DialogPrimitive.Content> & {
   resizable?: boolean
+  resizeResetKey?: string
 }): React.JSX.Element {
   const layer = useOverlayLayer()
   const {
@@ -45,13 +47,21 @@ function Content({
     setContentRef,
     onInteractOutside: guardChildDismissal
   } = useChildLayerDismissalGuard(ref)
-  const [size, setSize] = React.useState<DialogSize>({})
+  const [size, setSize] = React.useState<DialogSize & { resizable: boolean; key?: string }>({
+    resizable,
+    key: resizeResetKey
+  })
   const [dragging, setDragging] = React.useState(false)
-  const { width, height } = resizable ? size : {}
+  if (size.resizable !== resizable || size.key !== resizeResetKey) {
+    setSize({ resizable, key: resizeResetKey })
+    setDragging(false)
+  }
+  const { width, height } = resizable && size.key === resizeResetKey ? size : {}
   const maxWidth = 'calc(100vw - 2rem)'
   const maxHeight = 'var(--windows-content-max-height, calc(100svh - 2rem))'
   const handles = resizable && (
     <DialogResizeHandles
+      key={resizeResetKey}
       minimumSize={minimumSize}
       panelRef={contentRef}
       onResize={(axis, value) =>

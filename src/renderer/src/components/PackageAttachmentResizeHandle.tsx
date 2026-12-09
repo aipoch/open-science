@@ -1,4 +1,4 @@
-import { useRef } from 'react'
+import { useEffect, useRef } from 'react'
 import { useTranslation } from 'react-i18next'
 import { cn } from '@/lib/utils'
 
@@ -25,6 +25,16 @@ export function PackageAttachmentResizeHandle({
 }): React.JSX.Element {
   const { t } = useTranslation()
   const drag = useRef<{ pointerId: number; y: number; height: number }>(null)
+  const onDragChangeRef = useRef(onDragChange)
+  useEffect(() => {
+    onDragChangeRef.current = onDragChange
+  }, [onDragChange])
+  useEffect(
+    () => () => {
+      if (drag.current) onDragChangeRef.current?.(null)
+    },
+    []
+  )
   const finishDrag = (event: React.PointerEvent<HTMLDivElement>): void => {
     if (drag.current?.pointerId !== event.pointerId) return
     drag.current = null
@@ -63,6 +73,11 @@ export function PackageAttachmentResizeHandle({
       onPointerUp={finishDrag}
       onLostPointerCapture={finishDrag}
       onKeyDown={(event) => {
+        if (event.key === 'Home' || event.key === 'End') {
+          event.preventDefault()
+          onResize(event.key === 'Home' ? min : max)
+          return
+        }
         if (event.key !== 'ArrowUp' && event.key !== 'ArrowDown') return
         event.preventDefault()
         onResize((getHeight?.() ?? height) + (event.key === 'ArrowDown' ? step : -step))

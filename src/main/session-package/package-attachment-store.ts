@@ -1,10 +1,10 @@
 import { linkOrCopyPackageAttachment } from './package-attachment-snapshot'
-import { createReadStream } from 'node:fs'
+import { constants, createReadStream } from 'node:fs'
 import { open, stat } from 'node:fs/promises'
 import { pipeline } from 'node:stream/promises'
 import { createHash, randomUUID } from 'node:crypto'
 import { join } from 'node:path'
-import { mkdir, readdir, rename, rm, writeFile } from 'node:fs/promises'
+import { mkdir, readdir, rename, rm, rmdir, writeFile } from 'node:fs/promises'
 import {
   defaultFileDurability,
   readFileWithinLimit,
@@ -33,6 +33,13 @@ import { assertRegularStoragePath } from '../artifacts/provenance-storage'
 import { assertPathInsideRoot } from '../uploads/storage-helpers'
 import { pendingPackageAttachment } from '../uploads/package-attachment-pending'
 import { fileChecksum, PACKAGE_MAX_JSON_BYTES } from './archive'
+import { MAX_UPLOAD_FILE_BYTES } from '../../shared/uploads'
+import { fileIdentity } from './materialize'
+import {
+  caseAttachmentPreviewMimeType,
+  readExactRange,
+  type ManagedPreviewTrustedLease
+} from '../managed-preview-resources'
 
 const optional = async <T>(work: Promise<T>): Promise<T | undefined> =>
   work.catch((error: NodeJS.ErrnoException) => {
@@ -58,12 +65,16 @@ async function writeEditedNote(
   const output = await open(destination, 'wx', 0o600)
   async function* contents(): AsyncGenerator<Buffer> {
     let offset = 0
+    let editedSize = size
     for (const page of [...pages].sort((a, b) => a.offset - b.offset)) {
       if (page.offset < offset || page.end > size)
         throw new Error('Invalid package description edit range.')
+      const text = Buffer.from(page.text)
+      editedSize += text.length - (page.end - page.offset)
+      if (editedSize > MAX_UPLOAD_FILE_BYTES) throw new Error('Package description is too large.')
       if (offset < page.offset)
         yield* createReadStream(source, { start: offset, end: page.offset - 1 })
-      yield Buffer.from(page.text)
+      yield text
       offset = page.end
     }
     if (offset < size) yield* createReadStream(source, { start: offset, end: size - 1 })
@@ -159,6 +170,33 @@ export class PackageAttachmentStore {
     const dir = this.directory(identity)
     return this.serial(dir, () => this.readCurrentIndex(identity, dir))
   }
+  async removeSession(identity: SessionPackageRequest): Promise<void> {
+    const dir = this.directory(identity)
+    const key = `uploads/attachment/${identity.projectId}/${identity.sessionId}`
+    await this.serial(dir, async () => {
+      if (await optional(assertRegularStoragePath(this.root, key).then(() => true))) {
+        await rm(dir, { recursive: true, force: true })
+      }
+      this.recovered.delete(dir)
+      this.exports.delete(dir)
+    })
+  }
+  async removeProject(projectId: string): Promise<void> {
+    const id = sessionPackageRequestSchema.shape.projectId.parse(projectId)
+    const key = `uploads/attachment/${id}`
+    if (!(await optional(assertRegularStoragePath(this.root, key).then(() => true)))) return
+    const directory = join(this.root, key)
+    for (const child of await readdir(directory, { withFileTypes: true })) {
+      if (
+        child.isDirectory() &&
+        sessionPackageRequestSchema.shape.sessionId.safeParse(child.name).success
+      )
+        await this.removeSession({ projectId: id, sessionId: child.name })
+    }
+    await rmdir(directory).catch((error: NodeJS.ErrnoException) => {
+      if (error.code !== 'ENOTEMPTY' && error.code !== 'ENOENT') throw error
+    })
+  }
   private async readCurrentIndex(
     identity: SessionPackageRequest,
     dir: string
@@ -198,6 +236,61 @@ export class PackageAttachmentStore {
       return read(file, join(dir, file.name))
     })
   }
+
+  openPreview(
+    identity: SessionPackageRequest,
+    id: string,
+    expectedSha256: string
+  ): Promise<ManagedPreviewTrustedLease> {
+    return this.withFile(identity, id, expectedSha256, async (file, path) => {
+      const input = await open(
+        path,
+        constants.O_RDONLY | (constants.O_NOFOLLOW ?? 0) | (constants.O_NONBLOCK ?? 0)
+      )
+      try {
+        const snapshot = await input.stat({ bigint: true })
+        const changed = (): Error => new Error('Package attachment changed. Reopen its preview.')
+        const verifyUnchanged = async (): Promise<void> => {
+          const current = await input.stat({ bigint: true })
+          if (!current.isFile() || fileIdentity(current) !== fileIdentity(snapshot)) throw changed()
+        }
+        if (!snapshot.isFile() || snapshot.size !== BigInt(file.size)) throw changed()
+        const hash = createHash('sha256')
+        const bytes = Buffer.alloc(Math.min(file.size, 64 * 1024))
+        for (let offset = 0; offset < file.size; offset += bytes.length) {
+          const chunk = bytes.subarray(0, Math.min(bytes.length, file.size - offset))
+          await readExactRange(input, chunk, offset)
+          hash.update(chunk)
+        }
+        if (hash.digest('hex') !== file.sha256) throw changed()
+        await verifyUnchanged()
+        const read: ManagedPreviewTrustedLease['read'] = async (...args) => {
+          const result = await input.read(...args)
+          await verifyUnchanged()
+          return result
+        }
+        return {
+          path,
+          size: file.size,
+          snapshot,
+          versionToken: Number(snapshot.mtimeNs / 1_000_000n),
+          checksum: file.sha256,
+          mimeType: caseAttachmentPreviewMimeType(file.mimeType),
+          read,
+          readRange: async (begin, end) => {
+            const buffer = Buffer.alloc(end - begin)
+            await readExactRange({ read }, buffer, begin)
+            return buffer
+          },
+          verifyUnchanged,
+          close: () => input.close()
+        }
+      } catch (error) {
+        await input.close().catch(() => undefined)
+        throw error
+      }
+    })
+  }
   async remove(
     identity: SessionPackageRequest,
     id: string,
@@ -234,14 +327,17 @@ export class PackageAttachmentStore {
       import('../../shared/session-package').PackageSelectionSummary['packageAttachments']
     >
   > {
-    const index = await this.read(identity)
-    const note = index?.files.find((f) => f.name === PACKAGE_NOTE_FILENAME)
-    // Large or binary notes stay byte-preserving staged files until explicitly edited.
-    const markdown =
-      note && note.size <= PACKAGE_NOTE_INLINE_BYTES
-        ? await readFileWithinLimit((await this.locate(identity, note.id)).path, note.size)
-        : undefined
-    return { index, readOnly, markdown }
+    const dir = this.directory(identity)
+    return this.serial(dir, async () => {
+      const index = await this.readCurrentIndex(identity, dir)
+      const note = index?.files.find((f) => f.name === PACKAGE_NOTE_FILENAME)
+      let markdown: string | undefined
+      if (note && note.size <= PACKAGE_NOTE_INLINE_BYTES) {
+        await assertRegularStoragePath(dir, note.name)
+        markdown = await readFileWithinLimit(join(dir, note.name), note.size)
+      }
+      return { index, readOnly, markdown }
+    })
   }
   async commit(
     identity: SessionPackageRequest,
@@ -250,6 +346,8 @@ export class PackageAttachmentStore {
     lockForExport = false,
     prepared?: AsyncIterable<PreparedPackageResource> | Iterable<PreparedPackageResource>
   ): Promise<void> {
+    if (draft.markdown && Buffer.byteLength(draft.markdown) > MAX_UPLOAD_FILE_BYTES)
+      throw new Error('Package description is too large.')
     const dir = this.directory(identity)
     await this.serial(dir, async () => {
       await this.recover(identity, dir)
@@ -337,7 +435,7 @@ export class PackageAttachmentStore {
           const note = files.find((f) => f.name === PACKAGE_NOTE_FILENAME)
           if (!note) throw new Error('Unknown package description.')
           const staged = join(incoming, note.id)
-          const row = draft.files.find(
+          const row = rows.find(
             (f) =>
               !f.deleted &&
               !old?.files.some((file) => file.id === f.id && file.resource) &&

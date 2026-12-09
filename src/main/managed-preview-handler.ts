@@ -201,28 +201,21 @@ const createManagedPreviewProtocolHandler = (
       headers.set('cache-control', 'no-store')
       headers.set('x-content-type-options', 'nosniff')
       headers.set('access-control-allow-origin', '*')
-      if (resource.mimeType.split(';', 1)[0]?.trim().toLowerCase() === 'text/html') {
+      const sandbox =
+        !options.isolatedDesktopOrigin ||
+        ('sandboxedAttachment' in resource && resource.sandboxedAttachment)
+      const html = resource.mimeType.split(';', 1)[0]?.trim().toLowerCase() === 'text/html'
+      if (html) {
+        const policy = resource.sceneFilmPlayer ? scenePlayerPolicy : HTML_PREVIEW_CSP
         headers.set(
           'content-security-policy',
-          resource.sceneFilmPlayer
-            ? options.isolatedDesktopOrigin
-              ? scenePlayerPolicy
-              : scenePlayerPolicy + '; sandbox allow-scripts'
-            : HTML_PREVIEW_CSP
+          sandbox ? policy + '; sandbox allow-scripts' : policy
         )
         // The HTTP sandbox also isolates direct visits. The desktop proxy translates this marker
         // only when serving the verified bytes on their dedicated custom-protocol origin.
         if (resource.sceneFilmPlayer && !options.isolatedDesktopOrigin)
           headers.set(scenePreviewHeader, '1')
-      }
-
-      if ('caseAttachment' in resource && resource.caseAttachment) {
-        const htmlPolicy = headers.get('content-security-policy')
-        headers.set(
-          'content-security-policy',
-          htmlPolicy ? htmlPolicy + '; sandbox allow-scripts' : "default-src 'none'; sandbox"
-        )
-      }
+      } else if (sandbox) headers.set('content-security-policy', "default-src 'none'; sandbox")
 
       return new Response(fileResponse.body, {
         status: fileResponse.status,

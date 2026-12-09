@@ -1,5 +1,6 @@
 import { z } from 'zod'
-import { MAX_UPLOAD_FILE_BYTES } from './uploads'
+import { MAX_UPLOAD_FILE_BYTES, uploadedAttachmentSchema } from './uploads'
+import { defineApplicationCommandContract } from './application-command-contract'
 
 export const PACKAGE_NOTE_FILENAME = 'introduction.md'
 export const PACKAGE_NOTE_PAGE_BYTES = 64 * 1024
@@ -7,12 +8,14 @@ export const PACKAGE_NOTE_INLINE_BYTES = 512 * 1024
 export const packageNotePageSchema = z
   .strictObject({
     offset: z.number().int().nonnegative(),
-    end: z.number().int().positive(),
+    end: z.number().int().nonnegative(),
     text: z.string()
   })
-  .refine((page) => page.end > page.offset)
+  .refine((page) => page.end > page.offset || (page.end === 0 && page.offset === 0 && !page.text))
 export type PackageNotePage = z.infer<typeof packageNotePageSchema>
 export const PACKAGE_ATTACHMENT_LIMIT = 50
+export const PACKAGE_ATTACHMENT_FILE_LIMIT = 100
+const LEGACY_PACKAGE_ATTACHMENT_FILE_LIMIT = 50
 export const PACKAGE_ATTACHMENT_CATEGORY_LIMIT = 50
 export const PACKAGE_ATTACHMENT_FOLDER_LEVELS = 4
 export const packageResourceKindSchema = z.enum(['skill', 'connector', 'specialist'])
@@ -94,7 +97,7 @@ export function safePackageAttachmentName(original: string): string {
   return name.replace(/[. ]+$/, '') || '_'
 }
 export const isPackageAttachmentName = (name: string): boolean =>
-  safePackageAttachmentName(name) === name.normalize('NFC') &&
+  safePackageAttachmentName(name) === name &&
   packageAttachmentKey(name) !== 'attachment.json' &&
   (packageAttachmentKey(name) !== PACKAGE_NOTE_FILENAME || name === PACKAGE_NOTE_FILENAME)
 
@@ -170,7 +173,7 @@ export const packageAttachmentIndexSchema = z
       .array(category)
       .max(PACKAGE_ATTACHMENT_CATEGORY_LIMIT)
       .refine(validAttachmentCategories),
-    files: z.array(file).max(2 * PACKAGE_ATTACHMENT_LIMIT),
+    files: z.array(file).max(PACKAGE_ATTACHMENT_FILE_LIMIT + PACKAGE_ATTACHMENT_LIMIT),
     resourceReferences: z.array(packageResourceSchema).max(PACKAGE_ATTACHMENT_LIMIT).optional()
   })
   .refine((index) => {
@@ -183,7 +186,7 @@ export const packageAttachmentIndexSchema = z
     return (
       new Set(resourceKeys).size === resourceKeys.length &&
       resourceFiles <= PACKAGE_ATTACHMENT_LIMIT &&
-      index.files.length - resourceFiles <= PACKAGE_ATTACHMENT_LIMIT &&
+      index.files.length - resourceFiles <= PACKAGE_ATTACHMENT_FILE_LIMIT &&
       new Set(index.files.map((f) => f.id)).size === index.files.length &&
       new Set(index.files.map((f) => packageAttachmentKey(f.name))).size === index.files.length &&
       index.files.every(
@@ -199,6 +202,8 @@ export const hasPackageResources = (index: PackageAttachmentIndex): boolean =>
   Boolean(index.resourceReferences?.length || index.files.some((file) => file.resource))
 export const hasNestedPackageAttachmentFolders = (index: PackageAttachmentIndex): boolean =>
   index.categories.some(({ parentId }) => Boolean(parentId))
+export const hasExtendedPackageAttachmentCapacity = (index: PackageAttachmentIndex): boolean =>
+  index.files.filter(({ resource }) => !resource).length > LEGACY_PACKAGE_ATTACHMENT_FILE_LIMIT
 
 // A file with both identifiers is an explicitly confirmed replacement.
 export const packageAttachmentDraftSchema = z.strictObject({
@@ -221,7 +226,7 @@ export const packageAttachmentDraftSchema = z.strictObject({
         })
         .refine((f) => !!(f.id || f.pendingId))
     )
-    .max(3 * PACKAGE_ATTACHMENT_LIMIT),
+    .max(2 * PACKAGE_ATTACHMENT_FILE_LIMIT + PACKAGE_ATTACHMENT_LIMIT),
   markdownPages: z.array(packageNotePageSchema).optional(),
   uploadedMarkdown: z.string().optional(),
   markdown: z.string().optional(),
@@ -424,14 +429,46 @@ export const packageAttachmentPreviewPath = (id: string, sha256: string): string
   `${id}:${sha256}`
 export function parsePackageAttachmentPreviewPath(path: string): {
   attachmentId: string
-  expectedSha256?: string
+  expectedSha256: string
 } {
-  const [attachmentId, expectedSha256] = path.split(':', 2)
-  return { attachmentId, ...(expectedSha256 ? { expectedSha256 } : {}) }
+  const [attachmentId, expectedSha256, extra] = path.split(':', 3)
+  if (extra !== undefined) throw new Error('Invalid package attachment preview reference.')
+  return packageAttachmentDeleteSchema.pick({ attachmentId: true, expectedSha256: true }).parse({
+    attachmentId,
+    expectedSha256
+  })
 }
 export const packageAttachmentStageSchema = packageAttachmentReferenceSchema.extend({
   targetSessionId: packageAttachmentProjectSchema.shape.projectId
 })
+export const packageAttachmentCommandContracts = {
+  list: defineApplicationCommandContract(
+    z.tuple([packageAttachmentProjectSchema]),
+    z.array(
+      z.strictObject({
+        index: packageAttachmentIndexSchema,
+        title: z.string(),
+        readOnly: z.boolean()
+      })
+    )
+  ),
+  read: defineApplicationCommandContract(
+    z.tuple([packageAttachmentReadSchema]),
+    z.strictObject({
+      content: z.string(),
+      encoding: z.enum(['utf8', 'base64']),
+      size: z.number().int().nonnegative(),
+      truncated: z.boolean(),
+      offset: z.number().int().nonnegative().optional(),
+      nextOffset: z.number().int().nonnegative().optional()
+    })
+  ),
+  delete: defineApplicationCommandContract(z.tuple([packageAttachmentDeleteSchema]), z.void()),
+  stageForChat: defineApplicationCommandContract(
+    z.tuple([packageAttachmentStageSchema]),
+    uploadedAttachmentSchema
+  )
+}
 export type PackageAttachmentReference = z.infer<typeof packageAttachmentReferenceSchema>
 export type PackageAttachmentGroup = {
   index: PackageAttachmentIndex

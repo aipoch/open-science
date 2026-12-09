@@ -1,13 +1,17 @@
 import { createContext, useContext, useState, type ComponentProps, type ReactNode } from 'react'
 import { useTranslation } from 'react-i18next'
 import type { ElementContent, Root } from 'hast'
-import { ErrorNotice } from './error-notice'
 import { AgentMarkdown, type AgentMarkdownExtension } from './streamdown/AgentMarkdown'
 
-const OpenPackageNoteLink = createContext<(destination: string) => void>(() => {})
+const PackageNoteLinks = createContext<{
+  content: string
+  open: (destination: string) => boolean
+  unavailableMessage: string
+}>({ content: '', open: () => false, unavailableMessage: '' })
 const packageLinkTag = 'package-note-link'
 const isRelativePackageLink = (href: unknown): href is string =>
   typeof href === 'string' && href.length > 0 && !/^(?:[a-z][a-z\d+.-]*:|\/\/|#)/i.test(href)
+const focusQuote = (quote: HTMLSpanElement | null): void => quote?.focus()
 
 function preparePackageNoteLinks() {
   return (tree: Root): void => {
@@ -33,8 +37,27 @@ function PackageNoteLink({
   destination,
   title
 }: Record<string, unknown> & { children?: ReactNode }): React.JSX.Element {
-  const openPackageLink = useContext(OpenPackageNoteLink)
+  const { content, open, unavailableMessage } = useContext(PackageNoteLinks)
+  const [failed, setFailed] = useState<{ content: string; destination: string }>()
+  const unavailable = failed?.content === content && failed.destination === destination
+  if (failed && !unavailable) setFailed(undefined)
   if (typeof destination !== 'string' || !destination) return <>{children}</>
+  if (unavailable) {
+    // Note links can be inside a paragraph or heading, so keep the replacement phrasing content.
+    return (
+      <span
+        ref={focusQuote}
+        role="blockquote"
+        tabIndex={-1}
+        className="my-2 block border-s-2 border-sd-prose-th ps-3 wrap-anywhere text-sm text-sd-prose-quote focus-visible:keyboard-focus"
+      >
+        <span className="block font-medium">{children}</span>
+        <span role="alert" className="block font-normal">
+          {unavailableMessage}
+        </span>
+      </span>
+    )
+  }
   return (
     <button
       type="button"
@@ -42,7 +65,9 @@ function PackageNoteLink({
       title={typeof title === 'string' ? title : undefined}
       data-streamdown="link"
       className="wrap-anywhere appearance-none text-start font-medium text-primary underline"
-      onClick={() => openPackageLink(destination)}
+      onClick={() => {
+        if (!open(destination)) setFailed({ content, destination })
+      }}
     >
       {children}
     </button>
@@ -78,18 +103,15 @@ export function PackageNoteMarkdown({
   onOpenLink: (destination: string) => boolean
 }): React.JSX.Element {
   const { t } = useTranslation()
-  const [unavailable, setUnavailable] = useState(false)
   return (
-    <OpenPackageNoteLink.Provider value={(destination) => setUnavailable(!onOpenLink(destination))}>
-      {unavailable && (
-        <ErrorNotice
-          inline
-          role="alert"
-          title={t('Attachment unavailable')}
-          secondaryButton={{ label: t('Dismiss'), onClick: () => setUnavailable(false) }}
-        />
-      )}
+    <PackageNoteLinks.Provider
+      value={{
+        content,
+        open: onOpenLink,
+        unavailableMessage: t('The linked attachment could not be found in this package.')
+      }}
+    >
       <AgentMarkdown content={content} extension={packageNoteExtension} />
-    </OpenPackageNoteLink.Provider>
+    </PackageNoteLinks.Provider>
   )
 }

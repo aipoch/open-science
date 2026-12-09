@@ -262,6 +262,7 @@
     "Wait for the application handoff to finish before transferring research.": "研究データを転送する前に、アプリケーションの引き継ぎが完了するまでお待ちください。"
   },
   "renderer": {
+    "This permanently deletes the attachment from this Session.": "このセッションから添付ファイルを完全に削除します。",
     "Science package attachments": "研究パッケージの添付ファイル",
     "These supplemental files and resources were shared with the research package to help you review the methods and results.": "研究パッケージに含まれる補足ファイルとリソースは、研究手法や結果の確認に役立ちます。",
     "Open introduction.md for notes on what is included and how to use it.": "同梱内容や使い方の説明は introduction.md を開いて確認できます。",
@@ -276,7 +277,9 @@
     "Upload files": "ファイルをアップロード",
     "Upload local file": "ローカルファイルをアップロード",
     "Some folders were skipped. Check their names and the category limit.": "一部のフォルダーをスキップしました。フォルダー名とカテゴリ数の上限を確認してください。",
-    "This drop contains too many items. Choose a smaller folder or fewer files.": "ドロップした項目が多すぎます。より小さいフォルダーを選ぶか、ファイル数を減らしてください。",
+    "Add up to {{limit}} files to the package, including introduction.md.": "パッケージには introduction.md を含めて最大 {{limit}} 個のファイルを追加できます。",
+    "Processing selected files…": "選択したファイルを処理中…",
+    "This selection contains too many items. Choose a smaller folder or fewer files.": "選択した項目が多すぎます。より小さいフォルダーを選ぶか、ファイル数を減らしてください。",
     "Check the selected files and try again.": "選択したファイルを確認して、もう一度お試しください。",
     "Skipped {{name}} because it is already attached.": "{{name}} は添付済みのため、スキップしました。",
     "This file does not meet the Skill format requirements. Choose another file and try again.": "このファイルはスキルの形式要件を満たしていません。別のファイルを選んで再試行してください。",
@@ -5301,6 +5304,7 @@
     "PDF not validated: exceeds the 50 MiB automatic processing limit.": "PDF は未検証です：自動処理の上限 50 MiB を超えています。",
     "PDF structure not yet validated.": "PDF の構造は未検証です。",
     "Attachment unavailable": "添付ファイルを利用できません",
+    "The linked attachment could not be found in this package.": "このリンクが指す添付ファイルは、このパッケージ内に見つかりませんでした。",
     "This PDF is referenced by a chat or its message history and cannot be removed. Unlinking the current chat does not remove historical references.": "このPDFはチャットまたはメッセージ履歴で参照されているため、削除できません。現在のチャットからリンクを解除しても、履歴内の参照は削除されません。",
     "File credential storage is enabled. New and updated credentials are stored unencrypted in local application files. Existing encrypted credentials are not migrated.": "ファイルへの認証情報の保存が有効です。新規および更新された認証情報は、ローカルのアプリファイルに暗号化せずに保存されます。既存の暗号化された認証情報は移行されません。",
     "Dismissed": "無視済み",

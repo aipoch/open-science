@@ -1,4 +1,4 @@
-import { useRef, type ReactNode, type PointerEvent, type RefObject } from 'react'
+import { useEffect, useRef, type ReactNode, type PointerEvent, type RefObject } from 'react'
 import { Minus, Plus } from 'lucide-react'
 import { useTranslation } from 'react-i18next'
 
@@ -60,6 +60,12 @@ function DialogResizeHandle({
     delta: number
   } | null>(null)
   const moved = useRef(false)
+  useEffect(
+    () => () => {
+      if (drag.current) onDraggingChange(false)
+    },
+    [onDraggingChange]
+  )
 
   const resize = (value: number): void => {
     const panel = panelRef.current
@@ -69,7 +75,7 @@ function DialogResizeHandle({
   }
   const step = (delta: number): void => {
     const panel = panelRef.current
-    if (panel) resize(panel.getBoundingClientRect()[axis] + delta)
+    if (panel) resize((horizontal ? panel.offsetWidth : panel.offsetHeight) + delta)
   }
   const finishDrag = (event: PointerEvent<HTMLButtonElement>): void => {
     if (drag.current?.pointerId !== event.pointerId) return
@@ -100,7 +106,7 @@ function DialogResizeHandle({
             moved.current = false
             drag.current = {
               pointerId: event.pointerId,
-              initial: panel.getBoundingClientRect()[axis],
+              initial: horizontal ? panel.offsetWidth : panel.offsetHeight,
               x: event.clientX,
               y: event.clientY,
               delta: 0

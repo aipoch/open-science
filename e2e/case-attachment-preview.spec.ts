@@ -1,4 +1,4 @@
-import { expect, type Locator, type TestInfo } from '@playwright/test'
+import { expect, type Locator, type Page } from '@playwright/test'
 import { createHash } from 'node:crypto'
 import { createServer } from 'node:http'
 import { once } from 'node:events'
@@ -183,10 +183,18 @@ async function serveTeam(
   }
 }
 
+const existingRecords = (page: Page): Promise<{ projects: string[]; sessions: string[] }> =>
+  page.evaluate(async () => ({
+    projects: (await window.api.projects.list()).map(({ id }) => id).sort(),
+    sessions: (await window.api.sessions.list()).sessions.map(({ id }) => id).sort()
+  }))
+
 for (const source of ['official', 'team'] as const) {
   test(
-    source + ' case attachments open, switch and collapse in the marketplace dialog',
-    async ({ app, catalog }, info: TestInfo) => {
+    source === 'official'
+      ? 'official case attachments open, switch and collapse in the marketplace dialog'
+      : 'team case attachments load once and return focus to the marketplace card',
+    async ({ app, catalog }) => {
       const team = source === 'team' ? await serveTeam(catalog.bytes) : undefined
       try {
         await app.completeOnboarding()
@@ -194,12 +202,7 @@ for (const source of ['official', 'team'] as const) {
         const page = app.page
         await page.evaluate(() => window.api.locale.setPreference({ preference: 'en' }))
         await app.isolatedDataRoot()
-        const existingRecords = (): Promise<{ projects: string[]; sessions: string[] }> =>
-          page.evaluate(async () => ({
-            projects: (await window.api.projects.list()).map(({ id }) => id).sort(),
-            sessions: (await window.api.sessions.list()).sessions.map(({ id }) => id).sort()
-          }))
-        const before = await existingRecords()
+        const before = await existingRecords(page)
         await page.route('**/example-1/cover.png', (route) =>
           route.fulfill({ path: catalog.gate + '.png', contentType: 'image/png' })
         )
@@ -208,13 +211,7 @@ for (const source of ['official', 'team'] as const) {
         if (team) await page.getByRole('tab', { name: 'team', exact: true }).click()
         const card = page.getByRole('article', { name: title, exact: true })
         const opener = card.getByRole('button', { name: team ? 'Details' : title, exact: true })
-        const shot = (step: string): Promise<Buffer> =>
-          page.screenshot({
-            animations: 'disabled',
-            path: info.outputPath(source + '-' + step + '.png')
-          })
         await expect(opener).toBeVisible()
-        await shot('01-marketplace')
         await opener.click()
         const dialog = page.getByRole('dialog', {
           name: team ? title : 'Case details',
@@ -224,16 +221,33 @@ for (const source of ['official', 'team'] as const) {
           name: /^(science|session) package attachments?$/i
         })
         await expect(banner).toHaveAttribute('aria-expanded', 'false')
+        const note = dialog.getByRole('heading', { name: noteHeading, exact: true })
+        const dataRow = dialog.getByRole('button', { name: dataName, exact: true })
+        const dataPreview = dialog.getByText(observations, { exact: false }).last()
+        const closeDetails = async (): Promise<void> => {
+          await dialog.getByRole('button', { name: 'Close', exact: true }).first().click()
+          await expect(dialog).toHaveCount(0)
+          await expect(opener).toBeFocused()
+          expect(await existingRecords(page)).toEqual(before)
+        }
+        if (team) {
+          expect(team.downloads()).toBe(0)
+          await banner.click()
+          await expect(note).toBeVisible()
+          await dataRow.click()
+          await expect(dataPreview).toBeVisible()
+          expect(team.downloads()).toBe(1)
+          await closeDetails()
+          return
+        }
         const bounds = (): Promise<{ width: number; height: number }> =>
           dialog.evaluate((node) => ({ width: node.clientWidth, height: node.clientHeight }))
         const initial = await bounds()
         const downloads = async (): Promise<number> =>
-          team
-            ? team.downloads()
-            : (await readFile(catalog.gate + '.package-requests', 'utf8').catch(() => ''))
-                .trim()
-                .split('\n')
-                .filter(Boolean).length
+          (await readFile(catalog.gate + '.package-requests', 'utf8').catch(() => ''))
+            .trim()
+            .split('\n')
+            .filter(Boolean).length
         expect(await downloads()).toBe(0)
         const caseTitle = dialog.getByRole('heading', { name: title, exact: true })
         const header = dialog.locator('[data-case-dialog-header]')
@@ -252,9 +266,7 @@ for (const source of ['official', 'team'] as const) {
           await expect(header).not.toHaveCSS('box-shadow', 'none')
         }
         await expectTitleAboveBanner()
-        await shot('02-collapsed')
         await banner.click()
-        const note = dialog.getByRole('heading', { name: noteHeading, exact: true })
         await expect(note).toBeVisible()
         await expect.poll(async () => (await bounds()).width).toBeGreaterThan(initial.width + 100)
         await expect.poll(async () => (await bounds()).height).toBeGreaterThan(initial.height)
@@ -274,7 +286,6 @@ for (const source of ['official', 'team'] as const) {
         const resize = dialog.getByRole('separator', { name: 'Resize right panel' })
         await expect(resize).toHaveAttribute('aria-orientation', 'vertical', { timeout: 3000 })
         await expect(resize).toHaveCSS('cursor', 'grab')
-        await shot('03-default-note')
         const dragHandle = async (locator: Locator, dx: number, dy: number): Promise<void> => {
           await locator.hover()
           const handle = (await locator.boundingBox())!
@@ -304,7 +315,6 @@ for (const source of ['official', 'team'] as const) {
         await resize.press('ArrowRight')
         await expect.poll(previewWidth).toBeLessThan(draggedWidth)
         await expect(note).toBeVisible()
-        const dataRow = dialog.getByRole('button', { name: dataName, exact: true })
         await expect(dataRow).toHaveAttribute('title', dataName)
         const dataSize = `${Buffer.byteLength(observations)} B`
         await expect(dataRow).toHaveAccessibleDescription(dataSize)
@@ -316,43 +326,42 @@ for (const source of ['official', 'team'] as const) {
           (await dataRow.getByText(dataSize, { exact: true }).boundingBox())!.y
         ).toBeGreaterThan((await fileName.boundingBox())!.y)
         await dataRow.click()
-        await expect(dialog.getByText(observations, { exact: false }).last()).toBeVisible()
+        await expect(dataPreview).toBeVisible()
         await expect(note).toHaveCount(0)
         expect(await downloads()).toBe(1)
-        await shot('04-selected-file')
         await dialog.getByRole('button', { name: 'introduction.md', exact: true }).click()
         await dialog.getByText('Read the station observations', { exact: true }).click()
-        await expect(dialog.getByText(observations, { exact: false }).last()).toBeVisible()
-        await shot('05-note-link')
+        await expect(dataPreview).toBeVisible()
         await dialog.getByRole('button', { name: 'river-discharge.png', exact: true }).click()
         const plot = dialog.getByRole('img', { name: 'river-discharge.png', exact: true })
         await expect
           .poll(() => plot.evaluate((image: HTMLImageElement) => image.naturalWidth))
           .toBe(640)
-        await shot('05b-image')
         await banner.click()
         await expect.poll(bounds).toEqual(initial)
         await expect(dialog.getByText(observations, { exact: false })).toHaveCount(0)
-        await shot('06-restored')
         await banner.press('Enter')
         await expect(note).toBeVisible()
-        await shot('07-reopened')
-        if (!team) {
-          await page.setViewportSize({ width: 900, height: 850 })
-          await expect(resize).toHaveCount(0)
-          await expect(listResize).toBeVisible()
-          await expect(previewPanel.locator('..')).toHaveCSS('touch-action', 'auto')
-          await expect
-            .poll(
-              async () => (await previewPanel.boundingBox())!.y - (await banner.boundingBox())!.y
-            )
-            .toBeGreaterThan(0)
-        }
-        await dialog.getByRole('button', { name: 'Close', exact: true }).first().click()
-        await expect(dialog).toHaveCount(0)
-        await expect(opener).toBeFocused()
-        await shot('08-returned')
-        expect(await existingRecords()).toEqual(before)
+        await page.setViewportSize({ width: 900, height: 850 })
+        await expect(resize).toHaveCount(0)
+        await expect(listResize).toBeVisible()
+        const attachmentRegion = dialog.getByRole('region', {
+          name: /^(science|session) package attachments?$/i
+        })
+        await expect
+          .poll(async () => {
+            const [listBounds, panelBounds] = await Promise.all([
+              attachmentRegion.boundingBox(),
+              attachmentRegion.locator('..').boundingBox()
+            ])
+            return listBounds!.height / panelBounds!.height
+          })
+          .toBeLessThanOrEqual(0.61)
+        await expect(previewPanel.locator('..')).toHaveCSS('touch-action', 'auto')
+        await expect
+          .poll(async () => (await previewPanel.boundingBox())!.y - (await banner.boundingBox())!.y)
+          .toBeGreaterThan(0)
+        await closeDetails()
       } finally {
         await team?.close()
       }
@@ -364,8 +373,9 @@ test('local Web reads case attachments, cancels a pending download and opens an 
   app,
   browser,
   catalog
-}, info) => {
+}) => {
   await app.completeOnboarding()
+  const before = await existingRecords(app.page)
   const web = await browser.newPage({ viewport: { width: 1440, height: 960 } })
   try {
     await web.route('https://statics.aipoch.com/open-science/usecases/**/cover.png', (route) =>
@@ -390,7 +400,6 @@ test('local Web reads case attachments, cancels a pending download and opens an 
     await writeFile(catalog.gate + '.fail', '')
     await banner.click()
     await expect(dialog.getByText('Could not load case attachments.')).toBeVisible()
-    await web.screenshot({ path: info.outputPath('web-retry.png') })
     await rm(catalog.gate + '.fail')
     await dialog.getByRole('button', { name: 'Try again' }).click()
     await expect(dialog.getByRole('heading', { name: noteHeading })).toBeVisible()
@@ -402,7 +411,6 @@ test('local Web reads case attachments, cancels a pending download and opens an 
           .evaluate((img: HTMLImageElement) => img.naturalWidth)
       )
       .toBe(640)
-    await web.screenshot({ path: info.outputPath('web-image.png') })
     await dialog.getByRole('button', { name: 'Close', exact: true }).click()
     await web
       .getByRole('article', { name: 'Example 2', exact: true })
@@ -410,7 +418,7 @@ test('local Web reads case attachments, cancels a pending download and opens an 
       .click()
     await banner.click()
     await expect(dialog.getByText('This case has no attachments.')).toBeVisible()
-    await web.screenshot({ path: info.outputPath('web-legacy-empty.png') })
+    expect(await existingRecords(app.page)).toEqual(before)
   } finally {
     await web.close()
   }

@@ -1,7 +1,4 @@
-import { rm } from 'node:fs/promises'
-import { join } from 'node:path'
-import { resolveDataRoot } from '../storage-root'
-import { assertRegularStoragePath } from '../artifacts/provenance-storage'
+import type { SessionPackageService } from '../session-package/service'
 import {
   createArtifactReproducibilityCommands,
   type ArtifactReproducibilityCommands
@@ -69,6 +66,7 @@ export function composeArtifactSurfaces({
   reviewRepository,
   archiveCoordinator,
   sessionPersistenceBackend,
+  sessionPackageService,
   notebookService,
   delegatedWork,
   runtime,
@@ -102,6 +100,7 @@ export function composeArtifactSurfaces({
   reviewRepository: ReturnType<typeof createDefaultReviewRepository>
   archiveCoordinator: ArchiveCoordinator
   sessionPersistenceBackend: ReturnType<typeof coordinateSessionPersistenceWithProjectDeletions>
+  sessionPackageService: SessionPackageService
   notebookService: NotebookRuntimeService
   delegatedWork: ReturnType<typeof createProductionDelegatedWorkComposition>
   runtime: ReturnType<typeof createAcpRuntime>
@@ -205,16 +204,8 @@ export function composeArtifactSurfaces({
   })
   const deleteSession = withSessionDeletionCleanup(
     (projectId, sessionId) => sessionPersistenceBackend.deleteSession(projectId, sessionId),
-    async (projectId, sessionId) => {
-      const root = resolveDataRoot()
-      const key = `uploads/attachment/${projectId}/${sessionId}`
-      try {
-        await assertRegularStoragePath(root, key)
-        await rm(join(root, key), { recursive: true, force: true })
-      } catch (error) {
-        if ((error as NodeJS.ErrnoException).code !== 'ENOENT') throw error
-      }
-    }
+    (projectId, sessionId) =>
+      sessionPackageService.packageAttachments.removeSession({ projectId, sessionId })
   )
   const sessionDeletionOwner = new SessionDeletionOwner({
     runtime,

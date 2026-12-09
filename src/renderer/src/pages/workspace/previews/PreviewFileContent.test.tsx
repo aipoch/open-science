@@ -221,7 +221,7 @@ describe('PreviewFileContent', () => {
     registerPreviewFrameSpy.mockClear()
   })
 
-  it('streams video from a managed capability and releases it on playback failure', async () => {
+  it('releases a failed video capability and plays from a fresh URL after retry', async () => {
     await renderFile(
       createFileItem({ name: 'experiment.mp4', path: '/workspace/experiment.mp4', format: 'video' })
     )
@@ -240,6 +240,15 @@ describe('PreviewFileContent', () => {
     await act(async () => video.dispatchEvent(new Event('error')))
     expect(window.api.previewResources.release).toHaveBeenCalledWith({ resourceId: 'resource-1' })
     expect(container.textContent).toContain('This video could not be played.')
+    expect(window.api.previewResources.acquire).toHaveBeenCalledTimes(1)
+
+    await act(async () => getByRole(container, 'button', { name: /^Retry$/ }).click())
+
+    expect(window.api.previewResources.acquire).toHaveBeenCalledTimes(2)
+    expect(container.querySelector('video')?.getAttribute('src')).toBe(
+      'open-science-preview://resource-2/file-1'
+    )
+    expect(container.textContent).not.toContain('This video could not be played.')
   })
 
   it('downloads the selected historical version from the unsupported-preview fallback menu', async () => {
@@ -349,7 +358,7 @@ describe('PreviewFileContent', () => {
     })
   }
 
-  it('opens relative links from the rendered package note using its pinned Session index', async () => {
+  it('opens relative links from a legacy package note tab using its pinned Session index', async () => {
     vi.stubGlobal('IS_REACT_ACT_ENVIRONMENT', true)
     const note = {
       id: 'att_note',
@@ -362,7 +371,7 @@ describe('PreviewFileContent', () => {
       size: 120
     }
     const data = { ...note, id: 'att_data', name: 'Data [A] (1)#%.csv', originalName: 'Data.csv' }
-    const otherFile = { ...data, id: 'att_other' }
+    const otherFile = { ...data, id: 'att_other', sha256: 'b'.repeat(64) }
     const resource = { kind: 'connector' as const, id: 'catalog/tools#x', name: 'Tools' }
     const content = [
       formatPackageNoteLink(data.name, packageNoteFileDestination(data.name)),
@@ -422,7 +431,13 @@ describe('PreviewFileContent', () => {
         })
       )
       await act(async () => getByRole(container, 'link', { name: 'Missing' }).click())
-      expect(getByRole(container, 'alert').textContent).toContain('Attachment unavailable')
+      const quote = getByRole(container, 'blockquote')
+      expect(quote.textContent).toContain('Missing')
+      expect(getByRole(quote, 'alert').textContent).toBe(
+        'The linked attachment could not be found in this package.'
+      )
+      expect(document.activeElement).toBe(quote)
+      expect(queryByRole(container, 'link', { name: 'Missing' })).toBeNull()
       expect(usePreviewWorkbenchStore.getState().items).toHaveLength(workbench.items.length + 2)
       await act(async () => getByRole(container, 'button', { name: 'External' }).click())
       expect(getByRole(document.body, 'dialog', { name: 'Open external link?' })).toBeTruthy()

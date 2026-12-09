@@ -217,17 +217,26 @@ beforeEach(() => {
   useTeamCaseStore.getState().reset()
 })
 
-it.each(['export', 'import', 'fork'] as const)(
-  'enables modal sizing only for export (kind=%s)',
-  async (kind) => {
-    usePackageOperationStore.getState().receive({ ...snapshot, kind, state: 'running' })
-    await act(async () => root.render(<SessionPackageOperation />))
-    const panel = document.querySelector<HTMLElement>('[role="dialog"]')!
-    expect(panel.querySelectorAll('[data-dialog-resize-edge]')).toHaveLength(
-      kind === 'export' ? 4 : 0
-    )
-  }
-)
+it.each([
+  ['export', 'awaiting-selection', 4],
+  ['export', 'running', 0],
+  ['import', 'running', 0],
+  ['fork', 'running', 0]
+] as const)('sets the resize handles for %s (%s)', async (kind, state, handles) => {
+  usePackageOperationStore.getState().receive({
+    ...snapshot,
+    kind,
+    state,
+    summary: {
+      metadataBytes: 0,
+      retainedFiles: [],
+      packageAttachments: { index: null, readOnly: false }
+    }
+  })
+  await act(async () => root.render(<SessionPackageOperation />))
+  const panel = document.querySelector<HTMLElement>('[role="dialog"]')!
+  expect(panel.querySelectorAll('[data-dialog-resize-edge]')).toHaveLength(handles)
+})
 
 it('releases measured layout when the dialog changes to a fork', async () => {
   const height = vi.spyOn(HTMLElement.prototype, 'offsetHeight', 'get').mockReturnValue(320)
@@ -499,6 +508,9 @@ it('keeps export unavailable until the latest attachment note has been saved', a
   await act(async () => fireEvent.change(editor, { target: { value: 'Final text to export' } }))
   const submit = button('Choose save location…')
   expect(submit.disabled).toBe(true)
+  await act(async () => button('Dismiss').click())
+  expect(getByRole(document.body, 'alertdialog', { name: 'Discard changes?' })).toBeDefined()
+  await act(async () => button('Keep editing').click())
   await act(async () => submit.click())
   expect(packageOperation.mock.calls).not.toContainEqual([
     expect.objectContaining({ action: 'select' })
@@ -704,7 +716,11 @@ it('inserts selected attachments and resources at the note caret', async () => {
     expect(document.activeElement?.textContent).toContain('Data [A].csv')
   })
   await act(async () => getByRole(preview, 'link', { name: 'Excluded' }).click())
-  expect(getByRole(preview, 'alert').textContent).toContain('Attachment unavailable')
+  const quote = getByRole(preview, 'blockquote')
+  expect(quote.textContent).toContain('Excluded')
+  expect(getByRole(quote, 'alert').textContent).toBe(
+    'The linked attachment could not be found in this package.'
+  )
   expect(packageOperation).not.toHaveBeenCalled()
 })
 
@@ -1747,7 +1763,10 @@ it('does not carry a previous operation action error into a new transfer', async
     )
   )
   await act(async () => button('Choose save location…').click())
-  expect(document.body.textContent).toContain('Selection submission failed')
+  const alert = getByRole(document.body, 'alert')
+  expect(alert.textContent).toContain('Selection submission failed')
+  const notice = alert.closest('[data-notice-level="warning"]')
+  expect(notice?.classList).toContain('bg-status-warning-surface')
   currentSnapshot = { ...snapshot, id: 'next-transfer' }
   await act(async () => publish(currentSnapshot))
   expect(document.body.textContent).not.toContain('Selection submission failed')

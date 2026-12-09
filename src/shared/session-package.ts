@@ -1,4 +1,5 @@
 import {
+  PACKAGE_ATTACHMENT_FILE_LIMIT,
   PACKAGE_ATTACHMENT_LIMIT,
   packageAttachmentDraftSchema,
   packageAttachmentReferenceSchema,
@@ -459,6 +460,7 @@ const packageFeatureSchema = z.enum([
   'attachment',
   'attachment-resources-v1',
   'attachment-folders-v1',
+  'attachment-capacity-v1',
   'literature',
   'ro-crate',
   'content-dedupe',
@@ -520,7 +522,7 @@ export const sessionPackagePreviewSchema = z
           .number()
           .int()
           .positive()
-          .max(3 * PACKAGE_ATTACHMENT_LIMIT),
+          .max(PACKAGE_ATTACHMENT_FILE_LIMIT + 2 * PACKAGE_ATTACHMENT_LIMIT),
         size: z.number().int().nonnegative(),
         hasReadme: z.boolean()
       })

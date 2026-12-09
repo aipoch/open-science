@@ -318,7 +318,7 @@ export const PreviewUnsupportedContent = ({
           </p>
           {source === 'local' ? (
             <LocalFileFallbackAction path={path} className="mt-3" />
-          ) : source !== 'caseAttachment' ? (
+          ) : source !== 'caseAttachment' && source !== 'packageAttachment' ? (
             <ManagedFileDownloadButton
               source={source}
               path={path}

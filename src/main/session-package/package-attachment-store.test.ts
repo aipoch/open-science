@@ -6,8 +6,7 @@ import { afterEach, expect, it, vi, type Mock } from 'vitest'
 import {
   packageAttachmentDraftNames,
   packageNoteFileDestination,
-  resolvePackageNoteLink,
-  type PackageAttachmentApi
+  resolvePackageNoteLink
 } from '../../shared/package-attachment'
 import type { PersistedChatSession, SessionSummary } from '../../shared/session-persistence'
 import { createPackageAttachmentCommands } from './package-attachment-commands'
@@ -43,7 +42,7 @@ const createCommands = (
   root: string,
   store: PackageAttachmentStore
 ): {
-  commands: PackageAttachmentApi
+  commands: ReturnType<typeof createPackageAttachmentCommands>
   loadSession: Mock<(projectId: string, sessionId: string) => Promise<PersistedChatSession>>
   loadSessionSummaries: Mock<() => Promise<SessionSummary[]>>
 } => {
@@ -78,7 +77,7 @@ const createCommands = (
         packageAttachments: store
       }
     },
-    { stageLocalFile: vi.fn(), deleteUpload: vi.fn() },
+    { stageVerifiedDraft: vi.fn() },
     vi.fn()
   )
   return { commands, loadSession, loadSessionSummaries }
@@ -92,6 +91,43 @@ const fixture = async (): Promise<{ root: string; dir: string; store: PackageAtt
     store: new PackageAttachmentStore(root)
   }
 }
+it('opens only the expected attachment version and preserves its allowlisted MIME type', async () => {
+  const { root, store } = await fixture()
+  const operationId = randomUUID()
+  const pendingId = randomUUID()
+  const path = join(root, 'pending')
+  const bytes = Buffer.from('A plain text attachment')
+  await writeFile(path, bytes)
+  beginPackageAttachmentTransfers(operationId)
+  try {
+    await recordPackageAttachmentTransfer(`pkg-${operationId}-${randomUUID()}`, {
+      id: pendingId,
+      sessionId: '.pending',
+      path,
+      name: 'results.txt',
+      originalName: 'results.txt',
+      size: bytes.length,
+      mimeType: 'text/plain'
+    })
+    await store.commit(identity, operationId, {
+      baseRevision: 0,
+      categories: [],
+      files: [{ pendingId, originalName: 'results.txt', size: bytes.length, categoryId: null }]
+    })
+    const [file] = (await store.read(identity))!.files
+    await expect(store.openPreview(identity, file.id, '0'.repeat(64))).rejects.toThrow(/changed/)
+    const preview = await store.openPreview(identity, file.id, file.sha256)
+    try {
+      expect(preview.mimeType).toBe('text/plain')
+      expect(await preview.readRange(0, bytes.length)).toEqual(bytes)
+    } finally {
+      await preview.close()
+    }
+  } finally {
+    await discardPackageAttachmentTransfers(operationId)
+  }
+})
+
 it('writes opted-in resource packages flat and retains built-in references without files', async () => {
   const { root, dir, store } = await fixture()
   const connector = { kind: 'connector' as const, id: 'pubmed', name: 'PubMed' }

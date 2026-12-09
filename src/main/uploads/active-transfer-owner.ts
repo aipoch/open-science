@@ -166,11 +166,14 @@ class ActiveTransferOwner {
       if (transfer.cancelled) throw new Error(`Upload cancelled: ${transfer.name}`)
       return this.toTransferStatus(transfer)
     } finally {
-      transfer.writing = false
-      await file?.close()
-      if (transfer.cancelled) {
-        this.activeTransfers.delete(transfer.transferId)
-        await rm(transfer.stagingPath, { force: true })
+      try {
+        await file?.close()
+      } finally {
+        transfer.writing = false
+        if (transfer.cancelled) {
+          this.activeTransfers.delete(transfer.transferId)
+          await rm(transfer.stagingPath, { force: true })
+        }
       }
     }
   }

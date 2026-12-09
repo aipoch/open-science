@@ -41,6 +41,7 @@ import { parseOwnedExecutionFileEvidenceSummary } from '../../shared/execution-f
 import {
   createNotebookFrameRunFilter,
   summarizeNotebookHistory,
+  NOTEBOOK_RUN_CONNECTOR_ATTEMPT_LIMIT,
   NOTEBOOK_RUN_FILE,
   NOTEBOOKS_DIR
 } from '../../shared/notebook'
@@ -599,6 +600,13 @@ const notebookRunCandidate = (value: unknown): boolean => {
       (typeof value.kernelEpochId !== 'string' || value.kernelEpochId.length === 0)) ||
     (value.executionStarted !== undefined && typeof value.executionStarted !== 'boolean') ||
     (value.kernelDispatched !== undefined && typeof value.kernelDispatched !== 'boolean') ||
+    (value.connectorAttempts !== undefined &&
+      (value.kernelKind !== 'repl' ||
+        !Array.isArray(value.connectorAttempts) ||
+        value.connectorAttempts.length > NOTEBOOK_RUN_CONNECTOR_ATTEMPT_LIMIT ||
+        !value.connectorAttempts.every(
+          (id) => typeof id === 'string' && id.length > 0 && id.length <= 512
+        ))) ||
     (value.replPersistentBindings !== undefined &&
       (value.replPersistentBindings !== true || value.kernelKind !== 'repl')) ||
     (value.runtimeId !== undefined && typeof value.runtimeId !== 'string') ||

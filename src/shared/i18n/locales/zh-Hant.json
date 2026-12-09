@@ -262,6 +262,7 @@
     "Wait for the application handoff to finish before transferring research.": "請等待應用程式交接完成後再傳輸研究內容。"
   },
   "renderer": {
+    "This permanently deletes the attachment from this Session.": "這會從此工作階段永久刪除附件。",
     "Science package attachments": "研究套件附件",
     "These supplemental files and resources were shared with the research package to help you review the methods and results.": "研究套件附有這些補充檔案和資源，方便查閱研究方法與結果。",
     "Open introduction.md for notes on what is included and how to use it.": "開啟 introduction.md 可查看隨附的資料及使用方式。",
@@ -276,7 +277,9 @@
     "Upload files": "上傳檔案",
     "Upload local file": "上傳本機檔案",
     "Some folders were skipped. Check their names and the category limit.": "已略過部分資料夾。請檢查資料夾名稱及分類數量上限。",
-    "This drop contains too many items. Choose a smaller folder or fewer files.": "拖放的項目過多。請選擇較小的資料夾，或減少檔案數量。",
+    "Add up to {{limit}} files to the package, including introduction.md.": "套件最多可加入 {{limit}} 個檔案，包含 introduction.md。",
+    "Processing selected files…": "正在處理選取的檔案…",
+    "This selection contains too many items. Choose a smaller folder or fewer files.": "選取的項目過多。請改選較小的資料夾，或減少檔案數量。",
     "Check the selected files and try again.": "請檢查選取的檔案後再試一次。",
     "Skipped {{name}} because it is already attached.": "已略過 {{name}}，因為這項資源已附加。",
     "This file does not meet the Skill format requirements. Choose another file and try again.": "這個檔案不符合技能的格式要求，請選取其他檔案後再試一次。",
@@ -5301,6 +5304,7 @@
     "PDF not validated: exceeds the 50 MiB automatic processing limit.": "PDF 未驗證：超過 50 MiB 自動處理限制。",
     "PDF structure not yet validated.": "PDF 結構尚未驗證。",
     "Attachment unavailable": "附件無法使用",
+    "The linked attachment could not be found in this package.": "在這個套件中找不到連結指向的附件。",
     "This PDF is referenced by a chat or its message history and cannot be removed. Unlinking the current chat does not remove historical references.": "聊天或訊息歷史仍引用此 PDF，無法移除。解除目前聊天的關聯不會移除歷史引用。",
     "File credential storage is enabled. New and updated credentials are stored unencrypted in local application files. Existing encrypted credentials are not migrated.": "已啟用檔案憑據儲存。新增和更新的憑據將以未加密形式儲存在本機應用程式檔案中。現有加密憑據不會遷移。",
     "Dismissed": "已忽略",

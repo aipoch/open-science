@@ -178,28 +178,6 @@ export function composeManagedFiles({
       versionId?: string
     }
   ): Promise<string> => {
-    if (source === 'packageAttachment') {
-      const { projectId, sessionId, path } = request
-      if (!packageAttachments || !projectId || !sessionId)
-        throw new Error('Invalid package attachment scope.')
-      return Promise.all([
-        projectRepository.get(projectId),
-        sessionRepository.loadSession(projectId, sessionId)
-      ]).then(async ([project, session]) => {
-        if (
-          !project ||
-          project.archivedAt !== undefined ||
-          !session ||
-          session.projectId !== projectId ||
-          session.archivedAt !== undefined
-        )
-          throw new Error('Session unavailable.')
-        const { attachmentId, expectedSha256 } = parsePackageAttachmentPreviewPath(path)
-        return (
-          await packageAttachments.locate({ projectId, sessionId }, attachmentId, expectedSha256)
-        ).path
-      })
-    }
     if (source === 'literature') {
       const versionId = parseLiteratureAttachmentVersionReference(request.path)
       if (!versionId) return Promise.reject(new Error('Invalid Literature attachment reference.'))
@@ -218,6 +196,24 @@ export function composeManagedFiles({
   const previewResources = new ManagedPreviewResources({
     isSceneVideoFile,
     openCaseAttachment,
+    openPackageAttachment: async ({ projectId, sessionId, path }) => {
+      if (!packageAttachments || !projectId || !sessionId)
+        throw new Error('Invalid package attachment scope.')
+      const { attachmentId, expectedSha256 } = parsePackageAttachmentPreviewPath(path)
+      const [project, session] = await Promise.all([
+        projectRepository.get(projectId),
+        sessionRepository.loadSession(projectId, sessionId)
+      ])
+      if (
+        !project ||
+        project.archivedAt !== undefined ||
+        !session ||
+        session.projectId !== projectId ||
+        session.archivedAt !== undefined
+      )
+        throw new Error('Session unavailable.')
+      return packageAttachments.openPreview({ projectId, sessionId }, attachmentId, expectedSha256)
+    },
     openStagedEdit: async (key) => pptxEditSessions.openStaged(key),
     resolvePath: resolveManagedFilePath,
     openComputeOutput: openComputeOutputPreview,

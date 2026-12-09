@@ -81,6 +81,7 @@ export function composeProjectLifecycle({
   getActiveDelegatedSessions,
   getActiveSideChatSessions,
   sessionPersistenceCoordinator,
+  sessionPackageService,
   researchFilmLifecycle,
   clearSessionCredentials,
   getNotebookService
@@ -143,6 +144,7 @@ export function composeProjectLifecycle({
     | 'updateArchive'
   >
   getNotebookService: () => NotebookRuntimeService
+  sessionPackageService: import('../session-package/service').SessionPackageService
   clearSessionCredentials: (sessionId: string) => void
 }): {
   sideChatRelay: SideChatRelayOwner
@@ -227,6 +229,7 @@ export function composeProjectLifecycle({
         await owner.completeProjectDeletion(projectId)
         await getNotebookService().deleteProjectFileEvidence(projectId)
         await getNotebookService().deleteProjectInputs(projectId)
+        await sessionPackageService.packageAttachments.removeProject(projectId)
         await getNotebookService().finishPendingRunDeletion({ projectId })
         await backgroundResultDelivery.commitProjectDeletion(projectId)
         await scheduleRepository?.deleteTarget(projectId)

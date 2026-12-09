@@ -13,10 +13,12 @@ import { replayAnnotationId } from '../../shared/replay-reference'
 import { writePackageRoCrateMetadata } from './ro-crate'
 import { initDataRoot } from '../storage-root'
 import {
+  PACKAGE_ATTACHMENT_FILE_LIMIT,
   packageAttachmentDraftSchema,
   packageNoteFileDestination,
   resolvePackageNoteLink,
-  type PackageAttachmentDraft
+  type PackageAttachmentDraft,
+  type PackageAttachmentIndex
 } from '../../shared/package-attachment'
 import { createUploadVersionReference } from '../../shared/uploads'
 import {
@@ -59,6 +61,9 @@ import {
 import { SessionProjectionAfterCommitError } from '../session-persistence/save-session'
 import { healthyNotebookMemoryPolicy } from '../notebook/memory-policy.test-support'
 import { NotebookRuntimeService } from '../notebook/runtime-service'
+import { NotebookLocalRpcServer } from '../notebook/local-rpc-server'
+import { builtinConnectorRegistry } from '../connectors/registry'
+import { ConnectorService } from '../connectors/service'
 import {
   startWorkingFileObservation,
   beginComputeJobFileEvidence,
@@ -81,6 +86,7 @@ import {
   projectConversationMessage
 } from '../../shared/conversation-graph'
 import { PackageImportRecoveryRequiredError, SessionPackageService } from './service'
+import { SessionPackageResources } from './package-resources'
 import * as selection from './selection'
 import * as fsPromises from 'node:fs/promises'
 import * as storageUsage from '../storage/usage'
@@ -6712,6 +6718,14 @@ it('exports, imports, forwards and forks package attachment bytes and categories
   const imported = await importer.importFrom(path)
   const forwarded = join(target.storageRoot, 'forwarded.science')
   await importer.exportTo(imported, forwarded)
+  const forwardedRoot = join(target.storageRoot, 'forwarded-attachment-index')
+  const manifest = await readPackageArchive(forwarded, forwardedRoot)
+  expect(
+    JSON.parse(await readFile(join(forwardedRoot, 'attachment', 'attachment.json'), 'utf8'))
+  ).toMatchObject({
+    projectId: manifest.source.projectId,
+    sessionId: manifest.source.sessionId
+  })
   const fork = await importer.fork(imported)
   for (const targetId of [imported, fork]) {
     const index = await importer.packageAttachments.read(targetId)
@@ -6738,6 +6752,260 @@ it('exports, imports, forwards and forks package attachment bytes and categories
   const index = (await importer.packageAttachments.read(fork))!
   await importer.packageAttachments.remove(fork, index.files[0].id)
   expect((await importer.packageAttachments.read(imported))?.files).toHaveLength(1)
+
+  await target.client.session.update({
+    where: { id: imported.sessionId },
+    data: { deletedAtMs: BigInt(Date.now()) }
+  })
+  await importer.recover({ collectDeletedPackages: true })
+  expect(await importer.packageAttachments.read(imported)).toBeNull()
+})
+
+it('checks exported attachment content for sensitive data before publishing the archive', async () => {
+  const source = await createProvenanceTestFixture()
+  fixtures.push(source)
+  const identity = { projectId: 'project-1', sessionId: 'session-1' }
+  await source.client.project.create({ data: { id: identity.projectId, name: 'Research' } })
+  await new SessionRepository(source.storageRoot).saveSession({
+    id: identity.sessionId,
+    projectId: identity.projectId,
+    title: 'Supplement',
+    cwd: '',
+    status: 'idle',
+    messages: [],
+    createdAt: 1,
+    updatedAt: 2
+  })
+  const exporter = new SessionPackageService({
+    storageRoot: source.storageRoot,
+    getClient: async () => source.client
+  })
+  await exporter.packageAttachments.commit(identity, 'operation', {
+    baseRevision: 0,
+    categories: [],
+    files: [],
+    markdown: 'password=synthetic-private-value'
+  })
+  const destination = join(source.storageRoot, 'blocked.science')
+  await expect(exporter.exportTo(identity, destination)).rejects.toThrow(
+    'Sensitive content detected'
+  )
+  await expect(stat(destination)).rejects.toMatchObject({ code: 'ENOENT' })
+})
+
+it('exports reference-only connectors attempted inside a failed Notebook REPL run', async () => {
+  const source = await createProvenanceTestFixture()
+  fixtures.push(source)
+  initDataRoot(source.storageRoot)
+  const identity = { projectId: 'project-1', sessionId: 'session-1' }
+  await source.client.project.create({ data: { id: identity.projectId, name: 'Research' } })
+  await new SessionRepository(source.storageRoot).saveSession({
+    id: identity.sessionId,
+    projectId: identity.projectId,
+    title: 'Literature search',
+    cwd: '',
+    status: 'idle',
+    messages: [],
+    activities: [
+      {
+        id: 'repl-call',
+        sortIndex: 0,
+        kind: 'tool',
+        status: 'failed',
+        title: 'Notebook REPL',
+        providerToolName: 'mcp__open_science_notebook__repl_execute',
+        eventIds: [],
+        createdAt: 1,
+        updatedAt: 2
+      }
+    ],
+    createdAt: 1,
+    updatedAt: 2
+  })
+  const timeout = vi.fn(async () => {
+    throw new Error('Fixture connector timed out')
+  })
+  const connectorService = new ConnectorService({
+    registry: builtinConnectorRegistry,
+    getConnectors: () => ({
+      enabledIds: [],
+      enabledConnectorIds: ['pubmed', 'europepmc'],
+      autoAllowIds: ['pubmed', 'europepmc']
+    }),
+    resolveApiKey: () => undefined,
+    localToolHandlers: {
+      'pubmed/get_article_metadata': timeout,
+      'europepmc/search_europepmc': timeout
+    }
+  })
+  const notebook = new NotebookRuntimeService({
+    configRoot: source.storageRoot,
+    dataRoot: source.storageRoot,
+    projectId: identity.projectId,
+    repository: source.notebookRepository,
+    memoryPolicy: healthyNotebookMemoryPolicy()
+  })
+  const rpc = new NotebookLocalRpcServer(notebook, { connectorService })
+  notebook.setMcpRpcConnectionResolver(({ sessionId, projectId, agentFrameId, executionCwd }) =>
+    rpc.issueControlConnection(sessionId, projectId, agentFrameId, undefined, executionCwd)
+  )
+  const resources = new SessionPackageResources(
+    {
+      listSkills: vi.fn().mockResolvedValue([]),
+      listConnectors: vi.fn().mockResolvedValue({
+        connectors: [
+          { id: 'pubmed', name: 'pubmed', displayName: 'PubMed' },
+          { id: 'europepmc', name: 'europepmc', displayName: 'Europe PMC' },
+          { id: 'chemistry', name: 'chemistry', displayName: 'Chemistry' }
+        ],
+        customServers: []
+      }),
+      buildSkillExport: vi.fn(),
+      buildCustomServerTemplateExport: vi.fn(),
+      previewSkillArchive: vi.fn()
+    },
+    async () => [],
+    () => ({ previewExport: vi.fn(), export: vi.fn(), validateAttachment: vi.fn() })
+  )
+  const exporter = new SessionPackageService({
+    resources,
+    storageRoot: source.storageRoot,
+    getClient: async () => source.client
+  })
+  try {
+    const rejected = await notebook.executeControl({
+      ...identity,
+      workspaceCwd: source.storageRoot,
+      code: "await host.mcp('pubmed', 'search_articles', {});"
+    })
+    expect(rejected.status).toBe('failed')
+    const result = await notebook.executeControl({
+      ...identity,
+      workspaceCwd: source.storageRoot,
+      code: `
+        await host.mcp('pubmed', 'get_article_metadata', { pmids: ['12345'] }).catch(() => {});
+        await host.mcp('chemistry', 'not_a_registered_tool', {}).catch(() => {});
+        await host.mcp('europepmc', 'search_europepmc', { query: 'fixture query' });
+      `
+    })
+    expect(result.status).toBe('failed')
+    expect(timeout).toHaveBeenCalledTimes(2)
+    const idle = await notebook.executeControl({
+      ...identity,
+      workspaceCwd: source.storageRoot,
+      code: "if (false) await host.mcp('chemistry', 'pubchem_get_properties', { cids: [1] });"
+    })
+    expect(idle.status).toBe('completed')
+    const runs = await source.notebookRepository.readSessionRuns(
+      identity.projectId,
+      identity.sessionId
+    )
+    expect(runs.map((run) => run.connectorAttempts)).toEqual([
+      ['pubmed'],
+      ['pubmed', 'europepmc'],
+      undefined
+    ])
+    const expected = [
+      { kind: 'connector', id: 'pubmed', name: 'PubMed' },
+      { kind: 'connector', id: 'europepmc', name: 'Europe PMC' }
+    ]
+    const archive = join(source.storageRoot, 'notebook-connectors.science')
+    const unpacked = join(source.storageRoot, 'notebook-connectors')
+    await exporter.exportTo(identity, archive, {
+      selectFiles: async (_files, signal, summary) => {
+        const candidates = summary.packageAttachments?.resources ?? []
+        expect(candidates).toEqual(expected.map((item) => ({ ...item, referenceOnly: true })))
+        const draft = { baseRevision: 0, files: [], categories: [] }
+        await exporter.packageAttachments.commit(
+          identity,
+          'connector-selection',
+          draft,
+          false,
+          resources.prepare('connector-selection', candidates, null, draft, signal)
+        )
+        return []
+      }
+    })
+    const manifest = await readPackageArchive(archive, unpacked)
+    expect(manifest.requiredFeatures).toContain('attachment-resources-v1')
+    const attachments = join(unpacked, 'attachment')
+    expect(await readdir(attachments)).toEqual(['attachment.json'])
+    expect(JSON.parse(await readFile(join(attachments, 'attachment.json'), 'utf8'))).toMatchObject({
+      files: [],
+      resourceReferences: expected
+    })
+  } finally {
+    await Promise.all([exporter.close(), notebook.dispose(), rpc.close()])
+  }
+})
+
+it('exports all ordinary attachments at capacity without adding an introduction', async () => {
+  const source = await createProvenanceTestFixture()
+  fixtures.push(source)
+  initDataRoot(source.storageRoot)
+  const identity = { projectId: 'project-1', sessionId: 'session-1' }
+  await source.client.project.create({ data: { id: identity.projectId, name: 'Research' } })
+  await new SessionRepository(source.storageRoot).saveSession({
+    id: identity.sessionId,
+    projectId: identity.projectId,
+    title: 'Attachment capacity',
+    cwd: '',
+    status: 'idle',
+    messages: [],
+    createdAt: 1,
+    updatedAt: 2
+  })
+  const directory = join(
+    source.storageRoot,
+    'uploads',
+    'attachment',
+    identity.projectId,
+    identity.sessionId
+  )
+  const content = 'Attachment data'
+  const checksum = sha256(content)
+  const files = Array.from({ length: PACKAGE_ATTACHMENT_FILE_LIMIT }, (_, i) => {
+    const name = `file-${i}.txt`
+    return {
+      id: `att_${i}`,
+      name,
+      originalName: name,
+      categoryId: null,
+      size: Buffer.byteLength(content),
+      sha256: checksum,
+      mimeType: 'text/plain',
+      addedAt: '2026-01-01T00:00:00Z'
+    }
+  })
+  const index = {
+    ...identity,
+    schemaVersion: 1,
+    revision: 1,
+    categories: [],
+    files
+  } satisfies PackageAttachmentIndex
+  await mkdir(directory, { recursive: true })
+  await Promise.all(files.map(({ name }) => writeFile(join(directory, name), content)))
+  await writeFile(join(directory, 'attachment.json'), JSON.stringify(index))
+
+  const exporter = new SessionPackageService({
+    storageRoot: source.storageRoot,
+    getClient: async () => source.client
+  })
+  const archive = join(source.storageRoot, 'at-capacity.science')
+  const unpacked = join(source.storageRoot, 'at-capacity-unpacked')
+  try {
+    await exporter.exportTo(identity, archive)
+    const manifest = await readPackageArchive(archive, unpacked)
+    expect(manifest.requiredFeatures).toContain('attachment-capacity-v1')
+    const attachments = join(unpacked, 'attachment')
+    expect((await readdir(attachments)).sort()).toEqual(
+      ['attachment.json', ...files.map(({ name }) => name)].sort()
+    )
+    expect(JSON.parse(await readFile(join(attachments, 'attachment.json'), 'utf8'))).toEqual(index)
+  } finally {
+    await exporter.close()
+  }
 })
 
 it('imports the replacement and both ordinary files at the destinations written in the package note', async () => {

@@ -110,6 +110,7 @@ describe('SpecialistPackageService', () => {
       ),
       { level: 0 }
     )
+    expect(wrappedArchive).not.toEqual(rootArchive)
     vi.mocked(unzipSync).mockClear()
     const first = await service.validateAttachment(rootArchive)
     expect(first.contentSha256).toMatch(/^[a-f0-9]{64}$/)

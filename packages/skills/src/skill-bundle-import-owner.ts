@@ -60,9 +60,24 @@ const githubSourceKey = (url: string): string | undefined => {
 }
 
 const assertOrdinarySkillFiles = (files: readonly FetchedSkillFile[]): void => {
+  const seen = new Set<string>()
   for (const file of files) {
+    const normalized = file.relativePath.normalize('NFC').toLowerCase()
+    if (seen.has(normalized))
+      throw new Error(`Duplicate file path in skill import: ${file.relativePath}`)
+    seen.add(normalized)
     if (isAppOwnedSkillRootFile(file.relativePath)) {
       throw new Error(`Skill import may not include the reserved file ${file.relativePath}.`)
+    }
+  }
+  for (const path of seen) {
+    for (
+      let parent = path.includes('/') ? path.slice(0, path.lastIndexOf('/')) : '';
+      parent;
+      parent = parent.includes('/') ? parent.slice(0, parent.lastIndexOf('/')) : ''
+    ) {
+      if (seen.has(parent))
+        throw new Error('Conflicting file and directory at the same path in skill import.')
     }
   }
 }
@@ -208,10 +223,14 @@ const discoverSkillRoots = (zip: Buffer): SkillDiscovery => {
     addRoot(root.subPath, root.files)
   }
 
+  const budget = {
+    remaining:
+      SKILL_IMPORT_LIMITS.maxBundleBytes - files.reduce((sum, file) => sum + file.content.length, 0)
+  }
   for (const archive of standaloneArchives) {
     let innerRoots: SkillRoot[]
     try {
-      innerRoots = findSkillRoots(extractZip(archive.content))
+      innerRoots = findSkillRoots(extractZip(archive.content, budget))
     } catch (error) {
       skipped.push({ source: archive.path, reason: reasonFromError(error) })
       continue
@@ -1055,6 +1074,7 @@ export class SkillBundleImportOwner {
       guard: () => Promise<void>
     }
   ): Promise<void> {
+    assertOrdinarySkillFiles(files)
     const source = replacement?.source ?? 'imported'
     if (!replacement) await this.store.assertOrdinaryReplacement(source, directoryName)
     const dir = this.store.skillDirectory(source, directoryName)

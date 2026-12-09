@@ -117,7 +117,8 @@ const OfficeFileFallback = ({
       message={message}
       action={
         source &&
-        source !== 'caseAttachment' && (
+        source !== 'caseAttachment' &&
+        source !== 'packageAttachment' && (
           <ManagedFileDownloadButton
             source={source}
             path={item.path}

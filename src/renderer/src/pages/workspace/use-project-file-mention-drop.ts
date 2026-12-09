@@ -37,6 +37,7 @@ export function useProjectFileMentionDrop({
           event.stopPropagation()
           event.dataTransfer.dropEffect = 'copy'
           setOver(true)
+          setError(false)
           return
         }
         if (!event.dataTransfer.types.includes(FILE_MENTION_DRAG_TYPE)) return

@@ -55,10 +55,12 @@ import {
   capturePackageAttachmentDrop,
   readPackageAttachmentDrop,
   readPackageAttachmentFolderSelection,
-  type PackageAttachmentFileInput
+  type PackageAttachmentFileInput,
+  type PackageAttachmentFileSelection
 } from './package-attachment-drop'
 import { PackageNoteMarkdown } from './PackageNoteMarkdown'
-import { InlineNotice } from './ui/inline-notice'
+import { noticeToneClassNames } from './ui/notice-chrome'
+import { ProgressBar } from './ui/progress-bar'
 import { packageAttachmentDescription } from '@/lib/package-attachment-description'
 import { stageUploadFile } from '@/lib/upload-transfer'
 import { cn } from '@/lib/utils'
@@ -66,6 +68,7 @@ import { FileTypeIcon } from '@/pages/workspace/file-type-icon'
 import { getFileExtension } from '@/pages/workspace/preview-support'
 import {
   PACKAGE_ATTACHMENT_CATEGORY_LIMIT,
+  PACKAGE_ATTACHMENT_FILE_LIMIT,
   PACKAGE_ATTACHMENT_FOLDER_LEVELS,
   PACKAGE_ATTACHMENT_LIMIT,
   PACKAGE_NOTE_FILENAME,
@@ -378,7 +381,7 @@ export function PackageAttachmentSelection({
   selection: Selection
   saved?: PackageAttachmentDraft
   onSize: (size: PackageAttachmentSize) => void
-  onBusy: (busy: boolean) => void
+  onBusy: (busy: boolean, unsaved: boolean) => void
   saveRef?: React.Ref<{ flush: () => Promise<boolean> }>
 }): React.JSX.Element {
   const { t } = useTranslation()
@@ -401,7 +404,9 @@ export function PackageAttachmentSelection({
     const dialog = body?.closest<HTMLElement>('[role="dialog"]')
     if (!section || !body || !dialog) return
 
-    const maximum = parseFloat(getComputedStyle(dialog).maxHeight)
+    const maximum = dialog.hasAttribute('data-dialog-manual-height')
+      ? dialog.offsetHeight
+      : parseFloat(getComputedStyle(dialog).maxHeight)
     if (!Number.isFinite(maximum)) return
     const occupiedHeight =
       dialog.offsetHeight -
@@ -446,10 +451,15 @@ export function PackageAttachmentSelection({
     if (categoryEditor && tab === 'files') newCategoryInput.current?.focus()
   }, [categoryEditor, tab])
   const [uploadNotice, setUploadNotice] = useState<UploadNotice>()
-  const [error, setError] = useState('')
+  const [noteError, setNoteError] = useState<{
+    level: 'warning' | 'error'
+    message: string
+    details?: string
+    retry?: boolean
+  }>()
+  const [pageRequest, retryPage] = useState(0)
   const [noteCapacityRejected, setNoteCapacityRejected] = useState(false)
-  const [progress, setProgress] = useState<number | null>(null)
-  const [skipped, setSkipped] = useState(0)
+  const [intake, setIntake] = useState<{ owner: AttachmentTab | 'note'; progress?: number }>()
   const [dropTarget, setDropTarget] = useState<string | null>()
   const dragDepth = useRef(0)
 
@@ -461,7 +471,8 @@ export function PackageAttachmentSelection({
   const draftRef = useRef(draft)
   const deleting = useRef(false)
   const [deletionPending, setDeletionPending] = useState(false)
-  const [saveError, setSaveError] = useState('')
+  const [saveError, setSaveError] = useState<{ details: string }>()
+  const [saveErrorDismissed, setSaveErrorDismissed] = useState(false)
   const [draftSave] = useState(() =>
     createPackageAttachmentDraftSave<PackageAttachmentDraft>(
       async (draft) => {
@@ -472,15 +483,33 @@ export function PackageAttachmentSelection({
         })
       },
       (failure) => {
-        setSaveError(failure ? String(failure.cause) : '')
+        setSaveError(
+          failure
+            ? { details: redactSensitiveText(String(failure.cause)).slice(0, 4096) }
+            : undefined
+        )
+        setSaveErrorDismissed(false)
         syncBusy()
       }
     )
   )
   function syncBusy(): void {
-    onBusy(Boolean(controller.current || deleting.current || draftSave.hasUnsavedChanges()))
+    onBusy(
+      Boolean(controller.current || deleting.current || draftSave.isSaving()),
+      draftSave.hasUnsavedChanges()
+    )
   }
-  useImperativeHandle(saveRef, () => ({ flush: draftSave.flush }), [draftSave])
+  useImperativeHandle(
+    saveRef,
+    () => ({
+      flush: async () => {
+        const saved = await draftSave.flush()
+        if (!saved) setSaveErrorDismissed(false)
+        return saved
+      }
+    }),
+    [draftSave]
+  )
   useEffect(() => () => controller.current?.abort(), [])
   useLayoutEffect(() => {
     if (!reveal?.destination) return
@@ -545,7 +574,10 @@ export function PackageAttachmentSelection({
       setUploadNotice({
         tab: owner,
         message: t('Could not remove the attachment. Try again.'),
-        details: error instanceof Error ? error.message : String(error)
+        details: redactSensitiveText(error instanceof Error ? error.message : String(error)).slice(
+          0,
+          4096
+        )
       })
     } finally {
       deleting.current = false
@@ -561,14 +593,19 @@ export function PackageAttachmentSelection({
     const abort = new AbortController()
     controller.current = abort
     syncBusy()
-    if (owner === 'note') setError('')
+    if (owner === 'note') setNoteError(undefined)
     else dismissUploadNotice(owner)
-    setProgress(0)
+    setIntake({ owner })
     const report = (message: string, error?: unknown): void => {
       if (abort.signal.aborted) return
       const details =
         error instanceof Error ? error.message : error === undefined ? undefined : String(error)
-      if (owner === 'note') setError(details ?? message)
+      if (owner === 'note')
+        setNoteError({
+          level: error === undefined ? 'warning' : 'error',
+          message,
+          details: details && redactSensitiveText(details).slice(0, 4096)
+        })
       else
         setUploadNotice({
           tab: owner,
@@ -589,14 +626,17 @@ export function PackageAttachmentSelection({
       )
     } finally {
       controller.current = null
-      setProgress(null)
+      setIntake(undefined)
       syncBusy()
     }
   }
+  const setProgress = (progress: number): void =>
+    setIntake((current) => (current ? { ...current, progress } : current))
   const stageAttachment = async (
     file: File,
     name: string,
-    signal: AbortSignal
+    signal: AbortSignal,
+    onProgress = setProgress
   ): Promise<UploadedAttachment> => {
     const transferId = `pkg-${operationId}-${crypto.randomUUID()}`
     const pending = await stageUploadFile(file, window.api.uploads, {
@@ -604,7 +644,7 @@ export function PackageAttachmentSelection({
       name,
       signal,
       onProgress: (p) =>
-        setProgress(p.totalBytes ? Math.floor((100 * p.receivedBytes) / p.totalBytes) : 100)
+        onProgress(p.totalBytes ? Math.floor((100 * p.receivedBytes) / p.totalBytes) : 100)
     })
     await window.api.uploads.claimLocalFile?.({ transferId })
     return pending
@@ -633,6 +673,12 @@ export function PackageAttachmentSelection({
           'RESOURCE_TOO_LARGE',
           `Selected file size ${file.size} bytes exceeds the ${limit}-byte limit.`
         )
+        return
+      }
+      const current = draftRef.current
+      const storedCount = current.files.filter((row) => !row.deleted && !isRegularFile(row)).length
+      if (storedCount + (current.resourceUploads?.length ?? 0) >= PACKAGE_ATTACHMENT_LIMIT) {
+        report(capacityMessage())
         return
       }
       const pending = await stageAttachment(file, file.name, signal)
@@ -690,14 +736,6 @@ export function PackageAttachmentSelection({
           )
           return
         }
-        const storedCount = current.files.filter(
-          (row) => !row.deleted && !isRegularFile(row)
-        ).length
-        if (storedCount + (current.resourceUploads?.length ?? 0) >= PACKAGE_ATTACHMENT_LIMIT) {
-          await window.api.uploads.deleteUpload({ path: pending.path })
-          report(capacityMessage())
-          return
-        }
         update({
           ...current,
           resourceUploads: [...(current.resourceUploads ?? []), resource]
@@ -708,8 +746,7 @@ export function PackageAttachmentSelection({
       }
     })
   const accept = (
-    input:
-      Intake[] | ((signal: AbortSignal, report: (message: string) => void) => Promise<Intake[]>),
+    input: Intake[] | ((signal: AbortSignal) => Promise<PackageAttachmentFileSelection>),
     target: string | null,
     {
       owner = 'files',
@@ -717,8 +754,18 @@ export function PackageAttachmentSelection({
     }: { owner?: 'files' | 'note'; preserveFolderRoot?: boolean } = {}
   ): Promise<void> =>
     runIntake(owner, async (signal, report) => {
-      const items = typeof input === 'function' ? await input(signal, report) : input
+      const {
+        items,
+        skipped,
+        limitReached
+      }: Omit<PackageAttachmentFileSelection, 'items'> & {
+        items: Intake[]
+      } = typeof input === 'function' ? await input(signal) : { items: input, skipped: 0 }
       signal.throwIfAborted()
+      if (limitReached) {
+        report(t('This selection contains too many items. Choose a smaller folder or fewer files.'))
+        return
+      }
       const named = items.map((item) => ({
         ...item,
         name: item.replaceNote
@@ -740,7 +787,7 @@ export function PackageAttachmentSelection({
       let skippedFolder = false
       let atCapacity = false
       let next = current
-      for (const { file, folders = [], replaceNote, name } of named) {
+      for (const [index, { file, folders = [], replaceNote, name }] of named.entries()) {
         signal.throwIfAborted()
         const folderFile = folders.length > 0 && name !== PACKAGE_NOTE_FILENAME
         const replacingNote = name === PACKAGE_NOTE_FILENAME && existing.has(name)
@@ -751,7 +798,7 @@ export function PackageAttachmentSelection({
         if (
           name === PACKAGE_NOTE_FILENAME &&
           !replacingNote &&
-          usedSlots >= PACKAGE_ATTACHMENT_LIMIT
+          usedSlots >= PACKAGE_ATTACHMENT_FILE_LIMIT
         ) {
           atCapacity = true
           continue
@@ -766,9 +813,18 @@ export function PackageAttachmentSelection({
           skippedFolder = true
           continue
         }
+        if (!replacingNote && usedSlots >= PACKAGE_ATTACHMENT_FILE_LIMIT) {
+          atCapacity = true
+          continue
+        }
         if (!(await draftSave.flush())) return
         signal.throwIfAborted()
-        const pending = await stageAttachment(file, replaceNote ? name : file.name, signal)
+        const pending = await stageAttachment(
+          file,
+          replaceNote ? name : file.name,
+          signal,
+          (value) => setProgress(owner === 'files' ? (100 * index + value) / named.length : value)
+        )
         if (name !== PACKAGE_NOTE_FILENAME) {
           const result = await window.api.sessions.packageOperation({
             action: 'inspect-attachment-upload',
@@ -781,11 +837,6 @@ export function PackageAttachmentSelection({
             duplicates.add(result.packageAttachmentDuplicate)
             continue
           }
-        }
-        if (!replacingNote && usedSlots >= PACKAGE_ATTACHMENT_LIMIT) {
-          await window.api.uploads.deleteUpload({ path: pending.path })
-          atCapacity = true
-          continue
         }
         signal.throwIfAborted()
         existing.add(name)
@@ -816,6 +867,7 @@ export function PackageAttachmentSelection({
           delete next.markdown
           next.uploadedMarkdown =
             file.size <= PACKAGE_NOTE_INLINE_BYTES ? await file.text() : undefined
+          signal.throwIfAborted()
         }
         update(next)
       }
@@ -826,7 +878,12 @@ export function PackageAttachmentSelection({
             names: [...duplicates].join(', ')
           }),
         atCapacity && capacityMessage(),
-        skippedFolder && t('Some folders were skipped. Check their names and the category limit.')
+        skippedFolder && t('Some folders were skipped. Check their names and the category limit.'),
+        skipped > 0 &&
+          t('{{count}} items were skipped (hidden files, system files or links)', {
+            count: skipped,
+            defaultValue_one: '{{count}} item was skipped (hidden files, system files or links)'
+          })
       ].filter(Boolean)
       if (messages.length) {
         if (owner === 'note') {
@@ -857,16 +914,24 @@ export function PackageAttachmentSelection({
       .packageOperation({ action: 'read-attachment-note-page', operationId, pendingId, offset })
       .then(
         (result) => {
-          if (live && result?.packageNotePage) setPage({ pendingId, page: result.packageNotePage })
+          if (!live || !result?.packageNotePage) return
+          setPage({ pendingId, page: result.packageNotePage })
+          setNoteError((previous) => (previous?.retry ? undefined : previous))
         },
         (reason) => {
-          if (live) setError(String(reason))
+          if (live)
+            setNoteError({
+              level: 'error',
+              message: t('Attachment unavailable'),
+              details: redactSensitiveText(String(reason)).slice(0, 4096),
+              retry: true
+            })
         }
       )
     return () => {
       live = false
     }
-  }, [large, operationId, pendingId, offset])
+  }, [large, operationId, pendingId, offset, pageRequest, t])
   const markdown = large
     ? (draft.markdownPages?.find((p) => p.offset === offset)?.text ?? page?.text ?? '')
     : (draft.markdown ?? draft.uploadedMarkdown ?? selection.markdown ?? '')
@@ -877,7 +942,8 @@ export function PackageAttachmentSelection({
       (key(f) !== PACKAGE_NOTE_FILENAME || draft.markdown === undefined)
   )
   const atNoteCapacity =
-    files.filter((file) => key(file) !== PACKAGE_NOTE_FILENAME).length >= PACKAGE_ATTACHMENT_LIMIT
+    files.filter((file) => key(file) !== PACKAGE_NOTE_FILENAME).length >=
+    PACKAGE_ATTACHMENT_FILE_LIMIT
   const noteCapacityError = noteCapacityRejected && atNoteCapacity
   const excludedResources = new Set(draft.excludedResourceKeys)
   const removedResources = new Set(
@@ -942,8 +1008,17 @@ export function PackageAttachmentSelection({
       0
     )
   useEffect(() => onSize({ operationId, bytes: size }), [onSize, operationId, size])
-  const move = (row: Row, categoryId: string | null): void =>
-    update({ ...draft, files: draft.files.map((f) => (f === row ? { ...f, categoryId } : f)) })
+  const move = (row: Row, categoryId: string | null): void => {
+    const current = draftRef.current
+    const file = current.files.find((entry) =>
+      row.id ? entry.id === row.id : entry.pendingId === row.pendingId
+    )
+    if (!file || file.deleted || file.categoryId === categoryId) return
+    update({
+      ...current,
+      files: current.files.map((entry) => (entry === file ? { ...entry, categoryId } : entry))
+    })
+  }
   const startFileDrag = (event: React.DragEvent<HTMLDivElement>, file: Row): void => {
     const { currentTarget, dataTransfer, clientX, clientY } = event
     dataTransfer.setData(ATTACHMENT_DRAG_TYPE, file.pendingId ?? file.id!)
@@ -991,28 +1066,75 @@ export function PackageAttachmentSelection({
       return
     }
     const captured = capturePackageAttachmentDrop(event.dataTransfer)
-    void accept(async (signal, report) => {
+    void accept(async (signal) => {
       const cancel = Promise.withResolvers<never>()
       const onAbort = (): void => cancel.reject(signal.reason)
       signal.addEventListener('abort', onAbort, { once: true })
       try {
-        const { items, skipped, limitReached } = await Promise.race([
-          readPackageAttachmentDrop(captured, signal),
-          cancel.promise
-        ])
-        signal.throwIfAborted()
-        setSkipped(skipped)
-        if (limitReached)
-          report(t('This drop contains too many items. Choose a smaller folder or fewer files.'))
-        return items
+        return await Promise.race([readPackageAttachmentDrop(captured, signal), cancel.promise])
       } finally {
         signal.removeEventListener('abort', onAbort)
       }
     }, target)
   }
-  const editingDisabled = selection.readOnly || progress !== null || deletionPending
+  const editingDisabled = selection.readOnly || Boolean(intake) || deletionPending
+  const tabIntake = intake?.owner === tab ? intake : undefined
   const activeUploadNotice = uploadNotice?.tab === tab ? uploadNotice : undefined
   const showUploadNotice = Boolean(activeUploadNotice && !activeUploadNotice.dismissed)
+  const showUploadFeedback = showUploadNotice || Boolean(tabIntake)
+  const uploadFeedback = (
+    <div
+      data-slot="attachment-upload-error"
+      className={cn(
+        'grid shrink-0 transition-[grid-template-rows,opacity] duration-150 ease-out motion-reduce:transition-none',
+        showUploadFeedback ? 'grid-rows-[1fr] opacity-100' : 'grid-rows-[0fr] opacity-0'
+      )}
+    >
+      <div
+        className="min-h-0 overflow-hidden"
+        aria-hidden={!showUploadFeedback || undefined}
+        inert={!showUploadFeedback}
+      >
+        {tabIntake && (
+          <ErrorNotice
+            inline
+            level="info"
+            role="status"
+            className="mx-2 mb-1 rounded-md bg-muted px-3 py-2 text-xs"
+            description={t('Processing selected files…')}
+          >
+            <div className="flex items-center gap-2">
+              <ProgressBar label={t('Upload progress')} value={tabIntake.progress} />
+              <Button variant="ghost" size="sm" onClick={() => controller.current?.abort()}>
+                {t('Cancel')}
+              </Button>
+            </div>
+          </ErrorNotice>
+        )}
+        {activeUploadNotice && (showUploadNotice || !tabIntake) && (
+          <ErrorNotice
+            key={activeUploadNotice.details}
+            inline
+            role="alert"
+            level={activeUploadNotice.warning ? 'warning' : 'error'}
+            className="mx-2 mb-1 max-h-28 overflow-y-auto rounded-md px-3 py-1 text-xs data-[notice-level=warning]:bg-status-warning-surface data-[notice-level=error]:bg-status-failure-surface dark:data-[notice-level=warning]:bg-status-warning-dark-surface dark:data-[notice-level=error]:bg-status-failure-dark-surface [&>details]:border-0 [&>details]:pt-0 [&>div]:items-center"
+            description={activeUploadNotice.message}
+            errorCode={activeUploadNotice.details}
+            diagnosticsLabel={t('Technical details')}
+            dismissButton={{
+              label: t('Dismiss error'),
+              onClick: () => {
+                tabListRef.current
+                  ?.querySelector<HTMLButtonElement>('[aria-selected="true"]')
+                  ?.focus({ preventScroll: true })
+                dismissUploadNotice(tab)
+              }
+            }}
+          />
+        )}
+      </div>
+    </div>
+  )
   const rootCategoryEditorOpen = categoryEditor?.parentId === null
   const categoryLimitReached = draft.categories.length >= PACKAGE_ATTACHMENT_CATEGORY_LIMIT
   const categoryName = normalizePackageAttachmentCategoryName(category)
@@ -1045,6 +1167,15 @@ export function PackageAttachmentSelection({
   const createSubcategoryLabel = t('New subcategory')
   const folderUploadTip = t(
     'Upload or drop folders to keep up to four folder levels. Files in deeper folders appear directly in the fourth level.'
+  )
+  const fileUploadTip = t('Add up to {{limit}} files to the package, including introduction.md.', {
+    limit: PACKAGE_ATTACHMENT_FILE_LIMIT
+  })
+  const uploadTip = (
+    <div className="space-y-1">
+      <p>{fileUploadTip}</p>
+      <p>{folderUploadTip}</p>
+    </div>
   )
   const openUploadPicker = (picker: HTMLInputElement | null, target: string | null): void => {
     if (!picker || editingDisabled) return
@@ -1329,11 +1460,12 @@ export function PackageAttachmentSelection({
                 )
               }
               onRename={(value) => {
+                const current = draftRef.current
                 const name = normalizePackageAttachmentCategoryName(value)
                 if (
                   !name ||
                   name === c.name ||
-                  draft.categories.some(
+                  current.categories.some(
                     (other) =>
                       other.id !== c.id &&
                       other.parentId === c.parentId &&
@@ -1343,8 +1475,8 @@ export function PackageAttachmentSelection({
                   return
                 }
                 update({
-                  ...draft,
-                  categories: draft.categories.map((category) =>
+                  ...current,
+                  categories: current.categories.map((category) =>
                     category.id === c.id ? { ...category, name } : category
                   )
                 })
@@ -1363,10 +1495,16 @@ export function PackageAttachmentSelection({
                   }
                   disabled={editingDisabled}
                   onConfirm={() => {
+                    const current = draftRef.current
+                    if (
+                      current.files.some((file) => !file.deleted && file.categoryId === c.id) ||
+                      current.categories.some((category) => category.parentId === c.id)
+                    )
+                      return
                     if (childEditorOpen) closeCategoryEditor()
                     update({
-                      ...draft,
-                      categories: draft.categories.filter((category) => category.id !== c.id)
+                      ...current,
+                      categories: current.categories.filter((category) => category.id !== c.id)
                     })
                   }}
                 />
@@ -1410,15 +1548,16 @@ export function PackageAttachmentSelection({
           />
         </span>
       </div>
-      {(saveError || error) && (
+      {saveError && !saveErrorDismissed && (
         <div className="px-3 pb-3">
           <ErrorNotice
             inline
             role="alert"
-            description={saveError || error}
-            primaryButton={
-              saveError ? { label: t('Retry'), onClick: () => update(draftRef.current) } : undefined
-            }
+            description={t('Could not save changes.')}
+            errorCode={saveError.details}
+            diagnosticsLabel={t('Technical details')}
+            primaryButton={{ label: t('Retry'), onClick: () => update(draftRef.current) }}
+            dismissButton={{ label: t('Dismiss'), onClick: () => setSaveErrorDismissed(true) }}
           />
         </div>
       )}
@@ -1509,7 +1648,7 @@ export function PackageAttachmentSelection({
                       event.currentTarget.value = ''
                       if (!file) return
                       if (!file.name.toLowerCase().endsWith('.md')) {
-                        setError(replaceNoteLabel)
+                        setNoteError({ level: 'warning', message: replaceNoteLabel })
                         return
                       }
                       void accept([{ file, replaceNote: true }], null, { owner: 'note' })
@@ -1518,6 +1657,43 @@ export function PackageAttachmentSelection({
                 </div>
               </TooltipProvider>
             </div>
+            {(noteError || noteCapacityError) && (
+              <div className="max-h-[45%] shrink-0 space-y-2 overflow-y-auto">
+                {noteError && (
+                  <ErrorNotice
+                    inline
+                    role="alert"
+                    level={noteError.level}
+                    className={cn('rounded-md px-3 py-2.5', noticeToneClassNames[noteError.level])}
+                    description={noteError.message}
+                    errorCode={noteError.details}
+                    diagnosticsLabel={t('Technical details')}
+                    primaryButton={
+                      noteError.retry
+                        ? {
+                            label: t('Retry'),
+                            onClick: () => {
+                              setNoteError(undefined)
+                              retryPage((request) => request + 1)
+                            }
+                          }
+                        : undefined
+                    }
+                    dismissButton={{ label: t('Dismiss'), onClick: () => setNoteError(undefined) }}
+                  />
+                )}
+                {noteCapacityError && (
+                  <ErrorNotice
+                    inline
+                    id={markdownErrorId}
+                    role="alert"
+                    level="warning"
+                    className={cn('rounded-md px-3 py-2.5', noticeToneClassNames.warning)}
+                    description={t('Remove a file before adding introduction.md.')}
+                  />
+                )}
+              </div>
+            )}
             {preview ? (
               <div
                 className="min-h-0 flex-1 overflow-auto overscroll-contain rounded-lg bg-muted/30 p-3"
@@ -1579,11 +1755,6 @@ export function PackageAttachmentSelection({
                 }}
               />
             )}
-            {noteCapacityError && (
-              <p id={markdownErrorId} role="alert" className="shrink-0 text-xs text-destructive">
-                {t('Remove a file before adding introduction.md.')}
-              </p>
-            )}
             {large && (
               <div className="flex shrink-0 flex-wrap items-center gap-2">
                 <Button
@@ -1631,41 +1802,6 @@ export function PackageAttachmentSelection({
                 </Tabs.Trigger>
               ))}
             </Tabs.List>
-            <div
-              data-slot="attachment-upload-error"
-              className={cn(
-                'grid shrink-0 transition-[grid-template-rows,opacity] duration-150 ease-out motion-reduce:transition-none',
-                showUploadNotice ? 'grid-rows-[1fr] opacity-100' : 'grid-rows-[0fr] opacity-0'
-              )}
-            >
-              <div
-                className="min-h-0 overflow-hidden"
-                aria-hidden={!showUploadNotice || undefined}
-                inert={!showUploadNotice}
-              >
-                {activeUploadNotice && (
-                  <ErrorNotice
-                    key={activeUploadNotice.details}
-                    inline
-                    role="alert"
-                    level={activeUploadNotice.warning ? 'warning' : 'error'}
-                    className="mx-2 mb-1 max-h-28 overflow-y-auto rounded-md px-3 py-1 text-xs data-[notice-level=warning]:bg-status-warning-surface data-[notice-level=error]:bg-status-failure-surface dark:data-[notice-level=warning]:bg-status-warning-dark-surface dark:data-[notice-level=error]:bg-status-failure-dark-surface [&>details]:border-0 [&>details]:pt-0 [&>div]:items-center"
-                    description={activeUploadNotice.message}
-                    errorCode={activeUploadNotice.details}
-                    diagnosticsLabel={t('Technical details')}
-                    dismissButton={{
-                      label: t('Dismiss error'),
-                      onClick: () => {
-                        tabListRef.current
-                          ?.querySelector<HTMLButtonElement>('[aria-selected="true"]')
-                          ?.focus({ preventScroll: true })
-                        dismissUploadNotice(tab)
-                      }
-                    }}
-                  />
-                )}
-              </div>
-            </div>
             <Tabs.Content
               value="files"
               forceMount
@@ -1683,6 +1819,7 @@ export function PackageAttachmentSelection({
               onDragEnd={clearDropTarget}
               onDrop={(e) => drop(e, null)}
             >
+              {tab === 'files' && uploadFeedback}
               <div className="flex shrink-0 flex-wrap items-start gap-3 p-2">
                 <SplitButton disabled={editingDisabled}>
                   <SplitButtonGroup>
@@ -1703,7 +1840,7 @@ export function PackageAttachmentSelection({
                           align="end"
                           className="max-w-72 whitespace-normal"
                         >
-                          {folderUploadTip}
+                          {uploadTip}
                         </TooltipContent>
                       </Tooltip>
                       <Tooltip>
@@ -1733,7 +1870,7 @@ export function PackageAttachmentSelection({
                           align="end"
                           className="max-w-72 whitespace-normal"
                         >
-                          {folderUploadTip}
+                          {uploadTip}
                         </TooltipContent>
                       </Tooltip>
                     </TooltipProvider>
@@ -1785,24 +1922,12 @@ export function PackageAttachmentSelection({
                   onChange={(event) => {
                     const target = uploadTarget.current
                     uploadTarget.current = null
-                    const { items, skipped, limitReached } = readPackageAttachmentFolderSelection(
-                      Array.from(event.currentTarget.files ?? [])
-                    )
+                    const files = Array.from(event.currentTarget.files ?? [])
                     event.currentTarget.value = ''
-                    void accept(
-                      (_signal, report) => {
-                        setSkipped(skipped)
-                        if (limitReached)
-                          report(
-                            t(
-                              'This drop contains too many items. Choose a smaller folder or fewer files.'
-                            )
-                          )
-                        return Promise.resolve(items)
-                      },
-                      target,
-                      { preserveFolderRoot: true }
-                    )
+                    if (files.length)
+                      void accept(async () => readPackageAttachmentFolderSelection(files), target, {
+                        preserveFolderRoot: true
+                      })
                   }}
                 />
               </fieldset>
@@ -1813,6 +1938,7 @@ export function PackageAttachmentSelection({
                 value={kind}
                 className="flex min-h-0 min-w-0 flex-1 flex-col"
               >
+                {tab === kind && uploadFeedback}
                 <PackageAttachmentResourceTab
                   kind={kind}
                   resources={resources}
@@ -1860,22 +1986,12 @@ export function PackageAttachmentSelection({
           }}
         />
       </div>
-      {progress !== null && (
+      {intake?.owner === 'note' && (
         <div className="flex items-center gap-2 px-3 py-2">
-          <progress aria-label={t('Upload progress')} max="100" value={progress} />
+          <progress aria-label={t('Upload progress')} max="100" value={intake.progress ?? 0} />
           <Button variant="ghost" size="sm" onClick={() => controller.current?.abort()}>
             {t('Cancel')}
           </Button>
-        </div>
-      )}
-      {skipped > 0 && (
-        <div className="px-3 pb-3">
-          <InlineNotice>
-            {t('{{count}} items were skipped (hidden files, system files or links)', {
-              count: skipped,
-              defaultValue_one: '{{count}} item was skipped (hidden files, system files or links)'
-            })}
-          </InlineNotice>
         </div>
       )}
     </section>

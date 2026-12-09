@@ -138,6 +138,7 @@ export const PackageFileSelection = ({
   onSelect,
   onCancel,
   onAttachmentSizeChange,
+  onAttachmentBusyChange,
   notice,
   children
 }: {
@@ -154,14 +155,16 @@ export const PackageFileSelection = ({
     includePdfNotes?: boolean,
     includeResearchFilms?: boolean,
     uploadTarget?: TeamCaseUploadMetadata
-  ) => void
+  ) => void | Promise<void>
   onCancel: () => void
   onAttachmentSizeChange: (size: PackageAttachmentSize) => void
+  onAttachmentBusyChange?: (busy: boolean) => void
   notice?: React.ReactNode
   children?: React.ReactNode
 }): React.JSX.Element => {
   const { t } = useTranslation()
   const [attachmentBusy, setAttachmentBusy] = useState(false)
+  const submitting = useRef(false)
   const attachmentSave = useRef<{ flush: () => Promise<boolean> }>(null)
   const thresholdId = useId()
   const fileFiltersId = useId()
@@ -377,10 +380,21 @@ export const PackageFileSelection = ({
     return parsed.data
   }
   const submitSelection = async (metadata?: TeamCaseUploadMetadata): Promise<void> => {
-    if (attachmentBusy) return
-    if (attachmentSave.current && !(await attachmentSave.current.flush())) return
-    if (metadata) onSelect([...excluded], includePdfNotes, includeResearchFilms, metadata)
-    else onSelect([...excluded], includePdfNotes, includeResearchFilms)
+    if (attachmentBusy || submitting.current) return
+    submitting.current = true
+    try {
+      if (attachmentSave.current && !(await attachmentSave.current.flush())) return
+      const current = usePackageOperationStore.getState()
+      if (operationId && current.operation?.id !== operationId) return
+      await onSelect(
+        [...(current.excludedStorageKeys ?? [])],
+        includePdfNotes,
+        includeResearchFilms,
+        metadata
+      )
+    } finally {
+      submitting.current = false
+    }
   }
   const handleTeamUploadClick = (): void => {
     if (requiredOversized || !canUploadToTeam) return
@@ -941,7 +955,10 @@ export const PackageFileSelection = ({
               key={operationId}
               onSize={onAttachmentSizeChange}
               saved={attachmentDraft}
-              onBusy={setAttachmentBusy}
+              onBusy={(busy, unsaved) => {
+                setAttachmentBusy(busy)
+                onAttachmentBusyChange?.(busy || unsaved)
+              }}
               saveRef={attachmentSave}
             />
           )}

@@ -240,7 +240,7 @@ export type NotebookSessionMcpRpcConnection = {
     context: TrustedControlInvocationIdentity,
     intent?: NotebookExecutionIntentReference,
     credential?: string
-  ): (() => void) & { readonly nonce?: string }
+  ): (() => readonly string[] | void) & { readonly nonce?: string }
   completeControlInvocation?: (
     controlInvocationId: string,
     signal?: AbortSignal

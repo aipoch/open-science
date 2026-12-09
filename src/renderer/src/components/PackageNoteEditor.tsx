@@ -368,6 +368,9 @@ export function PackageNoteEditor({
           role="listbox"
           id={listId}
           aria-label={t('Insert attachment link')}
+          onPointerDown={(event) => {
+            if (event.button === 0) event.preventDefault()
+          }}
           style={{ visibility: pickerOpen ? undefined : 'hidden' }}
           className="absolute top-0 left-0 z-10 max-h-40 overflow-auto overscroll-contain rounded-lg border border-border bg-popover p-1 text-popover-foreground shadow-menu"
         >
@@ -379,9 +382,6 @@ export function PackageNoteEditor({
               role="option"
               aria-selected={index === activeIndex}
               className="flex min-h-8 cursor-pointer items-center gap-2 rounded-md px-2 text-xs aria-selected:bg-muted"
-              onPointerDown={(event) => {
-                if (event.button === 0) event.preventDefault()
-              }}
               onPointerMove={(event) => {
                 if (event.pointerType === 'mouse') setActiveDestination(candidate.destination)
               }}

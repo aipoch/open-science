@@ -262,6 +262,7 @@
     "Wait for the application handoff to finish before transferring research.": "请等待应用交接完成后再传输研究内容。"
   },
   "renderer": {
+    "This permanently deletes the attachment from this Session.": "这将永久删除此会话中的附件。",
     "Science package attachments": "研究包附件",
     "These supplemental files and resources were shared with the research package to help you review the methods and results.": "这些随研究包一起分享的补充文件和资源，可以用来了解研究方法、核对结果。",
     "Open introduction.md for notes on what is included and how to use it.": "打开 introduction.md 查看材料清单和使用说明。",
@@ -276,7 +277,9 @@
     "Upload files": "上传文件",
     "Upload local file": "上传本地文件",
     "Some folders were skipped. Check their names and the category limit.": "已跳过部分文件夹。请检查文件夹名称和分类数量上限。",
-    "This drop contains too many items. Choose a smaller folder or fewer files.": "拖入的项目过多。请选择较小的文件夹或减少文件数量。",
+    "Add up to {{limit}} files to the package, including introduction.md.": "包内最多可添加 {{limit}} 个文件，含 introduction.md。",
+    "Processing selected files…": "正在处理所选文件…",
+    "This selection contains too many items. Choose a smaller folder or fewer files.": "选中的项目过多。请选择较小的文件夹，或减少文件数量。",
     "Check the selected files and try again.": "请检查所选文件后重试。",
     "Skipped {{name}} because it is already attached.": "已跳过 {{name}}，此资源已添加到附件。",
     "This file does not meet the Skill format requirements. Choose another file and try again.": "该文件不符合技能格式要求，请更换文件后重试。",
@@ -5301,6 +5304,7 @@
     "PDF not validated: exceeds the 50 MiB automatic processing limit.": "PDF 未验证：超过 50 MiB 自动处理限制。",
     "PDF structure not yet validated.": "PDF 结构尚未验证。",
     "Attachment unavailable": "附件不可用",
+    "The linked attachment could not be found in this package.": "在这个包里找不到链接指向的附件。",
     "This PDF is referenced by a chat or its message history and cannot be removed. Unlinking the current chat does not remove historical references.": "聊天或消息历史仍引用此 PDF，无法移除。解除当前聊天的关联不会移除历史引用。",
     "File credential storage is enabled. New and updated credentials are stored unencrypted in local application files. Existing encrypted credentials are not migrated.": "已启用文件凭据存储。新增和更新的凭据将以未加密形式保存在本地应用文件中。现有加密凭据不会迁移。",
     "Dismissed": "已忽略",

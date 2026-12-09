@@ -41,8 +41,8 @@ export function useChildLayerDismissalGuard(forwardedRef: React.Ref<HTMLDivEleme
     const rememberChildInteraction = (event: PointerEvent): void => {
       if (
         contentRef.current?.querySelector(
-          // A tooltip on the select trigger can supply its own data-state.
-          '[data-slot="select-trigger"][aria-expanded="true"], [aria-haspopup="menu"][data-state="open"], [aria-haspopup="dialog"][data-state="open"]'
+          // A tooltip wrapping the trigger can supply its own data-state.
+          '[data-slot="select-trigger"][aria-expanded="true"], [aria-haspopup="menu"][aria-expanded="true"], [aria-haspopup="dialog"][aria-expanded="true"]'
         )
       ) {
         childDismissals.current.add(event)

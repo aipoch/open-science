@@ -1,5 +1,9 @@
 import { createPackageAttachmentDropControl } from './session-package/package-attachment-drop'
-import type { PackageAttachmentApi } from '../shared/package-attachment'
+import {
+  packageAttachmentCommandContracts,
+  type PackageAttachmentApi
+} from '../shared/package-attachment'
+import type { createPackageAttachmentCommands } from './session-package/package-attachment-commands'
 import { caseAttachmentCommandContracts, type CaseAttachmentApi } from '../shared/case-attachments'
 import type { CaseAttachmentPreviews } from './session-package/case-attachments'
 import {
@@ -291,7 +295,7 @@ type DataContentApplicationCommandDependencies = Readonly<{
   videoExportTools?: ReturnType<typeof createVideoExportTools<LocalModelSnapshot>>
   managedPreview: ManagedPreviewApplicationCommandOwner
   preview: PreviewApplicationCommandOwner
-  packageAttachments?: PackageAttachmentApi
+  packageAttachments?: ReturnType<typeof createPackageAttachmentCommands>
   projectFiles: ProjectFilesHandlers
   projects: ProjectHandlers
   sessions: SessionApplicationCommandOwner
@@ -617,15 +621,25 @@ const dataContentApplicationCommands = Object.freeze({
     readonly [string],
     void
   >('packageAttachments:cancel-dropped-paths'),
-  packageAttachmentList: commandFor<PackageAttachmentApi>()('packageAttachments:list', 'list'),
-  packageAttachmentRead: commandFor<PackageAttachmentApi>()('packageAttachments:read', 'read'),
+  packageAttachmentList: commandFor<PackageAttachmentApi>()(
+    'packageAttachments:list',
+    'list',
+    packageAttachmentCommandContracts.list
+  ),
+  packageAttachmentRead: commandFor<PackageAttachmentApi>()(
+    'packageAttachments:read',
+    'read',
+    packageAttachmentCommandContracts.read
+  ),
   packageAttachmentDelete: commandFor<PackageAttachmentApi>()(
     'packageAttachments:delete',
-    'delete'
+    'delete',
+    packageAttachmentCommandContracts.delete
   ),
   packageAttachmentStageForChat: commandFor<PackageAttachmentApi>()(
     'packageAttachments:stage-for-chat',
-    'stageForChat'
+    'stageForChat',
+    packageAttachmentCommandContracts.stageForChat
   ),
   projectFilesGetOverview: projectFilesCommand('project-files:get-overview', 'getOverview'),
   projectFilesListArtifactGroups: projectFilesCommand(
@@ -1208,7 +1222,9 @@ const registerDataContentApplicationCommands = (
       callerContext,
       callerLease
     }: Pick<ApplicationInvocation<readonly unknown[]>, 'callerContext' | 'callerLease'>,
-    use: (owner: PackageAttachmentApi) => Promise<Result>
+    use: (
+      owner: NonNullable<DataContentApplicationCommandDependencies['packageAttachments']>
+    ) => Promise<Result>
   ): Promise<Result> => {
     const owner = dependencies.packageAttachments
     if (
@@ -1317,6 +1333,11 @@ const registerDataContentApplicationCommands = (
         if (invocation.args[0].source === 'caseAttachment') {
           assertCaseAttachmentCaller(invocation, 'preview-resources:acquire')
         }
+        if (invocation.args[0].source === 'packageAttachment') {
+          return withPackageAttachments(invocation, () =>
+            dependencies.managedPreview.acquire(invocation.callerLease, invocation.args[0])
+          )
+        }
         return dependencies.managedPreview.acquire(invocation.callerLease, invocation.args[0])
       },
       'preview-resources:export-research-video': (invocation) => {
@@ -1417,7 +1438,7 @@ const registerDataContentApplicationCommands = (
       'packageAttachments:delete': (invocation) =>
         withPackageAttachments(invocation, (owner) => owner.delete(invocation.args[0])),
       'packageAttachments:stage-for-chat': (invocation) =>
-        withPackageAttachments(invocation, (owner) => owner.stageForChat(invocation.args[0])),
+        withPackageAttachments(invocation, (owner) => owner.stageForChat(invocation)),
       'project-files:get-overview': ({ args }) => dependencies.projectFiles.getOverview(args[0]),
       'project-files:list-artifact-groups': ({ args }) =>
         dependencies.projectFiles.listArtifactGroups(args[0]),

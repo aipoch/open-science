@@ -197,6 +197,7 @@ export function CaseAttachmentDialogContent({
         {header}
       </div>
       <ResizablePanelGroup
+        key={`${expanded}:${wide}`}
         orientation={wide || !expanded ? 'horizontal' : 'vertical'}
         disabled={!expanded || !wide}
         resizeTargetMinimumSize={{ coarse: 20, fine: 20 }}
@@ -213,7 +214,12 @@ export function CaseAttachmentDialogContent({
               index={index}
               expanded={expanded}
               listId={listId}
-              className="mb-2 max-w-none"
+              className={cn(
+                'mb-2 max-w-none',
+                !wide &&
+                  expanded &&
+                  'shrink min-h-0 max-h-[60%] flex flex-col [&>div]:min-h-0 [&>div]:flex [&>div]:flex-col [&_h2]:shrink-0 [&_[role=separator]]:shrink-0'
+              )}
               selectedKey={
                 selectedFile?.id ?? (selectedResource && packageResourceKey(selectedResource))
               }

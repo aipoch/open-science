@@ -4,6 +4,7 @@ import {
   copyPackageAttachmentContents
 } from './package-attachment-snapshot'
 import {
+  hasExtendedPackageAttachmentCapacity,
   hasNestedPackageAttachmentFolders,
   hasPackageResources,
   packageAttachmentIndexSchema
@@ -1199,8 +1200,6 @@ export class SessionPackageService {
     const packageAttachments = options.selectFiles
       ? await this.packageAttachments.selection(request, Boolean(loaded.session.packageOrigin))
       : undefined
-    if (packageAttachments && !packageAttachments.readOnly && this.options.resources)
-      packageAttachments.resources = await this.options.resources.list(loaded.session)
     const session = withoutPrivateAuthority(loaded.session)
     const checkSensitive = async (scan: () => Promise<void>): Promise<void> => {
       if (options.consumeSnapshot || options.allowSensitiveContent) return
@@ -1210,6 +1209,18 @@ export class SessionPackageService {
         if (!(error instanceof PackageSensitiveContentError) || !options.onSensitiveContent)
           throw error
         options.onSensitiveContent(error)
+      }
+    }
+    const checkAttachmentSnapshot = async (
+      directory: string,
+      index: NonNullable<typeof attachmentIndex>,
+      projection: WebEvidenceProjection | undefined
+    ): Promise<void> => {
+      for (const name of ['attachment.json', ...index.files.map((file) => file.name)]) {
+        const location = `attachment/${name}`
+        const path = join(directory, location)
+        await assertWebShareableFile(path, projection, this.signal)
+        await checkSensitive(() => assertShareableFile(path, this.signal, location))
       }
     }
     const filmOrigin =
@@ -1571,20 +1582,26 @@ export class SessionPackageService {
             this.options.storageRoot,
             request,
             staging,
-            selection.excludedAttachmentResourceKeys
+            selection.excludedAttachmentResourceKeys,
+            forwarded.source
           )
           forwarded.requiredFeatures = forwarded.requiredFeatures?.filter(
             (feature) =>
               feature !== 'attachment' &&
               feature !== 'attachment-resources-v1' &&
-              feature !== 'attachment-folders-v1'
+              feature !== 'attachment-folders-v1' &&
+              feature !== 'attachment-capacity-v1'
           )
           if (attachmentIndex) {
+            if (!options.consumeSnapshot)
+              await checkAttachmentSnapshot(staging, attachmentIndex, forwardedWeb)
             const features = (forwarded.requiredFeatures ??= [])
             features.push('attachment')
             if (hasPackageResources(attachmentIndex)) features.push('attachment-resources-v1')
             if (hasNestedPackageAttachmentFolders(attachmentIndex))
               features.push('attachment-folders-v1')
+            if (hasExtendedPackageAttachmentCapacity(attachmentIndex))
+              features.push('attachment-capacity-v1')
           }
           if (selection.includeResearchFilms || options.consumeSnapshot)
             await appendFilms(staging, records, forwarded, forwardedFilms, forwardedWeb)
@@ -1655,6 +1672,8 @@ export class SessionPackageService {
     const notebookKeys = await readNotebookKeys()
     const notebookKeySet = new Set(notebookKeys)
     const notebooks = await readPackageNotebooks(this.options.storageRoot, notebookKeys)
+    if (packageAttachments && !packageAttachments.readOnly && resourceCatalog)
+      packageAttachments.resources = await resourceCatalog.list(loaded.session, notebooks)
     const environmentManifestKeys = [
       ...new Set(
         notebooks.flatMap((document) =>
@@ -2170,6 +2189,8 @@ export class SessionPackageService {
           directory,
           selection.excludedAttachmentResourceKeys
         )
+        if (attachmentIndex && !options.consumeSnapshot)
+          await checkAttachmentSnapshot(directory, attachmentIndex, webProjection)
         const requiredFeatures = [
           ...(attachmentIndex ? (['attachment'] as const) : []),
           ...(attachmentIndex && hasPackageResources(attachmentIndex)
@@ -2177,6 +2198,9 @@ export class SessionPackageService {
             : []),
           ...(attachmentIndex && hasNestedPackageAttachmentFolders(attachmentIndex)
             ? (['attachment-folders-v1'] as const)
+            : []),
+          ...(attachmentIndex && hasExtendedPackageAttachmentCapacity(attachmentIndex)
+            ? (['attachment-capacity-v1'] as const)
             : []),
           ...(publicRecords.logEvidence ? (['log-evidence'] as const) : []),
           ...(hasComputeLogEvidence(publicRecords.logEvidence)
@@ -3320,24 +3344,22 @@ export class SessionPackageService {
               !sessionPackageRequestSchema.shape.sessionId.safeParse(child.name).success
             )
               continue
-            const db = await this.options.getClient()
-            if (
-              temporary &&
-              !(await this.ownsDirectory(join(root, key, child.name), child.name.slice(-36)))
-            )
+            if (temporary) {
+              if (await this.ownsDirectory(join(root, key, child.name), child.name.slice(-36)))
+                await rm(join(root, key, child.name), { recursive: true, force: true })
               continue
-            const sessionId = temporary
-              ? child.name.slice(0, child.name.lastIndexOf('.'))
-              : child.name
+            }
+            const db = await this.options.getClient()
+            const sessionId = child.name
             const published = await db.fileOriginSession.findUnique({
               where: { projectId_sessionId: { projectId: project.name, sessionId } }
             })
             const projected = await db.session.findUnique({
               where: { id: sessionId },
-              select: { id: true }
+              select: { id: true, deletedAtMs: true }
             })
             const absent =
-              temporary ||
+              projected?.deletedAtMs != null ||
               (!published &&
                 !projected &&
                 (
@@ -3345,7 +3367,9 @@ export class SessionPackageService {
                     mode: 'read-only'
                   })
                 ).status === 'missing')
-            if (absent) await rm(join(root, key, child.name), { recursive: true, force: true })
+            if (absent) {
+              await this.packageAttachments.removeSession({ projectId: project.name, sessionId })
+            }
           }
         }
       }

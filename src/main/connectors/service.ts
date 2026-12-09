@@ -106,6 +106,8 @@ export type ConnectorCallContext = {
   // This field is populated only by the main-process session registry, never from connector RPC
   // parameters. It selects an independent Specialist capability configuration for this call.
   specialistId?: string
+  // Host-owned recording hook for a Notebook control invocation.
+  recordConnectorAttempt?: (connectorId: string) => void
 }
 
 type ConnectorAccess = {
@@ -418,6 +420,7 @@ export class ConnectorService {
         unknownConnectorToolMessage(connector, method)
       )
 
+    context.recordConnectorAttempt?.(descriptor.connector)
     this.deps.registry.validateToolArguments(descriptor, args)
 
     let authorization = access.bypassMainPolicy
@@ -676,6 +679,7 @@ export class ConnectorService {
     )
 
     try {
+      context.recordConnectorAttempt?.(custom.id)
       const result = signal
         ? await this.deps.mcpClientManager.call(config, method, args, signal)
         : await this.deps.mcpClientManager.call(config, method, args)

@@ -796,6 +796,7 @@ export const createApplicationModules = async (
   })
   const artifactSurfaces = composeArtifactSurfaces({
     reportReproducibilityCheck,
+    sessionPackageService: sessionPackages.sessionPackageService,
     surfaceAdapters,
     declareElectronAdapter,
     ...storageStartup,

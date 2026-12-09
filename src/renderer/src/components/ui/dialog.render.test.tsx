@@ -11,6 +11,7 @@ import {
   DropdownMenuItem,
   DropdownMenuTrigger
 } from './dropdown-menu'
+import { Popover, PopoverPanel, PopoverTrigger } from './popover'
 import { Select, SelectContent, SelectItem, SelectTrigger } from './select'
 import { Tooltip, TooltipContent, TooltipProvider, TooltipTrigger } from './tooltip'
 
@@ -65,12 +66,8 @@ it.each([undefined, false])('keeps resizing opt-in (resizable=%s)', (resizable) 
 it('adjusts a dialog by keyboard or click and dismisses the size controls first', async () => {
   renderDialog(false, true)
   const panel = screen.getByRole('dialog', { name: 'Import references' })
-  vi.spyOn(panel, 'getBoundingClientRect').mockReturnValue(
-    DOMRect.fromRect({
-      width: 600,
-      height: 400
-    })
-  )
+  vi.spyOn(panel, 'offsetWidth', 'get').mockReturnValue(600)
+  vi.spyOn(panel, 'offsetHeight', 'get').mockReturnValue(400)
   expect(screen.getAllByRole('button', { name: /Resize dialog from/ })).toHaveLength(4)
   fireEvent.keyDown(screen.getByRole('button', { name: 'Resize dialog from the left' }), {
     key: 'ArrowLeft'
@@ -107,9 +104,10 @@ it('adjusts a dialog by keyboard or click and dismisses the size controls first'
 it.each(['pointercancel', 'lostpointercapture'])('ends a drag on %s', (endEvent) => {
   renderDialog(false, true)
   const panel = screen.getByRole('dialog', { name: 'Import references' })
-  vi.spyOn(panel, 'getBoundingClientRect').mockReturnValue(DOMRect.fromRect({ width: 600 }))
+  vi.spyOn(panel, 'offsetWidth', 'get').mockReturnValue(600)
+  vi.spyOn(panel, 'getBoundingClientRect').mockReturnValue(DOMRect.fromRect({ width: 570 }))
   const handle = screen.getByRole('button', { name: 'Resize dialog from the right' })
-  const pointer = (type: string, clientX: number): void => {
+  const pointer = (type: string, clientX: number, clientY = 0): void => {
     fireEvent(
       handle,
       Object.assign(new Event(type, { bubbles: true }), {
@@ -117,12 +115,15 @@ it.each(['pointercancel', 'lostpointercapture'])('ends a drag on %s', (endEvent)
         isPrimary: true,
         button: 0,
         clientX,
-        clientY: 0
+        clientY
       })
     )
   }
   pointer('pointerdown', 600)
-  pointer('pointermove', 610)
+  pointer('pointermove', 600, 50)
+  expect(panel.style.width).toBe('')
+  expect(panel.style.transitionProperty).toBe('')
+  pointer('pointermove', 610, 50)
   expect(panel.style.width).toBe('620px')
   expect(panel.style.transitionProperty).toBe('none')
   pointer(endEvent, 610)
@@ -187,6 +188,61 @@ it('dismisses only a select when its trigger also opens a tooltip', async () => 
   await outsideGesture()
   await waitFor(() => expect(screen.queryByRole('dialog')).toBeNull())
 })
+
+it.each(['menu', 'popover'])(
+  'dismisses only an expanded %s when a tooltip supplies the trigger data-state',
+  async (kind) => {
+    const trigger = (button: React.ReactElement): React.JSX.Element => (
+      <TooltipProvider>
+        <Tooltip>
+          <TooltipTrigger asChild>{button}</TooltipTrigger>
+          <TooltipContent>Attachment actions</TooltipContent>
+        </Tooltip>
+      </TooltipProvider>
+    )
+    render(
+      <Dialog.Root defaultOpen>
+        <Dialog.Portal>
+          <Dialog.Overlay data-testid="overlay" />
+          <Dialog.Content>
+            <Dialog.Title>Export package</Dialog.Title>
+            <Dialog.Description>Review attachments</Dialog.Description>
+            {kind === 'menu' ? (
+              <DropdownMenu>
+                {trigger(<DropdownMenuTrigger>Actions</DropdownMenuTrigger>)}
+                <DropdownMenuContent>
+                  <DropdownMenuItem>Upload files</DropdownMenuItem>
+                </DropdownMenuContent>
+              </DropdownMenu>
+            ) : (
+              <Popover>
+                {trigger(<PopoverTrigger>Actions</PopoverTrigger>)}
+                <PopoverPanel aria-label="Delete attachment" arrow={false}>
+                  Delete this file?
+                </PopoverPanel>
+              </Popover>
+            )}
+          </Dialog.Content>
+        </Dialog.Portal>
+      </Dialog.Root>
+    )
+    const button = screen.getByRole('button', { name: 'Actions' })
+    if (kind === 'menu') fireEvent.keyDown(button, { key: 'Enter' })
+    else fireEvent.click(button)
+    const child = await (kind === 'menu'
+      ? screen.findByRole('menu')
+      : screen.findByRole('dialog', { name: 'Delete attachment' }))
+    expect(button.getAttribute('aria-expanded')).toBe('true')
+    await act(async () => {
+      await new Promise((resolve) => setTimeout(resolve, 10))
+    })
+    await outsideGesture()
+    await waitFor(() => expect(child.isConnected).toBe(false))
+    expect(screen.queryByRole('dialog', { name: 'Export package' })).not.toBeNull()
+    await outsideGesture()
+    await waitFor(() => expect(screen.queryByRole('dialog', { name: 'Export package' })).toBeNull())
+  }
+)
 
 it('preserves option selection and dismisses one layer at a time with Escape and focus return', async () => {
   renderDialog()

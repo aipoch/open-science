@@ -70,6 +70,17 @@ function setup() {
 }
 
 describe('shared Office preview owner', () => {
+  it('releases only the Office resource when disposing its command owner', async () => {
+    const { commands, resources } = setup()
+    const owner = document()
+    expect((await commands.open(owner.invoke([request]))).kind).toBe('started')
+    await commands.dispose()
+    expect(resources.release).toHaveBeenCalledExactlyOnceWith(expect.any(Number), {
+      resourceId: 'resource'
+    })
+    expect(resources.releaseOwner).not.toHaveBeenCalled()
+  })
+
   it('uses the same resource identity as other previews and scopes frames and events to its document', async () => {
     const { commands, resources, registry, report, host } = setup()
     const owner = document(),
@@ -101,8 +112,8 @@ describe('shared Office preview owner', () => {
     expect(resources.release).not.toHaveBeenCalled()
     owner.controller.abort()
     await commands.dispose()
-    expect(resources.release).not.toHaveBeenCalled()
-    expect(resources.releaseOwner).toHaveBeenCalledWith(id)
+    expect(resources.release).toHaveBeenCalledExactlyOnceWith(id, { resourceId: 'resource' })
+    expect(resources.releaseOwner).toHaveBeenCalledExactlyOnceWith(id)
     expect(() =>
       commands.reportState(
         owner.invoke([result.sessionId, { sessionId: result.sessionId, phase: 'ready' }])
@@ -172,7 +183,7 @@ describe('shared Office preview owner', () => {
       )
       await expect(opening).resolves.toEqual({ kind: 'cancelled' })
       if (phase === 'inspect') expect(resources.acquire).not.toHaveBeenCalled()
-      else expect(resources.releaseOwner).toHaveBeenCalledWith(id)
+      else expect(resources.release).toHaveBeenCalledExactlyOnceWith(id, { resourceId: 'late' })
     }
   )
   it('does not attach a frame after navigation while native proof is pending', async () => {

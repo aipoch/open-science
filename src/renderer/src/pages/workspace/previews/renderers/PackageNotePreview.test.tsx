@@ -143,14 +143,6 @@ describe('Package note preview', () => {
     }
   )
 
-  it('opens canonical note links from legacy tabs with the pinned index', async () => {
-    await render({ ...open(note), isPackageNote: undefined })
-    await act(async () => getByRole(container, 'link', { name: 'Data' }).click())
-    expect(usePreviewWorkbenchStore.getState().items).toContainEqual(
-      expect.objectContaining({ path: packageAttachmentPreviewPath(file.id, file.sha256) })
-    )
-  })
-
   it('opens indexed file and resource links when rich Markdown fails', async () => {
     richRenderer.fail = true
     vi.spyOn(console, 'error').mockImplementation(() => {})

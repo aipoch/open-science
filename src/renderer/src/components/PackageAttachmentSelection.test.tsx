@@ -72,6 +72,7 @@ async function render(
   stageLocalFile: Mock
   updates: PackageAttachmentDraft[]
   packageOperation: Mock<(request: PackageOperationRequest) => Promise<OperationResponse>>
+  flush: () => Promise<boolean>
 }> {
   const staged = new Map<string, string>()
   const updates: PackageAttachmentDraft[] = []
@@ -97,12 +98,14 @@ async function render(
       deleteUpload: vi.fn(async () => undefined)
     }
   })
+  const saveRef = { current: null as { flush: () => Promise<boolean> } | null }
   await act(async () =>
     root.render(
       <PackageAttachmentSelection
         operationId={operationId}
         selection={{ index, readOnly: false }}
         saved={saved}
+        saveRef={saveRef}
         onSize={vi.fn()}
         onBusy={vi.fn()}
       />
@@ -110,7 +113,7 @@ async function render(
   )
   const ui = within(container)
   await act(async () => ui.getByRole('button', { name: 'Attachments' }).click())
-  return { ui, stageLocalFile, updates, packageOperation }
+  return { ui, stageLocalFile, updates, packageOperation, flush: () => saveRef.current!.flush() }
 }
 
 it('opens the file picker directly and the folder picker from the upload menu', async () => {
@@ -201,79 +204,222 @@ it('creates a subcategory inline under a collapsed parent up to the fourth level
   expect(document.activeElement).toBe(create)
 })
 
-it.each([PACKAGE_ATTACHMENT_LIMIT - 1, PACKAGE_ATTACHMENT_LIMIT])(
-  'checks renamed file contents at %i saved files and accepts a unique file when there is space',
+it.each([99, 100])(
+  'checks renamed file contents only when there is capacity (%i saved files)',
   async (count) => {
-    const { ui, updates, packageOperation } = await render(savedIndex(count), (request, name) =>
-      request.action === 'inspect-attachment-upload' && name === 'renamed.txt'
-        ? { ...operationResult, packageAttachmentDuplicate: name }
-        : null
+    const { ui, updates, packageOperation, stageLocalFile } = await render(
+      savedIndex(count),
+      (request, name) =>
+        request.action === 'inspect-attachment-upload' && name === 'renamed.txt'
+          ? { ...operationResult, packageAttachmentDuplicate: name }
+          : null
     )
     const panel = ui.getByRole('tabpanel', { name: 'Files' })
     const files = [new File(['duplicate'], 'renamed.txt')]
-    if (count < PACKAGE_ATTACHMENT_LIMIT) files.push(new File(['fresh'], 'new.txt'))
+    if (count < 100) files.push(new File(['fresh'], 'new.txt'), new File(['extra'], 'extra.txt'))
     await act(async () =>
       fireEvent.change(panel.querySelector('input[type=file]')!, {
         target: { files }
       })
     )
-    expect(ui.getByRole('alert').textContent).toContain(
-      'Skipped files already attached (renamed.txt).'
-    )
+    const alert = within(panel).getByRole('alert')
+    if (count === 100) {
+      expect(alert.textContent).toContain('Too many attachments.')
+      expect(stageLocalFile).not.toHaveBeenCalled()
+      expect(updates).toEqual([])
+      return
+    }
+    expect(alert.textContent).toContain('Skipped files already attached (renamed.txt).')
+    expect(alert.textContent).toContain('Too many attachments.')
     expect(
       packageOperation.mock.calls.filter(
         ([request]) => request.action === 'inspect-attachment-upload'
       )
-    ).toHaveLength(files.length)
-    if (files.length === 2)
-      expect(updates.at(-1)?.files.at(-1)).toMatchObject({ originalName: 'new.txt' })
-    else expect(updates).toEqual([])
+    ).toHaveLength(2)
+    expect(updates.at(-1)?.files).toHaveLength(100)
+    expect(updates.at(-1)?.files.at(-1)).toMatchObject({ originalName: 'new.txt' })
   }
 )
+
+it('keeps progress and cancellation in Files and stops the remaining selection', async () => {
+  const { ui, stageLocalFile, updates } = await render(savedIndex())
+  const gate = Promise.withResolvers<void>()
+  const stage = stageLocalFile.getMockImplementation()!
+  stageLocalFile.mockImplementationOnce(async (file: File) => {
+    await gate.promise
+    return stage(file)
+  })
+  const panel = within(ui.getByRole('tabpanel', { name: 'Files' }))
+  const input = panel
+    .getByRole('button', { name: 'Upload files' })
+    .closest('[role="tabpanel"]')!
+    .querySelector('input[type=file][multiple]')!
+  await act(async () =>
+    fireEvent.change(input, {
+      target: { files: [new File(['one'], 'one.txt'), new File(['two'], 'two.txt')] }
+    })
+  )
+  expect(panel.getByRole('status').textContent).toBe('Processing selected files…')
+  expect(panel.getByRole('progressbar', { name: 'Upload progress' })).toBeDefined()
+  await act(async () => panel.getByRole('button', { name: 'Cancel' }).click())
+  await act(async () => gate.resolve())
+  expect(panel.queryByRole('progressbar')).toBeNull()
+  expect(stageLocalFile).toHaveBeenCalledTimes(1)
+  expect(updates).toEqual([])
+})
+
+it('shows connector intake and validation feedback in its own tab', async () => {
+  const firstInspection = Promise.withResolvers<OperationResponse>()
+  const retryInspection = Promise.withResolvers<OperationResponse>()
+  const inspect = vi
+    .fn()
+    .mockReturnValueOnce(firstInspection.promise)
+    .mockReturnValueOnce(retryInspection.promise)
+  const { ui } = await render(savedIndex(), (request) =>
+    request.action === 'inspect-attachment-resource' ? inspect() : null
+  )
+  const select = (tab: string): Promise<void> =>
+    act(async () => {
+      fireEvent.keyDown(ui.getByRole('tab', { name: tab }), { key: 'Enter' })
+    })
+  const connectors = (): HTMLElement => ui.getByRole('tabpanel', { name: 'Connectors' })
+  const upload = (file: File): Promise<void> =>
+    act(async () => {
+      fireEvent.change(connectors().querySelector('input[type=file]')!, {
+        target: { files: [file] }
+      })
+    })
+  await select('Connectors')
+  await upload(new File(['{'], 'invalid.json'))
+  const panel = within(connectors())
+  expect(panel.getByRole('status').textContent).toBe('Processing selected files…')
+  expect(panel.getByRole('progressbar', { name: 'Upload progress' })).toBeDefined()
+  expect(panel.getByRole('button', { name: 'Cancel' })).toBeDefined()
+  await select('Files')
+  expect(ui.queryByRole('progressbar', { name: 'Upload progress' })).toBeNull()
+  await select('Connectors')
+  expect(within(connectors()).getByRole('progressbar', { name: 'Upload progress' })).toBeDefined()
+  await act(async () =>
+    firstInspection.resolve({
+      ...operationResult,
+      packageResourceProblem: {
+        code: 'CONNECTOR_JSON_INVALID',
+        technicalInfo: 'The selected file is not valid JSON.'
+      }
+    })
+  )
+  expect(within(connectors()).queryByRole('progressbar')).toBeNull()
+  expect(within(connectors()).getByRole('alert').textContent).toContain('not valid JSON')
+  await upload(new File(['{}'], 'replacement.json'))
+  const retry = within(connectors())
+  expect(retry.getByRole('progressbar', { name: 'Upload progress' })).toBeDefined()
+  expect(retry.queryByRole('alert')).toBeNull()
+  await act(async () => retry.getByRole('button', { name: 'Cancel' }).click())
+  await act(async () => retryInspection.resolve(null))
+})
+
+it('shows the note replacement error above the editor while attachments are expanded', async () => {
+  const { ui } = await render(savedIndex())
+  await act(async () =>
+    fireEvent.change(container.querySelector('input[accept=".md"]')!, {
+      target: { files: [new File(['Plain text'], 'invalid-note.txt')] }
+    })
+  )
+  const attachments = ui.getByRole('button', { name: 'Attachments' })
+  await act(async () => attachments.click())
+  expect(ui.queryByRole('alert')).toBeNull()
+  await act(async () => attachments.click())
+  const editor = ui.getByRole('textbox', { name: 'introduction.md' })
+  const alert = ui.getByRole('alert')
+  expect(alert.textContent).toContain('Choose a local .md file')
+  expect(alert.compareDocumentPosition(editor) & Node.DOCUMENT_POSITION_FOLLOWING).toBeTruthy()
+  expect(alert.closest('[data-notice-level="warning"]')?.classList).toContain(
+    'bg-status-warning-surface'
+  )
+})
+
+it('uses the error surface when uploading a replacement note fails', async () => {
+  const { ui, stageLocalFile } = await render(savedIndex())
+  stageLocalFile.mockRejectedValueOnce(new Error('Could not stage the selected file'))
+  await act(async () =>
+    fireEvent.change(container.querySelector('input[accept=".md"]')!, {
+      target: { files: [new File(['Markdown'], 'note.md')] }
+    })
+  )
+  const alert = ui.getByRole('alert')
+  expect(alert.textContent).toContain('Check the selected files and try again.')
+  expect(alert.closest('[data-notice-level="error"]')?.classList).toContain(
+    'bg-status-failure-surface'
+  )
+})
+
+it('keeps the existing draft ready to export when a new introduction exceeds capacity', async () => {
+  const index = savedIndex(100)
+  const { ui, updates, flush } = await render(index)
+  const editor = ui.getByRole('textbox', { name: 'introduction.md' }) as HTMLTextAreaElement
+
+  await act(async () => fireEvent.change(editor, { target: { value: 'New introduction' } }))
+
+  expect(ui.getByRole('alert').textContent).toBe('Remove a file before adding introduction.md.')
+  expect(editor.value).toBe('')
+  expect(updates).toEqual([])
+
+  await act(async () => ui.getByRole('button', { name: 'New category' }).click())
+  await act(async () =>
+    fireEvent.change(ui.getByRole('textbox', { name: 'Category' }), {
+      target: { value: 'Measurements' }
+    })
+  )
+  await act(async () => ui.getByRole('button', { name: 'Confirm' }).click())
+  await act(async () => {
+    await expect(flush()).resolves.toBe(true)
+  })
+  expect(updates).toEqual([
+    {
+      ...packageAttachmentDraftFromIndex(index),
+      categories: [{ id: expect.any(String), name: 'Measurements' }]
+    }
+  ])
+})
 
 it.each([
   ['skill', 'Skills', 'duplicate.md'],
   ['connector', 'Connectors', 'duplicate.json'],
   ['specialist', 'Specialists', 'duplicate.zip']
-] as const)(
-  'shows the structured duplicate warning at capacity for %s',
-  async (kind, tab, filename) => {
-    const index = savedIndex()
-    const resourceUploads = Array.from({ length: PACKAGE_ATTACHMENT_LIMIT }, (_, i) => {
-      const pendingId = crypto.randomUUID()
-      return {
-        id: `local-${pendingId}`,
-        pendingId,
-        kind: kind as PackageResourceKind,
-        name: `Existing resource ${i}`,
-        size: 9,
-        sha256: 'a'.repeat(64)
-      }
+] as const)('rejects a %s at capacity before staging the file', async (kind, tab, filename) => {
+  const index = savedIndex()
+  const resourceUploads = Array.from({ length: PACKAGE_ATTACHMENT_LIMIT }, (_, i) => {
+    const pendingId = crypto.randomUUID()
+    return {
+      id: `local-${pendingId}`,
+      pendingId,
+      kind: kind as PackageResourceKind,
+      name: `Existing resource ${i}`,
+      size: 9,
+      sha256: 'a'.repeat(64)
+    }
+  })
+  const { ui, updates, stageLocalFile } = await render(
+    index,
+    (request) =>
+      request.action === 'inspect-attachment-resource'
+        ? { ...operationResult, packageAttachmentDuplicate: 'Existing resource 0' }
+        : null,
+    { ...packageAttachmentDraftFromIndex(index), resourceUploads }
+  )
+  await act(async () => fireEvent.keyDown(ui.getByRole('tab', { name: tab }), { key: 'Enter' }))
+  const panel = ui.getByRole('tabpanel', { name: tab })
+  await act(async () =>
+    fireEvent.change(panel.querySelector('input[type=file]')!, {
+      target: { files: [new File(['duplicate'], filename)] }
     })
-    const { ui, updates } = await render(
-      index,
-      (request) =>
-        request.action === 'inspect-attachment-resource'
-          ? { ...operationResult, packageAttachmentDuplicate: 'Existing resource 0' }
-          : null,
-      { ...packageAttachmentDraftFromIndex(index), resourceUploads }
-    )
-    await act(async () => fireEvent.keyDown(ui.getByRole('tab', { name: tab }), { key: 'Enter' }))
-    const panel = ui.getByRole('tabpanel', { name: tab })
-    await act(async () =>
-      fireEvent.change(panel.querySelector('input[type=file]')!, {
-        target: { files: [new File(['duplicate'], filename)] }
-      })
-    )
-    expect(ui.getByRole('alert').textContent).toBe(
-      'Skipped Existing resource 0 because it is already attached.'
-    )
-    expect(
-      ui.getByRole('alert').closest('[data-notice-level]')?.getAttribute('data-notice-level')
-    ).toBe('warning')
-    expect(updates).toEqual([])
-  }
-)
+  )
+  const alert = within(panel).getByRole('alert')
+  expect(alert.textContent).toContain('Too many attachments.')
+  expect(stageLocalFile).not.toHaveBeenCalled()
+  expect(alert.closest('[data-notice-level]')?.getAttribute('data-notice-level')).toBe('error')
+  expect(updates).toEqual([])
+})
 
 it('keeps four levels of a selected folder and retains same-named files from deeper folders', async () => {
   const { ui, updates, packageOperation } = await render(savedIndex())
@@ -341,6 +487,22 @@ it('waits for the last note edit before removing a saved file', async () => {
     attachmentId: 'att_0',
     baseRevision: 1
   })
+})
+
+it('keeps a failed note save recoverable and out of the visible error summary', async () => {
+  const { ui, updates } = await render(savedIndex(), (request) => {
+    if (request.action === 'update-attachment-draft' && request.draft.markdown === 'Edited note') {
+      if (updates.length === 1) throw new Error('Could not write /tmp/private-workspace')
+    }
+    return operationResult
+  })
+  const editor = ui.getByRole('textbox', { name: 'introduction.md' }) as HTMLTextAreaElement
+  await act(async () => fireEvent.change(editor, { target: { value: 'Edited note' } }))
+  expect(ui.getByRole('alert').textContent).toContain('Could not save changes.')
+  expect(ui.getByRole('alert').textContent).not.toContain('private-workspace')
+  await act(async () => ui.getByRole('button', { name: 'Retry' }).click())
+  expect(updates.map(({ markdown }) => markdown)).toEqual(['Edited note', 'Edited note'])
+  expect(editor.value).toBe('Edited note')
 })
 
 it.each([

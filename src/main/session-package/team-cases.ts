@@ -118,7 +118,8 @@ function buildSafePackageFilename(name: string, code: string, caseId: string): s
     .slice(0, 48)
     .replace(/-+$/, '')
   const stem = [sanitizedName, sanitizedCode].filter(Boolean).join('-') || `team-case-${caseId}`
-  return `${stem}.science`
+  const reserved = /^(?:con|prn|aux|nul|com[0-9¹²³]|lpt[0-9¹²³])(?:\.|$)/i.test(stem)
+  return `${reserved ? 'team-case-' : ''}${stem}.science`
 }
 
 function createAnonymousDownloadFetch(baseFetch: typeof fetch): typeof fetch {
@@ -542,7 +543,15 @@ export class TeamCaseService {
     const ticket = await this.options.getTeamCaseDownload(caseId, signal)
     check()
     onTicket(ticket)
-    if (!isAllowedTeamCaseDownloadUrl(ticket.url)) throw new TeamCaseFailure('invalid-response')
+    const serverUrl = this.options.getTeamView().serverUrl
+    if (
+      !isAllowedTeamCaseDownloadUrl(ticket.url) ||
+      (new URL(ticket.url).protocol === 'http:' &&
+        (!serverUrl ||
+          !isAllowedTeamCaseDownloadUrl(serverUrl) ||
+          new URL(serverUrl).protocol !== 'http:'))
+    )
+      throw new TeamCaseFailure('invalid-response')
     const now = this.options.now ?? Date.now
     const expiresAtMs = Date.parse(ticket.expires_at)
     if (!Number.isFinite(expiresAtMs) || ticket.size_bytes <= 0)

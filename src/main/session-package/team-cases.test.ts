@@ -63,6 +63,29 @@ describe('TeamCaseService', () => {
     await rm(tempRoot, { recursive: true, force: true })
   })
 
+  it('rejects a loopback HTTP ticket from an HTTPS Team connection before downloading', async () => {
+    const downloadFetch = vi.fn<typeof fetch>()
+    const service = new TeamCaseService({
+      getTeamView: () => ({ state: 'authenticated', serverUrl: 'https://lab.example.com' }),
+      listTeamCases: vi.fn(),
+      getTeamCase: vi.fn(),
+      getTeamCaseDownload: vi.fn().mockResolvedValue({
+        ...makeCaseItem(),
+        url: 'http://localhost/case.science',
+        expires_at: '2026-12-31T00:00:00Z'
+      }),
+      enqueuePackageFile: vi.fn(),
+      downloadFetch,
+      tempRootDir: tempRoot,
+      now: () => Date.parse('2026-12-01T00:00:00Z')
+    })
+    await expect(service.importCase('case_1')).resolves.toMatchObject({
+      status: 'failed',
+      errorCode: 'invalid-response'
+    })
+    expect(downloadFetch).not.toHaveBeenCalled()
+  })
+
   it('verifies the preview download independently of an import and invalidates the old connection', async () => {
     const payload = Buffer.from('verified package')
     const ticket: TeamCaseDownloadTicket = {

@@ -1229,6 +1229,9 @@ export const ComposerEditor = ({
           query={artifactMention.query}
           selectionKey={artifactMention.selectionKey}
           onSelect={handleSelectArtifact}
+          onAttachmentSelected={() => {
+            artifactMention.replaceTokenWith({ type: 'text', text: '' })
+          }}
           onClose={artifactMention.cancel}
           listboxId={mentionListboxId}
           onActiveOptionIdChange={setActiveMentionOptionId}

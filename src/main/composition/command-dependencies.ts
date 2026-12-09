@@ -439,7 +439,7 @@ export function composeCommandDependencies({
       },
       packageAttachments: createPackageAttachmentCommands(
         sessionPackageSurfaces,
-        uploadRepository,
+        projectLifecycle.uploadCommandOwner,
         (projectId) =>
           broadcastToRenderers('project-files:changed', { projectId, sources: [], kind: 'delete' })
       ),

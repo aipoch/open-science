@@ -39,6 +39,7 @@ import {
   SelectValue
 } from '@/components/ui/select'
 import { ErrorNotice } from '@/components/error-notice'
+import { noticeToneClassNames } from '@/components/ui/notice-chrome'
 import { Tooltip, TooltipContent, TooltipProvider, TooltipTrigger } from '@/components/ui/tooltip'
 import {
   dialogBodyClassName,
@@ -665,6 +666,7 @@ export const SessionPackageOperation = ({
   )
   const [operationError, setError] = useState<{ id: string; message: string }>()
   const [discardAttachmentDraftFor, setDiscardAttachmentDraftFor] = useState<string>()
+  const [busyAttachmentOperation, setBusyAttachmentOperation] = useState<string>()
   const discardTriggerRef = useRef<HTMLElement | null>(null)
   const [attachmentSize, setAttachmentSize] = useState<PackageAttachmentSize>()
   const [attachmentWarningDismissedFor, setAttachmentWarningDismissedFor] = useState<string>()
@@ -858,6 +860,9 @@ export const SessionPackageOperation = ({
   const selecting = operation.state === 'awaiting-selection' && !operation.sensitiveExportReview
   const editingAttachments =
     selecting && operation.kind === 'export' && Boolean(operation.summary?.packageAttachments)
+  const hasAttachmentWork =
+    Boolean(operation.packageAttachmentDraft) || busyAttachmentOperation === operation.id
+  const canHideProgress = active && !(editingAttachments && hasAttachmentWork)
   const confirmingDiscard = editingAttachments && discardAttachmentDraftFor === operation.id
   const attachmentBytes = attachmentSize?.operationId === operation.id ? attachmentSize.bytes : 0
   const showAttachmentSizeWarning =
@@ -885,7 +890,7 @@ export const SessionPackageOperation = ({
     }
   }
   const cancelExportSelection = (): void => {
-    if (operation.packageAttachmentDraft) {
+    if (hasAttachmentWork) {
       const activeElement = document.activeElement
       discardTriggerRef.current = activeElement instanceof HTMLElement ? activeElement : null
       setDiscardAttachmentDraftFor(operation.id)
@@ -1167,7 +1172,8 @@ export const SessionPackageOperation = ({
         <Dialog.Portal>
           <Dialog.Overlay className={dialogOverlayClassName} />
           <Dialog.Content
-            resizable={operation.kind === 'export'}
+            resizable={editingAttachments}
+            resizeResetKey={operation.id}
             onInteractOutside={(event) => {
               if (confirmingDiscard) event.preventDefault()
             }}
@@ -1198,7 +1204,7 @@ export const SessionPackageOperation = ({
               operation.kind === 'import' &&
                 'top-[calc(var(--windows-content-center-y)-var(--workflow-dialog-max-height)/2)] -translate-y-0',
               editingAttachments
-                ? '[--workflow-dialog-max-height:min(88svh,800px,var(--windows-content-max-height))] w-[min(1000px,calc(100vw-2rem))]'
+                ? '[--workflow-dialog-max-height:min(88svh,800px,var(--windows-content-max-height))] w-[min(1000px,calc(100vw-2rem))] data-[state=open]:zoom-in-100'
                 : operation.kind !== 'fork' &&
                     '[--workflow-dialog-max-height:min(85svh,640px,var(--windows-content-max-height))] w-[min(640px,calc(100vw-2rem))]'
             )}
@@ -1233,14 +1239,18 @@ export const SessionPackageOperation = ({
                               variant="ghost"
                               size="icon-sm"
                               className={dialogCloseButtonClassName}
-                              aria-label={active ? t('Hide progress') : t('Dismiss')}
-                              onClick={() => (active ? setOpen(false) : dismiss())}
+                              aria-label={canHideProgress ? t('Hide progress') : t('Dismiss')}
+                              onClick={() => {
+                                if (canHideProgress) setOpen(false)
+                                else if (editingAttachments) cancelExportSelection()
+                                else dismiss()
+                              }}
                             >
                               <X className="size-4" aria-hidden="true" />
                             </Button>
                           </TooltipTrigger>
                           <TooltipContent>
-                            {active
+                            {canHideProgress
                               ? t('Hide this window. The operation will continue.')
                               : t('Dismiss')}
                           </TooltipContent>
@@ -1531,6 +1541,11 @@ export const SessionPackageOperation = ({
                   initialTeamCase={teamCaseDraft}
                   openTeamCaseByDefault={retryTeamCaseUpload}
                   onAttachmentSizeChange={setAttachmentSize}
+                  onAttachmentBusyChange={(busy) => {
+                    setBusyAttachmentOperation((current) =>
+                      busy ? operation.id : current === operation.id ? undefined : current
+                    )
+                  }}
                   notice={
                     <>
                       {notices}
@@ -1538,7 +1553,8 @@ export const SessionPackageOperation = ({
                         <ErrorNotice
                           inline
                           role="alert"
-                          tone="amber"
+                          level="warning"
+                          className={cn('rounded-md px-3 py-2.5', noticeToneClassNames.warning)}
                           description={packageErrorText(error ?? operation.error, t)}
                         />
                       ) : null}
@@ -1556,7 +1572,7 @@ export const SessionPackageOperation = ({
                         ? { name: uploadTarget.name, description: uploadTarget.description }
                         : null
                     )
-                    void respond({
+                    return respond({
                       action: 'select',
                       operationId: operation.id,
                       excludedStorageKeys,

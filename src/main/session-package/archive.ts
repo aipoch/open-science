@@ -2,9 +2,11 @@ import { MAX_UPLOAD_FILE_BYTES } from '../../shared/uploads'
 import { createHash } from 'node:crypto'
 import {
   isPackageAttachmentName,
+  hasExtendedPackageAttachmentCapacity,
   hasNestedPackageAttachmentFolders,
   hasPackageResources,
   PACKAGE_ATTACHMENT_LIMIT,
+  PACKAGE_ATTACHMENT_FILE_LIMIT,
   packageAttachmentIndexSchema,
   type PackageAttachmentIndex
 } from '../../shared/package-attachment'
@@ -52,7 +54,7 @@ const assertPackageCompatibility = (value: unknown): void => {
 
 export const PACKAGE_MAX_JSON_BYTES = 256 * 1024 ** 2
 const MAX_MANIFEST_BYTES = 8 * 1024 ** 2
-const MAX_ENTRIES = 10055 + PACKAGE_ATTACHMENT_LIMIT
+const MAX_ENTRIES = 10005 + PACKAGE_ATTACHMENT_LIMIT + PACKAGE_ATTACHMENT_FILE_LIMIT
 const ENTRY_PATH =
   /^(manifest\.json|session\.json|records\.json|ro-crate-metadata\.json|README\.md|objects\/[a-f0-9]{64})$/
 const GZIP_HEADER_BYTES = 10
@@ -469,8 +471,11 @@ export const validatePackageDirectory = async (
   )
   if (Boolean(attachmentDir) !== Boolean(manifest.requiredFeatures?.includes('attachment')))
     throw new Error('Session package attachment declaration is invalid.')
+  const extendedCapacity = Boolean(manifest.requiredFeatures?.includes('attachment-capacity-v1'))
   if (attachmentDir) {
     const index = await readArchivePackageAttachments(directory)
+    if (hasExtendedPackageAttachmentCapacity(index) !== extendedCapacity)
+      throw new Error('Session package attachment capacity declaration is invalid.')
     if (
       hasPackageResources(index) !==
       Boolean(manifest.requiredFeatures?.includes('attachment-resources-v1'))
@@ -497,6 +502,8 @@ export const validatePackageDirectory = async (
         throw new Error('Session package attachment checksum or size mismatch.')
     }
   }
+  if (!attachmentDir && extendedCapacity)
+    throw new Error('Session package attachment capacity declaration is invalid.')
   if (!attachmentDir && manifest.requiredFeatures?.includes('attachment-resources-v1'))
     throw new Error('Session package attachment resource declaration is invalid.')
   if (!attachmentDir && manifest.requiredFeatures?.includes('attachment-folders-v1'))

@@ -40,10 +40,17 @@ export async function findPackageAttachmentDuplicate(
       return file.originalName
     const pending = await Promise.all(
       draft.files.flatMap((row) =>
-        !row.deleted && row.pendingId ? [readPending(operationId, row.pendingId)] : []
+        !row.deleted && row.pendingId
+          ? [
+              readPending(operationId, row.pendingId).catch((error: unknown) => {
+                if ((error as NodeJS.ErrnoException).code === 'ENOENT') return undefined
+                throw error
+              })
+            ]
+          : []
       )
     )
-    return pending.some(({ originalName, checksum }) => matches(originalName, checksum))
+    return pending.some((item) => item && matches(item.originalName, item.checksum))
       ? file.originalName
       : undefined
   }

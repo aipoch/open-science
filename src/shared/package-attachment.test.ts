@@ -5,6 +5,7 @@ import {
   isPackageAttachmentName,
   packageAttachmentDraftNames,
   packageAttachmentIndexSchema,
+  packageNotePageSchema,
   packageNoteFileDestination,
   packageNoteResourceDestination,
   resolvePackageNoteLink,
@@ -31,6 +32,13 @@ const index = {
 }
 
 describe('portable package attachments', () => {
+  it('requires archive filenames in NFC and permits an empty description page', () => {
+    expect(isPackageAttachmentName('Cafe\u0301.txt')).toBe(false)
+    expect(isPackageAttachmentName('Café.txt')).toBe(true)
+    expect(packageNotePageSchema.safeParse({ offset: 0, end: 0, text: '' }).success).toBe(true)
+    expect(packageNotePageSchema.safeParse({ offset: 1, end: 1, text: '' }).success).toBe(false)
+  })
+
   it('accepts a nested folder index with repeated names under different parents', () => {
     const createdAt = file.addedAt
     const categories = [

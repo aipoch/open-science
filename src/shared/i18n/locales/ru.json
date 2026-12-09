@@ -265,6 +265,7 @@
     "Wait for the application handoff to finish before transferring research.": "Дождитесь завершения передачи приложения перед переносом данных исследования."
   },
   "renderer": {
+    "This permanently deletes the attachment from this Session.": "Вложение будет безвозвратно удалено из этого сеанса.",
     "Science package attachments": "Вложения исследовательского пакета",
     "These supplemental files and resources were shared with the research package to help you review the methods and results.": "Дополнительные файлы и ресурсы из исследовательского пакета помогут вам изучить методы и результаты.",
     "Open introduction.md for notes on what is included and how to use it.": "Откройте introduction.md, чтобы узнать, какие материалы включены и как ими пользоваться.",
@@ -279,7 +280,9 @@
     "Upload files": "Загрузить файлы",
     "Upload local file": "Загрузить локальный файл",
     "Some folders were skipped. Check their names and the category limit.": "Некоторые папки пропущены. Проверьте их названия и допустимое количество категорий.",
-    "This drop contains too many items. Choose a smaller folder or fewer files.": "Вы перетащили слишком много элементов. Выберите папку меньшего размера или меньше файлов.",
+    "Add up to {{limit}} files to the package, including introduction.md.": "В пакет можно добавить до {{limit}} файлов, включая introduction.md.",
+    "Processing selected files…": "Обработка выбранных файлов…",
+    "This selection contains too many items. Choose a smaller folder or fewer files.": "Выбрано слишком много элементов. Выберите папку меньшего размера или меньше файлов.",
     "Check the selected files and try again.": "Проверьте выбранные файлы и повторите попытку.",
     "Skipped {{name}} because it is already attached.": "Ресурс {{name}} пропущен, так как он уже прикреплён.",
     "This file does not meet the Skill format requirements. Choose another file and try again.": "Файл не соответствует требованиям к формату навыка. Выберите другой файл и попробуйте снова.",
@@ -5752,6 +5755,7 @@
     "PDF not validated: exceeds the 50 MiB automatic processing limit.": "PDF не проверен: превышен предел автоматической обработки в 50 MiB.",
     "PDF structure not yet validated.": "Структура PDF ещё не проверена.",
     "Attachment unavailable": "Вложение недоступно",
+    "The linked attachment could not be found in this package.": "В этом пакете не удалось найти вложение, на которое ведёт ссылка.",
     "This PDF is referenced by a chat or its message history and cannot be removed. Unlinking the current chat does not remove historical references.": "Этот PDF используется в чате или истории сообщений, поэтому его нельзя удалить. Отвязка от текущего чата не удаляет ссылки в истории.",
     "File credential storage is enabled. New and updated credentials are stored unencrypted in local application files. Existing encrypted credentials are not migrated.": "Включено хранение учётных данных в файлах. Новые и обновлённые учётные данные сохраняются без шифрования в локальных файлах приложения. Существующие зашифрованные учётные данные не переносятся.",
     "Dismissed": "Отклонённые",
