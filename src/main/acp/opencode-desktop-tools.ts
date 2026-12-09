@@ -165,9 +165,12 @@ export class OpenCodeDesktopTools {
   }
 
   bind(nativeId: string, servers: readonly McpServer[], signal: AbortSignal): () => void {
+    const desktopServers = servers.filter(
+      (server) => canonicalAppMcpServerName(server.name) !== 'open-science-notebook'
+    )
     const turn: Turn = {
       lifetime: new AbortController(),
-      mounts: new Map(this.mounts(servers).map((s) => [s.name, s])),
+      mounts: new Map(this.mounts(desktopServers).map((s) => [s.name, s])),
       calls: new Set()
     }
     this.turns.get(nativeId)?.lifetime.abort()

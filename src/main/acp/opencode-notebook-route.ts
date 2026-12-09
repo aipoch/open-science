@@ -2,7 +2,11 @@ import { randomUUID } from 'node:crypto'
 import type { IncomingMessage, ServerResponse } from 'node:http'
 import type { Client } from '@modelcontextprotocol/sdk/client/index.js'
 import { z } from 'zod'
-import { readBoundedJsonBody, ResourceBudgetExceededError } from '../resource-budget'
+import {
+  LOCAL_RESOURCE_BUDGETS,
+  readBoundedJsonBody,
+  ResourceBudgetExceededError
+} from '../resource-budget'
 const replInput = z
   .object({
     code: z.string(),
@@ -169,7 +173,7 @@ export class OpenCodeNotebookRoute {
     if (request.method !== 'POST') return reply(response, 405, { error: 'POST required.' })
     let body: unknown
     try {
-      body = await readBoundedJsonBody(request, 8192)
+      body = await readBoundedJsonBody(request, LOCAL_RESOURCE_BUDGETS.requestBytes)
     } catch (error) {
       return reply(response, error instanceof ResourceBudgetExceededError ? 413 : 400, {
         error: 'Invalid invocation.'
