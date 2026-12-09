@@ -2,6 +2,7 @@ import { ApplicationCommandError } from '../../../../../shared/application-comma
 // @vitest-environment jsdom
 import { cleanup, fireEvent, render, screen, waitFor } from '@testing-library/react'
 import { afterEach, expect, it, vi } from 'vitest'
+import { formatScheduleLocalDateTime } from '../../../../../shared/schedule-time'
 import type { ScheduleEditRequest, ScheduleView } from '../../../../../shared/session-schedules'
 import { ScheduleDialog } from './ScheduleDialog'
 let mockSessions: Array<{
@@ -578,8 +579,14 @@ it('bounds datetime-local inputs, supports calendar-and-time picker, and rejects
     fireEvent.click(endCondition)
     fireEvent.click(screen.getByRole('option', { name: 'End time' }))
     await waitFor(() => expect(endCondition.getAttribute('aria-expanded')).toBe('false'))
-    const endInput = screen.getByLabelText('End time', { selector: 'input' }) as HTMLInputElement
-    expect(endInput.min).toBe('1970-01-01T00:00')
+    const expectedMin = formatScheduleLocalDateTime(
+      0,
+      Intl.DateTimeFormat().resolvedOptions().timeZone
+    )
+    const endInput = screen.getByLabelText('End time', {
+      selector: 'input'
+    }) as HTMLInputElement
+    expect(endInput.min).toBe(expectedMin)
     expect(endInput.max).toBe('9999-12-31T23:59')
 
     // Abnormal 6-digit year value shows error on blur and disables Create
@@ -623,7 +630,7 @@ it('bounds datetime-local inputs, supports calendar-and-time picker, and rejects
     const startInput = screen.getByLabelText('Start time', {
       selector: 'input'
     }) as HTMLInputElement
-    expect(startInput.min).toBe('1970-01-01T00:00')
+    expect(startInput.min).toBe(expectedMin)
     expect(startInput.max).toBe('9999-12-31T23:59')
 
     const minutesInput = screen.getByLabelText('Minutes', { selector: 'input' }) as HTMLInputElement
@@ -635,4 +642,57 @@ it('bounds datetime-local inputs, supports calendar-and-time picker, and rejects
   } finally {
     vi.useRealTimers()
   }
+})
+
+it('preserves valid persisted epoch-0 negative-offset anchors and far-future end times', () => {
+  const epochTask: ScheduleView = {
+    id: 'epoch-la',
+    revision: 1,
+    target: { projectId: 'p', sessionId: null, agentFrameId: null, messageBranchId: null },
+    originPromptId: null,
+    pausedAt: null,
+    finishedAt: null,
+    pauseReason: null,
+    nextDueAt: Date.now() + 60_000,
+    draft: {
+      name: 'Epoch anchor',
+      rule: { kind: 'interval', anchor: 0, minutes: 30, timeZone: 'America/Los_Angeles' },
+      action: { kind: 'send_session_message', message: 'Check' }
+    }
+  }
+  render(<ScheduleDialog projectId="p" task={epochTask} onClose={() => {}} onSaved={() => {}} />)
+  const startInput = screen.getByLabelText('Start time', {
+    selector: 'input'
+  }) as HTMLInputElement
+  expect(startInput.min).toBe('1969-12-31T16:00')
+  expect(startInput.value).toBe('1969-12-31T16:00')
+  fireEvent.change(screen.getByRole('textbox', { name: 'Name' }), {
+    target: { value: 'Epoch anchor renamed' }
+  })
+  expect(screen.getByRole('button', { name: 'Save' })).toHaveProperty('disabled', false)
+
+  cleanup()
+  const farFutureTask: ScheduleView = {
+    id: 'far-future',
+    revision: 1,
+    target: { projectId: 'p', sessionId: null, agentFrameId: null, messageBranchId: null },
+    originPromptId: null,
+    pausedAt: null,
+    finishedAt: null,
+    pauseReason: null,
+    nextDueAt: Date.now() + 60_000,
+    draft: {
+      name: 'Far future',
+      endAt: Date.UTC(12000, 0, 1, 0, 0),
+      rule: { kind: 'daily', time: '09:00', timeZone: 'UTC' },
+      action: { kind: 'send_session_message', message: 'Check' }
+    }
+  }
+  render(
+    <ScheduleDialog projectId="p" task={farFutureTask} onClose={() => {}} onSaved={() => {}} />
+  )
+  fireEvent.change(screen.getByRole('textbox', { name: 'Name' }), {
+    target: { value: 'Far future renamed' }
+  })
+  expect(screen.getByRole('button', { name: 'Save' })).toHaveProperty('disabled', false)
 })

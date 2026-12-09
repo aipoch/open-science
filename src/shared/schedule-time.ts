@@ -32,7 +32,7 @@ export function parseScheduleLocalDateTime(local: string): ScheduleLocalDateTime
   const day = Number(match[3])
   const hour = Number(match[4])
   const minute = Number(match[5])
-  if (year < 1970 || year > 9999 || month < 1 || month > 12) return null
+  if (year < 1969 || year > 9999 || month < 1 || month > 12) return null
   if (day < 1 || day > daysInMonth(year, month)) return null
   if (hour < 0 || hour > 23 || minute < 0 || minute > 59) return null
   return { year, month, day, hour, minute }
@@ -67,7 +67,7 @@ function calendarFormatter(timeZone: string): Intl.DateTimeFormat {
   })
 }
 export function formatScheduleLocalDateTime(instant: number, zone: string): string {
-  if (!Number.isFinite(instant)) return ''
+  if (!Number.isFinite(instant) || instant < 0 || instant > maxInstant) return ''
   const fields = calendarParts(calendarFormatter(zone), instant)
   return `${fields.year.padStart(4, '0')}-${fields.month}-${fields.day}T${fields.hour}:${fields.minute}`
 }

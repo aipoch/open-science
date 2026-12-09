@@ -399,9 +399,9 @@ function ScheduleEditor({
         ? base.rule.anchor
         : undefined
   const [preferredAt, setPreferredAt] = useState(initialAt)
-  const [end, setEnd] = useState(() =>
-    base?.endAt === undefined ? '' : formatScheduleLocalDateTime(base.endAt, zone)
-  )
+  const initialEnd =
+    base?.endAt === undefined ? undefined : formatScheduleLocalDateTime(base.endAt, zone)
+  const [end, setEnd] = useState(() => initialEnd ?? '')
   const [ending, setEnding] = useState(
     base?.endAt !== undefined ? 'date' : base?.maxRuns !== undefined ? 'count' : 'never'
   )
@@ -424,8 +424,10 @@ function ScheduleEditor({
   const [time, setTime] = useState(
     base?.rule.kind === 'daily' || base?.rule.kind === 'weekly' ? base.rule.time : '09:00'
   )
-  const [start, setStart] = useState(() =>
-    formatScheduleLocalDateTime(initialAt ?? Date.now() + 3600000, zone)
+  const initialStart =
+    initialAt === undefined ? undefined : formatScheduleLocalDateTime(initialAt, zone)
+  const [start, setStart] = useState(
+    () => initialStart ?? formatScheduleLocalDateTime(Date.now() + 3600000, zone)
   )
   const [minutes, setMinutes] = useState(
     base?.rule.kind === 'interval' ? String(base.rule.minutes) : '30'
@@ -494,12 +496,18 @@ function ScheduleEditor({
     else onClose()
   }
   const candidates = scheduleLocalInstants(start, zone)
+  const preservedAt =
+    initialAt !== undefined && start === initialStart && candidates.length === 0
+      ? initialAt
+      : undefined
   const at =
-    preferredAt !== undefined && candidates.includes(Math.floor(preferredAt / 60000) * 60000)
-      ? preferredAt
-      : candidates.length === 1
-        ? candidates[0]
-        : NaN
+    preservedAt !== undefined
+      ? preservedAt
+      : preferredAt !== undefined && candidates.includes(Math.floor(preferredAt / 60000) * 60000)
+        ? preferredAt
+        : candidates.length === 1
+          ? candidates[0]
+          : NaN
   const rule: ScheduleRule =
     kind === 'once'
       ? { kind, at, timeZone: zone }
@@ -519,7 +527,9 @@ function ScheduleEditor({
       : { kind: action, message }
   const endCandidates = end ? scheduleLocalInstants(end, zone) : []
   const endAt =
-    base?.endAt !== undefined && endCandidates.includes(Math.floor(base.endAt / 60000) * 60000)
+    base?.endAt !== undefined &&
+    (endCandidates.includes(Math.floor(base.endAt / 60000) * 60000) ||
+      (end === initialEnd && endCandidates.length === 0))
       ? base.endAt
       : endCandidates.at(-1)
   const parsed = scheduleDraftSchema.safeParse({

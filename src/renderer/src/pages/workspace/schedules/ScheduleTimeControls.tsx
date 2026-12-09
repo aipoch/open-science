@@ -158,22 +158,25 @@ export function ScheduleTimeInput({
 
 type YearMonth = { year: number; month: number }
 
-function clampYearMonth(year: number, month: number): YearMonth {
-  if (year < 1970) return { year: 1970, month: 1 }
+function clampYearMonth(year: number, month: number, minMonth: YearMonth): YearMonth {
+  if (year < minMonth.year || (year === minMonth.year && month < minMonth.month)) {
+    return minMonth
+  }
   if (year > 9999) return { year: 9999, month: 12 }
   return { year, month }
 }
 
-function shiftMonth(current: YearMonth, delta: number): YearMonth {
+function shiftMonth(current: YearMonth, delta: number, minMonth: YearMonth): YearMonth {
   const total = current.year * 12 + (current.month - 1) + delta
   const year = Math.floor(total / 12)
   const month = (total % 12) + 1
-  return clampYearMonth(year, month)
+  return clampYearMonth(year, month, minMonth)
 }
 
 function buildCalendarCells(
   year: number,
-  month: number
+  month: number,
+  minDateKey: string
 ): Array<{
   year: number
   month: number
@@ -190,13 +193,14 @@ function buildCalendarCells(
     const cellYear = cellDate.getUTCFullYear()
     const cellMonth = cellDate.getUTCMonth() + 1
     const cellDay = cellDate.getUTCDate()
+    const dateKey = `${String(cellYear).padStart(4, '0')}-${pad2(cellMonth)}-${pad2(cellDay)}`
     cells.push({
       year: cellYear,
       month: cellMonth,
       day: cellDay,
       inMonth: cellYear === year && cellMonth === month,
-      disabled: cellYear < 1970 || cellYear > 9999,
-      dateKey: `${String(cellYear).padStart(4, '0')}-${pad2(cellMonth)}-${pad2(cellDay)}`
+      disabled: cellYear > 9999 || dateKey < minDateKey,
+      dateKey
     })
   }
   return cells
@@ -222,6 +226,16 @@ export function ScheduleDateTimeInput({
 }): React.JSX.Element {
   const { t, i18n } = useTranslation()
   const parsed = parseScheduleLocalDateTime(value)
+  const zoneMin = formatScheduleLocalDateTime(0, zone) || SCHEDULE_DATETIME_MIN
+  const minParts = parseScheduleLocalDateTime(zoneMin) ?? {
+    year: 1970,
+    month: 1,
+    day: 1,
+    hour: 0,
+    minute: 0
+  }
+  const minMonth: YearMonth = { year: minParts.year, month: minParts.month }
+  const minDateKey = `${String(minParts.year).padStart(4, '0')}-${pad2(minParts.month)}-${pad2(minParts.day)}`
   const [open, setOpen] = useState(false)
   const [todayInstant, setTodayInstant] = useState(() => Date.now())
   const todayParts = parseScheduleLocalDateTime(formatScheduleLocalDateTime(todayInstant, zone))
@@ -230,7 +244,8 @@ export function ScheduleDateTimeInput({
   const [viewMonth, setViewMonth] = useState<YearMonth>(() =>
     clampYearMonth(
       parsed?.year ?? fallbackParts?.year ?? 2026,
-      parsed?.month ?? fallbackParts?.month ?? 1
+      parsed?.month ?? fallbackParts?.month ?? 1,
+      minMonth
     )
   )
 
@@ -250,14 +265,16 @@ export function ScheduleDateTimeInput({
   const hour = parsed ? pad2(parsed.hour) : fallbackParts ? pad2(fallbackParts.hour) : '09'
   const minute = parsed ? pad2(parsed.minute) : fallbackParts ? pad2(fallbackParts.minute) : '00'
 
-  const cells = buildCalendarCells(viewMonth.year, viewMonth.month)
+  const cells = buildCalendarCells(viewMonth.year, viewMonth.month, minDateKey)
   const monthLabel = new Intl.DateTimeFormat(i18n.language, {
     month: 'long',
     year: 'numeric',
     timeZone: 'UTC'
   }).format(Date.UTC(viewMonth.year, viewMonth.month - 1, 1))
 
-  const canPrevMonth = viewMonth.year > 1970 || viewMonth.month > 1
+  const canPrevMonth =
+    viewMonth.year > minMonth.year ||
+    (viewMonth.year === minMonth.year && viewMonth.month > minMonth.month)
   const canNextMonth = viewMonth.year < 9999 || viewMonth.month < 12
 
   function handleOpenChange(nextOpen: boolean): void {
@@ -270,7 +287,7 @@ export function ScheduleDateTimeInput({
         parseScheduleLocalDateTime(defaultDateTime ?? '') ??
         parseScheduleLocalDateTime(formatScheduleLocalDateTime(currentNow, zone))
       if (anchor) {
-        setViewMonth(clampYearMonth(anchor.year, anchor.month))
+        setViewMonth(clampYearMonth(anchor.year, anchor.month, minMonth))
       }
     }
   }
@@ -289,7 +306,7 @@ export function ScheduleDateTimeInput({
 
   function selectToday(): void {
     if (!todayParts || !todayDateKey) return
-    setViewMonth(clampYearMonth(todayParts.year, todayParts.month))
+    setViewMonth(clampYearMonth(todayParts.year, todayParts.month, minMonth))
     selectDate(todayDateKey)
   }
 
@@ -299,7 +316,7 @@ export function ScheduleDateTimeInput({
         {...props}
         type="datetime-local"
         disabled={disabled}
-        min={min ?? SCHEDULE_DATETIME_MIN}
+        min={min ?? zoneMin}
         max={max ?? SCHEDULE_DATETIME_MAX}
         value={value}
         onChange={(event) => onValueChange(event.target.value)}
@@ -322,18 +339,18 @@ export function ScheduleDateTimeInput({
           layout="custom"
           container={portalContainer}
           align="end"
-          className="flex max-h-[var(--radix-popover-content-available-height)] max-w-[calc(100vw-2rem)] overflow-hidden p-3"
+          className="flex max-h-[var(--radix-popover-content-available-height)] max-w-[calc(100vw-2rem)] overflow-x-auto overflow-y-auto p-3"
           aria-label={t('Choose date and time')}
         >
-          <div className="flex min-h-0 items-stretch gap-3">
-            <div className="flex w-[224px] shrink-0 flex-col">
+          <div className="flex min-h-0 flex-col gap-3 min-[440px]:flex-row min-[440px]:items-stretch">
+            <div className="flex w-full shrink-0 flex-col min-[440px]:w-[224px]">
               <div className="mb-2 flex items-center justify-between gap-1">
                 <Button
                   type="button"
                   size="icon-sm"
                   variant="ghost"
                   disabled={!canPrevMonth}
-                  onClick={() => setViewMonth((current) => shiftMonth(current, -1))}
+                  onClick={() => setViewMonth((current) => shiftMonth(current, -1, minMonth))}
                   aria-label={t('Previous month')}
                 >
                   <ChevronLeft className="size-4" />
@@ -344,7 +361,7 @@ export function ScheduleDateTimeInput({
                   size="icon-sm"
                   variant="ghost"
                   disabled={!canNextMonth}
-                  onClick={() => setViewMonth((current) => shiftMonth(current, 1))}
+                  onClick={() => setViewMonth((current) => shiftMonth(current, 1, minMonth))}
                   aria-label={t('Next month')}
                 >
                   <ChevronRight className="size-4" />
@@ -400,7 +417,7 @@ export function ScheduleDateTimeInput({
                 </Button>
               </div>
             </div>
-            <div className="flex min-h-0 w-36 shrink-0 flex-col border-l border-border pl-3">
+            <div className="flex min-h-0 w-full shrink-0 flex-col border-t border-border pt-3 min-[440px]:w-36 min-[440px]:border-t-0 min-[440px]:border-l min-[440px]:pt-0 min-[440px]:pl-3">
               <ScheduleTimePickerColumns hour={hour} minute={minute} onValueChange={selectTime} />
             </div>
           </div>

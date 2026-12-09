@@ -50,8 +50,15 @@ it('keeps interval phase after downtime and never reschedules a consumed one-sho
 it('rejects malformed, out-of-range, rollover, and negative-epoch local datetimes', () => {
   expect(parseScheduleLocalDateTime('202612-01-01T00:00')).toBeNull()
   expect(parseScheduleLocalDateTime('0099-01-01T00:00')).toBeNull()
-  expect(parseScheduleLocalDateTime('1969-12-31T23:59')).toBeNull()
+  expect(parseScheduleLocalDateTime('1968-12-31T23:59')).toBeNull()
   expect(parseScheduleLocalDateTime('2026-02-31T10:00')).toBeNull()
+  expect(parseScheduleLocalDateTime('1969-12-31T16:00')).toEqual({
+    year: 1969,
+    month: 12,
+    day: 31,
+    hour: 16,
+    minute: 0
+  })
   expect(parseScheduleLocalDateTime('2026-12-09T09:30')).toEqual({
     year: 2026,
     month: 12,
@@ -62,9 +69,13 @@ it('rejects malformed, out-of-range, rollover, and negative-epoch local datetime
 
   expect(scheduleLocalInstants('202612-01-01T00:00', 'UTC')).toEqual([])
   expect(scheduleLocalInstants('1969-12-31T23:59', 'UTC')).toEqual([])
+  expect(scheduleLocalInstants('1969-12-31T15:59', 'America/Los_Angeles')).toEqual([])
+  expect(scheduleLocalInstants('1969-12-31T16:00', 'America/Los_Angeles')).toEqual([0])
   expect(scheduleLocalInstants('2026-02-31T10:00', 'UTC')).toEqual([])
   expect(scheduleLocalInstants('1970-01-01T00:00', 'Asia/Shanghai')).toEqual([])
   expect(formatScheduleLocalDateTime(NaN, 'UTC')).toBe('')
+  expect(formatScheduleLocalDateTime(-1, 'UTC')).toBe('')
+  expect(formatScheduleLocalDateTime(0, 'America/Los_Angeles')).toBe('1969-12-31T16:00')
   expect(formatScheduleLocalDateTime(Date.parse('2026-12-09T06:42:00Z'), 'Asia/Shanghai')).toBe(
     '2026-12-09T14:42'
   )
