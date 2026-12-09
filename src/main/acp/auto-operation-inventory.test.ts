@@ -224,7 +224,7 @@ describe('Auto operation completeness against real tool registrations', () => {
         // for its dispatch. The registered tools, RPC methods and Auto dispositions are unchanged.
         // Notebook discovery validates the advertised catalog. Tool dispatch is unchanged.
         'notebook/mcp-server.ts':
-          'fd19ead26c5ec7a3efaaa904d009cecc080f44a7e59eb046ecb37c17f4de51b6',
+          '1e07365836d24957a6c27cd53b533f137ebbd76a76bee5789d5cddde2957de81',
 
         // Reviewed: explicit decisions take precedence over legacy approval and still reach
         // the existing Plan authorization checks. Decisions mixed with Plan content are rejected.

@@ -61,7 +61,7 @@ const NOTEBOOK_SYSTEM_PROMPT_APPEND = [
   'One `notebook_execute` per Python/R cell; reuse `cellId`. Idle/capacity reclamation loses variables; persist data. Repeat kernelSkillIds for dependent cells; call Skills directly, never import. Connectors use `repl_execute`; respect `host.capabilities()`.',
   'Use `repl_execute` call forms; batch safe independent operations.',
   'Connector documents: use loaded text or the framework Skill loader, never Shell/REPL. `host.skills` manages authored Skills. If neither is available, stop and report.',
-  'Edit drafts via `notebook_execute` using paths like `notebookPath` relative to the session Notebook working directory. Handoff: `OPEN_SCIENCE_HANDOFF_DIR`. Keep saved paths and originals.',
+  'Edit drafts via `notebook_execute`. `notebookPath` is Notebook-relative. Keep saved paths and originals. Handoff: `OPEN_SCIENCE_HANDOFF_DIR`.',
   'Use `inspect_packages` for versions and `manage_packages` for installs. Never install in cells/shells or outside `$OPEN_SCIENCE_RUNTIME_DIR`.',
   'MCP replies are bounded; full output stays in preview. Check errors and workingFiles. The notebook runtime does not classify files for you.',
   'kernelDispatched: false = not sent; true = sent, not completed; absent means unknown. executionStarted reports whether user code began, when known. After kernel failure/timeout, check possible side effects before retrying.',
