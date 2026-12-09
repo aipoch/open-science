@@ -2853,6 +2853,16 @@ test('validates local resources and exports selected session resources flat', as
       })
     )
   }
+  const repackedSkill = {
+    ...skillArchive,
+    buffer: Buffer.from(
+      buildDeterministicSpecialistZip({
+        'repacked-skill/SKILL.md': skillSource('package-methods'),
+        'repacked-skill/references/method.txt': Buffer.from('Supplemental method.')
+      })
+    )
+  }
+  expect(repackedSkill.buffer).not.toEqual(skillArchive.buffer)
   const uploadedSkills = [
     { name: 'package-methods', file: skillArchive, format: 'ZIP' },
     { name: 'omit-methods', file: skillFile('omit-methods'), format: 'MD' }
@@ -3041,7 +3051,7 @@ test('validates local resources and exports selected session resources flat', as
   await expect(savedSkill).toHaveAccessibleDescription(
     `${formatPackageBytes(skillSource('omit-methods').byteLength)} · MD · Local upload`
   )
-  await expectDuplicateSkipped(skills, 'package-methods', skillArchive)
+  await expectDuplicateSkipped(skills, 'package-methods', repackedSkill)
   await savedSkill.uncheck()
   await filesTab.click()
   await expect(editor).toHaveValue(note)
