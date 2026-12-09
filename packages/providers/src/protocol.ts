@@ -44,3 +44,11 @@ export {
   encodeChatCompletionsStream,
   bufferChatCompletionsToolNames
 } from './protocols/chat-completions/stream'
+
+export {
+  ResponsesStreamError,
+  responsesStreamToChatCompletionsStream,
+  responsesStreamToMessagesStream,
+  type ResponsesToChatCompletionsStreamOptions,
+  type ResponsesToMessagesStreamOptions
+} from './protocols/responses/stream'

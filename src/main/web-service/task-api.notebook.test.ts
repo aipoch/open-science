@@ -15,6 +15,7 @@ import { createTaskCallerContext } from '../caller-context'
 import { bindNotebookApprovals } from '../composition/notebook-approvals'
 import { directNotebookExecutionScope } from '../notebook/direct-execution-approval'
 import type { NotebookExecutionApproval } from '../notebook/runtime-service'
+import type { NotebookNetworkStatus } from '../../shared/notebook-network'
 import type { ApplicationCommandByNameDispatcher } from '../application-command-composition-contract'
 import { HeadlessTaskApi } from './task-api'
 
@@ -89,7 +90,129 @@ vi.mock('@aipoch/compute/node', () => ({
   resolveSshBinary: resolveSshBinaryMock
 }))
 
+it('tracks one protection setup through retries and a declined Windows prompt', async () => {
+  const setup = Promise.withResolvers<NotebookNetworkStatus>()
+  const invoke = vi.fn(async (name: string) => {
+    if (name === 'settings:get-notebook-network-status')
+      return { kind: 'setupRequired', platform: 'win32', reasons: ['windowsProfileMissing'] }
+    if (name === 'settings:install-notebook-network') return setup.promise
+    throw new Error(`Unexpected command: ${name}`)
+  })
+  const api = new HeadlessTaskApi({
+    commands: { commandNames: () => [], invoke },
+    agent: {} as never
+  })
+  vi.spyOn(api, 'supportsNotebookProtectionSetup').mockReturnValue(true)
+  let authorizationCurrent = true
+  const local = createTaskCallerContext({
+    authenticatedLocalBearer: true,
+    isAuthorizationCurrent: () => authorizationCurrent
+  })
+  const remote = createTaskCallerContext({ location: 'remote' })
+  try {
+    await expect(
+      api.runWithCallerContext(remote, () => api.startNotebookProtectionOperation('remote'))
+    ).rejects.toThrow(/local connection/)
+    await api.runWithCallerContext(local, async () => {
+      const initial = { operationId: 'protection-1', status: 'preparing' }
+      const submission = api.startNotebookProtectionOperation('protection-1')
+      expect(await api.startNotebookProtectionOperation('protection-1')).toEqual(initial)
+      expect(await api.startNotebookProtectionOperation('protection-2')).toEqual(initial)
+      expect(await submission).toEqual(initial)
+      expect(invoke).toHaveBeenCalledWith('settings:install-notebook-network', expect.anything())
+      expect(api.hasActiveWork()).toBe(true)
+      authorizationCurrent = false
+      setup.resolve({
+        kind: 'setupRequired',
+        platform: 'win32',
+        reasons: ['windowsProfileMissing'],
+        windowsRuntimeSetup: { downloadBytes: 0, canCancel: false, cancelled: true }
+      })
+      await vi.waitFor(() =>
+        expect(api.getNotebookProtectionOperation('protection-1').status).toBe('cancelled')
+      )
+      expect((await api.startNotebookProtectionOperation('protection-1')).status).toBe('cancelled')
+      expect(api.getNotebookProtectionOperation('unknown').status).toBe('unconfirmed')
+      expect(api.hasActiveWork()).toBe(false)
+      expect(invoke.mock.calls.map(([name]) => name)).toEqual([
+        'settings:get-notebook-network-status',
+        'settings:install-notebook-network'
+      ])
+    })
+  } finally {
+    await api.dispose()
+  }
+})
+
 describe('HeadlessTaskApi Notebook execution', () => {
+  it('preserves an actionable runtime choice error on the original request after restart', async () => {
+    const submissionRoot = await mkdtemp(join(tmpdir(), 'osci-notebook-runtime-choice-'))
+    const current = session()
+    const branchId = current.conversationGraph!.frames[0]!.activeBranchId
+    const makeApi = (): HeadlessTaskApi =>
+      new HeadlessTaskApi(
+        {
+          commands: commands(current),
+          agent: {} as never,
+          notebook: {
+            getBackgroundRun: async () => {
+              throw new NotebookBackgroundRunError(
+                { code: 'BACKGROUND_RUN_NOT_FOUND', stage: 'query', retryable: true, hint: '' },
+                'No matching Run'
+              )
+            },
+            executeBackground: async () => {
+              throw new Error(
+                'Several python environments are enabled. Choose the kernel/environment with list_notebook_runtimes and notebook_bind_runtime before executing code.'
+              )
+            }
+          } as never
+        },
+        { submissionRoot }
+      )
+    const api = makeApi()
+    const recovered = makeApi()
+    try {
+      await api.runWithCallerContext(
+        createTaskCallerContext({ authenticatedLocalBearer: true }),
+        () =>
+          expect(
+            api.executeNotebook('runtime-choice-required', {
+              projectId: current.projectId,
+              sessionId: current.id,
+              branchId,
+              language: 'python',
+              code: 'print(42)'
+            })
+          ).rejects.toMatchObject({
+            code: 'notebook_runtime_selection_required',
+            message: expect.stringContaining('list_notebook_runtimes')
+          })
+      )
+      await recovered.runWithCallerContext(
+        createTaskCallerContext({ authenticatedLocalBearer: true }),
+        () =>
+          expect(
+            recovered.getNotebookRun({
+              projectId: current.projectId,
+              sessionId: current.id,
+              branchId,
+              requestId: 'runtime-choice-required'
+            })
+          ).resolves.toMatchObject({
+            requestId: 'runtime-choice-required',
+            status: 'failed',
+            code: 'notebook_execution_admission_failed',
+            reasonCode: 'notebook_runtime_selection_required',
+            next: { action: 'list_notebook_runtimes', arguments: { language: 'python' } }
+          })
+      )
+    } finally {
+      await Promise.all([api.dispose(), recovered.dispose()])
+      await rm(submissionRoot, { recursive: true, force: true })
+    }
+  })
+
   it('rechecks an accepted Notebook branch after the originating HTTP request closes', async () => {
     const current = session()
     const branchId = current.conversationGraph!.frames[0]!.activeBranchId

@@ -115,6 +115,11 @@ export type DirectNotebookExecutionStatus = Readonly<{
   status: 'starting' | 'waiting_for_user' | 'failed' | 'unconfirmed'
   interactionId?: string
   code?: 'notebook_review_declined' | 'notebook_execution_admission_failed'
+  reasonCode?: 'notebook_runtime_selection_required'
+  next?: {
+    action: 'list_notebook_runtimes'
+    arguments: { language: NotebookLanguage }
+  }
 }>
 
 export type NotebookBackgroundRunErrorDetail = Readonly<{

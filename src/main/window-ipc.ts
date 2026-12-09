@@ -1,5 +1,12 @@
-import { BrowserWindow, type IpcMainInvokeEvent, type WebContents } from 'electron'
+import {
+  BrowserWindow,
+  shell,
+  systemPreferences,
+  type IpcMainInvokeEvent,
+  type WebContents
+} from 'electron'
 
+import { isDictationWindow } from './dictation/windows'
 import { ipcMainHandle } from './ipc-handler-registry'
 
 import { WINDOW_CLOSE_CHANNEL } from '../shared/window-controls'
@@ -46,6 +53,31 @@ const registerWindowZoomIpcHandler = (deps: WindowIpcDeps = {}): void => {
     if (!webContents || webContents.getZoomFactor?.() === factor) return
     webContents.setZoomFactor(factor)
     repositionFindOverlay(webContents)
+  })
+}
+
+export function registerMicrophoneIpcHandlers(): void {
+  const requireDictationFrame = (event: IpcMainInvokeEvent): void => {
+    if (
+      process.platform !== 'darwin' ||
+      !isDictationWindow(event.sender) ||
+      !event.senderFrame ||
+      event.senderFrame !== event.sender.mainFrame
+    )
+      throw new Error('Microphone access requires the macOS dictation window.')
+  }
+  ipcMainHandle('window:microphone-access', async (event, request: unknown) => {
+    requireDictationFrame(event)
+    const status = systemPreferences.getMediaAccessStatus('microphone')
+    if (request !== true || status !== 'not-determined') return status
+    const granted = await systemPreferences.askForMediaAccess('microphone')
+    return granted ? 'granted' : systemPreferences.getMediaAccessStatus('microphone')
+  })
+  ipcMainHandle('window:open-microphone-settings', (event) => {
+    requireDictationFrame(event)
+    return shell.openExternal(
+      'x-apple.systempreferences:com.apple.preference.security?Privacy_Microphone'
+    )
   })
 }
 

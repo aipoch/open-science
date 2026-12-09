@@ -234,6 +234,7 @@
         "src/main/**/*path*.ts",
         "src/main/**/*acl*.ts",
         "src/main/research-video/export-electron.ts",
+        "src/main/dictation/decoder.ts",
         "packages/research-film/src/ffmpeg.ts",
         "src/main/window-shortcuts.ts",
         "src/main/acp/agent-process.ts",
@@ -286,6 +287,7 @@
         "packages/notebook-code-risk/src/index.ts",
         "src/main/notebook/runtime-service.ts",
         "src/main/web-service/task-notebook-readiness.ts",
+        "src/main/web-service/task-api.ts",
         "src/main/web-service/project-file-upload.ts",
         "src/main/notebook/memory-policy.ts",
         "src/main/notebook/memory-policy-platform.ts",
@@ -428,7 +430,8 @@
         "src/main/agent-framework/harness.ts",
         "src/main/harness-acp/tool-receipts.ts",
         "src/main/harness-acp/storage-cleanup.ts",
-        "src/main/web/invocation-store.ts"
+        "src/main/web/invocation-store.ts",
+        "src/main/web-service/http-server.ts"
       ],
       "capabilities": ["windows_sensitive"]
     },

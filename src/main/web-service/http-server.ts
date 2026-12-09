@@ -4,8 +4,9 @@ import { projectSessionEventPayload } from '../session-event-payload'
 import { RUNTIME_PAYLOAD_CAPABILITY } from '../../shared/runtime-payload-transfer'
 import { isProviderSetupAction } from '../../shared/bootstrap'
 import { runtimePayloadTransfers } from '../runtime-payload-transfers'
-import { createHash } from 'node:crypto'
-import { constants } from 'node:fs'
+import { execFile } from 'node:child_process'
+import { createHash, randomBytes } from 'node:crypto'
+import { constants, createReadStream } from 'node:fs'
 import { open, readFile, stat } from 'node:fs/promises'
 import { createServer, type IncomingMessage, type Server, type ServerResponse } from 'node:http'
 import { extname, isAbsolute, resolve, sep } from 'node:path'
@@ -88,7 +89,14 @@ import {
   projectPublicTaskProgressEvent,
   projectWebRendererEvent
 } from './application-event-projections'
-import { authenticateRequest, persistAuthCookie } from './auth'
+import {
+  authenticateRequest,
+  persistAuthCookie,
+  persistBrowserSession,
+  hasBrowserSession,
+  isLoopbackHost,
+  isAllowedOrigin
+} from './auth'
 import { InternalWebEventStream, serializeWebEventPayload } from './internal-web-event-stream'
 import { PublicTaskEventStream } from './public-task-event-stream'
 import { TaskApiError, type HeadlessTaskApi } from './task-api'
@@ -186,6 +194,7 @@ type WebServerOptions = {
   host: string
   port: number
   token: string
+  openLoginBrowser?: (url: string) => Promise<void>
   staticRoot: string
   applicationCommands: Pick<ApplicationCommandComposition, 'localWeb' | 'remoteWeb'>
   applicationEvents: ApplicationEventSource
@@ -216,6 +225,8 @@ type WebServerOptions = {
     Partial<
       Pick<
         HeadlessTaskApi,
+        | 'sessionFilm'
+        | 'supportsSessionFilms'
         | 'releaseRemoteClient'
         | 'supportsSubmissions'
         | 'supportsRunUploadInputs'
@@ -271,6 +282,9 @@ type WebServerOptions = {
         | 'startNotebookEnvironmentOperation'
         | 'getNotebookEnvironmentOperation'
         | 'cancelNotebookEnvironmentOperation'
+        | 'supportsNotebookProtectionSetup'
+        | 'startNotebookProtectionOperation'
+        | 'getNotebookProtectionOperation'
         | 'executeNotebook'
         | 'getNotebookRun'
         | 'installCli'
@@ -702,7 +716,8 @@ const readJsonBody = async (
 
 const taskErrorStatus = (error: TaskApiError): number => {
   if (error.code === 'task_relay_required' || error.code === 'task_delegation_required') return 403
-  if (error.code === 'notebook_setup_failed') return 503
+  if (error.code === 'notebook_setup_failed' || error.code === 'film_export_setup_required')
+    return 503
   if (error.code === 'submission_unavailable') return 503
   if (error.code === 'project_file_upload_failed') return 422
   if (
@@ -712,8 +727,11 @@ const taskErrorStatus = (error: TaskApiError): number => {
     error.code === 'question_already_answered' ||
     error.code === 'notebook_environment_operation_conflict' ||
     error.code === 'notebook_runtime_unavailable' ||
+    error.code === 'notebook_runtime_selection_required' ||
     error.code === 'notebook_continuation_expired' ||
     error.code === 'session_read_only' ||
+    error.code === 'film_busy' ||
+    error.code === 'film_generation_changed' ||
     error.code === 'session_branch_conflict' ||
     error.code === 'session_history_cursor_stale' ||
     error.code === 'notebook_run_cursor_stale' ||
@@ -1269,6 +1287,67 @@ const handleTaskApiRequest = async (
     }
     try {
       await waitUntilTasksReady?.()
+      const filmMatch =
+        /^\/api\/v1\/sessions\/([^/]+)\/film\/(generate|status|cancel|export)$/.exec(url.pathname)
+      if (
+        filmMatch &&
+        request.method === 'POST' &&
+        tasks.sessionFilm &&
+        tasks.supportsSessionFilms?.()
+      ) {
+        if (!localBearer) {
+          reply(403, {
+            error: { code: 'forbidden', message: 'Film requires local authentication.' }
+          })
+          return true
+        }
+        const input = await readJsonBody(
+          request,
+          response,
+          requestBodyBudgetRegistry,
+          requestBodyClientId
+        )
+        const controller = new AbortController()
+        const abort = (): void => controller.abort()
+        response.once('close', abort)
+        if (response.destroyed) abort()
+        // The final headers include a digest of the finished MP4. Keep HTTP clients
+        // waiting for those headers alive during long renders.
+        const processing =
+          filmMatch[2] === 'export'
+            ? setInterval(() => {
+                if (!response.destroyed && !response.headersSent) response.writeProcessing()
+              }, 30_000).unref()
+            : undefined
+        try {
+          const result = await tasks.sessionFilm(
+            decodeURIComponent(filmMatch[1]),
+            filmMatch[2] as import('./session-film').FilmAction,
+            input,
+            controller.signal
+          )
+          if ('dispose' in result) {
+            try {
+              response.writeHead(200, {
+                'Content-Type': result.contentType,
+                'Content-Length': result.size,
+                'X-Open-Science-Sha256': result.sha256,
+                'Content-Disposition': 'attachment',
+                'Cache-Control': 'no-store',
+                'Content-Security-Policy': 'sandbox',
+                'X-Content-Type-Options': 'nosniff'
+              })
+              await pipeline(createReadStream(result.path), response, { signal: controller.signal })
+            } finally {
+              await result.dispose()
+            }
+          } else reply(200, { data: result })
+        } finally {
+          clearInterval(processing)
+          response.off('close', abort)
+        }
+        return true
+      }
       const computeHostMatch = url.pathname.match(
         /^\/api\/v1\/compute\/hosts(?:\/([^/]+)\/test|\/([^/]+))?$/
       )
@@ -1436,6 +1515,43 @@ const handleTaskApiRequest = async (
             requestBodyClientId
           )
           reply(200, { data: await tasks.configureNotebookRuntime(body) })
+          return true
+        }
+      }
+      const protectionOperation = url.pathname.match(
+        /^\/api\/v1\/notebook-network-protection\/operations\/([A-Za-z0-9_-]{1,128})$/
+      )
+      if (protectionOperation && tasks.supportsNotebookProtectionSetup?.()) {
+        if (!localBearer || externalAuthorization) {
+          reply(403, {
+            error: {
+              code: 'access_denied',
+              message: 'Notebook protection setup requires a local CLI or MCP connection.'
+            }
+          })
+          return true
+        }
+        const operationId = protectionOperation[1]
+        if (request.method === 'PUT' && tasks.startNotebookProtectionOperation) {
+          const body = await readJsonBody(
+            request,
+            response,
+            requestBodyBudgetRegistry,
+            requestBodyClientId
+          )
+          if (
+            (body as { confirm?: unknown } | null)?.confirm !== true ||
+            Object.keys(body as object).length !== 1
+          )
+            throw new TaskApiError(
+              'invalid_request',
+              'Confirm the requested Windows Notebook protection setup.'
+            )
+          reply(202, { data: await tasks.startNotebookProtectionOperation(operationId) })
+          return true
+        }
+        if (request.method === 'GET' && tasks.getNotebookProtectionOperation) {
+          reply(200, { data: tasks.getNotebookProtectionOperation(operationId) })
           return true
         }
       }
@@ -2486,6 +2602,20 @@ const serveStatic = async (
 }
 
 const startWebHttpServer = async (options: WebServerOptions): Promise<RunningWebServer> => {
+  const browserSession = randomBytes(32).toString('base64url')
+  let pendingLogin: { ticket: string; expires: number } | undefined
+  const openLoginBrowser =
+    options.openLoginBrowser ??
+    (async (url: string) => {
+      const [program, args]: [string, string[]] =
+        process.platform === 'darwin'
+          ? ['open', [url]]
+          : process.platform === 'win32'
+            ? ['rundll32.exe', ['url.dll,FileProtocolHandler', url]]
+            : ['xdg-open', [url]]
+      await promisify(execFile)(program, args, { timeout: 8000, windowsHide: true })
+    })
+
   const readPackedAsset = createPackedWebAssetReader(options.staticRoot)
   const sockets = new Set<WebSocket>()
   const outboundBudget = createWebSocketFrameBudget()
@@ -2577,6 +2707,31 @@ const startWebHttpServer = async (options: WebServerOptions): Promise<RunningWeb
         }
       }
       const url = new URL(request.url ?? '/', `http://${request.headers.host ?? '127.0.0.1'}`)
+      if (
+        request.method === 'GET' &&
+        url.pathname === '/browser-login' &&
+        request.socket.localAddress === options.host &&
+        isLoopbackHost(request.headers.host) &&
+        isAllowedOrigin(request)
+      ) {
+        if (
+          !pendingLogin ||
+          pendingLogin.expires <= Date.now() ||
+          url.searchParams.get('ticket') !== pendingLogin.ticket
+        ) {
+          json(response, 403, { error: 'Browser login has expired.' })
+          return
+        }
+        pendingLogin = undefined
+        persistBrowserSession(response, options.token, browserSession)
+        response.writeHead(302, {
+          location: '/',
+          'cache-control': 'no-store',
+          'referrer-policy': 'no-referrer'
+        })
+        response.end()
+        return
+      }
       const auth =
         request.socket.localAddress === options.host
           ? authenticateRequest(request, url, options.token)
@@ -2594,6 +2749,24 @@ const startWebHttpServer = async (options: WebServerOptions): Promise<RunningWeb
       if (!authorized || (externalAuthorization && !externalAuthorization.isCurrent())) {
         response.writeHead(401, { 'content-type': 'text/plain; charset=utf-8' })
         response.end('Unauthorized')
+        return
+      }
+      if (url.pathname === '/api/open-local-browser' && request.method === 'POST') {
+        if (!auth.localBearer) {
+          json(response, 403, { error: 'Local launcher authorization required.' })
+          return
+        }
+        const ticket = randomBytes(32).toString('base64url')
+        pendingLogin = { ticket, expires: Date.now() + 60_000 }
+        try {
+          await openLoginBrowser(
+            `http://127.0.0.1:${request.socket.localPort}/browser-login?ticket=${ticket}`
+          )
+          json(response, 200, { opened: true })
+        } catch {
+          if (pendingLogin?.ticket === ticket) pendingLogin = undefined
+          json(response, 503, { error: 'Could not open the local browser.' })
+        }
         return
       }
       if (externalAuthorization) replayFloorFor(externalAuthorization.principalId)
@@ -2658,6 +2831,9 @@ const startWebHttpServer = async (options: WebServerOptions): Promise<RunningWeb
               ? [
                   'permission-prompts-none',
                   'task-artifacts',
+                  ...(auth.localBearer && options.tasks.supportsSessionFilms?.()
+                    ? ['session-films']
+                    : []),
                   ...(auth.localBearer &&
                   options.tasks.listInteractions &&
                   options.tasks.getInteraction &&
@@ -2714,6 +2890,9 @@ const startWebHttpServer = async (options: WebServerOptions): Promise<RunningWeb
                     : []),
                   ...(auth.localBearer && options.tasks.supportsNotebookRuntimeSelection?.()
                     ? ['notebook-runtime-selection']
+                    : []),
+                  ...(auth.localBearer && options.tasks.supportsNotebookProtectionSetup?.()
+                    ? ['notebook-network-protection-setup']
                     : []),
                   ...(!externalAuthorization &&
                   options.tasks.supportsNotebookEnvironmentOperations?.()
@@ -3014,14 +3193,23 @@ const startWebHttpServer = async (options: WebServerOptions): Promise<RunningWeb
                   (channel === 'sessions:import-package' ||
                     channel === 'sessions:package-operation')
                     ? ['import-local-package-path']
-                    : [],
+                    : auth.ok &&
+                        channel === 'literature:search-source' &&
+                        hasBrowserSession(request, browserSession)
+                      ? ['manual-literature-search']
+                      : [],
                 ...(externalAuthorization
                   ? {
                       location: 'remote' as const,
-                      authorities:
-                        externalAuthorization.kind === 'authorized-pairing-manager'
+                      authorities: [
+                        ...(externalAuthorization.kind === 'authorized-pairing-manager'
                           ? (['manage-remote-pairing'] as const)
-                          : [],
+                          : []),
+                        ...(channel === 'literature:search-source' &&
+                        externalAuthorization.pairedBrowser
+                          ? (['manual-literature-search'] as const)
+                          : [])
+                      ],
                       isAuthorizationCurrent: externalAuthorization.isCurrent
                     }
                   : {})

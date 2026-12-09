@@ -1,4 +1,5 @@
 import type {
+  MicrophoneAccess,
   CloseConfirmDismissal,
   CloseConfirmRequest,
   CloseConfirmResponse,
@@ -56,6 +57,16 @@ export const contracts = {
     optionalMember: true
   }),
   'window.close': callable<() => Promise<void>>()('window', ['window:close', MAPPED_NATIVE]),
+  'window.microphoneAccess': callable<(request: boolean) => Promise<MicrophoneAccess>>()(
+    'window',
+    ['window:microphone-access', ELECTRON],
+    { optionalMember: true }
+  ),
+  'window.openMicrophoneSettings': callable<() => Promise<void>>()(
+    'window',
+    ['window:open-microphone-settings', ELECTRON],
+    { optionalMember: true }
+  ),
   'window.isFullScreen': callable<() => Promise<boolean>>()(
     'window',
     ['window:is-full-screen', ELECTRON],

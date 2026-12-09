@@ -596,7 +596,7 @@ test('keeps the download accessible from project navigation and cancels through 
 test('home navigation has two capsule targets beside the shared scrolling content', async ({
   page
 }, info) => {
-  await page.setViewportSize({ width: 1760, height: 900 })
+  await page.setViewportSize({ width: 1760, height: 440 })
   await page.goto('/home-use-cases.html?long&updates')
   const gallery = page.getByRole('region', { name: 'Use Cases' })
   const jump = page
@@ -655,8 +655,9 @@ test('home navigation has two capsule targets beside the shared scrolling conten
   const headerBefore = await header.boundingBox()
   const updatesBefore = await updates.boundingBox()
   const projectsBefore = await page.getByRole('region', { name: 'Projects' }).boundingBox()
-  await page.mouse.move(500, 650)
-  await page.mouse.wheel(0, 300)
+  // Wheel over the outer viewport, clear of the independently scrolling project list.
+  await page.mouse.move(scrollBounds.x + 1, scrollBounds.y + scrollBounds.height / 2)
+  await page.mouse.wheel(0, projectBounds.y - scrollBounds.y + 16)
   await expect.poll(() => scroller.evaluate((element) => element.scrollTop)).toBeGreaterThan(100)
   expect(await header.boundingBox()).toEqual(headerBefore)
   const projectHeading = page
@@ -719,7 +720,7 @@ test('home navigation has two capsule targets beside the shared scrolling conten
 })
 
 test('home navigation gallery target is keyboard operable', async ({ page }) => {
-  await page.setViewportSize({ width: 1760, height: 900 })
+  await page.setViewportSize({ width: 1760, height: 440 })
   await page.goto('/home-use-cases.html?long&updates')
   const gallery = page.getByRole('region', { name: 'Use Cases', exact: true })
   const jump = page

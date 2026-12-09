@@ -210,6 +210,8 @@ const agentPackageFailureSchema = z.enum([
   'export-review-expired',
   'export-receipt-unconfirmed',
   'invalid-archive',
+  'invalid-member-name',
+  'ro-crate-mismatch',
   'source-unavailable',
   'requires-update',
   'import-unconfirmed',

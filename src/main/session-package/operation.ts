@@ -65,7 +65,8 @@ export class SessionPackageOperation {
     await this.completion
   }
   constructor(
-    private readonly changed: (snapshot: PackageOperationSnapshot) => void = () => undefined
+    private readonly changed: (snapshot: PackageOperationSnapshot) => void = () => undefined,
+    private readonly persistImport?: (snapshot: PackageOperationSnapshot) => Promise<void>
   ) {}
 
   get snapshot(): PackageOperationSnapshot | null {
@@ -609,7 +610,9 @@ export class SessionPackageOperation {
     try {
       await work(this.controller.signal)
       this.diagnostic.complete({ cleanupPending: false })
-      this.current = { ...previous, cleanupPending: false }
+      const cleaned = { ...previous, cleanupPending: false }
+      if (previous.kind === 'import' && previous.agent) await this.persistImport?.(cleaned)
+      this.current = cleaned
     } catch (error) {
       if (this.controller.signal.aborted) this.diagnostic.cancel({ cleanupPending: true })
       else this.diagnostic.fail(error, { cleanupPending: true })
@@ -665,8 +668,10 @@ export class SessionPackageOperation {
     }
     this.diagnostic = startDiagnosticOperation(createLogger('session-package'), {
       operation: `session-package.${kind}`,
-      operationId: this.current.id
+      operationId: this.current.id,
+      ...(agent?.correlationId ? { fields: { correlationId: agent.correlationId } } : {})
     })
+    if (kind === 'import' && agent) await this.persistImport?.(this.current)
     this.publish()
     let settled!: () => void
     this.completion = new Promise<void>((resolve) => {
@@ -676,7 +681,7 @@ export class SessionPackageOperation {
       const result = await (kind === 'export' || kind === 'fork'
         ? withImageTaskSnapshot(() => work(controller.signal))
         : work(controller.signal))
-      this.current = {
+      const completed: PackageOperationSnapshot = {
         ...this.current!,
         state: 'succeeded',
         packageAttachmentDraft: undefined,
@@ -685,13 +690,15 @@ export class SessionPackageOperation {
         sessionTitle: undefined,
         importPreview: undefined
       }
+      if (kind === 'import' && agent) await this.persistImport?.(completed)
+      this.current = completed
       this.diagnostic.complete(this.diagnosticFields())
       return result
     } catch (error) {
       const sensitiveContent = this.current?.sensitiveContent
       // A cancelled transfer can still own a durable import that must remain retryable.
       const recoveryRequired = this.current?.result?.recovery || requiresRecovery?.()
-      this.current = {
+      const failed: PackageOperationSnapshot = {
         ...this.current!,
         state: controller.signal.aborted && !recoveryRequired ? 'cancelled' : 'failed',
         packageAttachmentDraft: undefined,
@@ -712,6 +719,8 @@ export class SessionPackageOperation {
           : {}),
         ...(sensitiveContent ? { sensitiveContent } : {})
       }
+      if (kind === 'import' && agent) await this.persistImport?.(failed)
+      this.current = failed
       if (controller.signal.aborted) this.diagnostic.cancel(this.diagnosticFields())
       else this.diagnostic.fail(error, this.diagnosticFields())
       throw error

@@ -108,6 +108,64 @@ const authorizedExternalAccess = (
   principalId,
   isCurrent: () => true
 })
+
+it('admits confirmed Notebook protection setup only from an authenticated local CLI or MCP', async () => {
+  const staticRoot = await mkdtemp(join(tmpdir(), 'osci-protection-http-'))
+  roots.push(staticRoot)
+  const operationId = 'native-protection-1'
+  const operation = { operationId, status: 'preparing' } as const
+  const start = vi.fn(() => operation)
+  const server = await startTestWebHttpServer({
+    host: '127.0.0.1',
+    port: 0,
+    token: 'test-token',
+    staticRoot,
+    rpc: { channels: () => [], invoke: async () => undefined },
+    tasks: {
+      runWithCallerContext,
+      subscribeProgress: () => () => undefined,
+      supportsNotebookProtectionSetup: () => true,
+      startNotebookProtectionOperation: start,
+      getNotebookProtectionOperation: () => operation
+    } as never,
+    bootstrap: {
+      appName: 'Open-Science',
+      appVersion: '0.0.0',
+      configRoot: '/fake/root',
+      platform: 'win32',
+      versions: { electron: '1', chrome: '1', node: '1' }
+    }
+  })
+  servers.push(server)
+  const base = `http://127.0.0.1:${server.port}`
+  const url = `${base}/api/v1/notebook-network-protection/operations/${operationId}`
+  const bearer = { authorization: 'Bearer test-token', 'content-type': 'application/json' }
+  const login = await fetch(`${base}/?token=test-token`, { redirect: 'manual' })
+  const cookie = login.headers.get('set-cookie')!.split(';', 1)[0]
+  const denied = await fetch(url, {
+    method: 'PUT',
+    headers: { cookie, 'content-type': 'application/json' },
+    body: JSON.stringify({ confirm: true })
+  })
+  expect(denied.status).toBe(403)
+  const unconfirmed = await fetch(url, { method: 'PUT', headers: bearer, body: '{}' })
+  expect(unconfirmed.status).toBe(400)
+  expect(start).not.toHaveBeenCalled()
+  const accepted = await fetch(url, {
+    method: 'PUT',
+    headers: bearer,
+    body: JSON.stringify({ confirm: true })
+  })
+  expect(accepted.status).toBe(202)
+  expect(await accepted.json()).toEqual({ data: operation })
+  expect(start).toHaveBeenCalledOnce()
+  expect(start).toHaveBeenCalledWith(operationId)
+  expect(await (await fetch(url, { headers: bearer })).json()).toEqual({ data: operation })
+  expect(await (await fetch(`${base}/api/bootstrap`, { headers: bearer })).json()).toMatchObject({
+    taskCapabilities: expect.arrayContaining(['notebook-network-protection-setup'])
+  })
+})
+
 const accessOnlyExternalAccess = (
   principalId = 'one-time-session'
 ): ExternalWebAccessAuthorization => ({
@@ -3643,6 +3701,77 @@ describe('startWebHttpServer', () => {
     }
   )
 
+  it('grants manual source search to launched and paired browsers while preserving the RPC credential boundary', async () => {
+    const channel = 'literature:search-source'
+    const openLoginBrowser = vi.fn<(url: string) => Promise<void>>().mockResolvedValue(undefined)
+    const invoke = vi.fn().mockResolvedValue({})
+    const authorizeHttp = vi
+      .fn()
+      .mockResolvedValueOnce(accessOnlyExternalAccess())
+      .mockResolvedValue({ ...accessOnlyExternalAccess(), pairedBrowser: true })
+    const server = await startTestWebHttpServer({
+      host: '127.0.0.1',
+      port: 0,
+      token: 'local-token',
+      openLoginBrowser,
+      staticRoot: '/unused',
+      rpc: { channels: () => [channel], invoke },
+      externalAccess: { authorizeHttp, authorizeWebSocket: async () => undefined },
+      bootstrap: {
+        appName: 'Open-Science',
+        appVersion: 'test',
+        configRoot: '/fake/root',
+        platform: 'test',
+        versions: { node: 'test' }
+      }
+    })
+    servers.push(server)
+    const base = `http://127.0.0.1:${server.port}`
+    const launch = await fetch(base + '/api/open-local-browser', {
+      method: 'POST',
+      headers: { authorization: 'Bearer local-token' }
+    })
+    expect(await launch.json()).toEqual({ opened: true })
+    const ticketUrl = openLoginBrowser.mock.calls[0][0]
+    const login = await fetch(ticketUrl, { redirect: 'manual' })
+    expect(login.status).toBe(302)
+    expect(login.headers.get('location')).toBe('/')
+    expect(login.headers.getSetCookie()).toContainEqual(
+      expect.stringContaining('Path=/rpc/' + encodeURIComponent(channel))
+    )
+    const cookie = login.headers
+      .getSetCookie()
+      .map((value) => value.split(';')[0])
+      .join('; ')
+    expect((await fetch(ticketUrl, { redirect: 'manual' })).status).toBe(403)
+    for (const [headers, authorities] of [
+      [{ authorization: 'Bearer local-token' }, []],
+      [{ cookie: 'open_science_web_token=local-token' }, []],
+      [{ cookie }, ['manual-literature-search']],
+      [{ authorization: 'Bearer local-token', cookie }, []],
+      [{}, []],
+      [{}, ['manual-literature-search']]
+    ] as const) {
+      const response = await fetch(
+        `http://127.0.0.1:${server.port}/rpc/${encodeURIComponent(channel)}`,
+        {
+          method: 'POST',
+          headers: { 'content-type': 'application/json', ...headers },
+          body: JSON.stringify({
+            protocolVersion: WEB_RPC_PROTOCOL_VERSION,
+            args: [{ source: 'pubmed', query: 'sleep' }]
+          })
+        }
+      )
+      expect(response.status).toBe(200)
+      expect(invoke).toHaveBeenLastCalledWith(
+        channel,
+        expect.objectContaining({ authorities }),
+        expect.any(Array)
+      )
+    }
+  })
+
   it('keeps host-management RPC local while preserving the local Web client', async () => {
     const staticRoot = await mkdtemp(join(tmpdir(), 'open-science-web-static-'))
     roots.push(staticRoot)
@@ -5840,6 +5969,56 @@ describe('Web preview reconnect owner contract', () => {
       for (const socket of sockets) socket.close()
     }
   })
+})
+
+it('requires a local bearer for Session Film automation and capability discovery', async () => {
+  const tasks = new HeadlessTaskApi({
+    commands: { commandNames: () => [], invoke: async () => undefined },
+    agent: {} as never
+  })
+  vi.spyOn(tasks, 'supportsSessionFilms').mockReturnValue(true)
+  const call = vi.spyOn(tasks, 'sessionFilm').mockResolvedValue({ projectId: 'p', sessionId: 's' })
+  try {
+    const server = await startTestWebHttpServer({
+      host: '127.0.0.1',
+      port: 0,
+      token: 'test-token',
+      staticRoot: '/unused',
+      tasks,
+      rpc: { channels: () => [], invoke: async () => undefined },
+      externalAccess: {
+        authorizeHttp: async () => accessOnlyExternalAccess(),
+        authorizeWebSocket: async () => undefined
+      },
+      bootstrap: {
+        appName: 'Open-Science',
+        appVersion: 'test',
+        configRoot: '/unused',
+        platform: 'test',
+        versions: { node: 'test' }
+      }
+    })
+    servers.push(server)
+    const base = `http://127.0.0.1:${server.port}`
+    const headers = { authorization: 'Bearer test-token' }
+    expect(
+      (await (await fetch(base + '/api/bootstrap')).json()).taskCapabilities ?? []
+    ).not.toContain('session-films')
+    expect(
+      (await (await fetch(base + '/api/bootstrap', { headers })).json()).taskCapabilities
+    ).toContain('session-films')
+    for (const action of ['generate', 'status', 'cancel', 'export']) {
+      const blocked = await fetch(base + '/api/v1/sessions/s/film/' + action, { method: 'POST' })
+      expect(blocked.status).toBe(403)
+    }
+    expect(call).not.toHaveBeenCalled()
+    expect(
+      (await fetch(base + '/api/v1/sessions/s/film/status', { method: 'POST', headers })).status
+    ).toBe(200)
+    expect(call).toHaveBeenCalledOnce()
+  } finally {
+    await tasks.dispose()
+  }
 })
 
 it('distinguishes Notebook state conflicts from missing branches and Runs over HTTP', async () => {

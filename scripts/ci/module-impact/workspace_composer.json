@@ -1,5 +1,7 @@
 {
   "ownerPaths": [
+    "src/renderer/src/components/dictation-language-select.tsx",
+    "src/renderer/src/lib/dictation-language.ts",
     "src/renderer/src/pages/workspace/composer/ArtifactMentionPopup.render.test.tsx",
     "src/renderer/src/pages/workspace/composer/ArtifactMentionPopup.tsx",
     "src/renderer/src/pages/workspace/composer/ComposerEditor.interaction.test.tsx",
@@ -16,7 +18,11 @@
     "src/renderer/src/pages/workspace/composer/useMentionTrigger.test.ts",
     "src/renderer/src/pages/workspace/composer/useMentionTrigger.ts",
     "src/renderer/src/pages/workspace/composer/use-prompt-optimization.ts",
-    "src/renderer/src/pages/workspace/composer/use-prompt-optimization.test.tsx"
+    "src/renderer/src/pages/workspace/composer/use-prompt-optimization.test.tsx",
+    "src/renderer/src/pages/workspace/dictation/capture.ts",
+    "src/renderer/src/pages/workspace/dictation/draft-delivery.ts",
+    "src/renderer/src/pages/workspace/dictation/rolling-preview.ts",
+    "src/renderer/src/pages/workspace/dictation/pcm-capture.worklet.js"
   ],
   "interfacePaths": [
     "src/renderer/src/pages/workspace/composer/ComposerEditor.tsx",

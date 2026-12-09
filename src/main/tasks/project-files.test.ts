@@ -1,3 +1,4 @@
+import { createHash } from 'node:crypto'
 import { describe, expect, it } from 'vitest'
 import { readProjectFile, MAX_PROJECT_FILE_READ_BYTES } from './project-files'
 
@@ -59,6 +60,51 @@ describe('readProjectFile', () => {
       encoding: 'utf8',
       truncated: false,
       returnedBytes: 8
+    })
+  })
+
+  it('reads the selected identity when two Project files share a name', async () => {
+    const selectedContent = new TextEncoder().encode('second file')
+    const selectedChecksum = createHash('sha256').update(selectedContent).digest('hex')
+    const openVersion = async (
+      request: { fileId: string },
+      versionId: string
+    ): Promise<FileLease> => {
+      expect(request.fileId).toBe('file-2')
+      expect(versionId).toBe('version-2')
+      return lease(selectedContent, {
+        logicalFile: {
+          ...lease(selectedContent).logicalFile,
+          id: 'file-2',
+          displayName: 'notes.txt'
+        },
+        version: {
+          ...lease(selectedContent).version,
+          id: 'version-2',
+          fileId: 'file-2',
+          filename: 'notes.txt',
+          originalFilename: 'notes.txt',
+          checksum: selectedChecksum
+        }
+      })
+    }
+
+    await expect(
+      readProjectFile(
+        { openVersion },
+        {
+          projectId: 'project-1',
+          source: 'upload',
+          sourceFileId: 'file-2',
+          sourceVersionId: 'version-2'
+        }
+      )
+    ).resolves.toMatchObject({
+      sourceFileId: 'file-2',
+      sourceVersionId: 'version-2',
+      name: 'notes.txt',
+      checksum: selectedChecksum,
+      content: 'second file'
     })
   })
 

@@ -442,6 +442,7 @@ describe('LiteratureLibraryPage', () => {
         platform: 'darwin',
         saveBlobFile,
         literature: {
+          searchSource: vi.fn(),
           overviewBatch: vi.fn().mockResolvedValue(null),
           studySnapshot: vi.fn(async (request: { expectedSourceKey: string }) => ({
             sourceKey: request.expectedSourceKey,
@@ -4612,7 +4613,7 @@ describe('LiteratureLibraryPage', () => {
       finishRead('@article{x,title={Example}}')
     })
     expect(within(screen.getByRole('dialog')).getByText('Retrieval research')).not.toBeNull()
-    fireEvent.click(screen.getByRole('button', { name: 'Import references' }))
+    fireEvent.click(screen.getByRole('button', { name: 'Import selected' }))
     await waitFor(() =>
       expect(transact).toHaveBeenCalledWith(
         expect.objectContaining({
@@ -4635,7 +4636,7 @@ describe('LiteratureLibraryPage', () => {
       fireEvent.click(screen.getByRole('button', { name: 'Retrieval research' }))
       fireEvent.change(screen.getByLabelText('Import references'), { target: { files: [file] } })
       const dialog = await screen.findByRole('dialog')
-      const submit = await within(dialog).findByRole('button', { name: 'Import references' })
+      const submit = await within(dialog).findByRole('button', { name: 'Import selected' })
       await waitFor(() => expect(submit).toHaveProperty('disabled', false))
       fireEvent.click(submit)
       await waitFor(() => expect(transact).toHaveBeenCalledTimes(1))
@@ -4754,7 +4755,7 @@ describe('LiteratureLibraryPage', () => {
     Object.defineProperty(file, 'text', { value: async () => content })
     fireEvent.change(screen.getByLabelText('Import references'), { target: { files: [file] } })
     const dialog = await screen.findByRole('dialog')
-    const submit = await within(dialog).findByRole('button', { name: 'Import references' })
+    const submit = await within(dialog).findByRole('button', { name: 'Import selected' })
     await waitFor(() => expect(submit).toHaveProperty('disabled', false))
     fireEvent.click(submit)
     await waitFor(() => expect(transact).toHaveBeenCalledTimes(2))
@@ -4787,7 +4788,7 @@ describe('LiteratureLibraryPage', () => {
     expect(within(dialog).getByText('Created').parentElement?.textContent).toBe('201Created')
     expect(within(dialog).getByText('Failed').parentElement?.textContent).toBe('0Failed')
     await waitFor(() => expect(done).toHaveProperty('disabled', false))
-    expect(within(dialog).queryByRole('button', { name: 'Import references' })).toBeNull()
+    expect(within(dialog).queryByRole('button', { name: 'Import selected' })).toBeNull()
     expect(importRecords.mock.calls.filter(([request]) => request.mode === 'commit')).toEqual([
       [{ mode: 'commit', content }]
     ])
@@ -9175,6 +9176,7 @@ describe('LiteratureLibraryPage', () => {
     const file = new File([content], 'references.bib')
     Object.defineProperty(file, 'text', { value: vi.fn().mockResolvedValue(content) })
     fireEvent.change(screen.getByLabelText('Import references'), { target: { files: [file] } })
+    fireEvent.click(await screen.findByText('Import settings'))
     const select = await screen.findByRole('combobox', { name: 'When identifiers match' })
     const dialog = screen.getByRole('dialog')
     const overlay = dialog.previousElementSibling!
@@ -9193,7 +9195,7 @@ describe('LiteratureLibraryPage', () => {
     fireEvent.click(select)
     fireEvent.click(await screen.findByRole('option', { name: label }))
     expect(screen.getByRole('dialog')).not.toBeNull()
-    fireEvent.click(screen.getByRole('button', { name: 'Import references' }))
+    fireEvent.click(screen.getByRole('button', { name: 'Import selected' }))
     await waitFor(() =>
       expect(importRecords).toHaveBeenCalledWith({ mode: 'commit', content, duplicatePolicy })
     )
@@ -9237,10 +9239,10 @@ describe('LiteratureLibraryPage', () => {
     Object.defineProperty(file, 'text', { value: async () => 'reference' })
     fireEvent.change(screen.getByLabelText('Import references'), { target: { files: [file] } })
     await screen.findByRole('dialog')
-    fireEvent.click(await screen.findByRole('button', { name: 'Import references' }))
+    fireEvent.click(await screen.findByRole('button', { name: 'Import selected' }))
     expect(await screen.findByText('Library reference: New matching reference')).not.toBeNull()
     expect(
-      (screen.getByRole('button', { name: 'Import references' }) as HTMLButtonElement).disabled
+      (screen.getByRole('button', { name: 'Import selected' }) as HTMLButtonElement).disabled
     ).toBe(true)
     expect(importRecords.mock.calls.map(([request]) => request.mode)).toEqual([
       'preview',
@@ -9288,7 +9290,7 @@ describe('LiteratureLibraryPage', () => {
     Object.defineProperty(file, 'text', { value: async () => content })
     fireEvent.change(screen.getByLabelText('Import references'), { target: { files: [file] } })
     const submit = (await screen.findByRole('button', {
-      name: 'Import references'
+      name: 'Import selected'
     })) as HTMLButtonElement
     expect(submit.disabled).toBe(true)
     fireEvent.click(screen.getByRole('button', { name: 'Exclude conflicting references' }))
@@ -9343,7 +9345,7 @@ describe('LiteratureLibraryPage', () => {
     expect(await screen.findByRole('dialog')).not.toBeNull()
     expect(screen.getByText('Corrective Retrieval Augmented Generation')).not.toBeNull()
 
-    fireEvent.click(screen.getByRole('button', { name: 'Import references' }))
+    fireEvent.click(screen.getByRole('button', { name: 'Import selected' }))
     await waitFor(() => expect(importRecords).toHaveBeenCalledWith({ mode: 'commit', content }))
     expect(await screen.findByText('Created')).not.toBeNull()
     expect(screen.getByText('Reused')).not.toBeNull()
@@ -9371,7 +9373,7 @@ describe('LiteratureLibraryPage', () => {
       target: { files: [file] }
     })
     await screen.findByRole('dialog')
-    fireEvent.click(screen.getByRole('button', { name: 'Import references' }))
+    fireEvent.click(screen.getByRole('button', { name: 'Import selected' }))
 
     await waitFor(() =>
       expect(transact).toHaveBeenCalledWith({
@@ -9457,7 +9459,7 @@ describe('LiteratureLibraryPage', () => {
     expect(
       await screen.findByText('Only the first 1,000 references will be imported.')
     ).not.toBeNull()
-    fireEvent.click(screen.getByRole('button', { name: 'Import references' }))
+    fireEvent.click(screen.getByRole('button', { name: 'Import selected' }))
     expect(await screen.findByText('Created')).not.toBeNull()
     expect(screen.getByText('Skipped').parentElement?.textContent).toContain('1001Skipped')
 
@@ -9482,12 +9484,12 @@ describe('LiteratureLibraryPage', () => {
       value: vi.fn().mockResolvedValue('@article{example, title={Example}}')
     })
     fireEvent.change(screen.getByLabelText('Import references'), { target: { files: [file] } })
-    fireEvent.click(await screen.findByRole('button', { name: 'Import references' }))
+    fireEvent.click(await screen.findByRole('button', { name: 'Import selected' }))
     expect((await screen.findByRole('alert')).textContent).toContain('References were saved')
     expect(screen.getByText('Created').parentElement?.textContent).toBe('1Created')
     expect(screen.getByText('Failed').parentElement?.textContent).toBe('0Failed')
     expect(screen.getByRole('button', { name: 'Done' })).not.toBeNull()
-    expect(screen.queryByRole('button', { name: 'Import references' })).toBeNull()
+    expect(screen.queryByRole('button', { name: 'Import selected' })).toBeNull()
   })
 
   it('accepts a 21 MB PubMed NBIB file and delegates record limits to the parser', async () => {
@@ -9625,7 +9627,7 @@ describe('LiteratureLibraryPage', () => {
     expect(screen.getByText('Invalid BibTeX')).not.toBeNull()
     expect(screen.getByText('Invalid')).not.toBeNull()
     expect(
-      (screen.getByRole('button', { name: 'Import references' }) as HTMLButtonElement).disabled
+      (screen.getByRole('button', { name: 'Import selected' }) as HTMLButtonElement).disabled
     ).toBe(true)
   })
 
@@ -9666,14 +9668,14 @@ describe('LiteratureLibraryPage', () => {
     fireEvent.change(screen.getByLabelText('Import references'), {
       target: { files: [file] }
     })
-    fireEvent.click(await screen.findByRole('button', { name: 'Import references' }))
+    fireEvent.click(await screen.findByRole('button', { name: 'Import selected' }))
 
     expect((await screen.findByRole('alert')).textContent).toBe(
       'Reference import failed. Please try again.'
     )
     expect(screen.getByText('Failed').parentElement?.textContent).toBe('1Failed')
     expect(
-      (screen.getByRole('button', { name: 'Import references' }) as HTMLButtonElement).disabled
+      (screen.getByRole('button', { name: 'Import selected' }) as HTMLButtonElement).disabled
     ).toBe(false)
   })
 
@@ -11764,7 +11766,7 @@ describe('LiteratureLibraryPage', () => {
       fireEvent.change(screen.getByLabelText('DOI, arXiv, PMID, PMCID or links'), {
         target: { value: '10.1234/paper\nPMID:35486828' }
       })
-      fireEvent.click(screen.getByRole('button', { name: 'Find reference' }))
+      fireEvent.click(screen.getByRole('button', { name: 'Find references' }))
       fireEvent.click(await screen.findByRole('button', { name: 'Review references' }))
       await waitFor(() => expect(importRecords).toHaveBeenCalledTimes(1))
       fireEvent.click(screen.getByRole('button', { name: 'Cancel' }))
@@ -11786,6 +11788,98 @@ describe('LiteratureLibraryPage', () => {
     }
   )
 
+  it('returns to Add without reloading the library after cancelling a read-only database search', async () => {
+    render(<LiteratureLibraryPage />)
+    fireEvent.click(screen.getByRole('button', { name: 'All references' }))
+    const add = screen.getByRole('button', { name: 'Add' })
+    await openMenu(add)
+    fireEvent.click(screen.getByRole('menuitem', { name: 'Search databases and import' }))
+    const cancel = within(await screen.findByRole('dialog')).getByText('Close', {
+      selector: 'button'
+    })
+    const callsBeforeClose = search.mock.calls.length
+    fireEvent.click(cancel)
+    await waitFor(() => expect(document.activeElement).toBe(add))
+    expect(search.mock.calls).toHaveLength(callsBeforeClose)
+  })
+
+  it.each([
+    { createdCount: 1, reusedCount: 0, notice: '1 reference imported' },
+    {
+      createdCount: 1,
+      reusedCount: 0,
+      target: 'Retrieval research',
+      notice: '1 reference imported · Destination: Retrieval research'
+    },
+    {
+      createdCount: 0,
+      reusedCount: 1,
+      notice: '0 references imported · 1 existing reference reused'
+    }
+  ])(
+    'searches databases from Add and reports the write receipt: $notice',
+    async ({ createdCount, reusedCount, notice, target }) => {
+      const defaultImport = importRecords.getMockImplementation()!
+      importRecords.mockImplementation(async (request) => {
+        const result = await defaultImport(request)
+        return request.mode === 'commit'
+          ? { ...result, imported: { itemIds: [libraryItem.id], createdCount, reusedCount } }
+          : result
+      })
+      window.api.literature.searchSource = vi.fn().mockResolvedValue({
+        source: 'pubmed',
+        query: 'retrieval',
+        total: 1,
+        searchableTotal: 1,
+        offset: 0,
+        nextOffset: null,
+        items: [libraryItem.item],
+        omittedPmids: []
+      })
+      render(<LiteratureLibraryPage />)
+      fireEvent.click(screen.getByRole('button', { name: 'All references' }))
+      const add = screen.getByRole('button', { name: 'Add' })
+      await openMenu(add)
+      fireEvent.click(screen.getByRole('menuitem', { name: 'Search databases and import' }))
+      fireEvent.change(screen.getByLabelText('Search query'), { target: { value: 'retrieval' } })
+      fireEvent.click(screen.getByRole('button', { name: 'Search' }))
+      const checkbox = await screen.findByRole('checkbox', { name: libraryItem.item.title })
+      expect(screen.getAllByRole('dialog')).toHaveLength(1)
+      fireEvent.click(checkbox)
+      if (target) {
+        const dialog = screen.getByRole('dialog')
+        await openMenu(within(dialog).getByRole('button', { name: /Import to/ }))
+        fireEvent.click(await screen.findByRole('menuitemradio', { name: target }))
+        expect(checkbox).toHaveProperty('checked', true)
+        expect(importRecords.mock.calls.some(([request]) => request.mode === 'commit')).toBe(false)
+      }
+      const callsBeforeImport = search.mock.calls.length
+      search.mockImplementation(async (request: LiteratureCatalogSearchRequest) =>
+        request.scope === 'library' ? { entries: [libraryItem] } : { entries: [] }
+      )
+      fireEvent.click(screen.getByRole('button', { name: 'Import 1 reference' }))
+      const dialog = screen.getByRole('dialog')
+      await within(dialog).findByText(notice)
+      expect(checkbox).toMatchObject({ disabled: true, checked: false })
+      fireEvent.click(within(dialog).getByText('Close', { selector: 'button' }))
+      if (target)
+        expect(transact).toHaveBeenCalledWith(
+          expect.objectContaining({ kind: 'set-project-items', itemIds: [libraryItem.id] })
+        )
+      await waitFor(() => expect(screen.queryByRole('dialog')).toBeNull())
+      expect(search.mock.calls.length).toBeGreaterThan(callsBeforeImport)
+      expect(await screen.findByRole('button', { name: libraryItem.item.title })).not.toBeNull()
+      await waitFor(() => expect(document.activeElement).toBe(add))
+      expect(
+        importRecords.mock.calls.filter(([request]) => request.mode === 'commit')
+      ).toHaveLength(1)
+      fireEvent.click(screen.getByRole('button', { name: 'Trash' }))
+      expect(screen.queryByText(notice)).toBeNull()
+      fireEvent.click(screen.getByRole('button', { name: 'All references' }))
+      expect(screen.queryByText(notice)).toBeNull()
+    }
+  )
+
   it('previews pasted identifiers before committing the selected batch', async () => {
     render(<LiteratureLibraryPage />)
     fireEvent.click(screen.getByRole('button', { name: 'All references' }))
@@ -11802,7 +11896,7 @@ describe('LiteratureLibraryPage', () => {
     fireEvent.change(screen.getByLabelText('DOI, arXiv, PMID, PMCID or links'), {
       target: { value: '10.1234/paper\nPMID:35486828' }
     })
-    fireEvent.click(screen.getByRole('button', { name: 'Find reference' }))
+    fireEvent.click(screen.getByRole('button', { name: 'Find references' }))
     fireEvent.click(await screen.findByRole('button', { name: 'Review references' }))
     await waitFor(() =>
       expect(importRecords).toHaveBeenCalledWith({ mode: 'preview', items: expect.any(Array) })
@@ -11810,7 +11904,7 @@ describe('LiteratureLibraryPage', () => {
     const items = importRecords.mock.calls[0][0].items
     expect(items).toHaveLength(2)
     expect(importRecords.mock.calls.some(([request]) => request.mode === 'commit')).toBe(false)
-    fireEvent.click(await screen.findByRole('button', { name: 'Import references' }))
+    fireEvent.click(await screen.findByRole('button', { name: 'Import selected' }))
     await waitFor(() => expect(importRecords).toHaveBeenCalledWith({ mode: 'commit', items }))
   })
 
@@ -11876,7 +11970,7 @@ describe('LiteratureLibraryPage', () => {
       fireEvent.change(screen.getByLabelText('DOI, arXiv, PMID, PMCID or links'), {
         target: { value: reference }
       })
-      fireEvent.click(screen.getByRole('button', { name: 'Find reference' }))
+      fireEvent.click(screen.getByRole('button', { name: 'Find references' }))
       await waitFor(() =>
         expect(window.api.literature.lookupMetadata).toHaveBeenCalledWith(
           source === 'DOI' ? '10.1234/linked-paper' : 'arxiv:2401.12345'
@@ -11990,7 +12084,7 @@ describe('LiteratureLibraryPage', () => {
       fireEvent.change(screen.getByLabelText('DOI, arXiv, PMID, PMCID or links'), {
         target: { value: '10.1234/linked-paper' }
       })
-      fireEvent.click(screen.getByRole('button', { name: 'Find reference' }))
+      fireEvent.click(screen.getByRole('button', { name: 'Find references' }))
       return screen.findByRole('dialog', { name: 'Review reference details' })
     }
     const review = await lookup()
@@ -12066,7 +12160,7 @@ describe('LiteratureLibraryPage', () => {
     fireEvent.change(screen.getByLabelText('DOI, arXiv, PMID, PMCID or links'), {
       target: { value: '10.1234/linked-paper' }
     })
-    fireEvent.click(screen.getByRole('button', { name: 'Find reference' }))
+    fireEvent.click(screen.getByRole('button', { name: 'Find references' }))
     const review = await screen.findByRole('dialog', { name: 'Review reference details' })
     fireEvent.click(within(review).getByRole('button', { name: 'Save' }))
     expect((await within(review).findByRole('alert')).textContent).toMatch(/created.*retry/i)
@@ -12125,7 +12219,7 @@ describe('LiteratureLibraryPage', () => {
     fireEvent.change(screen.getByLabelText('DOI, arXiv, PMID, PMCID or links'), {
       target: { value: '10.1234/linked-paper' }
     })
-    fireEvent.click(screen.getByRole('button', { name: 'Find reference' }))
+    fireEvent.click(screen.getByRole('button', { name: 'Find references' }))
     const review = await screen.findByRole('dialog', { name: 'Review reference details' })
     expect(transact).not.toHaveBeenCalled()
     fireEvent.click(within(review).getByRole('button', { name: 'Edit details' }))

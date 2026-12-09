@@ -123,7 +123,7 @@
       const update = window.Panels.make(p.type, box, p, ctx)
       return { p, box, update }
     })
-    return { sc, root, group, panels, occupancy: null }
+    return { sc, root, group, panels, occupancy: null, portraitScale: 1 }
   })
 
   // ---- captions: chunks resolved in Python ----
@@ -208,10 +208,17 @@
         // Work in stage pixels so preview zoom and capture resolution agree.
         // Measure the whole group, including the gap above any verdict.
         const style = getComputedStyle(o.root)
-        const width = W - parseFloat(style.paddingLeft) - parseFloat(style.paddingRight)
-        const height = H - parseFloat(style.paddingTop) - parseFloat(style.paddingBottom)
+        const top = parseFloat(style.paddingTop)
+        const bottom = parseFloat(style.paddingBottom)
+        // Style 01 centres the illustration and evidence at native size. The
+        // overlay padding positions their centre; it is not a crop rectangle.
+        const style01 = M.profile === 'marketing'
+        const width = style01
+          ? W - 48
+          : W - parseFloat(style.paddingLeft) - parseFloat(style.paddingRight)
+        const height = style01 ? H - Math.abs(top - bottom) - 48 : H - top - bottom
         const scale = Math.min(1, width / o.group.offsetWidth, height / o.group.offsetHeight)
-        o.group.style.transform = `scale(${scale})`
+        o.group.style.transform = `scale(${scale * o.portraitScale})`
         o.occupancy = occupancy
       }
     })
@@ -325,6 +332,69 @@
       })
     )
   }
+  const cardSelector = [
+    '.pn.card',
+    '.eq',
+    '.st-item',
+    '.bar',
+    '.cmp-side',
+    '.crit-card',
+    '.step',
+    '.pill-note',
+    '.trend',
+    '.trend-tag',
+    '.ratio-badge',
+    '.tchip',
+    '.rep-row',
+    '.rep-file',
+    '.fchip',
+    '.cta'
+  ].join(',')
+  // scrollWidth misses visible overflow, inline emphasis and text escaping an inner card.
+  function overflowingCardText(panel) {
+    const spills = new Set()
+    const nodes = document.createTreeWalker(panel, NodeFilter.SHOW_TEXT)
+    const range = document.createRange()
+    const bounds = new Map([[panel, panel.getBoundingClientRect()]])
+    for (let node = nodes.nextNode(); node; node = nodes.nextNode()) {
+      if (!node.textContent.trim()) continue
+      const parent = node.parentElement
+      let card = parent.closest(cardSelector)
+      if (!card || !parent.checkVisibility({ opacityProperty: true, visibilityProperty: true }))
+        continue
+      // Ignore a label while it is still flying into place. Check it on the settled samples.
+      let entering = false
+      for (let el = parent; el && el !== panel.parentElement; el = el.parentElement) {
+        if (+getComputedStyle(el).opacity < 0.95) {
+          entering = true
+          break
+        }
+      }
+      if (entering) continue
+      range.selectNodeContents(node)
+      const rects = range.getClientRects()
+      let { left, right, top, bottom } = bounds.get(panel)
+      while (card && panel.contains(card)) {
+        if (!bounds.has(card)) bounds.set(card, card.getBoundingClientRect())
+        const box = bounds.get(card)
+        left = Math.max(left, box.left)
+        right = Math.min(right, box.right)
+        top = Math.max(top, box.top)
+        bottom = Math.min(bottom, box.bottom)
+        card = card.parentElement?.closest(cardSelector)
+      }
+      if (
+        [...rects].some(
+          (r) =>
+            r.width &&
+            r.height &&
+            (r.left < left - 2 || r.right > right + 2 || r.top < top - 2 || r.bottom > bottom + 2)
+        )
+      )
+        spills.add(node.textContent.trim().slice(0, 60))
+    }
+    return [...spills]
+  }
   window.__layout = () => {
     const out = []
     stage.querySelectorAll('[data-box]').forEach((el) => {
@@ -340,12 +410,52 @@
               (n.scrollHeight > n.clientHeight + 2 && getComputedStyle(n).overflowY !== 'visible'))
         )
         .map((n) => n.textContent.trim().slice(0, 40))
-      out.push({ id: el.dataset.box, rect: rectOf(el), overflow: over })
+      out.push({
+        id: el.dataset.box,
+        rect: rectOf(el),
+        overflow: over,
+        cardSpills: el.classList.contains('pn') ? overflowingCardText(el) : []
+      })
     })
     return { t: current, W, H, boxes: out, missingMarks }
   }
 
   // ---- boot ----
+  // In portrait the illustration stacks above its evidence. Reserve the caption
+  // lane only when the evidence text actually reaches it. Use one scale for the
+  // whole scene so reveals and caption changes never move the cards.
+  function fitPortraitEvidence() {
+    if (!TALL || M.profile !== 'marketing') return
+    const pixel = stage.getBoundingClientRect().width / W
+    for (const scene of scenesOv) {
+      if (scene.sc.layout !== 'side') continue
+      let fit = 1
+      for (const { p, box } of scene.panels) {
+        if (p.type === 'animation' || !box.classList.contains('card')) continue
+        const end = p.t_out ?? scene.sc.dur
+        seek(scene.sc.start + Math.max(p.t_in, end - 0.55))
+        const captionTop = capBox.getBoundingClientRect().top
+        const group = scene.group.getBoundingClientRect()
+        const center = group.top + group.height / 2
+        const nodes = document.createTreeWalker(box, NodeFilter.SHOW_TEXT)
+        const range = document.createRange()
+        let bottom = center
+        for (let n = nodes.nextNode(); n; n = nodes.nextNode()) {
+          if (!n.textContent.trim() || !n.parentElement.checkVisibility({ opacityProperty: true }))
+            continue
+          range.selectNodeContents(n)
+          for (const rect of range.getClientRects())
+            if (rect.width && rect.height) bottom = Math.max(bottom, rect.bottom)
+        }
+        if (bottom > captionTop && captionTop > center + 12 * pixel)
+          fit = Math.min(fit, (captionTop - 12 * pixel - center) / (bottom - center))
+      }
+      if (fit < 1) {
+        scene.portraitScale = fit
+        scene.occupancy = null
+      }
+    }
+  }
   window.__ready = (async () => {
     await document.fonts.ready
     // the case's image assets, decoded before the first frame (k.image(name))
@@ -378,6 +488,7 @@
     )
     window.Panels.afterFonts()
     measure()
+    fitPortraitEvidence()
     // where the brand hand-off starts and lands: measured once on a settled frame of the opening (deterministic)
     const hook = scenesOv[0],
       os = hook && hook.root.querySelector('.cobrand .cb-os')

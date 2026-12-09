@@ -105,6 +105,20 @@ const versionAction = (compatibility, profile, installation) => {
     return { action: 'update_client', profile, cliPath: installation.cliPath }
 }
 
+const missingFor = (requirements, available) => {
+  if (!Array.isArray(requirements) || !Array.isArray(available)) return undefined
+  const missing = [...new Set(requirements.filter((name) => !available.includes(name)))]
+  return missing.length ? missing : []
+}
+
+const missingForBackend = (requirements, backend) => {
+  const applicable =
+    backend?.platform === 'win32'
+      ? requirements
+      : requirements?.filter((name) => name !== 'notebook-network-protection-setup')
+  return missingFor(applicable, backend?.capabilities ?? backend?.authenticatedCapabilities)
+}
+
 const registryLatest = async (signal, fetch = globalThis.fetch) => {
   try {
     const deadline = AbortSignal.timeout(3_000)
@@ -126,6 +140,7 @@ export const describeUpgradeStatus = async ({
   service,
   installation,
   capabilityDigests,
+  capabilityRequirements,
   checkUpdates,
   signal,
   registryFetch
@@ -137,7 +152,8 @@ export const describeUpgradeStatus = async ({
     status,
     version: running ? (service.authenticatedVersion ?? null) : null,
     instance: running && service.verifiedInstance ? service.verifiedInstance : null,
-    capabilities: running ? (service.authenticatedCapabilities ?? null) : null
+    capabilities: running ? (service.authenticatedCapabilities ?? null) : null,
+    platform: running ? service.platform : undefined
   }
   if (running && service.restartAdmission) backend.restartAdmission = service.restartAdmission
   const compatibility = compareVersions(installation.version, backend.version)
@@ -145,7 +161,14 @@ export const describeUpgradeStatus = async ({
     readMcpGroupStatus({
       configRoot: profile,
       version: installation.version,
-      capabilityDigests
+      capabilityDigests,
+      missingCapabilities: Object.fromEntries(
+        Object.entries(capabilityRequirements ?? {}).flatMap(([group, requirements]) => {
+          const missing = missingForBackend(requirements, backend)
+          return missing?.length ? [[group, missing]] : []
+        })
+      ),
+      serviceInstance: backend.instance
     }),
     checkUpdates ? registryLatest(signal, registryFetch) : { status: 'unchecked' }
   ])
@@ -171,22 +194,56 @@ export const describeUpgradeStatus = async ({
       }
     ])
   )
-  return { profile, installation, backend, mcp, compatibility, registry, next }
+  return {
+    profile,
+    installation,
+    backend,
+    mcp: { ...readiness, groups: mcp },
+    compatibility,
+    registry,
+    next
+  }
 }
 
-export const assertServiceVersion = ({ profile, backendVersion, installation, loadedVersion }) => {
+export const assertServiceVersion = ({
+  profile,
+  backendVersion,
+  installation,
+  loadedVersion,
+  requiredCapabilities,
+  backendCapabilities,
+  backendPlatform
+}) => {
   const compatibility = compareVersions(installation.version, backendVersion)
   const loadedCompatibility = compareVersions(loadedVersion, backendVersion)
+  const missingCapabilities =
+    missingForBackend(requiredCapabilities, {
+      capabilities: backendCapabilities,
+      platform: backendPlatform
+    }) ?? []
   const action = versionAction(compatibility, profile, installation)
   const reconnect = loadedCompatibility !== 'matching' && loadedCompatibility !== 'unknown'
-  if (!action && !reconnect) return
+  if (!action && !reconnect && !missingCapabilities.length) return
+  const capabilityAction = {
+    action: 'update_backend',
+    profile,
+    cliPath: installation.cliPath
+  }
   const message = action
     ? `Running Open-Science backend ${backendVersion} differs from the selected installation ${installation.version}. ${compatibility === 'backend_older' ? 'Check this Profile and restart the backend when safe.' : 'Update the host’s CLI/MCP installation.'}`
-    : `This MCP process loaded Open-Science ${loadedVersion}, but the running backend is ${backendVersion}. Reload the three Open-Science MCP servers in this host.`
+    : reconnect
+      ? `This MCP process loaded Open-Science ${loadedVersion}, but the running backend is ${backendVersion}. Reload the three Open-Science MCP servers in this host.`
+      : `The running Open-Science backend does not advertise the capabilities required by this MCP group. Update the backend, then reload the group.`
   throw Object.assign(new Error(message), {
-    code: 'service_version_mismatch',
+    code:
+      missingCapabilities.length && !action && !reconnect
+        ? 'service_capability_missing'
+        : 'service_version_mismatch',
     details: {
-      code: 'service_version_mismatch',
+      code:
+        missingCapabilities.length && !action && !reconnect
+          ? 'service_capability_missing'
+          : 'service_version_mismatch',
       category: 'deployment',
       message,
       profile,
@@ -194,22 +251,32 @@ export const assertServiceVersion = ({ profile, backendVersion, installation, lo
       retryable: false,
       next: [
         ...(action ? [action] : []),
-        ...(reconnect ? [{ action: 'reload_mcp_groups', owner: 'host', profile }] : [])
+        ...(reconnect ? [{ action: 'reload_mcp_groups', owner: 'host', profile }] : []),
+        ...(missingCapabilities.length ? [capabilityAction] : [])
       ],
       backendVersion,
       installationVersion: installation.version,
+      ...(missingCapabilities.length ? { missingCapabilities } : {}),
       ...(loadedVersion ? { loadedVersion } : {})
     }
   })
 }
 
-export const validateConnectedService = async (bootstrap, profile, loadedVersion) => {
+export const validateConnectedService = async (
+  bootstrap,
+  profile,
+  loadedVersion,
+  requiredCapabilities
+) => {
   if (!bootstrap?.configRoot) return
   await verifyServiceConfigRoot(profile, bootstrap.configRoot)
   assertServiceVersion({
     profile,
     backendVersion: authenticatedBackendVersion(bootstrap),
     installation: await observeCliInstallation(),
-    loadedVersion
+    loadedVersion,
+    requiredCapabilities,
+    backendCapabilities: bootstrap.taskCapabilities,
+    backendPlatform: bootstrap.platform
   })
 }

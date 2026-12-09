@@ -5,12 +5,8 @@ import { join } from 'node:path'
 import type { PrismaClient } from '@prisma/client'
 import { afterEach, describe, expect, it, vi } from 'vitest'
 
-import {
-  createProjectDbClient,
-  disconnectProjectDbClient,
-  getProjectDbClient,
-  migrateApplicationDatabase
-} from '../projects/prisma-client'
+import { disconnectProjectDbClient, getProjectDbClient } from '../projects/prisma-client'
+import { registerDatabaseFixture } from './migrated-database.test-support'
 import {
   MIN_INCREMENTAL_VACUUM_FREE_BYTES,
   maintainApplicationDatabaseStorage,
@@ -30,6 +26,7 @@ const readPragma = async (client: PrismaClient, name: string): Promise<string | 
 }
 
 describe('application database storage maintenance', () => {
+  const openLegacyDatabase = registerDatabaseFixture()
   let root: string | undefined
   let client: PrismaClient | undefined
 
@@ -47,8 +44,7 @@ describe('application database storage maintenance', () => {
     databasePath: string
   }> => {
     root = await mkdtemp(join(tmpdir(), 'open-science-storage-maintenance-'))
-    client = createProjectDbClient(root)
-    await migrateApplicationDatabase(client)
+    client = await openLegacyDatabase(root)
     return { client, databasePath: join(root, 'open-science.db') }
   }
 

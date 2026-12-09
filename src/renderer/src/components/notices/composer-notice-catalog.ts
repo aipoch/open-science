@@ -145,6 +145,28 @@ export const reasonCatalog: Partial<Record<FailureReason, NoticePresentation>> =
     primaryAction: 'open-provider-settings',
     secondaryActions: ['retry']
   },
+  'configuration/access-denied': {
+    ...noticeCatalog.configuration,
+    titleKey: 'Model access denied',
+    descriptionKey: 'Check whether your account can use this model from your network or region.',
+    primaryAction: 'open-provider-settings',
+    secondaryActions: ['retry']
+  },
+  'service/timeout': {
+    ...noticeCatalog.service,
+    titleKey: 'Model response timed out',
+    descriptionKey: 'Retry the request or choose another model in Settings.',
+    primaryAction: 'retry',
+    secondaryActions: ['open-provider-settings']
+  },
+  'input/content-filtered': {
+    ...noticeCatalog.input,
+    titleKey: 'Content blocked by the model provider',
+    descriptionKey:
+      'Revise your message to meet the provider’s content policy or choose another model.',
+    primaryAction: 'open-provider-settings',
+    secondaryActions: []
+  },
   'configuration/billing': {
     ...noticeCatalog.configuration,
     titleKey: 'Model provider quota needs attention',

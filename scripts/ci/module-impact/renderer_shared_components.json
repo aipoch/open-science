@@ -1,5 +1,6 @@
 {
   "ownerPaths": [
+    "src/renderer/src/lib/local-model-error.ts",
     "src/renderer/src/components/ActionToast.test.tsx",
     "src/renderer/src/components/ActionToast.tsx",
     "src/renderer/src/components/AppLogo.tsx",

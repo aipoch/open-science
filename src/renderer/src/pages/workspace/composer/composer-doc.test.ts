@@ -21,8 +21,10 @@ import {
   docToSkillIds,
   docToText,
   domToDoc,
+  domToDocWithCaret,
   emptyDoc,
   insertPastedTextNodeAtLogicalOffset,
+  insertDictationText,
   LONG_PASTE_CHARACTER_THRESHOLD,
   LONG_PASTE_LINE_THRESHOLD,
   MAX_COMPOSER_ARTIFACT_MENTIONS,
@@ -32,6 +34,58 @@ import {
   shouldAttachPastedText,
   type ComposerDoc
 } from './composer-doc'
+
+it.each([
+  ['before', 'AB', 0, 'AB', 'X', ''],
+  ['inside', 'AB', 0, 'XAB', '', ''],
+  ['inside', 'AB', 1, 'AXB', '', ''],
+  ['inside', 'AB', 2, 'ABX', '', ''],
+  ['inside', '', 0, 'X', '', ''],
+  ['after', 'AB', 1, 'AB', '', 'X']
+] as const)(
+  'preserves the %s slot caret in %j at %i',
+  (where, value, offset, expected, before, after) => {
+    const slot = { type: 'slot', placeholder: 'subject', value } as const
+    const root = document.createElement('div')
+    applyDocToDom(root, { nodes: [slot] })
+    const el = root.firstChild!
+    const { doc, caret } = domToDocWithCaret(
+      root,
+      where === 'inside' ? (el.firstChild ?? el) : root,
+      offset
+    )
+    expect(insertDictationText(doc, caret, 'X').nodes).toEqual([
+      ...(before ? [{ type: 'text', text: before }] : []),
+      { ...slot, value: expected },
+      ...(after ? [{ type: 'text', text: after }] : [])
+    ])
+    expect(doc.nodes).toEqual([slot])
+  }
+)
+
+it('uses the same caret coordinates for an appended transcript and subsequent background dictation', () => {
+  const first = insertDictationText(docFromText('abc'), { nodeIndex: 1, offset: 0 }, 'def')
+  expect(first).toEqual(docFromText('abcdef'))
+  const root = document.createElement('div')
+  applyDocToDom(root, first)
+  const { caret } = domToDocWithCaret(root, root, root.childNodes.length)
+  expect(insertDictationText(first, caret, 'X')).toEqual(docFromText('abcdefX'))
+  const chip = { type: 'skill', id: 'a', name: 'atomic' } as const
+  const legacy: ComposerDoc = {
+    nodes: [
+      { type: 'text', text: 'ab' },
+      { type: 'text', text: 'cd' },
+      chip,
+      { type: 'text', text: 'z' }
+    ]
+  }
+  expect(insertDictationText(legacy, { nodeIndex: 0, offset: 3 }, 'X').nodes).toEqual([
+    { type: 'text', text: 'abcXd' },
+    chip,
+    { type: 'text', text: 'z' }
+  ])
+  expect(legacy.nodes[0]).toEqual({ type: 'text', text: 'ab' })
+})
 
 describe('docToText', () => {
   it('concatenates text nodes and renders skill nodes as /<name>', () => {

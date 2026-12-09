@@ -214,13 +214,15 @@ describe('ProviderRuntimeHealthOwner', () => {
   })
 
   it.each([
-    ['custom', 401],
-    ['custom', 403],
-    ['official', 401],
-    ['official', 403]
+    ['custom', 401, 'invalid_api_key', true],
+    ['custom', 403, 'invalid_api_key', true],
+    ['official', 401, 'invalid_api_key', true],
+    ['official', 403, 'invalid_api_key', true],
+    ['custom', 403, 'content_policy_violation', false],
+    ['custom', 403, 'permission_denied', false]
   ] as const)(
-    'updates settings after a real %s provider transport returns a synthetic %s',
-    async (type, status) => {
+    'updates %s account health after HTTP %s (%s) only for confirmed credential failures',
+    async (type, status, code, invalidCredentials) => {
       const provider: StoredProvider =
         type === 'custom' ? original : { ...original, type, vendorId: 'openai', model: 'gpt-5.4' }
       await repository.upsertProvider(provider)
@@ -231,7 +233,7 @@ describe('ProviderRuntimeHealthOwner', () => {
         onProviderFailure: (source, failure) => health.observe(source, failure),
         createProtocolForwardingBridge: (targets, initial) =>
           new ProtocolForwardingBridge(targets, initial, async () =>
-            Response.json({ error: { message: 'Invalid API key' } }, { status })
+            Response.json({ error: { code, message: 'Request rejected' } }, { status })
           )
       })
       const generation = await transports.acquire({
@@ -252,8 +254,10 @@ describe('ProviderRuntimeHealthOwner', () => {
         })
         expect(response.status).toBe(400)
         expect(response.headers.get('x-open-science-upstream-status')).toBe(String(status))
-        expect(providerValidationFailed((await repository.getSettings()).providers[0])).toBe(true)
-        expect(published).toHaveBeenCalledOnce()
+        expect(providerValidationFailed((await repository.getSettings()).providers[0])).toBe(
+          invalidCredentials
+        )
+        expect(published).toHaveBeenCalledTimes(invalidCredentials ? 1 : 0)
       } finally {
         await generation.release()
       }

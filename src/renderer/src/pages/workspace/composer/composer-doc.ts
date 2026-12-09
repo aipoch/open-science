@@ -158,7 +158,7 @@ export const shouldAttachPastedText = (text: string): boolean => {
   return lines > LONG_PASTE_LINE_THRESHOLD
 }
 
-export type ComposerCaretPosition = { nodeIndex: number; offset: number }
+export type ComposerCaretPosition = { nodeIndex: number; offset: number; insideSlot?: true }
 
 const appendNode = (
   nodes: ComposerNode[],
@@ -174,6 +174,32 @@ const appendNode = (
   return node.type === 'text'
     ? { nodeIndex: nodes.length - 1, offset: node.text.length }
     : undefined
+}
+
+// domToDocWithCaret counts adjacent text as a single run. Use the same coordinates
+// even for a parked draft that predates normalization.
+export function insertDictationText(
+  doc: ComposerDoc,
+  caret: ComposerCaretPosition,
+  text: string
+): ComposerDoc {
+  const nodes: ComposerNode[] = []
+  for (const node of doc.nodes) if (node.type !== 'text' || node.text) appendNode(nodes, node)
+  const i = Math.min(caret.nodeIndex, nodes.length)
+  const at = nodes[i]
+  if (at?.type === 'text') {
+    at.text = at.text.slice(0, caret.offset) + text + at.text.slice(caret.offset)
+  } else if (at?.type === 'slot' && caret.insideSlot) {
+    nodes[i] = {
+      ...at,
+      value: at.value.slice(0, caret.offset) + text + at.value.slice(caret.offset)
+    }
+  } else {
+    const previous = nodes[i - 1]
+    if (previous?.type === 'text') previous.text += text
+    else nodes.splice(i, 0, { type: 'text', text })
+  }
+  return { nodes }
 }
 
 export const updatePastedTextNode = (
@@ -514,8 +540,9 @@ const CONTENTEDITABLE_BLOCK_TAGS = new Set([
 // elements are traversed and block boundaries are restored as newlines.
 const readDom = (
   root: HTMLElement,
-  selection?: { container: Node; offset: number }
-): { doc: ComposerDoc; caret?: ComposerCaretPosition } => {
+  selection?: { container: Node; offset: number },
+  slotIndex?: number
+): { doc: ComposerDoc; caret?: ComposerCaretPosition; slot?: HTMLElement } => {
   const nodes: ComposerNode[] = []
   let caret: ComposerCaretPosition | undefined
   const appendText = (text: string): void => {
@@ -524,6 +551,7 @@ const readDom = (
     if (last && last.type === 'text') last.text += text
     else nodes.push({ type: 'text', text })
   }
+  let slot: HTMLElement | undefined
   const captureCaret = (): void => {
     if (caret) return
     const last = nodes.at(-1)
@@ -617,11 +645,19 @@ const readDom = (
         return
       }
       if (el.getAttribute('data-composer-node-type') === SLOT_NODE_TYPE) {
+        if (nodes.length === slotIndex) slot = el
         const placeholder = el.getAttribute('data-slot-placeholder') ?? ''
         const value = (el.textContent ?? '').replace(/\u200B/g, '')
         nodes.push({ type: 'slot', placeholder, value })
         if (selection && el.contains(selection.container) && !caret) {
-          caret = { nodeIndex: nodes.length - 1, offset: value.length }
+          const prefix = el.ownerDocument.createRange()
+          prefix.selectNodeContents(el)
+          prefix.setEnd(selection.container, selection.offset)
+          caret = {
+            nodeIndex: nodes.length - 1,
+            offset: prefix.toString().replace(/\u200B/g, '').length,
+            insideSlot: true
+          }
         }
         return
       }
@@ -629,8 +665,12 @@ const readDom = (
     }
   }
   visitChildren(root)
-  return { doc: nodes.length === 0 ? emptyDoc : { nodes }, caret }
+  return { doc: nodes.length === 0 ? emptyDoc : { nodes }, caret, slot }
 }
+
+// Replay references can expand a single logical text run into several DOM siblings.
+export const slotAtLogicalIndex = (root: HTMLElement, index: number): HTMLElement | undefined =>
+  readDom(root, undefined, index).slot
 
 export const domToDoc = (root: HTMLElement): ComposerDoc => readDom(root).doc
 

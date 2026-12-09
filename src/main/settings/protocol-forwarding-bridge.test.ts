@@ -345,7 +345,7 @@ describe('ProtocolForwardingBridge', () => {
     [400, { error: { code: 'model_not_found', message: 'synthetic-secret' } }, 'model-not-found'],
     [404, { error: { type: 'model_not_found' } }, 'model-not-found'],
     [400, { error: { type: 'invalid_request_error', message: 'model not found' } }, undefined],
-    [403, { error: { type: 'permission_error' } }, 'auth'],
+    [403, { error: { type: 'permission_error' } }, undefined],
     [404, { error: { type: 'not_found_error' } }, undefined],
     [429, { error: { type: 'rate_limit_error' } }, undefined],
     [500, { error: { type: 'server_error' } }, undefined]
@@ -699,6 +699,44 @@ describe('ProtocolForwardingBridge', () => {
         message: 'Your team sign-in expired. Sign in again.'
       }
     })
+  })
+
+  it('keeps a content filter and validated request ID through a host-owned credential', async () => {
+    const endpoint = 'https://provider.example.test/v1/responses'
+    const target: ProtocolForwardingBridgeTarget = {
+      id: 'private',
+      model: 'fixture',
+      wire: 'responses',
+      endpoint,
+      resolveConnection: async () => ({ endpoint, key: 'host-only-key' })
+    }
+    const bridge = new ProtocolForwardingBridge([target], target.id, async () =>
+      Response.json(
+        { error: { type: 'content_policy_violation', message: 'private prompt' } },
+        {
+          status: 403,
+          headers: {
+            'request-id': 'invalid value',
+            'x-request-id': 'subscription-1',
+            'set-cookie': 'private cookie'
+          }
+        }
+      )
+    )
+    bridges.push(bridge)
+    const connection = await bridge.start()
+    const response = await fetch(connection.baseUrl + '/v1/responses', {
+      method: 'POST',
+      headers: { authorization: 'Bearer ' + connection.token },
+      body: JSON.stringify({ input: 'hello' })
+    })
+    expect(response.status).toBe(403)
+    expect(response.headers.get('x-request-id')).toBe('subscription-1')
+    expect(response.headers.has('request-id')).toBe(false)
+    expect(response.headers.has('set-cookie')).toBe(false)
+    const body = await response.json()
+    expect(body.error.code).toBe('content_filtered')
+    expect(JSON.stringify(body)).not.toContain('private')
   })
 
   it('keeps a non-auth Team connection failure as a stable 502 without rethrowing', async () => {

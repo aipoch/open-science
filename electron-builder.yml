@@ -155,6 +155,10 @@ mac:
   extraResources:
     - from: build/mac-quit-handoff.cjs
       to: mac-quit-handoff.cjs
+    - from: build/microphone-locales
+      to: .
+      filter:
+        - '**/InfoPlist.strings'
     - from: out/desktop-service-launcher
       to: backend/desktop-service-launcher
   # Windows ProgID is a persisted association identity; other platforms use a display name.
@@ -183,7 +187,7 @@ mac:
     CFBundleName: Open-Science
     CFBundleDisplayName: Open-Science
     NSCameraUsageDescription: Application requests access to the device's camera.
-    NSMicrophoneUsageDescription: Application requests access to the device's microphone.
+    NSMicrophoneUsageDescription: Use the microphone to dictate text into your draft. Audio is processed on this device.
     NSDesktopFolderUsageDescription: Open-Science needs access to Desktop files to browse, open, and save your research files.
     NSDocumentsFolderUsageDescription: Open-Science needs access to Documents files to browse, open, and save your research files.
     NSDownloadsFolderUsageDescription: Open-Science needs access to Downloads files to browse, open, and save your research files.

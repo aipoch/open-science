@@ -14,7 +14,9 @@ import { getProjectDbClient } from './projects/prisma-client'
 import { resolveConfigRoot as scheduleConfigRoot, resolveDataRoot } from './storage-root'
 import { composeResearchFilm } from './composition/research-film'
 import { composeImageModel } from './composition/image-model'
-import { createLocalModelApi } from './local-models/owner'
+import { createDictationOwner } from './dictation/owner'
+import { selectDictationEngines, whisperRevision } from './dictation/models'
+import { createLocalModelOwner, createLocalModelApi } from './local-models/owner'
 import { registerLocalModelIpcHandlers } from './desktop-surface-declarations'
 import { type DiagnosticOperation } from '@aipoch/diagnostics/node'
 import type { ArtifactReproducibilityCheckState } from '../shared/artifact-reproducibility'
@@ -40,6 +42,7 @@ import { composeComputeAdmission, composeComputeServices } from './composition/c
 import type { ComputeHandlers } from './compute/handler-contract'
 import { composeComputeRecovery } from './composition/compute-recovery'
 import { composeConnectorRecovery, composeConnectors } from './composition/connectors'
+import { composeResearchSources } from './composition/research-sources'
 import { composeDelegation } from './composition/delegation'
 import { composeDesktopUtilities } from './composition/desktop-utilities'
 import { composeDocumentReading } from './composition/document-reading'
@@ -194,6 +197,7 @@ export type ApplicationRuntimeInterfaces = {
     import('./notebook/runtime-service').NotebookRuntimeService,
     'inspectTaskExecution' | 'readAgentRunIndex' | 'readAgentRun'
   >
+  sessionFilms: import('./web-service/session-film').SessionFilmPorts
   taskNotebookEnvironment: import('./notebook/environment-lifecycle-workflows').ManagedNotebookSetup
   taskNotebookRuntimes: import('./web-service/task-api').TaskNotebookRuntimes
   taskControls: TaskControlPorts
@@ -441,14 +445,46 @@ export const createApplicationModules = async (
       readImportedFilm(resolveDataRoot(), sessionAuthority.configRoot, request, options),
     modules
   })
+  const engines = selectDictationEngines()
+  const speechModels = engines.recognized.length
+    ? createLocalModelOwner({
+        namespace: 'speech-recognition',
+        revisions: engines.recommended ? [engines.recommended] : [],
+        recognizedRevisions: engines.recognized,
+        requireRecommendedRevision: true
+      })
+    : undefined
+  const whisper =
+    speechModels &&
+    createLocalModelOwner({
+      namespace: 'speech-recognition-whisper',
+      revisions: engines.recommended ? [whisperRevision] : [],
+      recognizedRevisions: [whisperRevision],
+      requireRecommendedRevision: true
+    })
+  const dictation =
+    engines.recommended && speechModels ? createDictationOwner(speechModels, whisper) : undefined
+  if (speechModels)
+    await modules.add(speechModels, (owner) => ({
+      name: 'composer-dictation',
+      capability: undefined,
+      dispose: async () => {
+        if (dictation) await dictation.close()
+        else await Promise.all([owner.close(), whisper?.close()])
+      }
+    }))
   const localModels = createLocalModelApi(
     documentReading.localModelOwner,
     documentReading.localTranslationModels,
     documentReading.ocrModels,
     researchFilm.researchNarrationModels,
-    researchFilm.videoExportModels
+    researchFilm.videoExportModels,
+    speechModels,
+    whisper
   )
-  declareElectronAdapter('local-models', () => registerLocalModelIpcHandlers(localModels))
+  declareElectronAdapter('local-models', () =>
+    registerLocalModelIpcHandlers(localModels, dictation)
+  )
   const scheduleRepository = new ScheduleRepository(() => getProjectDbClient(scheduleConfigRoot()))
   const projectLifecycle = composeProjectLifecycle({
     imageTasks,
@@ -518,6 +554,7 @@ export const createApplicationModules = async (
     ...specialistCatalog,
     modules
   })
+  const researchSources = composeResearchSources(settingsBootstrap)
   const connectors = await composeConnectors({
     canRequestCredential,
     ...settingsBootstrap,
@@ -966,11 +1003,13 @@ export const createApplicationModules = async (
     documentReading,
     researchFilm,
     localModels,
+    dictation,
     projectLifecycle,
     notebookRuntime,
     researchCatalog,
     ...notifications,
     connectors,
+    researchSources,
     computeServices,
     computeAdmission,
     delegation,
@@ -1105,6 +1144,7 @@ export const createApplicationModules = async (
     },
     taskAgent: agentWorkflows.taskAgent,
     taskNotebook: notebookRuntime.notebookService,
+    sessionFilms: { ...researchFilm, filmFileAccess },
     taskNotebookEnvironment: notebookSurfaces.notebookEnvironmentLifecycle.managedSetup,
     taskNotebookRuntimes: notebookSurfaces.runtimeWorkflows,
     taskControls: {

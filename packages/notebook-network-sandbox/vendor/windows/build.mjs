@@ -14,6 +14,9 @@ if (architecture !== 'x64' && architecture !== 'arm64') {
 }
 
 const target = architecture === 'x64' ? 'x86_64-pc-windows-msvc' : 'aarch64-pc-windows-msvc'
+process.env.RUSTFLAGS = [process.env.RUSTFLAGS, '-C target-feature=+crt-static']
+  .filter(Boolean)
+  .join(' ')
 const cargoCommand =
   process.platform === 'win32'
     ? ['cargo', 'build']

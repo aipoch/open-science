@@ -599,6 +599,7 @@ export class RemoteSessionPairingManager {
   ): ExternalWebAccessAuthorization {
     return {
       kind: sessionAccess.kind === 'trusted' ? 'authorized-pairing-manager' : 'authorized',
+      pairedBrowser: true,
       principalId: sessionAccess.sessionId,
       isCurrent: () =>
         authorizationGeneration === (this.options.authorizationGeneration?.() ?? 0) &&

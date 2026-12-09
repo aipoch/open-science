@@ -53,6 +53,12 @@ const step = (job: Job, name: string): Step => {
 }
 
 describe('release and scheduled workflow topology', () => {
+  it('allows dictation dry runs on any ref but only publishes from the full default branch ref', () => {
+    expect(workflow('dictation-engine.yml').jobs.build.if).toBe(
+      "inputs.dry_run || github.ref == format('refs/heads/{0}', github.event.repository.default_branch)"
+    )
+  })
+
   it('blocks package certification on the candidate updater occupancy check on every native OS', () => {
     const smoke = workflow('package-smoke.yml').jobs.smoke
     const evidence = step(smoke, 'Record platform certification evidence')

@@ -588,7 +588,7 @@ class ProviderTransportOwner {
             ? this.createXaiOAuthProviderBridge(
                 [{ id: planned.id, model }],
                 planned.id,
-                'chat-completions',
+                planned.wire,
                 this.getXaiOAuthAccessToken,
                 { token }
               )

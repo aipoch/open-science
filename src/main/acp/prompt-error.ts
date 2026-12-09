@@ -4,14 +4,25 @@ import {
 } from '../../shared/application-command-contract'
 import { RequestError } from '@agentclientprotocol/sdk'
 import { isLocalModelHttpDenial } from '../settings/provider-failure-observation'
-import { type FailureFacts, readHarnessErrorDiagnostics } from '../../shared/failure/contract'
-import { providerErrorExcerpt } from '@aipoch/providers/errors'
+import {
+  type FailureFacts,
+  readHarnessErrorDiagnostics,
+  readProviderErrorCode
+} from '../../shared/failure/contract'
+import {
+  isProviderRequestId,
+  normalizeProviderError,
+  providerErrorExcerpt,
+  providerRequestIdHeaders
+} from '@aipoch/providers/errors'
 import { redactSensitiveText } from '@aipoch/diagnostics'
 
 import { classifyFailure } from '../../shared/failure/classify'
 import {
   CALL_STACK_LIMIT_MESSAGE,
   PROVIDER_CONNECTION_FAILED_PREFIX,
+  PROVIDER_RESPONSE_INTERRUPTED_MESSAGE,
+  PROVIDER_RESPONSE_TIMEOUT_MESSAGE,
   PROVIDER_RESOURCE_NOT_FOUND_PREFIX,
   upstreamHttpErrorPrefix
 } from '../../shared/failure/messages'
@@ -38,7 +49,13 @@ export class LocalContextBudgetError extends RequestError {
 }
 
 // The innermost provider detail pulled from a wrapped error message.
-type UpstreamDetail = { text: string; type?: string; status?: number; localDenialId?: string }
+type UpstreamDetail = {
+  text: string
+  type?: string
+  code?: string
+  status?: number
+  localDenialId?: string
+}
 
 const MAX_PROVIDER_ERROR_DETAIL_LENGTH = 300
 
@@ -98,7 +115,14 @@ const isApiError = (error: unknown): boolean => {
 
   if (typeof data !== 'object' || data === null) return false
 
-  return (data as { errorName?: unknown }).errorName === 'APIError'
+  const detail = data as { service?: unknown; errorName?: unknown }
+  // OpenCode 2.4 reports terminal provider failures under the session service.
+  return (
+    detail.errorName === 'APIError' ||
+    (errorCode(error) === -32603 &&
+      detail.service === 'session' &&
+      detail.errorName === 'provider.internal')
+  )
 }
 
 // Strips the agent's `Internal error:` and HTTP `Not Found:` status prefixes so a text-only provider
@@ -135,9 +159,25 @@ const sliceBalancedJson = (message: string, start: number): string | undefined =
   return undefined
 }
 
-// Extracts the provider's own `{ error: { message, type } }` payload when the wrapper carries one, so
-// we can show the human message instead of a raw JSON blob. Returns undefined for a text-only wrapper.
+const readFlattenedUpstreamDetail = (message: string): UpstreamDetail | undefined => {
+  const match = /^Upstream HTTP ([45]\d{2}): ([a-z_]+)(?:: (.*))?$/.exec(message)
+  const code = readProviderErrorCode(match?.[2])
+  if (!match || !code) return undefined
+  return {
+    type: 'upstream_error',
+    status: Number(match[1]),
+    code,
+    text: providerErrorExcerpt(match[3]) ?? ''
+  }
+}
+
+// Recover provider details from either a wrapped JSON envelope or the flattened bridge message.
 const extractUpstreamDetail = (message: string): UpstreamDetail | undefined => {
+  const flatDetail = readFlattenedUpstreamDetail(
+    stripWrapperPrefixes(message).replace(/^(?:api error:\s*[45]\d{2}\b\s*:?|forbidden:)\s*/i, '')
+  )
+  if (flatDetail) return flatDetail
+
   const braceStart = message.indexOf('{')
 
   if (braceStart === -1) return undefined
@@ -156,6 +196,8 @@ const extractUpstreamDetail = (message: string): UpstreamDetail | undefined => {
         request_id?: unknown
       }
       message?: unknown
+      code?: unknown
+      type?: unknown
     }
     const err = parsed.error
     const text =
@@ -163,7 +205,9 @@ const extractUpstreamDetail = (message: string): UpstreamDetail | undefined => {
       (typeof parsed.message === 'string' && parsed.message.trim()) ||
       ''
 
-    if (!text) return undefined
+    const code = err?.code ?? parsed.code
+    const type = err?.type ?? parsed.type
+    if (!text && typeof code !== 'string' && typeof type !== 'string') return undefined
 
     const nestedStatus =
       err?.type === 'upstream_error' &&
@@ -174,13 +218,17 @@ const extractUpstreamDetail = (message: string): UpstreamDetail | undefined => {
         ? err.status
         : undefined
     const wrappedStatus = message.slice(0, braceStart).match(/\b([45]\d{2})\b/)?.[1]
+    const bridgeDetail = nestedStatus === undefined ? undefined : readFlattenedUpstreamDetail(text)
+    if (bridgeDetail && bridgeDetail.status === nestedStatus && bridgeDetail.code === code)
+      return bridgeDetail
 
     return {
       text,
       ...(err?.code === MODEL_HTTP_DESTINATION_NOT_ALLOWED && isLocalModelHttpDenial(err.request_id)
         ? { localDenialId: err.request_id }
         : {}),
-      type: typeof err?.type === 'string' ? err.type : undefined,
+      type: typeof type === 'string' ? type : undefined,
+      code: typeof code === 'string' ? code : undefined,
       status: nestedStatus ?? (wrappedStatus ? Number(wrappedStatus) : undefined)
     }
   } catch {
@@ -244,7 +292,7 @@ const codexServiceFailure = (
     return { origin: 'provider', code: 'overloaded_error', model, provider, text: data.message }
   if (data?.codexErrorInfo !== 'other' || typeof data.message !== 'string') return undefined
   const match =
-    /^unexpected status (5\d{2}) [^:\r\n]+: (.*), url: http:\/\/127\.0\.0\.1:\d+\/v1\/responses$/s.exec(
+    /^unexpected status ([45]\d{2}) [^:\r\n]+: (.*), url: http:\/\/127\.0\.0\.1:\d+\/v1\/responses$/s.exec(
       data.message
     )
   if (!match) return undefined
@@ -252,14 +300,46 @@ const codexServiceFailure = (
   const detail = match[2]
   if (status === 502 && detail === PROVIDER_CONNECTION_FAILED_PREFIX)
     return { origin: 'provider', status, model, adapterCode: 'network', text: detail }
+  if (status === 502 && detail === PROVIDER_RESPONSE_INTERRUPTED_MESSAGE)
+    return {
+      origin: 'provider',
+      status,
+      model,
+      provider,
+      adapterCode: 'network',
+      phase: 'stream',
+      text: detail
+    }
+  if (status === 504 && detail === PROVIDER_RESPONSE_TIMEOUT_MESSAGE)
+    return { origin: 'provider', status, model, provider, code: 'request_timeout' }
+  const bridgeDetail = readFlattenedUpstreamDetail(detail)
+  if (bridgeDetail?.status === status)
+    return {
+      origin: 'provider',
+      status,
+      model,
+      provider,
+      code: bridgeDetail.code,
+      ...(bridgeDetail.text ? { responseMessage: bridgeDetail.text, text: bridgeDetail.text } : {})
+    }
+  // Older bridges prefix the excerpt without a code for these upstream statuses.
+  if (status < 500 && status !== 403 && status !== 408) return undefined
   const prefix = upstreamHttpErrorPrefix(status)
   if (!detail.startsWith(prefix)) return undefined
+  const message = detail.slice(prefix.length)
+  const { reason } = normalizeProviderError({ message }, status)
+  if (
+    reason === 'permission_denied' ||
+    reason === 'request_timeout' ||
+    reason === 'content_filtered'
+  )
+    return { origin: 'provider', status, model, provider, code: reason }
   return {
     origin: 'provider',
     status,
     model,
     provider,
-    responseMessage: safeProviderErrorDetail(detail.slice(prefix.length)),
+    responseMessage: safeProviderErrorDetail(message),
     text: `HTTP ${status}`
   }
 }
@@ -269,14 +349,23 @@ const connectionFailureDetail = (message: string): string | undefined =>
 
 // Produces the session-visible error text for a failed prompt: actionable guidance for recognized
 // provider configuration/connectivity failures, else the original message untouched.
-export const describePromptError = (error: unknown, ctx: PromptErrorContext = {}): string => {
+export const describePromptError = (
+  error: unknown,
+  ctx: PromptErrorContext = {},
+  facts = collectPromptFailureFacts(error, ctx)
+): string => {
+  if (facts.origin === 'provider') {
+    if (facts.code === 'permission_denied') return 'Model access denied'
+    if (facts.code === 'request_timeout') return PROVIDER_RESPONSE_TIMEOUT_MESSAGE
+    if (facts.code === 'content_filtered') return 'Content blocked by the model provider'
+  }
   if (isAgentAuthenticationFailure(error)) return 'Authentication required'
   const raw = rawErrorMessage(error)
   const detail = extractUpstreamDetail(raw)
 
   const codexFailure = codexServiceFailure(error, ctx)
   if (
-    codexFailure?.adapterCode === 'network' ||
+    (facts.origin === 'provider' && facts.adapterCode === 'network' && facts.phase !== 'stream') ||
     (isClaudeProviderApiError(error) &&
       classifyFailure({ origin: 'agent-runtime', text: raw }).reason ===
         'service/connection-failed')
@@ -287,24 +376,31 @@ export const describePromptError = (error: unknown, ctx: PromptErrorContext = {}
     return `${PROVIDER_CONNECTION_FAILED_PREFIX}${modelPart}. Check the base URL in Settings → Model and your proxy, VPN, or firewall, then retry.${connectionDetail ? ` Connection detail: ${connectionDetail}.` : ''}`
   }
 
-  if (codexFailure) return codexFailure.responseMessage ?? codexFailure.text ?? raw
+  if (codexFailure)
+    return codexFailure.responseMessage ?? codexFailure.text ?? `HTTP ${codexFailure.status}`
 
   if (isProviderNotFound(error, raw, detail)) {
     const providerText = safeProviderErrorDetail(detail?.text ?? stripWrapperPrefixes(raw))
     const modelPart = ctx.model ? ` for model "${ctx.model}"` : ''
+    const responsePart = providerText ? ` Provider response: ${providerText}` : ''
 
-    return `${PROVIDER_RESOURCE_NOT_FOUND_PREFIX}${modelPart}. The model name or endpoint is likely incorrect — check it in Settings → Model. Provider response: ${providerText}`
+    return `${PROVIDER_RESOURCE_NOT_FOUND_PREFIX}${modelPart}. The model name or endpoint is likely incorrect — check it in Settings → Model.${responsePart}`
   }
 
-  // Preserve structured provider messages while leaving untagged ACP/runtime errors unchanged.
+  // Render decoded details from confirmed provider failures.
   if (
-    (isApiError(error) || isProviderErrorKind(error) || isClaudeProviderApiError(error)) &&
-    detail?.text
+    detail &&
+    (isApiError(error) ||
+      isProviderErrorKind(error) ||
+      isClaudeProviderApiError(error) ||
+      (facts.origin === 'provider' && detail.type === 'upstream_error'))
   ) {
-    const modelPart = ctx.model ? ` for model "${ctx.model}"` : ''
-    const statusPart = detail.status ? ` (HTTP ${detail.status})` : ''
-
-    return `Provider error${modelPart}${statusPart}: ${safeProviderErrorDetail(detail.text)}`
+    if (detail.text) {
+      const modelPart = ctx.model ? ` for model "${ctx.model}"` : ''
+      const statusPart = detail.status ? ` (HTTP ${detail.status})` : ''
+      return `Provider error${modelPart}${statusPart}: ${safeProviderErrorDetail(detail.text)}`
+    }
+    if (detail.type === 'upstream_error' && detail.status) return `HTTP ${detail.status}`
   }
 
   return raw
@@ -366,7 +462,7 @@ export const isOpenCodeSessionServiceFailure = (error: unknown): boolean => {
   return (
     detail.service === 'session' &&
     detail.errorName !== 'ContextOverflowError' &&
-    detail.errorName !== 'APIError'
+    !isApiError(error)
   )
 }
 
@@ -448,9 +544,16 @@ export const collectPromptFailureFacts = (
     }
   }
   const codexFailure = codexServiceFailure(error, context)
-  if (codexFailure) return codexFailure
+  const directRequestId = isProviderRequestId(data.requestId) ? data.requestId : undefined
+  const providerRequestId =
+    directRequestId ??
+    Object.values(providerRequestIdHeaders(record(data.responseHeaders ?? data.headers)))[0]
+  if (codexFailure)
+    return providerRequestId ? { ...codexFailure, requestId: providerRequestId } : codexFailure
   const text = rawErrorMessage(error)
-  const upstream = extractUpstreamDetail(text)
+  const upstream =
+    extractUpstreamDetail(text) ??
+    (typeof data.message === 'string' ? extractUpstreamDetail(data.message) : undefined)
   if (upstream?.localDenialId)
     return {
       origin: 'operation',
@@ -487,7 +590,9 @@ export const collectPromptFailureFacts = (
       'responseStreamConnectionFailed',
       'responseStreamDisconnected',
       'responseTooManyFailedAttempts',
-      'contextWindowExceeded'
+      'contextWindowExceeded',
+      'contentPolicyViolation',
+      'requestTimeout'
     ].includes(codexKind ?? '')
   const providerService = top.code === -32603 && data.service === 'provider'
   const taggedProvider =
@@ -513,6 +618,9 @@ export const collectPromptFailureFacts = (
     untaggedRequest &&
     (apiWrapper ||
       isClaudeProviderApiError(error) ||
+      /^Internal error:\s*(?:Provider response headers timed out after \d+ms|API Error:\s*Request timed out\.?)$/i.test(
+        text
+      ) ||
       summarizedUpstream ||
       typedUpstreamStatus ||
       (bareEnvelope && upstream?.type === 'invalid_upstream_response') ||
@@ -523,15 +631,20 @@ export const collectPromptFailureFacts = (
     : taggedProvider || providerWrapper || authenticationFailure
       ? 'provider'
       : 'agent-runtime'
-  // Our compatibility bridge deliberately transports deterministic upstream failures as HTTP 400.
-  // Only its typed envelope, inside a confirmed provider failure, can restore the original status.
+  // A compatibility bridge can transport an upstream failure as HTTP 400. Restore the original
+  // status from its envelope or message inside a confirmed provider failure.
+  // OpenCode can retain the HTTP status label while dropping the numeric field.
+  const namedStatus =
+    taggedProvider && /^\s*(?:Internal error:\s*)?Forbidden(?:\s*:|\s*$)/i.test(text)
+      ? 403
+      : undefined
   const status =
     origin === 'provider' &&
     (transportStatus === 400 ||
       (transportStatus === undefined && (summarizedUpstream || typedUpstreamStatus))) &&
     upstream?.status !== undefined
       ? upstream.status
-      : transportStatus
+      : (transportStatus ?? namedStatus)
   const providerResponse =
     origin === 'provider' &&
     (taggedProvider || providerWrapper) &&
@@ -540,6 +653,51 @@ export const collectPromptFailureFacts = (
   const responseText =
     upstream?.text ??
     ((typeof data.message === 'string' && data.message.trim()) || stripWrapperPrefixes(text))
+  const requestId = origin === 'provider' ? providerRequestId : directRequestId
+  if (origin === 'provider') {
+    const reason = normalizeProviderError(
+      {
+        error: {
+          code: upstream?.code ?? data.code,
+          type:
+            codexKind === 'contentPolicyViolation'
+              ? 'content_policy_violation'
+              : codexKind === 'requestTimeout'
+                ? 'request_timeout'
+                : (upstream?.type ?? data.errorKind),
+          message: responseText
+        }
+      },
+      status
+    ).reason
+    const identity = { model: context.model, provider: context.providerName, status, requestId }
+    if (
+      reason === 'permission_denied' ||
+      reason === 'request_timeout' ||
+      reason === 'content_filtered'
+    )
+      return { origin, ...identity, code: reason }
+    if (
+      upstream?.type === 'upstream_error' &&
+      readProviderErrorCode(upstream.code) &&
+      !responseText
+    )
+      return { origin, ...identity, code: upstream.code }
+    if (status === 502 && responseText === PROVIDER_RESPONSE_INTERRUPTED_MESSAGE)
+      return { origin, ...identity, adapterCode: 'network', phase: 'stream', text: responseText }
+    if (
+      ((status === undefined || status === 502) &&
+        responseText === PROVIDER_CONNECTION_FAILED_PREFIX) ||
+      (status === undefined && /^(?:fetch failed|failed to fetch)$/i.test(responseText))
+    )
+      return {
+        origin,
+        ...identity,
+        adapterCode: 'network',
+        phase: 'response',
+        text: PROVIDER_CONNECTION_FAILED_PREFIX
+      }
+  }
   const excerpt = providerResponse ? providerErrorExcerpt(responseText) : undefined
   const responseMessage =
     providerResponse && !/^internal error[.:]?$/i.test(responseText.trim())
@@ -558,7 +716,9 @@ export const collectPromptFailureFacts = (
             ? 'quota_exceeded'
             : data.codexErrorInfo === 'serverOverloaded'
               ? 'overloaded_error'
-              : ((upstream?.type === 'upstream_error' ? undefined : upstream?.type) ??
+              : ((upstream?.type === 'upstream_error'
+                  ? readProviderErrorCode(upstream.code)
+                  : upstream?.type) ??
                 (!isProviderErrorKind(error) && data.errorKind !== 'unknown'
                   ? data.errorKind
                   : undefined) ??
@@ -580,7 +740,7 @@ export const collectPromptFailureFacts = (
     ...(typeof code === 'string' || typeof code === 'number' ? { code } : {}),
     ...(provider ? { provider } : {}),
     ...(context.model ? { model: context.model } : {}),
-    ...(typeof data.requestId === 'string' ? { requestId: data.requestId } : {}),
+    ...(requestId ? { requestId } : {}),
     text: reportedStackOverflow
       ? CALL_STACK_LIMIT_MESSAGE
       : (excerpt ?? (responseMessage ? redactSensitiveText(text) : text))

@@ -175,6 +175,9 @@ type ApplicationCommandCompositionDependencies = Readonly<{
 
 const ELECTRON_NATIVE_COMMAND_NAMES = Object.freeze([
   'acp:continue-notebook-execution',
+  'local-models:prepare-transcription',
+  'local-models:transcribe',
+  'local-models:cancel-transcription',
   'resource-recording:get-state',
   'resource-recording:start',
   'resource-recording:stop',
@@ -249,6 +252,7 @@ const TASK_COMMAND_NAMES = Object.freeze([
   'notebook-env:status',
   'notebook-env:provision',
   'settings:get-notebook-network-status',
+  'settings:install-notebook-network',
   'notebook:memory-policy-state',
   'settings:list-skills',
   'settings:list-connectors',
