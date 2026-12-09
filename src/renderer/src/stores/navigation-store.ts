@@ -1,3 +1,11 @@
+import {
+  useWorkspaceTabs,
+  openWorkspaceTab,
+  sessionTab,
+  tabPane,
+  panePreviewId,
+  type WorkspacePane
+} from './workspace-tabs-store'
 import type { PdfAnnotation, PdfAnnotationSource } from '../../../shared/pdf-annotations'
 import { create } from 'zustand'
 import type { NavigationView, ResourceCenterIntent } from '@/lib/settings-navigation'
@@ -7,11 +15,7 @@ import type { CustomizeGoal } from '@/lib/customize-chat'
 import type { ComposerDoc } from '@/pages/workspace/composer/composer-doc'
 
 import { useProjectStore } from './project-store'
-import {
-  dialogPreviewGuardScope,
-  previewLeaveGuards,
-  workbenchPreviewGuardScope
-} from './preview-leave-guard'
+import { previewLeaveGuards, workbenchPreviewGuardScope } from './preview-leave-guard'
 import { createPendingPdfContext, usePreviewWorkbenchStore } from './preview-workbench-store'
 import type { PreviewFileItem } from './preview-workbench-contract'
 import {
@@ -142,7 +146,8 @@ type NavigationStore = {
     projectId: string,
     sessionId: string,
     origin: NavigationOrigin,
-    afterNavigate?: () => void
+    afterNavigate?: () => void,
+    targetPane?: WorkspacePane
   ) => boolean
   // Opens a session knowing only its id (e.g. a desktop-notification click); a no-op when the
   // session no longer exists or hasn't loaded yet.
@@ -284,7 +289,7 @@ const isActiveSession = (projectId: string, sessionId: string): boolean =>
     )
 
 const requestPreviewLeaveForNavigation = (
-  target: { view: NavigationView; projectId?: string },
+  target: { view: NavigationView; projectId?: string; pane?: WorkspacePane },
   action: () => void
 ): boolean => {
   const navigation = useNavigationStore.getState()
@@ -292,19 +297,15 @@ const requestPreviewLeaveForNavigation = (
     navigation.view !== 'workspace' ||
     (target.view === 'workspace' && target.projectId === navigation.activeProjectId)
   if (staysInCurrentWorkspace) {
-    action()
-    return true
+    return previewLeaveGuards.request(
+      target.pane
+        ? workbenchPreviewGuardScope(target.projectId, panePreviewId(target.projectId, target.pane))
+        : undefined,
+      action
+    )
   }
 
-  const preview = usePreviewWorkbenchStore.getState()
-  const dialogScope = dialogPreviewGuardScope(
-    preview.fileDialogItem?.projectId,
-    preview.fileDialogItem?.id
-  )
-  const workbenchScope = workbenchPreviewGuardScope(preview.activeProjectId, preview.activeItemId)
-  return previewLeaveGuards.request(dialogScope, () =>
-    previewLeaveGuards.request(workbenchScope, action)
-  )
+  return previewLeaveGuards.requestAll(action)
 }
 
 // Owns which top-level screen is visible and which project the workspace is scoped to. Session
@@ -494,9 +495,11 @@ export const useNavigationStore = create<NavigationStore>((set, get) => ({
 
   // Opens a specific session inside its project's workspace. An optional continuation runs only
   // after navigation, including when a dirty-preview confirmation deferred it.
-  openSession: (projectId, sessionId, origin, afterNavigate) => {
+  openSession: (projectId, sessionId, origin, afterNavigate, targetPane) => {
     if (!isActiveSession(projectId, sessionId)) return false
-    return requestPreviewLeaveForNavigation({ view: 'workspace', projectId }, () => {
+    const layout = useWorkspaceTabs.getState().projects[projectId]
+    const pane = targetPane ?? (layout && tabPane(layout, sessionTab(sessionId))) ?? 'conversation'
+    return requestPreviewLeaveForNavigation({ view: 'workspace', projectId, pane }, () => {
       if (!isActiveSession(projectId, sessionId)) return false
       const session = useSessionStore
         .getState()
@@ -512,6 +515,9 @@ export const useNavigationStore = create<NavigationStore>((set, get) => ({
         navigationState(state, origin, { view: 'workspace', activeProjectId: projectId })
       )
       usePreviewWorkbenchStore.getState().activateProject(projectId, undefined, true)
+      openWorkspaceTab(projectId, sessionTab(sessionId), targetPane)
+      if (useWorkspaceTabs.getState().projects[projectId]?.preview.active === sessionTab(sessionId))
+        usePreviewWorkbenchStore.getState().openPanel()
       afterNavigate?.()
       return true
     })

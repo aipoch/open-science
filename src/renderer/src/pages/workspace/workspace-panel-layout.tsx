@@ -1,3 +1,12 @@
+import { PaneContentHost } from './workspace-tab-layout'
+import { TabPresentationContext, useTabPresentation } from './workspace-tab-presentation'
+import { previewLeaveGuards, workbenchPreviewGuardScope } from '@/stores/preview-leave-guard'
+import {
+  useWorkspaceTabs,
+  panePreviewId,
+  type WorkspaceTabs,
+  type WorkspacePane
+} from '@/stores/workspace-tabs-store'
 import { animate } from 'motion'
 import { PanelLeft, PanelRight } from 'lucide-react'
 import { FocusScope } from '@radix-ui/react-focus-scope'
@@ -599,6 +608,10 @@ const useWorkspacePanelLayout = (
 }
 
 type WorkspacePanelLayoutProps = {
+  projectId: string
+  tabs: WorkspaceTabs
+  primaryPane: WorkspacePane
+  secondaryConversation?: React.ReactNode
   sidebarOpenRequest?: number
   hasPreviewItems: boolean
   isPreviewPresentationActive?: boolean
@@ -626,6 +639,10 @@ type WorkspacePanelLayoutProps = {
 
 // Adapts the controller to the desktop split view and mobile drawer/sheet without owning page data.
 const WorkspacePanelLayout = ({
+  projectId,
+  tabs,
+  primaryPane,
+  secondaryConversation,
   sidebarOpenRequest,
   hasPreviewItems,
   isPreviewPresentationActive = true,
@@ -645,10 +662,67 @@ const WorkspacePanelLayout = ({
     sidebarOpenRequest
   )
 
+  const [leftStrip, setLeftStrip] = useState<HTMLDivElement | null>(null)
+  const [rightStrip, setRightStrip] = useState<HTMLDivElement | null>(null)
+  const [leftBody, setLeftBody] = useState<HTMLDivElement | null>(null)
+  const [rightBody, setRightBody] = useState<HTMLDivElement | null>(null)
+  const slots = {
+    conversation: { strip: leftStrip, body: leftBody },
+    preview: { strip: rightStrip, body: rightBody }
+  }
+  const presentation = useTabPresentation(projectId, tabs, slots)
+  const collapsed = !isMobile && tabs.conversationCollapsed && preview.state === 'open'
+  const restoreRef = useRef<HTMLButtonElement | null>(null)
+  const setConversationState = useCallback(
+    (state: ResizablePanelState) => {
+      if (state === 'collapsed' && preview.state === 'collapsed') return false
+      const scope =
+        state === 'collapsed'
+          ? workbenchPreviewGuardScope(projectId, panePreviewId(projectId, 'conversation'))
+          : undefined
+      return previewLeaveGuards.request(scope, () => {
+        useWorkspaceTabs
+          .getState()
+          .update(projectId, (layout) =>
+            layout.conversationCollapsed === (state === 'collapsed')
+              ? layout
+              : { ...layout, conversationCollapsed: state === 'collapsed' }
+          )
+        return true
+      })
+    },
+    [projectId, preview.state]
+  )
+  const conversation = useAnimatedResizablePanel({
+    enabled: !isMobile,
+    panelState: collapsed ? 'collapsed' : 'open',
+    defaultOpenSize: 44,
+    minOpenSize: 30,
+    onPanelStateChange: setConversationState,
+    collapseFocusTargetRef: restoreRef
+  })
+  const conversationNode = renderConversation({
+    isPreviewPanelCollapsed: preview.state === 'collapsed',
+    togglePreviewPanel: preview.toggle,
+    openMobileSidebar: mobileSidebar.open
+  })
+  const tabSlots = (pane: WorkspacePane): React.JSX.Element => (
+    <div
+      id={pane === 'preview' ? 'right-panel' : undefined}
+      className="relative flex h-full min-h-0 flex-col"
+    >
+      <div
+        data-testid={pane === 'preview' ? 'preview-panel-top-bar' : undefined}
+        className={`flex min-w-0 shrink-0 items-start px-2 pr-12 ${tabs[pane].tabs.length === 1 && !tabs[pane].active?.startsWith('preview:') ? 'absolute inset-x-0 top-0 z-10 bg-bg-10' : ''}`}
+        ref={pane === 'preview' ? setRightStrip : setLeftStrip}
+      />
+      <div className="min-h-0 flex-1" ref={pane === 'preview' ? setRightBody : setLeftBody} />
+    </div>
+  )
   useNotebookOutputDragWidth(preview.separatorRef, !isMobile && preview.state === 'open')
 
   return (
-    <>
+    <TabPresentationContext.Provider value={isMobile ? null : presentation}>
       <div className="relative flex h-full min-w-0">
         {mobileSidebar.isOpen ? (
           <button
@@ -716,12 +790,36 @@ const WorkspacePanelLayout = ({
             </>
           ) : null}
 
-          {renderConversation({
-            isPreviewPanelCollapsed: preview.state === 'collapsed',
-            togglePreviewPanel: preview.toggle,
-            openMobileSidebar: mobileSidebar.open
-          })}
-
+          <ResizablePanel
+            id="main-content"
+            panelRef={conversation.panelRef}
+            defaultSize="60%"
+            minSize={isMobile ? '30%' : conversation.minSize}
+            collapsible={!isMobile}
+            collapsedSize="0%"
+            onResize={(size, _id, previous) => {
+              if (!isMobile) conversation.onResize(size, previous)
+            }}
+          >
+            {isMobile ? (
+              conversationNode
+            ) : (
+              <div className="relative h-full">
+                {tabSlots('conversation')}
+                {preview.state === 'open' && (
+                  <button
+                    type="button"
+                    className="absolute top-0 right-1 z-10 grid size-7 place-items-center rounded-md text-text-300 hover:bg-bg-200"
+                    onClick={() => setConversationState('collapsed')}
+                    aria-label={t('Collapse conversation panel')}
+                    title={t('Collapse conversation panel')}
+                  >
+                    <PanelLeft className="size-4" />
+                  </button>
+                )}
+              </div>
+            )}
+          </ResizablePanel>
           {!isMobile ? (
             <>
               <VerticalResizeHandle
@@ -741,20 +839,51 @@ const WorkspacePanelLayout = ({
             {...previewAnnotations}
             onPdfContextError={onPdfContextError}
           >
-            <MobilePreviewSheet
-              isMobile={isMobile}
-              open={isPreviewPresentationActive && preview.state === 'open'}
-              onClose={preview.collapse}
-              restoredPlanResponder={restoredPlanResponder}
-              {...previewAnnotations}
-              onPdfContextError={onPdfContextError}
-            />
+            {!isMobile && tabSlots('preview')}
+            <div
+              className={isMobile ? 'h-full' : 'contents [&>#right-panel]:hidden'}
+              style={isMobile ? undefined : { height: 0, overflow: 'hidden' }}
+            >
+              <MobilePreviewSheet
+                isMobile={isMobile}
+                open={isPreviewPresentationActive && preview.state === 'open'}
+                onClose={preview.collapse}
+                restoredPlanResponder={restoredPlanResponder}
+                {...previewAnnotations}
+                onPdfContextError={onPdfContextError}
+              />
+            </div>
           </PreviewPanel>
         </ResizablePanelGroup>
-        {!isMobile && hasPreviewItems ? preview.toggleButton : null}
+        {!isMobile && (
+          <PaneContentHost
+            target={slots[primaryPane].body}
+            active={!tabs[primaryPane].active?.startsWith('preview:')}
+          >
+            {conversationNode}
+          </PaneContentHost>
+        )}
+        {!isMobile && secondaryConversation && (
+          <PaneContentHost target={rightBody} active>
+            {secondaryConversation}
+          </PaneContentHost>
+        )}
+        {collapsed && (
+          <button
+            type="button"
+            ref={restoreRef}
+            className="absolute right-2 top-0 z-40 grid size-7 place-items-center rounded-md text-text-300 hover:bg-bg-200"
+            aria-label={t('Expand conversation panel')}
+            title={t('Expand conversation panel')}
+            onClick={() => setConversationState('open')}
+          >
+            <PanelLeft className="size-4" />
+          </button>
+        )}
+        {!isMobile && !collapsed && hasPreviewItems ? preview.toggleButton : null}
         {!isMobile && sidebar.state === 'collapsed' ? sidebar.toggleButton : null}
       </div>
-    </>
+    </TabPresentationContext.Provider>
   )
 }
 

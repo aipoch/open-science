@@ -6080,10 +6080,11 @@ const PdfPreviewRendererContent = (
   const libraryAnnotations = usePdfAnnotations()
   const isLibrary = target?.sourceKind === 'literature-attachment-version'
   const agentTranslationExecutor = usePdfTranslationAgent()
+  const composerKey = usePreviewWorkbenchStore((state) => state.previewComposerKey)
   const ownerSession = useSessionStore((state) => {
     const session = state.sessions.find(
       (candidate) =>
-        candidate.id === state.selectedSessionId &&
+        candidate.id === (composerKey ?? state.selectedSessionId) &&
         candidate.projectId === props.item.projectId &&
         candidate.archivedAt === undefined
     )
@@ -6097,7 +6098,9 @@ const PdfPreviewRendererContent = (
       props.item.projectId &&
       props.item.projectId === state.activeProjectId &&
       target &&
-      pendingPdfContextSelections(state.pendingPdfContextByProject[props.item.projectId]).some(
+      pendingPdfContextSelections(
+        state.pendingPdfContextByProject[state.previewDraftScope ?? props.item.projectId]
+      ).some(
         (selection) =>
           selection.kind === 'version' &&
           selection.sourceKind === target.sourceKind &&
@@ -6249,7 +6252,8 @@ const PdfPreviewRendererContent = (
   const binding = useSessionStore((state) => {
     const session = state.sessions.find(
       (candidate) =>
-        candidate.id === state.selectedSessionId && candidate.projectId === props.item.projectId
+        candidate.id === (composerKey ?? state.selectedSessionId) &&
+        candidate.projectId === props.item.projectId
     )
     return target
       ? session?.runtimeContext?.pdfContext?.bindings.find(

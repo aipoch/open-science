@@ -1,3 +1,4 @@
+import { useWorkspaceTabs, previewTab } from './workspace-tabs-store'
 import { beforeEach, describe, expect, it, vi } from 'vitest'
 
 import { getUploadedAttachmentPath } from '../../../shared/uploads'
@@ -125,6 +126,34 @@ describe('preview workbench store', () => {
     usePreviewWorkbenchStore.setState(createInitialPreviewWorkbenchState())
     previewLeaveGuards.clear()
     useSessionStore.setState({ sessions: [] })
+  })
+
+  it('guards editing in either pane and ignores a late preview from another project', () => {
+    const project = 'split-project'
+    const store = usePreviewWorkbenchStore.getState()
+    store.activateProject(project)
+    const file: PreviewItemInput = {
+      id: 'a',
+      sessionId: 'session-a',
+      projectId: project,
+      type: 'file',
+      artifactId: 'a',
+      title: 'a.txt',
+      name: 'a.txt',
+      path: '/a.txt',
+      format: 'text'
+    }
+    store.upsertAndActivateItem(file, undefined, 'conversation')
+    store.upsertAndActivateItem({ ...file, id: 'b' })
+    const guard = vi.fn(() => false)
+    previewLeaveGuards.register(`workbench:${project}:a`, guard)
+    expect(store.removeItem('a')).toBe(false)
+    store.upsertAndActivateItem({ ...file, id: 'c' }, undefined, 'conversation')
+    expect(guard).toHaveBeenCalledTimes(2)
+    expect(useWorkspaceTabs.getState().projects[project].conversation.active).toBe(previewTab('a'))
+    expect(store.activateProject('other')).toBe(false)
+    store.upsertAndActivateItem({ ...file, id: 'late', projectId: 'other' })
+    expect(usePreviewWorkbenchStore.getState().items.map((item) => item.id)).toEqual(['a', 'b'])
   })
 
   it('refreshes a file tab recency timestamp when it becomes active', () => {

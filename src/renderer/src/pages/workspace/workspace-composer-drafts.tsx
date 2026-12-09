@@ -36,7 +36,19 @@ export const WorkspaceComposerDraftsProvider = ({
 }: {
   children?: ReactNode
 }): ReactElement => {
-  const [owner] = useState(createDraftOwner)
+  const parent = useContext(ComposerDraftsContext)
+  // Both panes park drafts in the same collection. Live send callbacks belong to their composer.
+  const [owner] = useState(() =>
+    parent
+      ? {
+          ...createDraftOwner(),
+          draftsRef: parent.draftsRef,
+          versionsRef: parent.versionsRef,
+          deletedDraftKeysRef: parent.deletedDraftKeysRef,
+          dictation: parent.dictation
+        }
+      : createDraftOwner()
+  )
   return <ComposerDraftsContext.Provider value={owner}>{children}</ComposerDraftsContext.Provider>
 }
 

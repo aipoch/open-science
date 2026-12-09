@@ -93,14 +93,20 @@ export const usePdfContextAction = (
 ): { action: PdfContextAction | undefined; readingContextBindingId: string | undefined } => {
   const { t } = useTranslation()
   const projectId = usePreviewWorkbenchStore((state) => state.activeProjectId)
+  const composerKey = usePreviewWorkbenchStore((state) => state.previewComposerKey)
+  const pendingScope = usePreviewWorkbenchStore(
+    (state) => state.previewDraftScope ?? state.activeProjectId
+  )
   const pendingPdfContextSelection = usePreviewWorkbenchStore((state) =>
-    state.activeProjectId ? state.pendingPdfContextByProject[state.activeProjectId] : undefined
+    pendingScope ? state.pendingPdfContextByProject[pendingScope] : undefined
   )
   const draftStagedUploadIds = usePreviewWorkbenchStore((state) => state.draftStagedUploadIds)
   // Match the conversation actually rendered by WorkspacePage. A stale selectedSessionId from
   // another/archived project must not make a full-screen preview claim that PDF is linked there.
   const activeSession = useSessionStore((state) => {
-    const selected = state.sessions.find((session) => session.id === state.selectedSessionId)
+    const selected = state.sessions.find(
+      (session) => session.id === (composerKey ?? state.selectedSessionId)
+    )
     if (!selected || selected.projectId !== projectId || selected.archivedAt !== undefined) {
       return undefined
     }
@@ -205,12 +211,14 @@ export const usePdfContextAction = (
       usePreviewWorkbenchStore
         .getState()
         .clearPdfReadingPosition(pendingPdfContextBindingId(pendingSelection))
-      usePreviewWorkbenchStore.getState().clearPendingPdfContext(projectId, pendingSelection)
+      usePreviewWorkbenchStore
+        .getState()
+        .clearPendingPdfContext(pendingScope ?? projectId, pendingSelection)
       return
     }
     if (pendingSelections.length >= MAX_SESSION_PDF_CONTEXTS) return
     usePreviewWorkbenchStore.getState().setPendingPdfContext(
-      projectId,
+      pendingScope ?? projectId,
       createPendingPdfContext([
         ...pendingSelections,
         stagedPdfAttachmentId
