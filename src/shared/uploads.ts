@@ -109,11 +109,10 @@ export type UploadedAttachment = {
   size: number
   checksum?: string
   createdAt?: string
-  // Set after prompt preparation proves this image cannot be decoded. The message bubble shows a
-  // warning so the user can replace the file instead of relying on the Agent's reply alone.
-  imageUnreadable?: true
 }
 
+// Upload IPC/finalization contract. The durable unreadable-image marker is deliberately absent:
+// only Main prompt preparation may prove that an image cannot be decoded and set it on a Message.
 const uploadedAttachmentSchema = z
   .object({
     draftReceipt: z.string().optional(),
@@ -127,8 +126,7 @@ const uploadedAttachmentSchema = z
     mimeType: z.string().optional(),
     size: z.number().finite().nonnegative(),
     checksum: z.string().optional(),
-    createdAt: z.string().optional(),
-    imageUnreadable: z.literal(true).optional()
+    createdAt: z.string().optional()
   })
   .strict() satisfies z.ZodType<UploadedAttachment>
 
@@ -172,8 +170,7 @@ export const toPersistedUploadedAttachment = (
   originalName: attachment.originalName,
   ...(attachment.mimeType ? { mimeType: attachment.mimeType } : {}),
   size: attachment.size,
-  ...(attachment.checksum ? { sha256: attachment.checksum } : {}),
-  ...(attachment.imageUnreadable ? { imageUnreadable: true as const } : {})
+  ...(attachment.checksum ? { sha256: attachment.checksum } : {})
 })
 
 const UPLOAD_VERSION_REFERENCE_PREFIX = 'upload-version:'
@@ -244,8 +241,7 @@ export const toRuntimeUploadedAttachment = (
   size: attachment.size,
   ...(attachment.sha256 || attachment.checksum
     ? { checksum: attachment.sha256 ?? attachment.checksum }
-    : {}),
-  ...(attachment.imageUnreadable ? { imageUnreadable: true as const } : {})
+    : {})
 })
 
 export type DeleteUploadRequest = {

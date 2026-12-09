@@ -57,15 +57,11 @@ describe('unreadable image marker', () => {
     checksum: 'a'.repeat(64)
   }
 
-  it('survives the IPC contract and the persisted Message projection', () => {
+  it('rejects a renderer-supplied marker at the upload IPC boundary', () => {
     const marked = { ...attachment, imageUnreadable: true as const }
 
-    expect(uploadedAttachmentSchema.parse(marked)).toMatchObject({ imageUnreadable: true })
-    expect(toPersistedUploadedAttachment(marked)).toMatchObject({
-      id: 'upload-1',
-      sha256: attachment.checksum,
-      imageUnreadable: true
-    })
+    expect(() => uploadedAttachmentSchema.parse(marked)).toThrow()
+    expect(toPersistedUploadedAttachment(marked)).not.toHaveProperty('imageUnreadable')
   })
 
   it('stays absent unless prompt preparation proved the image unreadable', () => {

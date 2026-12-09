@@ -2,7 +2,7 @@ import { renderToStaticMarkup } from 'react-dom/server'
 import type { JSX, PropsWithChildren } from 'react'
 import type { ChatMessage, ChatSession, ToolActivity } from '@/stores/session-store'
 import { hydrateToolActivity } from '@/stores/session-store-persistence-owner'
-import type { UploadedAttachment } from '../../../../shared/uploads'
+import type { PersistedUploadedAttachment } from '../../../../shared/uploads'
 import type { JobSummary } from '../../../../shared/compute'
 import type { ActivePlanProjection } from '../../../../shared/session-plan/contract'
 import {
@@ -221,7 +221,9 @@ const createActivity = (overrides: Partial<ToolActivity>): ToolActivity => ({
   ...overrides
 })
 
-const createUpload = (overrides: Partial<UploadedAttachment> = {}): UploadedAttachment => ({
+const createUpload = (
+  overrides: Partial<PersistedUploadedAttachment> = {}
+): PersistedUploadedAttachment => ({
   id: 'upload-1',
   sessionId: 'session-1',
   name: 'first.png',

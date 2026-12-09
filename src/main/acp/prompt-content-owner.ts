@@ -726,8 +726,7 @@ class AcpPromptContentOwner {
           ...(lease.version.contentType ? { mimeType: lease.version.contentType } : {}),
           size: lease.size,
           checksum: lease.version.checksum,
-          createdAt: lease.version.createdAt.toISOString(),
-          ...(attachment.imageUnreadable ? { imageUnreadable: true as const } : {})
+          createdAt: lease.version.createdAt.toISOString()
         }
         if (
           nativeImage &&
