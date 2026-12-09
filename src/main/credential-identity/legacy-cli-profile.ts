@@ -9,7 +9,7 @@ import { resolveBootstrapConfigRoot } from '../storage/config-root'
 import { resolveElectronProfile } from '../storage/electron-profile'
 import {
   readConfigurationCredentialCiphertexts,
-  readCredentialCiphertexts,
+  readCredentialCiphertextInventory,
   verifyCredentialCiphertexts
 } from './ciphertext-inventory'
 import { CredentialIdentityError } from './identity-contract'
@@ -94,9 +94,17 @@ export function selectDefaultCliCredentialProfile(
         realpathSync(profilePath).toLowerCase() !== realpathSync(options.configRoot).toLowerCase()
       )
         runtimeLease = acquireRuntimeDirectorySync(profilePath)
-      const inventory = readCredentialCiphertexts({ configRoot: options.configRoot, profilePath })
-      const ciphertexts = required ? [...required, ...inventory] : inventory
-      validateWindowsProfileKey({ profilePath, hasCiphertexts: ciphertexts.length > 0 })
+      const inventory = readCredentialCiphertextInventory({
+        configRoot: options.configRoot,
+        profilePath,
+        allowLockedWindowsCookies: platform === 'win32',
+        platform
+      })
+      const ciphertexts = required ? [...required, ...inventory.ciphertexts] : inventory.ciphertexts
+      validateWindowsProfileKey({
+        profilePath,
+        hasCiphertexts: ciphertexts.length > 0 || inventory.lockedCookies
+      })
       if (ciphertexts.length) {
         const cipher = createNodeSecureStorageCipher(
           { backend: 'windows-dpapi', appName: `Open-Science${options.packaged ? '' : ' (DEV)'}` },
