@@ -83,6 +83,8 @@ export async function createBackendBuilder({
         entryPoints: [entry],
         outfile,
         bundle: true,
+        minify: !development,
+        keepNames: !development,
         platform: 'node',
         target: 'node22',
         format: 'cjs',
