@@ -1,3 +1,4 @@
+import type { CaseAttachmentApi } from '../case-attachments'
 // Ordered fragments keep the public registration order when capabilities interleave.
 import type {
   SessionDiagnosticRequest,
@@ -108,6 +109,37 @@ export const backgroundResultDeliveryGetSessionActivityContracts = {
   >()('background-result-delivery', ['background-result-delivery:changed', LOCAL_EVENT])
 } as const
 
+export const caseAttachmentContracts = {
+  'caseAttachments.open': callable<CaseAttachmentApi['open']>()('case-attachments', [
+    'caseAttachments:open',
+    LOCAL,
+    undefined,
+    undefined,
+    RUNTIME_VALIDATED
+  ]),
+  'caseAttachments.read': callable<CaseAttachmentApi['read']>()('case-attachments', [
+    'caseAttachments:read',
+    LOCAL,
+    undefined,
+    undefined,
+    RUNTIME_VALIDATED
+  ]),
+  'caseAttachments.close': callable<CaseAttachmentApi['close']>()('case-attachments', [
+    'caseAttachments:close',
+    LOCAL,
+    undefined,
+    undefined,
+    RUNTIME_VALIDATED
+  ]),
+  'caseAttachments.progress': callable<CaseAttachmentApi['progress']>()('case-attachments', [
+    'caseAttachments:progress',
+    LOCAL,
+    undefined,
+    undefined,
+    RUNTIME_VALIDATED
+  ])
+} as const
+
 export const handoffListContracts = {
   'handoff.list': callable<
     (request: HandoffEventsRequest) => Promise<readonly HandoffLifecycleEvent[]>
@@ -173,7 +205,7 @@ export const sessionsDeleteSessionContracts = {
     (
       request?: SessionPackageImportRequest,
       file?: File | string | import('../use-cases').UseCaseSource,
-      options?: { readonly nonInteractive: true }
+      options?: { readonly nonInteractive?: true; readonly stagedUpload?: true }
     ) => Promise<SessionPackageImportResult>
   >()('sessions', [
     'sessions:import-package',

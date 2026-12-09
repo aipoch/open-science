@@ -38,6 +38,7 @@ export const RENDERER_API_CONTRACT = composeRendererApiContract(
   conversation.backgroundResultDeliveryGetSessionActivityContracts,
   acp.contracts,
   artifacts.contracts,
+  conversation.caseAttachmentContracts,
   system.cliGetStatusContracts,
   compute.contracts,
   system.databaseStartupGetStateContracts,

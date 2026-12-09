@@ -1,3 +1,5 @@
+import { addPackageAttachmentToChat } from './project-file-mention-transfer'
+import { parsePackageAttachmentPreviewPath } from '../../../../shared/package-attachment'
 import { PdfExportProvider } from './pdf-annotations/PdfExportProvider'
 import { useVersionHistoryPages } from './use-version-history-pages'
 import { VersionHistoryLoadButton } from './VersionHistoryLoadButton'
@@ -112,6 +114,7 @@ import { usePreviewActions } from './preview-actions/preview-action-hooks'
 import {
   LOCAL_PREVIEW_MENU_RECIPE,
   MANAGED_PDF_PREVIEW_MENU_RECIPE,
+  PACKAGE_ATTACHMENT_PREVIEW_MENU_RECIPE,
   MANAGED_PREVIEW_MENU_RECIPE,
   PREVIEW_CAPABILITY_CATALOG,
   shouldHandlePreviewContextMenu,
@@ -540,24 +543,26 @@ const PreviewFileHeader = ({
                   </Tooltip>
                 </TooltipProvider>
               ) : null}
-              <ManagedFileDownloadButton
-                source={item.source ?? 'artifact'}
-                path={item.path}
-                versionId={item.selectedVersionId}
-                {...(item.projectId && item.managedFileId
-                  ? {
-                      projectId: item.projectId,
-                      fileId: item.managedFileId,
-                      ...(downloadVersionContext ??
-                        (item.selectedVersionId ? { versionId: item.selectedVersionId } : {}))
-                    }
-                  : {})}
-                suggestedName={item.name}
-                download={managedDownload}
-                downloadSelectedVersion={Boolean(imageEditorVersionId)}
-                tone="strong"
-                className="bg-transparent shadow-none"
-              />
+              {item.source !== 'packageAttachment' && (
+                <ManagedFileDownloadButton
+                  source={item.source ?? 'artifact'}
+                  path={item.path}
+                  versionId={item.selectedVersionId}
+                  {...(item.projectId && item.managedFileId
+                    ? {
+                        projectId: item.projectId,
+                        fileId: item.managedFileId,
+                        ...(downloadVersionContext ??
+                          (item.selectedVersionId ? { versionId: item.selectedVersionId } : {}))
+                      }
+                    : {})}
+                  suggestedName={item.name}
+                  download={managedDownload}
+                  downloadSelectedVersion={Boolean(imageEditorVersionId)}
+                  tone="strong"
+                  className="bg-transparent shadow-none"
+                />
+              )}
               {mentionTarget ? (
                 <ProjectFileMentionButton
                   target={mentionTarget}
@@ -832,6 +837,7 @@ const PreviewFileSurfaceContent = forwardRef<PreviewFileSurfaceHandle, PreviewFi
     const [copied, setCopied] = useState(false)
     const [saveAsArtifactState, setSaveAsArtifactState] = useState<SaveAsArtifactState>('idle')
     const [localActionFailure, setLocalActionFailure] = useState<LocalFileActionFailure>()
+    const [attachmentActionFailed, setAttachmentActionFailed] = useState(false)
     const copiedTimer = useRef<ReturnType<typeof setTimeout>>(undefined)
     const contextMenuComposerFocusRequestedRef = useRef(false)
     const [versionOverride, setVersionOverride] = useState<{
@@ -1833,67 +1839,86 @@ const PreviewFileSurfaceContent = forwardRef<PreviewFileSurfaceHandle, PreviewFi
           }
         : {}
     const previewActionBindings: PreviewActionBindings =
-      resolvedPreviewItem.source === 'local'
+      resolvedPreviewItem.source === 'packageAttachment'
         ? {
-            'copy-path': {
-              execute: copyPath,
-              ...(copied ? { labelKey: 'Copied', icon: Check } : {})
+            'add-to-chat': {
+              execute: async () => {
+                setAttachmentActionFailed(false)
+                if (
+                  !(await addPackageAttachmentToChat({
+                    projectId: resolvedPreviewItem.projectId!,
+                    sessionId: resolvedPreviewItem.sessionId,
+                    attachmentId: parsePackageAttachmentPreviewPath(resolvedPreviewItem.path)
+                      .attachmentId
+                  }))
+                )
+                  throw new Error(t('Could not attach the file. Try again.'))
+                contextMenuComposerFocusRequestedRef.current = true
+              }
             },
-            ...(isLocalHtmlFile
-              ? {
-                  'open-in-browser': { execute: openHtmlInBrowser },
-                  'reveal-in-folder': { execute: revealLocalHtmlInFolder }
-                }
-              : {}),
-            download: { execute: downloadLocalFile },
-            'save-as-artifact': {
-              execute: saveLocalFileAsArtifact,
-              hidden: !stageLocalPath || saveAsArtifactState === 'saved',
-              disabled: saveAsArtifactState === 'saving',
-              ...(saveAsArtifactState === 'saving' ? { labelKey: 'Saving…' } : {})
-            },
-            ...(onOpenFullScreen ? { 'open-fullscreen': { execute: onOpenFullScreen } } : {}),
             close: { execute: closePreview }
           }
-        : {
-            ...addPdfBinding,
-            ...(canOpenManagedHtmlInBrowser
-              ? { 'open-in-browser': { execute: openHtmlInBrowser } }
-              : {}),
-            ...(visiblePdfContextAction
-              ? {
-                  'pdf-context': {
-                    execute: () => {
-                      // Linking intentionally moves focus to the composer after the menu closes.
-                      contextMenuComposerFocusRequestedRef.current =
-                        visiblePdfContextAction.state !== 'remove'
-                      return visiblePdfContextAction.run()
-                    },
-                    disabled: visiblePdfContextAction.disabled || visiblePdfContextAction.pending,
-                    labelKey:
-                      visiblePdfContextAction.state === 'remove'
-                        ? 'Remove PDF from context'
-                        : 'Read with agent',
-                    icon: visiblePdfContextAction.state === 'remove' ? Link2Off : BookOpen
+        : resolvedPreviewItem.source === 'local'
+          ? {
+              'copy-path': {
+                execute: copyPath,
+                ...(copied ? { labelKey: 'Copied', icon: Check } : {})
+              },
+              ...(isLocalHtmlFile
+                ? {
+                    'open-in-browser': { execute: openHtmlInBrowser },
+                    'reveal-in-folder': { execute: revealLocalHtmlInFolder }
                   }
-                }
-              : {}),
-            ...(openProvenance ? { provenance: { execute: openProvenance } } : {}),
-            ...(canViewInContext
-              ? {
-                  'view-in-context': {
-                    execute: viewInContext,
-                    disabled: originSessionArchived
+                : {}),
+              download: { execute: downloadLocalFile },
+              'save-as-artifact': {
+                execute: saveLocalFileAsArtifact,
+                hidden: !stageLocalPath || saveAsArtifactState === 'saved',
+                disabled: saveAsArtifactState === 'saving',
+                ...(saveAsArtifactState === 'saving' ? { labelKey: 'Saving…' } : {})
+              },
+              ...(onOpenFullScreen ? { 'open-fullscreen': { execute: onOpenFullScreen } } : {}),
+              close: { execute: closePreview }
+            }
+          : {
+              ...addPdfBinding,
+              ...(canOpenManagedHtmlInBrowser
+                ? { 'open-in-browser': { execute: openHtmlInBrowser } }
+                : {}),
+              ...(visiblePdfContextAction
+                ? {
+                    'pdf-context': {
+                      execute: () => {
+                        // Linking intentionally moves focus to the composer after the menu closes.
+                        contextMenuComposerFocusRequestedRef.current =
+                          visiblePdfContextAction.state !== 'remove'
+                        return visiblePdfContextAction.run()
+                      },
+                      disabled: visiblePdfContextAction.disabled || visiblePdfContextAction.pending,
+                      labelKey:
+                        visiblePdfContextAction.state === 'remove'
+                          ? 'Remove PDF from context'
+                          : 'Read with agent',
+                      icon: visiblePdfContextAction.state === 'remove' ? Link2Off : BookOpen
+                    }
                   }
-                }
-              : {}),
-            download: {
-              execute: managedDownload.execute,
-              disabled: managedDownload.status === 'saving' || managedDownloadUnavailable
-            },
-            ...(onOpenFullScreen ? { 'open-fullscreen': { execute: onOpenFullScreen } } : {}),
-            close: { execute: closePreview }
-          }
+                : {}),
+              ...(openProvenance ? { provenance: { execute: openProvenance } } : {}),
+              ...(canViewInContext
+                ? {
+                    'view-in-context': {
+                      execute: viewInContext,
+                      disabled: originSessionArchived
+                    }
+                  }
+                : {}),
+              download: {
+                execute: managedDownload.execute,
+                disabled: managedDownload.status === 'saving' || managedDownloadUnavailable
+              },
+              ...(onOpenFullScreen ? { 'open-fullscreen': { execute: onOpenFullScreen } } : {}),
+              close: { execute: closePreview }
+            }
     const previewActionIdentityKey = JSON.stringify([
       actionItem.id,
       actionItem.path,
@@ -1902,17 +1927,24 @@ const PreviewFileSurfaceContent = forwardRef<PreviewFileSurfaceHandle, PreviewFi
       actionItem.mtimeMs ?? null
     ])
     const previewActionRecipe =
-      resolvedPreviewItem.source === 'local'
-        ? LOCAL_PREVIEW_MENU_RECIPE
-        : resolvedPreviewItem.format === 'pdf'
-          ? MANAGED_PDF_PREVIEW_MENU_RECIPE
-          : MANAGED_PREVIEW_MENU_RECIPE
+      resolvedPreviewItem.source === 'packageAttachment'
+        ? PACKAGE_ATTACHMENT_PREVIEW_MENU_RECIPE
+        : resolvedPreviewItem.source === 'local'
+          ? LOCAL_PREVIEW_MENU_RECIPE
+          : resolvedPreviewItem.format === 'pdf'
+            ? MANAGED_PDF_PREVIEW_MENU_RECIPE
+            : MANAGED_PREVIEW_MENU_RECIPE
     const previewActionTargetId = 'preview-file-content'
 
     return (
       <ActionMenuProvider
         testId="preview-content-context-menu"
         contentClassName={actionMenuContentClassName}
+        onActionError={(error, { actionId }) => {
+          if (resolvedPreviewItem.source === 'packageAttachment' && actionId === 'add-to-chat')
+            setAttachmentActionFailed(true)
+          else console.error('Failed to execute preview content action', error)
+        }}
         onOpenChange={(_targetId, open) => {
           if (open) contextMenuComposerFocusRequestedRef.current = false
         }}
@@ -1948,7 +1980,11 @@ const PreviewFileSurfaceContent = forwardRef<PreviewFileSurfaceHandle, PreviewFi
               <PreviewFileHeader
                 item={actionItem}
                 onClose={closePreview}
-                onOpenFullScreen={onOpenFullScreen}
+                onOpenFullScreen={
+                  workbenchConnected && contentItem.format === 'video'
+                    ? undefined
+                    : onOpenFullScreen
+                }
                 onReload={() => setReloadToken((token) => token + 1)}
                 pdfContextAction={visiblePdfContextAction}
                 saveAsArtifactState={saveAsArtifactState}
@@ -2176,6 +2212,17 @@ const PreviewFileSurfaceContent = forwardRef<PreviewFileSurfaceHandle, PreviewFi
                   />
                 </div>
               ) : null}
+              {attachmentActionFailed && (
+                <ErrorNotice
+                  inline
+                  role="alert"
+                  description={t('Could not attach the file. Try again.')}
+                  dismissButton={{
+                    label: t('Dismiss error'),
+                    onClick: () => setAttachmentActionFailed(false)
+                  }}
+                />
+              )}
               <PreviewProvenanceSplit
                 mode={showProvenance ? (widePreview ? 'split' : 'provenance') : 'content'}
                 provenance={
@@ -2213,7 +2260,7 @@ const PreviewFileSurfaceContent = forwardRef<PreviewFileSurfaceHandle, PreviewFi
                 <div
                   data-testid="preview-file-content-surface"
                   data-preview-action-menu-content
-                  className={`${provenanceFocused ? 'hidden' : 'block'} h-full min-h-0 min-w-0 flex-1 overflow-y-auto bg-bg-000`}
+                  className={`${provenanceFocused ? 'hidden' : 'block'} h-full min-h-0 min-w-0 flex-1 bg-bg-000 ${contentItem.format === 'video' ? 'overflow-hidden' : 'overflow-y-auto'}`}
                 >
                   {mode === 'edit' ? (
                     <div className="flex size-full min-h-0 flex-col">

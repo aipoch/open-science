@@ -224,8 +224,8 @@ const composeAcpRuntimeBaseOwners = (options: AcpRuntimeOptions) => {
   const sessionCapabilities = new AcpSessionCapabilityOwner({
     web: options.web,
     schedules: options.schedules,
-    registerBridgeMcpSession: (sessionId, tools, namespaces) =>
-      connectionResources.registerBridgeMcpSession(sessionId, tools, namespaces),
+    registerBridgeMcpSession: (sessionId, tools, namespaces, owner) =>
+      connectionResources.registerBridgeMcpSession(sessionId, tools, namespaces, owner),
     unregisterBridgeMcpSession: (sessionId) =>
       connectionResources.unregisterBridgeMcpSession(sessionId),
     artifacts: options.artifacts,

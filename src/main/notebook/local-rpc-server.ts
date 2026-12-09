@@ -70,6 +70,7 @@ import {
 } from '../../shared/memory'
 import {
   NOTEBOOK_REPL_DEFAULT_TIMEOUT_MS,
+  NOTEBOOK_RUN_CONNECTOR_ATTEMPT_LIMIT,
   NOTEBOOK_SHELL_DEFAULT_TIMEOUT_MS,
   NotebookBackgroundRunError,
   type NotebookExecutionRpcMethod,
@@ -107,6 +108,7 @@ import {
   type LocalRpcListenOptions
 } from '../local-rpc-transport'
 import type { MemoryService } from '../memory/service'
+import type { ConnectorCallContext } from '../connectors/service'
 import {
   LOCAL_RESOURCE_BUDGETS,
   PendingRequestBudget,
@@ -175,12 +177,7 @@ type NotebookLocalRpcServerOptions = {
       server: string,
       method: string,
       args: Record<string, unknown>,
-      context?: {
-        sessionId?: string
-        projectId?: string
-        origin?: 'agent' | 'internal'
-        specialistId?: string
-      },
+      context?: ConnectorCallContext,
       signal?: AbortSignal
     ): Promise<unknown>
   }
@@ -476,6 +473,7 @@ type NotebookRpcSessionBinding = {
       readonly identity: TrustedControlInvocationIdentity
       readonly intent?: NotebookExecutionIntent
       readonly credential?: string
+      readonly connectorAttempts: Set<string>
       readonly recordInputRead?: (input: NotebookRunInputFile) => void
       active: boolean
       pdfReadAbortController: AbortController
@@ -2078,7 +2076,7 @@ class NotebookLocalRpcServer {
         intent?: NotebookExecutionIntent,
         credential?: string,
         recordInputRead?: (input: NotebookRunInputFile) => void
-      ): (() => void) & { readonly nonce: string }
+      ): (() => readonly string[]) & { readonly nonce: string }
       completeControlInvocation(
         controlInvocationId: string,
         signal?: AbortSignal
@@ -2131,6 +2129,7 @@ class NotebookLocalRpcServer {
           credential,
           recordInputRead,
           active: true,
+          connectorAttempts: new Set<string>(),
           pdfReadAbortController: new AbortController()
         }
         binding.controlInvocations.set(nonce, authority)
@@ -2150,6 +2149,9 @@ class NotebookLocalRpcServer {
             if (binding.activeControlInvocation === context) {
               delete binding.activeControlInvocation
             }
+            const connectorAttempts = [...authority.connectorAttempts]
+            authority.connectorAttempts.clear()
+            return connectorAttempts
           },
           { nonce }
         )
@@ -3467,7 +3469,19 @@ class NotebookLocalRpcServer {
                 checkMemoryAccess,
                 artifactAdmission?.addBytes,
                 undefined,
-                artifactCapability
+                artifactCapability,
+                method === 'mcpCall' && authenticatedBinding?.isControl && controlAuthority?.active
+                  ? (id) => {
+                      if (
+                        controlAuthority.active &&
+                        id.length > 0 &&
+                        id.length <= 512 &&
+                        controlAuthority.connectorAttempts.size <
+                          NOTEBOOK_RUN_CONNECTOR_ATTEMPT_LIMIT
+                      )
+                        controlAuthority.connectorAttempts.add(id)
+                    }
+                  : undefined
               )
 
       writeJson(response, 200, { result, ...terminationMetadata() })
@@ -3705,7 +3719,8 @@ class NotebookLocalRpcServer {
     checkMemoryAccess?: () => Promise<void>,
     onArtifactMetadataBytes?: (bytes: number) => void,
     onExecutionSettled?: (error?: unknown) => void,
-    artifactCapability?: ArtifactRpcCapability
+    artifactCapability?: ArtifactRpcCapability,
+    recordConnectorAttempt?: ConnectorCallContext['recordConnectorAttempt']
   ): Promise<unknown> {
     if (WSL_SETUP_RPC_METHODS.has(method)) {
       if (!this.wslSetup || !this.wslSetupSessions) {
@@ -4155,6 +4170,7 @@ class NotebookLocalRpcServer {
           sessionId,
           ...(projectId ? { projectId } : {}),
           origin: 'agent',
+          ...(recordConnectorAttempt ? { recordConnectorAttempt } : {}),
           ...(sessionId && this.sessionSpecialists.get(sessionId)
             ? { specialistId: this.sessionSpecialists.get(sessionId) }
             : {})

@@ -29,7 +29,7 @@ export const WorkflowDialogLayout = ({
     const panel = content?.parentElement
     if (!content || !panel) return
     if (!enabled) {
-      panel.style.removeProperty('height')
+      if (!panel.hasAttribute('data-dialog-manual-height')) panel.style.removeProperty('height')
       return
     }
     const body = content.querySelector<HTMLElement>('[data-workflow-body]')
@@ -39,6 +39,7 @@ export const WorkflowDialogLayout = ({
       (element) => element !== body
     ) as HTMLElement[]
     const measure = (): void => {
+      if (panel.hasAttribute('data-dialog-manual-height')) return
       const style = getComputedStyle(body)
       const height =
         naturalContent.offsetHeight +
@@ -82,7 +83,7 @@ export const WorkflowDialogLayout = ({
       ref={contentRef}
       className={
         enabled
-          ? 'flex h-full max-h-[calc(var(--workflow-dialog-max-height)-2px)] min-h-0 flex-col'
+          ? 'flex h-full max-h-[calc(var(--workflow-dialog-max-height)-2px)] min-h-0 flex-col in-data-[dialog-manual-height]:max-h-none in-data-[dialog-resizable]:[&>[data-workflow-body]]:mr-2'
           : 'contents'
       }
     >

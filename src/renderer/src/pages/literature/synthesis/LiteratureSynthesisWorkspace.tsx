@@ -7,10 +7,11 @@ import {
   useState
 } from 'react'
 import { useTranslation } from 'react-i18next'
-import { ArrowLeft, GripVertical, MoreHorizontal } from 'lucide-react'
+import { ArrowLeft, GripVertical, Loader2, MoreHorizontal } from 'lucide-react'
 import * as Dialog from '@/components/ui/dialog'
 import { Button } from '@/components/ui/button'
 import { Input } from '@/components/ui/input'
+import { useDateTimeFormat } from '@/hooks/useDateTimeFormat'
 import { Textarea } from '@/components/ui/textarea'
 import {
   DropdownMenu,
@@ -21,6 +22,8 @@ import {
 } from '@/components/ui/dropdown-menu'
 import { ConfirmActionDialog } from '@/components/ui/confirm-action-dialog'
 import { ErrorNotice } from '@/components/error-notice'
+import { Notice } from '@/components/notice'
+import { noticeActionClassName, noticeToneClassNames } from '@/components/ui/notice-chrome'
 import { dialogBodyClassName, dialogTitleClassName } from '@/components/ui/dialog-chrome'
 import {
   annotationQuote,
@@ -79,6 +82,8 @@ function noteSearchMetadata(entry: Summary, keyword: string): SynthesisSourceMet
   )
 }
 
+class SynthesisSaveConflictError extends Error {}
+
 const blockDragType = 'application/x-open-science-synthesis-block'
 
 function renderExcerptQuote(snapshot: SynthesisCandidate): React.JSX.Element | null {
@@ -106,11 +111,13 @@ export function LiteratureSynthesisWorkspace({
   onClose(): void
 }): React.JSX.Element {
   const { t } = useTranslation()
+  const formatDate = useDateTimeFormat()
   const { api, createBookmarkPreviewItem, PdfAnnotationPreviewDialog } = useLiteratureHost()
   const [identifyMutation] = useState(createSynthesisMutationIdentity)
   const pendingAppends = useRef(new Map<string, ReturnType<typeof identifyMutation>>())
   const unconfirmedSaves = useRef(new Map<string, { noteId: string; expectedRevision: number }>())
   const [notes, setNotes] = useState<Summary[]>([])
+  const [listLoaded, setListLoaded] = useState(false)
   const [notesQuery, setNotesQuery] = useState('')
   const notesKeyword = notesQuery.trim().toLowerCase()
   const shownNotes = notes.flatMap((entry) => {
@@ -145,7 +152,19 @@ export function LiteratureSynthesisWorkspace({
   } = session
   const undoNotice = useRef<HTMLDivElement>(null)
   const [busy, setBusy] = useState(true)
+  const [busyKind, setBusyKind] = useState<'load' | 'save' | 'export'>('load')
+  const [saveConflict, setSaveConflict] = useState<string>()
+  const [copiedDraft, setCopiedDraft] = useState<SynthesisNote>()
+  const draftCopied = Boolean(note && copiedDraft === note)
   const [error, setError] = useState<string>()
+  const [exportComplete, setExportComplete] = useState(false)
+  const errorNotice = useRef<HTMLDivElement>(null)
+  const conflictNotice = useRef<HTMLDivElement>(null)
+  const deleteErrorNotice = useRef<HTMLDivElement>(null)
+  const previousFailure = useRef<{ error?: string; saveConflict?: string }>({})
+  const failureFocusPending = useRef(false)
+  const previewRestorePending = useRef(false)
+  const focusFailureNotice = useRef<() => void>(() => {})
   const [leave, setLeave] = useState<() => void>()
   const leaveInitiator = useRef<HTMLElement | null>(null)
   const [pendingDelete, setPendingDelete] = useState<Summary>()
@@ -169,12 +188,17 @@ export function LiteratureSynthesisWorkspace({
         ?.focus()
     }
   }
-  const restorePreviewFocus = useCallback((): void => {
+  const restorePreviewFocus = useCallback((failed = false): void => {
+    previewRestorePending.current = true
     let frames = 0
     const focusWhenPreviewUnmounts = (): void => {
       const previewDialog = document.querySelector('[data-slot="file-preview-dialog"]')
       if (!previewDialog || frames >= 60) {
-        setTimeout(focusPreviewInitiator, 0)
+        setTimeout(() => {
+          previewRestorePending.current = false
+          if (failed) focusFailureNotice.current()
+          else focusPreviewInitiator()
+        }, 0)
         return
       }
       frames += 1
@@ -244,13 +268,46 @@ export function LiteratureSynthesisWorkspace({
     return () => window.removeEventListener('beforeunload', guard)
   }, [hasUnsavedChanges])
   useEffect(() => {
-    if (selectingReferences) return
+    if (selectingReferences || pendingDelete || leave || preview) return
     if (mode !== 'editor') heading.current?.focus()
     else if (!busy && editorFocusPending.current) {
       editorFocusPending.current = false
       analysisInput.current?.focus()
     }
-  }, [mode, busy, note, selectingReferences])
+  }, [mode, busy, note, selectingReferences, pendingDelete, leave, preview])
+  useLayoutEffect(() => {
+    focusFailureNotice.current = () => {
+      if (
+        !failureFocusPending.current ||
+        busy ||
+        preview ||
+        previewRestorePending.current ||
+        leave ||
+        selectingReferences
+      )
+        return
+      const target = pendingDelete
+        ? deleteErrorNotice.current
+        : error
+          ? errorNotice.current
+          : conflictNotice.current
+      if (!target) return
+      failureFocusPending.current = false
+      // Native focus scrolls the owning region to the notice, including a modal's own scroller.
+      target.focus()
+    }
+  })
+  useEffect(() => {
+    const previous = previousFailure.current
+    if (
+      (error && error !== previous.error) ||
+      (saveConflict && saveConflict !== previous.saveConflict)
+    )
+      failureFocusPending.current = true
+    previousFailure.current = { error, saveConflict }
+    if (!error && !saveConflict) failureFocusPending.current = false
+    focusFailureNotice.current()
+  }, [error, saveConflict, busy, preview, leave, pendingDelete, selectingReferences])
 
   const escapeClose = useRef<(() => void) | undefined>(undefined)
   const requestLeave = (action: () => void): void => {
@@ -272,15 +329,24 @@ export function LiteratureSynthesisWorkspace({
   const operation = async (
     action: () => Promise<void>,
     failure: string,
-    again: (() => void) | undefined
+    again: (() => void) | undefined,
+    kind: 'load' | 'save' | 'export' = 'load'
   ): Promise<void> => {
     setBusy(true)
+    setBusyKind(kind)
     setError(undefined)
+    setExportComplete(false)
     setRetry(() => again)
     try {
       await action()
-    } catch {
-      if (alive.current) setError(failure)
+    } catch (cause) {
+      if (alive.current) {
+        if (cause instanceof SynthesisSaveConflictError) {
+          setSaveConflict(noteRef.current?.id)
+          setCopiedDraft(undefined)
+          setRetry(undefined)
+        } else setError(failure)
+      }
     } finally {
       if (alive.current) setBusy(false)
     }
@@ -288,7 +354,10 @@ export function LiteratureSynthesisWorkspace({
   const loadNotes = async (): Promise<void> => {
     const result = await api.literature.synthesis({ action: 'list' })
     if (result.action !== 'list') throw new Error('Unexpected synthesis response.')
-    if (alive.current) setNotes(result.notes)
+    if (alive.current) {
+      setNotes(result.notes)
+      setListLoaded(true)
+    }
   }
   const refresh = (): void => {
     void operation(loadNotes, t('Synthesis notes could not be loaded.'), refresh)
@@ -307,6 +376,8 @@ export function LiteratureSynthesisWorkspace({
     setRemovedBlock(undefined)
     editorFocusPending.current = focusEditor
     session.open(next)
+    setSaveConflict(undefined)
+    setCopiedDraft(undefined)
     setError(undefined)
     updateNoteSummary(next)
   }
@@ -342,6 +413,7 @@ export function LiteratureSynthesisWorkspace({
     return { itemIds, candidates, titles }
   }
   const requireSavedDraft = (): boolean => {
+    if (saveConflict && saveConflict === noteRef.current?.id) return false
     if (!dirtyRef.current) return true
     setError(t('Unsaved changes. Save before appending or exporting.'))
     setRetry(undefined)
@@ -432,7 +504,7 @@ export function LiteratureSynthesisWorkspace({
       return receiptId === requestId
     }
     if (result.note.revision !== draft.revision)
-      throw new Error('The stored note changed in another editor.')
+      throw new SynthesisSaveConflictError('The stored note changed in another editor.')
     return false
   }
   const save = (): void => {
@@ -475,7 +547,8 @@ export function LiteratureSynthesisWorkspace({
             if (await recoverSave(draft.id, request.requestId)) {
               return
             }
-          } catch {
+          } catch (recoveryFailure) {
+            if (recoveryFailure instanceof SynthesisSaveConflictError) throw recoveryFailure
             /* The uncertain write and editable draft remain available for a later retry. */
           }
           throw failure
@@ -484,8 +557,41 @@ export function LiteratureSynthesisWorkspace({
       t(
         'The note could not be saved. Your changes are kept. Retry, or copy your text before closing.'
       ),
-      save
+      save,
+      'save'
     )
+  }
+  const copyDraft = async (): Promise<void> => {
+    const draft = noteRef.current
+    if (!draft) return
+    const content = [
+      draft.title,
+      ...draft.blocks.map((block) =>
+        block.type === 'excerpt'
+          ? [
+              block.snapshot.bibliography.title,
+              annotationQuote(block.snapshot.annotation.target.selector),
+              block.snapshot.annotation.note
+            ]
+              .filter(Boolean)
+              .join('\n')
+          : block.text
+      )
+    ]
+      .filter((text) => text?.trim())
+      .join('\n\n')
+    try {
+      await navigator.clipboard.writeText(content)
+      if (alive.current) {
+        setCopiedDraft(draft)
+        setError(undefined)
+      }
+    } catch {
+      if (alive.current) {
+        setError(t('The draft could not be copied. Select and copy your text before reloading.'))
+        setRetry(undefined)
+      }
+    }
   }
   const useCandidates = (title: string, candidates: SynthesisCandidate[]): void => {
     if (!candidateState) return
@@ -570,7 +676,8 @@ export function LiteratureSynthesisWorkspace({
         if (alive.current) acceptNote(result.note)
       },
       t('The excerpts could not be saved. Your selection is kept.'),
-      undefined
+      undefined,
+      'save'
     )
   }
   const exportNote = (): void => {
@@ -585,14 +692,16 @@ export function LiteratureSynthesisWorkspace({
           expectedRevision: currentNote.revision
         })
         if (result.action !== 'export') throw new Error('Unexpected synthesis response.')
-        await api.saveBlobFile({
+        const saved = await api.saveBlobFile({
           suggestedName: result.filename,
           mimeType: 'text/markdown',
           data: new TextEncoder().encode(result.markdown).buffer as ArrayBuffer
         })
+        if (alive.current && saved.saved === true) setExportComplete(true)
       },
       t('The note could not be exported.'),
-      exportNote
+      exportNote,
+      'export'
     )
   }
   const showSource = (
@@ -670,7 +779,7 @@ export function LiteratureSynthesisWorkspace({
     (message: string) => {
       setError(message)
       setPreview(undefined)
-      restorePreviewFocus()
+      restorePreviewFocus(true)
     },
     [restorePreviewFocus, setError, setPreview]
   )
@@ -801,7 +910,7 @@ export function LiteratureSynthesisWorkspace({
         }}
         onInteractOutside={(event) => event.preventDefault()}
       >
-        <div className="flex shrink-0 items-center gap-3 border-b border-border-300/80 px-6 py-4">
+        <div className="flex shrink-0 items-center gap-3 border-b border-border-300/80 px-6 py-4 max-[640px]:flex-wrap">
           <Dialog.Title
             ref={heading}
             tabIndex={-1}
@@ -815,6 +924,7 @@ export function LiteratureSynthesisWorkspace({
               <Button
                 variant="ghost"
                 size="sm"
+                className="shrink-0"
                 disabled={busy}
                 onClick={() =>
                   requestLeave(() => {
@@ -831,7 +941,7 @@ export function LiteratureSynthesisWorkspace({
                 value={note.title}
                 maxLength={300}
                 disabled={busy}
-                className="min-w-0 flex-1 border-transparent bg-transparent px-0 text-lg font-semibold shadow-none hover:border-input focus-visible:px-3"
+                className="min-w-0 flex-1 border-transparent bg-transparent px-0 text-lg font-semibold shadow-none hover:border-input focus-visible:px-3 max-[640px]:basis-full"
                 onChange={(event) => setNote({ ...note, title: event.target.value })}
               />
             </>
@@ -839,13 +949,24 @@ export function LiteratureSynthesisWorkspace({
         </div>
         {mode === 'editor' && note ? (
           <div className="flex shrink-0 flex-wrap items-center gap-2 border-b border-border/60 px-5 py-2">
-            <Button size="sm" disabled={busy || !dirty || !note.title.trim()} onClick={save}>
-              {t('Save')}
+            <Button
+              size="sm"
+              disabled={busy || Boolean(saveConflict === note.id) || !dirty || !note.title.trim()}
+              aria-busy={busy && busyKind === 'save'}
+              onClick={save}
+            >
+              {busy && busyKind === 'save' ? (
+                <Loader2
+                  className="size-4 animate-spin motion-reduce:animate-none"
+                  aria-hidden="true"
+                />
+              ) : null}
+              {busy && busyKind === 'save' ? t('Saving…') : t('Save')}
             </Button>
             <Button
               variant="outline"
               size="sm"
-              disabled={busy || dirty}
+              disabled={busy || dirty || saveConflict === note.id}
               onClick={() => beginCandidates(true)}
             >
               {t('Append excerpts')}
@@ -869,13 +990,26 @@ export function LiteratureSynthesisWorkspace({
                   {t('Add paragraph')}
                 </DropdownMenuItem>
                 <DropdownMenuSeparator />
-                <DropdownMenuItem disabled={dirty} onSelect={exportNote}>
+                <DropdownMenuItem
+                  disabled={dirty || saveConflict === note.id}
+                  onSelect={exportNote}
+                >
                   {t('Export Markdown')}
                 </DropdownMenuItem>
               </DropdownMenuContent>
             </DropdownMenu>
             <span role="status" className="ml-auto text-xs text-muted-foreground">
-              {dirty ? t('Unsaved changes') : t('Saved')}
+              {busy
+                ? busyKind === 'save'
+                  ? t('Saving…')
+                  : busyKind === 'export'
+                    ? t('Exporting…')
+                    : t('Loading')
+                : saveConflict === note.id
+                  ? t('Reload required')
+                  : dirty
+                    ? t('Unsaved changes')
+                    : t('Saved')}
             </span>
           </div>
         ) : null}
@@ -889,6 +1023,7 @@ export function LiteratureSynthesisWorkspace({
               primaryButton={{
                 label: t('Undo'),
                 variant: 'ghost',
+                className: noticeActionClassName,
                 onClick: undoRemoveBlock,
                 disabled: busy || draftBlockCount([...note.blocks, removedBlock.block]) > 200
               }}
@@ -899,8 +1034,27 @@ export function LiteratureSynthesisWorkspace({
           className={`${dialogBodyClassName} min-h-0 ${mode === 'candidates' ? 'overflow-y-auto max-[640px]:flex max-[640px]:flex-1 max-[640px]:flex-col max-[640px]:overflow-hidden' : 'flex-1 overflow-y-auto'}`}
           aria-busy={busy}
         >
-          {error ? (
-            <div className="mb-4">
+          {mode === 'editor' && note && saveConflict === note.id ? (
+            <div ref={conflictNotice} tabIndex={-1} className="mb-4 outline-none">
+              <ErrorNotice
+                title={t(
+                  'This note was changed in another editor. Your draft is kept. Copy it before reloading the saved version.'
+                )}
+                primaryButton={{
+                  label: t('Reload saved version'),
+                  onClick: () => requestLeave(() => openNote(note.id)),
+                  disabled: busy
+                }}
+                secondaryButton={{
+                  label: draftCopied ? t('Copied') : t('Copy draft'),
+                  onClick: () => void copyDraft(),
+                  disabled: busy
+                }}
+              />
+            </div>
+          ) : null}
+          {error && !pendingDelete ? (
+            <div ref={errorNotice} tabIndex={-1} className="mb-4 outline-none">
               <ErrorNotice
                 title={error}
                 primaryButton={
@@ -909,9 +1063,18 @@ export function LiteratureSynthesisWorkspace({
               />
             </div>
           ) : null}
+          {exportComplete ? (
+            <div className="mb-4">
+              <Notice inline level="success" role="status" title={t('Export complete')} />
+            </div>
+          ) : null}
           {busy ? (
             <p role="status" className="mb-3 text-sm text-muted-foreground">
-              {t('Loading')}
+              {busyKind === 'save'
+                ? t('Saving…')
+                : busyKind === 'export'
+                  ? t('Exporting…')
+                  : t('Loading')}
             </p>
           ) : null}
           {mode === 'list' ? (
@@ -944,12 +1107,12 @@ export function LiteratureSynthesisWorkspace({
                   onChange={(event) => setNotesQuery(event.target.value)}
                 />
               </label>
-              {!notes.length && !busy ? (
+              {listLoaded && !notes.length && !busy && !error ? (
                 <p className="py-8 text-sm text-muted-foreground">
                   {t('No synthesis notes yet. Select references in the library to get started.')}
                 </p>
               ) : null}
-              {notes.length > 0 && shownNotes.length === 0 && !busy ? (
+              {listLoaded && notes.length > 0 && shownNotes.length === 0 && !busy && !error ? (
                 <p role="status" className="py-8 text-sm text-muted-foreground">
                   {t('No synthesis notes match this search.')}
                 </p>
@@ -961,11 +1124,20 @@ export function LiteratureSynthesisWorkspace({
                     <li key={entry.id} className="flex items-center gap-3 py-3">
                       <div className="min-w-0 flex-1">
                         <button
-                          className="block w-full truncate text-left text-sm font-medium hover:underline focus-visible:ring-2 focus-visible:ring-ring"
+                          className="block w-full space-y-1 text-left hover:underline focus-visible:ring-2 focus-visible:ring-ring"
                           disabled={busy}
+                          aria-label={entry.title}
+                          aria-describedby={`synthesis-note-updated-${entry.id}`}
                           onClick={() => openNote(entry.id)}
                         >
-                          {entry.title}
+                          <span className="block truncate text-sm font-medium">{entry.title}</span>
+                          <time
+                            id={`synthesis-note-updated-${entry.id}`}
+                            dateTime={entry.updatedAt}
+                            className="block text-xs text-muted-foreground"
+                          >
+                            {formatDate(entry.updatedAt, 'dateTime')}
+                          </time>
                         </button>
                         {matchingMetadata.length ? (
                           <div className="mt-1 space-y-1 text-xs text-muted-foreground">
@@ -979,14 +1151,14 @@ export function LiteratureSynthesisWorkspace({
                                 className="space-y-0.5"
                               >
                                 <p className="break-words">
-                                  <span className="font-medium text-foreground">
+                                  <span className="mr-1.5 font-medium text-foreground">
                                     {t('Reference')}
                                   </span>
                                   {source.title}
                                 </p>
                                 {source.authors ? (
                                   <p className="break-words">
-                                    <span className="font-medium text-foreground">
+                                    <span className="mr-1.5 font-medium text-foreground">
                                       {t('Authors')}
                                     </span>
                                     {source.authors}
@@ -1029,6 +1201,7 @@ export function LiteratureSynthesisWorkspace({
                 candidates={candidateState.candidates}
                 titles={candidateState.titles}
                 busy={busy}
+                saving={busy && busyKind === 'save'}
                 append={Boolean(appendTarget)}
                 onOpenSource={showCandidateSource}
                 onDraftChange={setCandidateDirty}
@@ -1323,7 +1496,7 @@ export function LiteratureSynthesisWorkspace({
                             <span
                               className={`rounded-full px-2 py-0.5 font-medium ${
                                 block.sourceStatus === 'changed'
-                                  ? 'bg-amber-500/15 text-amber-700 dark:text-amber-300'
+                                  ? noticeToneClassNames.warning
                                   : 'bg-muted text-muted-foreground'
                               }`}
                             >
@@ -1409,12 +1582,14 @@ export function LiteratureSynthesisWorkspace({
           }}
         >
           {error ? (
-            <ErrorNotice
-              title={error}
-              primaryButton={
-                retry ? { label: t('Refresh'), onClick: retry, disabled: busy } : undefined
-              }
-            />
+            <div ref={deleteErrorNotice} tabIndex={-1} className="outline-none">
+              <ErrorNotice
+                title={error}
+                primaryButton={
+                  retry ? { label: t('Refresh'), onClick: retry, disabled: busy } : undefined
+                }
+              />
+            </div>
           ) : null}
         </ConfirmActionDialog>
         {preview ? (

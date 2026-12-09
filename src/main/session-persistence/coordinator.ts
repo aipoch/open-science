@@ -89,6 +89,7 @@ import {
   SessionPersistenceDeletionOwner,
   type ComputeJobDeletionParticipant,
   type ProjectSessionDeletionResult,
+  type SessionPersistenceDeletionOwnerOptions,
   type SessionWorkspaceOwnership
 } from './deletion-owner'
 import {
@@ -502,7 +503,8 @@ class SessionPersistenceCoordinator implements DelegatedWorkRecordCommands {
       ): Promise<T>
       withProjectStopped<T>(projectId: string, operation: () => Promise<T>): Promise<T>
     },
-    private readonly webEvidence?: WebEvidenceLifecycle
+    private readonly webEvidence?: WebEvidenceLifecycle,
+    reasoningReplay?: SessionPersistenceDeletionOwnerOptions['reasoningReplay']
   ) {
     const publishSessionUpdate = safeSessionUpdates(onDelegatedWorkSessionUpdated, log)
     this.notifySessionRecordProblems = publishSessionUpdate
@@ -590,6 +592,7 @@ class SessionPersistenceCoordinator implements DelegatedWorkRecordCommands {
       workspaceOwnership,
       preparePackageDeletion,
       webEvidence,
+      reasoningReplay,
       log,
       assertArchiveMutable: (projectId, sessionId) => {
         if (this.deletedProjects.has(projectId)) {

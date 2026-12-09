@@ -117,6 +117,7 @@ export const sanitizeUploadedAttachment = (
   }
   if (createdAt) sanitized.createdAt = createdAt
   if (sha256) sanitized.sha256 = sha256
+  if (attachment.imageUnreadable === true) sanitized.imageUnreadable = true
   const legacyPath = asString(attachment.path)
   if (!versionId && options.preserveLegacyPath && legacyPath) sanitized.path = legacyPath
 

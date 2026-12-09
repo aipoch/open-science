@@ -24,9 +24,11 @@ export const RELOCATABLE_DATA_DIRS = [
 // (notebook-inputs/<project>/<session>, counted under Notebooks) and the no-project execution
 // evidence blob pool (counted under Execution evidence; its blobs can be hard links of files under
 // uploads/ and artifacts/, which the migration copy preserves when the destination supports links).
+// Codex bridge checkpoints move alongside the session data they authorize.
 export const SUPPLEMENTAL_RELOCATABLE_DATA_DIRS = [
   'notebook-inputs',
-  'execution-file-evidence-blobs'
+  'execution-file-evidence-blobs',
+  'codex-bridge-cache'
 ] as const
 
 // Read/move/delete only. New evidence is written exclusively to execution-file-evidence/.

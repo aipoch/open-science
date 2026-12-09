@@ -21,7 +21,10 @@ type OfficePreviewFrameProcess = {
 }
 
 type OfficePreviewSupervisorDependencies = {
-  inspectResource: (request: OfficePreviewOpenRequest) => Promise<ManagedPreviewResourceSnapshot>
+  inspectResource: (
+    request: OfficePreviewOpenRequest,
+    ownerId?: number
+  ) => Promise<ManagedPreviewResourceSnapshot>
   acquireResource: (
     ownerId: number,
     request: OfficePreviewOpenRequest,
@@ -91,7 +94,10 @@ class OfficePreviewSupervisor {
     assertCurrentGeneration()
 
     // Reject from authoritative metadata before creating a file capability or frame URL.
-    const snapshot = await this.dependencies.inspectResource(request)
+    const snapshot =
+      request.source === 'caseAttachment'
+        ? await this.dependencies.inspectResource(request, parentOwnerId)
+        : await this.dependencies.inspectResource(request)
     assertCurrentGeneration()
     if (snapshot.size > OFFICE_PREVIEW_MAX_FILE_BYTES) {
       return {

@@ -80,6 +80,7 @@ const bookmark = vi.fn<LiteratureRendererHost['createBookmarkPreviewItem']>()
 const saveBlobFile = vi.fn<LiteratureRendererHost['api']['saveBlobFile']>(async () => ({
   saved: true
 }))
+const originalClipboard = Object.getOwnPropertyDescriptor(navigator, 'clipboard')
 const { render } = createLiteratureTestRenderer({
   api: {
     literature: { synthesis },
@@ -88,7 +89,11 @@ const { render } = createLiteratureTestRenderer({
   createBookmarkPreviewItem: bookmark,
   PdfAnnotationPreviewDialog: preview
 })
-afterEach(cleanup)
+afterEach(() => {
+  cleanup()
+  if (originalClipboard) Object.defineProperty(navigator, 'clipboard', originalClipboard)
+  else Reflect.deleteProperty(navigator, 'clipboard')
+})
 beforeEach(() => {
   vi.clearAllMocks()
   synthesis.mockImplementation(async (request) => {
@@ -190,11 +195,30 @@ it('keeps modification order when returning from an older note and refreshing', 
   const titles = (): (string | null)[] =>
     screen
       .getAllByRole('button', { name: /^(Latest note|Synthesis draft)$/ })
-      .map((button) => button.textContent)
+      .map((button) => button.getAttribute('aria-label'))
   expect(titles()).toEqual([latest.title, old.title])
   fireEvent.click(screen.getByRole('button', { name: 'Refresh' }))
   await vi.waitFor(() => expect(screen.queryByText('Loading')).toBeNull())
   expect(titles()).toEqual([latest.title, old.title])
+})
+
+it('shows the modification timestamp as part of the same note opening target', async () => {
+  const note = { ...baseNote(), updatedAt: '2026-02-03T04:05:00Z' }
+  synthesis.mockImplementation(async (request) => {
+    if (request.action === 'list') return { action: 'list', notes: [synthesisNoteSummary(note)] }
+    if (request.action === 'read') return { action: 'read', note }
+    throw new Error('Unexpected request')
+  })
+  render(<LiteratureSynthesisWorkspace resolveSelectedItemIds={async () => []} onClose={vi.fn()} />)
+  const openNote = await screen.findByRole('button', { name: note.title })
+  const modified = openNote.querySelector('time')
+  expect(modified).not.toBeNull()
+  expect(modified!.dateTime).toBe(note.updatedAt)
+  expect(modified!.textContent?.trim()).toBeTruthy()
+  expect(modified!.textContent).not.toBe(note.updatedAt)
+  fireEvent.click(modified!)
+  await screen.findByRole('textbox', { name: /^(Overall|Excerpt) analysis$/ })
+  expect(synthesis).toHaveBeenLastCalledWith({ action: 'read', noteId: note.id })
 })
 
 it('searches legacy summaries by metadata even when no content search index is present', async () => {
@@ -453,6 +477,52 @@ it('keeps the latest failed-save draft, retries it, and sends immutable excerpt 
   )
   expect(screen.getByText('Quote annotation-1')).not.toBeNull()
 })
+it('disables a pending save natively, sends it once, and does not label source reads as saving', async () => {
+  let completeSave: ((result: LiteratureSynthesisResult) => void) | undefined
+  let completeSource: ((result: LiteratureSynthesisResult) => void) | undefined
+  synthesis.mockImplementation(async (request) => {
+    if (request.action === 'list')
+      return { action: 'list', notes: [synthesisNoteSummary(baseNote())] }
+    if (request.action === 'read') return { action: 'read', note: baseNote() }
+    if (request.action === 'update')
+      return new Promise((resolve) => {
+        completeSave = resolve
+      })
+    if (request.action === 'source')
+      return new Promise((resolve) => {
+        completeSource = resolve
+      })
+    throw new Error('Unexpected request')
+  })
+  render(<LiteratureSynthesisWorkspace resolveSelectedItemIds={async () => []} onClose={vi.fn()} />)
+  await openEditor()
+  fireEvent.change(screen.getByRole('textbox', { name: /^(Overall|Excerpt) analysis$/ }), {
+    target: { value: 'Submitted reasoning' }
+  })
+  fireEvent.click(screen.getByRole('button', { name: 'Save' }))
+  await vi.waitFor(() => expect(completeSave).toBeDefined())
+  const saving = screen.getByRole('button', { name: 'Saving…' }) as HTMLButtonElement
+  expect(saving.disabled).toBe(true)
+  expect(saving.getAttribute('aria-busy')).toBe('true')
+  fireEvent.click(saving)
+  expect(synthesis.mock.calls.filter(([request]) => request.action === 'update')).toHaveLength(1)
+  completeSave!({
+    action: 'update',
+    note: {
+      ...baseNote(),
+      revision: 2,
+      blocks: [{ type: 'text', id: 'prose', text: 'Submitted reasoning' }, baseNote().blocks[1]]
+    }
+  })
+  await vi.waitFor(() => expect(screen.queryByRole('button', { name: 'Saving…' })).toBeNull())
+  fireEvent.click(screen.getByRole('button', { name: /Title paper-1.*Page 1/ }))
+  await vi.waitFor(() => expect(completeSource).toBeDefined())
+  expect(screen.getAllByText('Loading').length).toBeGreaterThan(0)
+  expect(screen.queryByText('Saving…')).toBeNull()
+  expect(screen.getByRole('button', { name: 'Save' }).getAttribute('aria-busy')).toBe('false')
+  completeSource!({ action: 'source', block: { ...baseExcerpt(), sourceStatus: 'unavailable' } })
+  await screen.findByText('The source PDF or annotation is unavailable. The saved excerpt is kept.')
+})
 it('guards returning to the list, preserves editing after cancellation, and disables export until saved', async () => {
   const close = vi.fn()
   render(<LiteratureSynthesisWorkspace resolveSelectedItemIds={async () => []} onClose={close} />)
@@ -495,6 +565,9 @@ it('rejects an older export retry after the user edits the current draft', async
   await openEditor()
   chooseMoreAction('Export Markdown')
   await screen.findByText('The note could not be exported.')
+  await vi.waitFor(() =>
+    expect(document.activeElement?.textContent).toContain('The note could not be exported.')
+  )
   fireEvent.change(screen.getByRole('textbox', { name: /^(Overall|Excerpt) analysis$/ }), {
     target: { value: 'New draft after failed export' }
   })
@@ -509,6 +582,31 @@ it('rejects an older export retry after the user edits the current draft', async
     (screen.getByRole('textbox', { name: /^(Overall|Excerpt) analysis$/ }) as HTMLTextAreaElement)
       .value
   ).toBe('New draft after failed export')
+})
+it('treats a canceled file save as cancellation and clears earlier export success feedback', async () => {
+  synthesis.mockImplementation(async (request) => {
+    if (request.action === 'list')
+      return { action: 'list', notes: [synthesisNoteSummary(baseNote())] }
+    if (request.action === 'read') return { action: 'read', note: baseNote() }
+    if (request.action === 'export')
+      return { action: 'export', filename: 'note.md', markdown: '# Saved note' }
+    throw new Error('Unexpected request')
+  })
+  saveBlobFile.mockResolvedValueOnce({ saved: true }).mockResolvedValueOnce({ saved: false })
+  render(<LiteratureSynthesisWorkspace resolveSelectedItemIds={async () => []} onClose={vi.fn()} />)
+  await openEditor()
+  chooseMoreAction('Export Markdown')
+  await screen.findByText('Export complete')
+  chooseMoreAction('Export Markdown')
+  await vi.waitFor(() => expect(saveBlobFile).toHaveBeenCalledTimes(2))
+  await vi.waitFor(() => expect(screen.queryByText('Exporting…')).toBeNull())
+  expect(screen.queryByText('Export complete')).toBeNull()
+  expect(screen.queryByText('The note could not be exported.')).toBeNull()
+  expect(screen.queryByRole('button', { name: 'Retry' })).toBeNull()
+  expect(
+    (screen.getByRole('textbox', { name: /^(Overall|Excerpt) analysis$/ }) as HTMLTextAreaElement)
+      .value
+  ).toBe('My reasoning')
 })
 it('checks current source availability before preview and never opens an unavailable PDF', async () => {
   render(<LiteratureSynthesisWorkspace resolveSelectedItemIds={async () => []} onClose={vi.fn()} />)
@@ -656,12 +754,75 @@ it('keeps hidden selected excerpts while filtering and reports a reference witho
   expect(screen.getByText('1 selected excerpts hidden by the filter')).not.toBeNull()
   expect(
     screen.getByText(
-      'No unique annotations found for this reference. Shared PDF annotations appear once.'
+      'No excerpts are available for this reference. Add PDF annotations in the library, then return here.'
     )
   ).not.toBeNull()
   fireEvent.click(screen.getByRole('button', { name: 'Append excerpts (1)' }))
   expect(confirm).toHaveBeenCalledWith('', [second])
 })
+it('gives an empty candidate reference a next step and lets the user change references', () => {
+  const changeReferences = vi.fn()
+  const confirm = vi.fn()
+  render(
+    <SynthesisCandidates
+      append
+      itemIds={['paper-1']}
+      candidates={[]}
+      titles={{ 'paper-1': 'Unannotated reference' }}
+      busy={false}
+      onChangeReferences={changeReferences}
+      onCancel={vi.fn()}
+      onConfirm={confirm}
+    />
+  )
+  expect(screen.getByRole('heading', { name: 'Unannotated reference' })).not.toBeNull()
+  expect(
+    screen.getByText(
+      'No excerpts are available for this reference. Add PDF annotations in the library, then return here.'
+    )
+  ).not.toBeNull()
+  expect(screen.queryByText(/Shared PDF annotations appear once/)).toBeNull()
+  expect(
+    (screen.getByRole('button', { name: 'Append excerpts (0)' }) as HTMLButtonElement).disabled
+  ).toBe(true)
+  fireEvent.click(screen.getByRole('button', { name: 'Change selected references' }))
+  expect(changeReferences).toHaveBeenCalledOnce()
+  expect(confirm).not.toHaveBeenCalled()
+})
+
+it('shows candidate reading as loading without claiming that excerpts are being saved', async () => {
+  let completeCandidates: ((result: LiteratureSynthesisResult) => void) | undefined
+  let candidateReads = 0
+  synthesis.mockImplementation(async (request) => {
+    if (request.action === 'list') return { action: 'list', notes: [] }
+    if (request.action === 'candidates') {
+      if (++candidateReads === 1) return { action: 'candidates', candidates: [candidate()] }
+      return new Promise((resolve) => {
+        completeCandidates = resolve
+      })
+    }
+    throw new Error('Unexpected request')
+  })
+  render(
+    <LiteratureSynthesisWorkspace
+      createFromSelection
+      resolveSelectedItemIds={async () => ['paper-1']}
+      onSelectReferences={async () => ['paper-1']}
+      onClose={vi.fn()}
+    />
+  )
+  await screen.findByRole('textbox', { name: 'Note title' })
+  fireEvent.click(screen.getByRole('button', { name: 'Change selected references' }))
+  await vi.waitFor(() => expect(completeCandidates).toBeDefined())
+  const loading = screen.getByRole('button', { name: 'Loading' }) as HTMLButtonElement
+  expect(loading.disabled).toBe(true)
+  expect(loading.getAttribute('aria-busy')).toBe('true')
+  expect(screen.queryByText('Saving…')).toBeNull()
+  expect(synthesis.mock.calls.filter(([request]) => request.action === 'create')).toHaveLength(0)
+  completeCandidates!({ action: 'candidates', candidates: [candidate()] })
+  await screen.findByRole('button', { name: 'Create note (0 excerpts)' })
+})
+
 it('searches excerpt quotes and annotation notes with trimmed case-insensitive keywords', () => {
   const quote = candidate(),
     note = candidate('paper-2', 'annotation-2')
@@ -1168,6 +1329,7 @@ it('creates a note from checked snapshots and exports saved Markdown through the
     noteId: 'note-1',
     expectedRevision: 1
   })
+  await screen.findByText('Export complete')
 })
 it('opens a clean direct analysis input for an excerpt-only note and drops empty draft input', async () => {
   synthesis.mockImplementation(async (request) => {
@@ -2161,18 +2323,38 @@ it('recovers an earlier committed save before submitting newly edited prose on i
 })
 it('reuses an unchanged failed save request ID and never rebases over an unknown writer receipt', async () => {
   let durable = baseNote()
+  let failReload = false
+  const copyDraft = vi
+    .fn()
+    .mockRejectedValueOnce(new Error('Clipboard permission denied'))
+    .mockResolvedValue(undefined)
+  Object.defineProperty(navigator, 'clipboard', {
+    configurable: true,
+    value: { writeText: copyDraft }
+  })
   const updates: Array<Extract<LiteratureSynthesisRequest, { action: 'update' }>> = []
   synthesis.mockImplementation(async (request) => {
     if (request.action === 'list') return { action: 'list', notes: [synthesisNoteSummary(durable)] }
-    if (request.action === 'read') return { action: 'read', note: structuredClone(durable) }
+    if (request.action === 'read') {
+      if (failReload) {
+        failReload = false
+        throw new Error('Reload transport unavailable')
+      }
+      return { action: 'read', note: structuredClone(durable) }
+    }
     if (request.action === 'update') {
       expect(request.expectedRevision).toBe(durable.revision)
       updates.push(request)
       if (updates.length === 1) throw new Error('Write never reached server')
       durable = {
         ...durable,
+        title: 'Another editor’s title',
         revision: 2,
-        lastMutation: { id: 'another-editor', fingerprint: 'fixture' }
+        lastMutation: { id: 'another-editor', fingerprint: 'fixture' },
+        blocks: [
+          { type: 'text', id: 'prose', text: 'Another editor’s reasoning' },
+          durable.blocks[1]
+        ]
       }
       throw new Error('Another editor won the write')
     }
@@ -2190,18 +2372,77 @@ it('reuses an unchanged failed save request ID and never rebases over an unknown
   fireEvent.click(screen.getByRole('button', { name: 'Retry' }))
   await vi.waitFor(() => expect(updates).toHaveLength(2))
   await screen.findByText(
-    'The note could not be saved. Your changes are kept. Retry, or copy your text before closing.'
+    'This note was changed in another editor. Your draft is kept. Copy it before reloading the saved version.'
   )
   expect(updates[0].requestId).toBe(updates[1].requestId)
-  fireEvent.click(screen.getByRole('button', { name: 'Retry' }))
-  await screen.findByText(
-    'The note could not be saved. Your changes are kept. Retry, or copy your text before closing.'
-  )
+  expect(screen.queryByRole('button', { name: 'Retry' })).toBeNull()
+  const save = screen.getByRole('button', { name: 'Save' }) as HTMLButtonElement
+  expect(save.disabled).toBe(true)
+  expect(
+    (screen.getByRole('button', { name: 'Append excerpts' }) as HTMLButtonElement).disabled
+  ).toBe(true)
+  openMoreActions()
+  expect(
+    screen.getByRole('menuitem', { name: 'Export Markdown' }).getAttribute('aria-disabled')
+  ).toBe('true')
+  fireEvent.keyDown(screen.getByRole('menu'), { key: 'Escape' })
+  fireEvent.click(save)
   expect(updates).toHaveLength(2)
+  fireEvent.click(screen.getByRole('button', { name: 'Copy draft' }))
+  const copyFailure = 'The draft could not be copied. Select and copy your text before reloading.'
+  await screen.findByText(copyFailure)
+  await vi.waitFor(() => expect(document.activeElement?.textContent).toContain(copyFailure))
+  expect(screen.queryByRole('button', { name: 'Copied' })).toBeNull()
   expect(
     (screen.getByRole('textbox', { name: /^(Overall|Excerpt) analysis$/ }) as HTMLTextAreaElement)
       .value
   ).toBe('Retained draft')
+  fireEvent.click(screen.getByRole('button', { name: 'Copy draft' }))
+  await vi.waitFor(() => expect(copyDraft).toHaveBeenCalledTimes(2))
+  expect(copyDraft.mock.calls[1][0]).toContain('Synthesis draft')
+  expect(copyDraft.mock.calls[1][0]).toContain('Retained draft')
+  expect(copyDraft.mock.calls[1][0]).toContain('Quote annotation-1')
+  expect(copyDraft.mock.calls[1][0]).not.toContain('Another editor’s reasoning')
+
+  const reads = (): number =>
+    synthesis.mock.calls.filter(([request]) => request.action === 'read').length
+  const readsBeforeReload = reads()
+  fireEvent.click(screen.getByRole('button', { name: 'Reload saved version' }))
+  await screen.findByRole('alertdialog', { name: 'Discard unsaved changes?' })
+  expect(reads()).toBe(readsBeforeReload)
+  fireEvent.click(screen.getByRole('button', { name: 'Keep editing' }))
+  expect(
+    (screen.getByRole('textbox', { name: /^(Overall|Excerpt) analysis$/ }) as HTMLTextAreaElement)
+      .value
+  ).toBe('Retained draft')
+  expect(reads()).toBe(readsBeforeReload)
+
+  failReload = true
+  fireEvent.click(screen.getByRole('button', { name: 'Reload saved version' }))
+  fireEvent.click(await screen.findByRole('button', { name: 'Discard changes' }))
+  await screen.findByText('Synthesis note could not be loaded.')
+  expect(
+    (screen.getByRole('textbox', { name: /^(Overall|Excerpt) analysis$/ }) as HTMLTextAreaElement)
+      .value
+  ).toBe('Retained draft')
+  expect((screen.getByRole('textbox', { name: 'Note title' }) as HTMLInputElement).value).toBe(
+    'Synthesis draft'
+  )
+  expect(updates).toHaveLength(2)
+
+  fireEvent.click(screen.getByRole('button', { name: 'Reload saved version' }))
+  fireEvent.click(await screen.findByRole('button', { name: 'Discard changes' }))
+  await vi.waitFor(() =>
+    expect(
+      (screen.getByRole('textbox', { name: /^(Overall|Excerpt) analysis$/ }) as HTMLTextAreaElement)
+        .value
+    ).toBe('Another editor’s reasoning')
+  )
+  expect((screen.getByRole('textbox', { name: 'Note title' }) as HTMLInputElement).value).toBe(
+    'Another editor’s title'
+  )
+  expect(screen.queryByRole('button', { name: 'Reload saved version' })).toBeNull()
+  expect(updates).toHaveLength(2)
 })
 it('replays the exact pending append after response loss even if its source has disappeared', async () => {
   let durable = baseNote()
@@ -2329,7 +2570,7 @@ it('uses the current dirty guard when the native Escape listener retains its ini
   ).toBe('Escape-protected draft')
 })
 
-it('disables the candidate title while its create request is pending', async () => {
+it('disables candidate inputs and the create button without submitting twice while creation is pending', async () => {
   let completeCreate: ((result: LiteratureSynthesisResult) => void) | undefined
   synthesis.mockImplementation(async (request) => {
     if (request.action === 'list') return { action: 'list', notes: [] }
@@ -2353,6 +2594,12 @@ it('disables the candidate title while its create request is pending', async () 
   fireEvent.click(screen.getByRole('button', { name: 'Create note (1 excerpts)' }))
   await vi.waitFor(() => expect(completeCreate).toBeDefined())
   expect((title as HTMLInputElement).disabled).toBe(true)
+  const creating = screen.getByRole('button', { name: 'Saving…' }) as HTMLButtonElement
+  expect(creating.disabled).toBe(true)
+  expect(creating.getAttribute('aria-busy')).toBe('true')
+  expect((screen.getByRole('checkbox') as HTMLInputElement).disabled).toBe(true)
+  fireEvent.click(creating)
+  expect(synthesis.mock.calls.filter(([request]) => request.action === 'create')).toHaveLength(1)
   completeCreate!({ action: 'create', note: { ...baseNote(), title: 'Submitted title' } })
   await screen.findByRole('textbox', { name: /^(Overall|Excerpt) analysis$/ })
   expect((screen.getByRole('textbox', { name: 'Note title' }) as HTMLInputElement).value).toBe(
@@ -2655,9 +2902,85 @@ it('keeps initial list failures in the notes view with a working refresh retry',
     />
   )
   await screen.findByText('Synthesis notes could not be loaded.')
+  expect(
+    screen.queryByText('No synthesis notes yet. Select references in the library to get started.')
+  ).toBeNull()
   expect(candidateReads).toBe(0)
   expect(screen.queryByRole('button', { name: 'Create note (0 excerpts)' })).toBeNull()
   fireEvent.click(screen.getByRole('button', { name: 'Retry' }))
   await screen.findByRole('button', { name: 'Synthesis draft' })
   expect(listReads).toBe(2)
+})
+
+it('shows an empty collection only after retry successfully loads an empty list', async () => {
+  let listReads = 0
+  synthesis.mockImplementation(async (request) => {
+    if (request.action === 'list') {
+      if (++listReads === 1) throw new Error('List transport unavailable')
+      return { action: 'list', notes: [] }
+    }
+    throw new Error('Unexpected request')
+  })
+  render(<LiteratureSynthesisWorkspace resolveSelectedItemIds={async () => []} onClose={vi.fn()} />)
+  const failure = 'Synthesis notes could not be loaded.'
+  await screen.findByText(failure)
+  await vi.waitFor(() => expect(document.activeElement?.textContent).toContain(failure))
+  expect((document.activeElement as HTMLElement).tabIndex).toBe(-1)
+  expect(
+    screen.queryByText('No synthesis notes yet. Select references in the library to get started.')
+  ).toBeNull()
+  fireEvent.click(screen.getByRole('button', { name: 'Retry' }))
+  await screen.findByText(
+    'No synthesis notes yet. Select references in the library to get started.'
+  )
+  expect(screen.queryByText(failure)).toBeNull()
+  expect(listReads).toBe(2)
+})
+
+it('retains loaded notes and focuses the visible error when refreshing the list fails', async () => {
+  let listReads = 0
+  synthesis.mockImplementation(async (request) => {
+    if (request.action === 'list') {
+      if (++listReads > 1) throw new Error('Refresh transport unavailable')
+      return { action: 'list', notes: [synthesisNoteSummary(baseNote())] }
+    }
+    if (request.action === 'read') return { action: 'read', note: baseNote() }
+    throw new Error('Unexpected request')
+  })
+  render(<LiteratureSynthesisWorkspace resolveSelectedItemIds={async () => []} onClose={vi.fn()} />)
+  await screen.findByRole('button', { name: 'Synthesis draft' })
+  fireEvent.click(screen.getByRole('button', { name: 'Refresh' }))
+  const failure = 'Synthesis notes could not be loaded.'
+  await screen.findByText(failure)
+  await vi.waitFor(() => expect(document.activeElement?.textContent).toContain(failure))
+  expect(screen.getByRole('button', { name: 'Synthesis draft' })).not.toBeNull()
+  expect(
+    screen.queryByText('No synthesis notes yet. Select references in the library to get started.')
+  ).toBeNull()
+  await openEditor()
+  expect(synthesis).toHaveBeenLastCalledWith({ action: 'read', noteId: 'note-1' })
+})
+
+it('focuses a delete failure inside its confirmation dialog and keeps the note', async () => {
+  synthesis.mockImplementation(async (request) => {
+    if (request.action === 'list')
+      return { action: 'list', notes: [synthesisNoteSummary(baseNote())] }
+    if (request.action === 'delete') throw new Error('Delete transport unavailable')
+    throw new Error('Unexpected request')
+  })
+  render(<LiteratureSynthesisWorkspace resolveSelectedItemIds={async () => []} onClose={vi.fn()} />)
+  fireEvent.click(await screen.findByRole('button', { name: 'Delete note: Synthesis draft' }))
+  const dialog = await screen.findByRole('alertdialog', { name: 'Delete synthesis note?' })
+  fireEvent.click(within(dialog).getByRole('button', { name: 'Delete' }))
+  const failure = 'The note could not be deleted. Refresh notes and try again.'
+  await within(dialog).findByText(failure)
+  await vi.waitFor(() => {
+    expect(dialog.contains(document.activeElement)).toBe(true)
+    expect(document.activeElement?.textContent).toContain(failure)
+  })
+  expect((document.activeElement as HTMLElement).tabIndex).toBe(-1)
+  expect(screen.getAllByText(failure)).toHaveLength(1)
+  fireEvent.click(within(dialog).getByRole('button', { name: 'Cancel' }))
+  await screen.findByRole('button', { name: 'Synthesis draft' })
+  expect(synthesis.mock.calls.filter(([request]) => request.action === 'delete')).toHaveLength(1)
 })

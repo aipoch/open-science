@@ -11533,6 +11533,53 @@ describe('ACP runtime session management', () => {
     expect(JSON.stringify(receivedPrompts[1])).not.toContain(imageBytes.toString('base64'))
   })
 
+  it('delivers readable images and names the corrupt one instead of failing the turn', async () => {
+    const root = await createTemporaryRoot()
+    const uploadRepository = new UploadRepository(root)
+    const process = new FakeAgentProcess()
+    const receivedPrompts: ContentBlock[][] = []
+    startFakeAgent(process, ['remote-session-1'], {
+      onPrompt: ({ prompt }) => {
+        receivedPrompts.push(prompt)
+      }
+    })
+    const runtime = new AcpRuntime({
+      appVersion: '0.1.0',
+      defaultCwd: '/workspace',
+      spawnAgent: () => asAgentProcess(process),
+      uploads: { repository: uploadRepository }
+    })
+    const session = await runtime.createSession({ cwd: '/workspace' })
+    // A truncated PNG whose header still parses fails inside sharp during re-encoding.
+    const truncatedPng = imageBytes.subarray(0, 62)
+    const attachments = await stageUploadFixtures(uploadRepository, {
+      files: [
+        { name: 'q.jpg', mimeType: 'image/jpeg', content: imageBytes.toString('base64') },
+        { name: 'p.png', mimeType: 'image/png', content: truncatedPng.toString('base64') },
+        { name: 'r.png', mimeType: 'image/png', content: imageBytes.toString('base64') }
+      ]
+    })
+
+    await expect(
+      runtime.sendPrompt({
+        sessionId: session.sessionId,
+        text: '查看 p.png，告诉我颜色、形状和图上数字',
+        attachments
+      })
+    ).resolves.toMatchObject({ stopReason: 'end_turn' })
+
+    expect(receivedPrompts).toHaveLength(1)
+    const prompt = receivedPrompts[0]!
+    expect(prompt.filter((block) => block.type === 'image')).toHaveLength(2)
+    const notice = prompt.find(
+      (block) => block.type === 'text' && block.text.includes('could not be read')
+    )
+    if (notice?.type !== 'text') throw new Error('Expected an unreadable-image notice.')
+    expect(notice.text).toContain('"p.png"')
+    expect(notice.text).not.toContain('"q.jpg"')
+    expect(notice.text).not.toContain('"r.png"')
+  })
+
   it('keeps image bytes charged when later prompt content preparation fails', async () => {
     const root = await createTemporaryRoot()
     const uploadRepository = new UploadRepository(root)
@@ -23186,7 +23233,13 @@ describe('ACP runtime session management', () => {
     const steering: unknown[] = []
     const events: AcpRuntimeEvent[] = []
     const fetchSpy = vi.spyOn(globalThis, 'fetch').mockImplementation(async (url, init) => {
-      expect(String(url)).toContain('/session/s1/message')
+      const pathname = new URL(String(url)).pathname
+      if (pathname === '/mcp') {
+        expect(init?.method).toBe('POST')
+        const { name } = JSON.parse(String(init?.body)) as { name: string }
+        return Response.json({ [name]: { status: 'connected' } })
+      }
+      expect(pathname).toContain('/session/s1/message')
       const body = JSON.parse(String(init?.body)) as { parts: unknown[] }
       steering.push(body)
       return new Response(JSON.stringify({ info: { role: 'user' }, parts: body.parts }), {
@@ -26435,9 +26488,7 @@ describe('ACP runtime session management', () => {
     })
     expect(fakeAgent.newSessions[0]._meta).toMatchObject({
       systemPrompt: {
-        append: expect.stringContaining(
-          '`notebookPath` relative to the session Notebook working directory.'
-        )
+        append: expect.stringContaining('`notebookPath` is Notebook-relative.')
       }
     })
     const createdSessionMeta = JSON.stringify(fakeAgent.newSessions[0]._meta)

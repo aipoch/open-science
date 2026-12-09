@@ -919,7 +919,7 @@ describe('Linux cold recovery marker scan', () => {
     command: string,
     starttime: number,
     environment: string | Error,
-    status?: string
+    status?: string | Error
   ): void => {
     setPlatform('linux')
     vi.spyOn(Date, 'now').mockReturnValue(1_000_000)
@@ -934,7 +934,10 @@ describe('Linux cold recovery marker scan', () => {
     readFileSyncMock.mockImplementation((path: string) => {
       if (path === '/proc/uptime') return '1000 0'
       if (path === '/proc/2000/stat') return stat
-      if (path === '/proc/2000/status' && status !== undefined) return status
+      if (path === '/proc/2000/status' && status !== undefined) {
+        if (status instanceof Error) throw status
+        return status
+      }
       if (path === '/proc/2000/environ') {
         if (environment instanceof Error) throw environment
         return environment
@@ -974,6 +977,16 @@ describe('Linux cold recovery marker scan', () => {
       )
     }
   )
+
+  it('finishes the marker scan when an unreadable candidate exits before its status is read', async () => {
+    prepare(
+      'worker',
+      60_000,
+      Object.assign(new Error('denied'), { code: 'EACCES' }),
+      Object.assign(new Error('gone'), { code: 'ENOENT' })
+    )
+    await expect(proveRecordedPosixLeaderGone(leader, 'owner', spawnedAt)).resolves.toBe('gone')
+  })
 
   it.each(['PATH=/bin\0', 'OPEN_SCIENCE_PROCESS_TREE_ID=another-owner\0'])(
     'accepts a complete scan despite a newer unrelated process with %s',

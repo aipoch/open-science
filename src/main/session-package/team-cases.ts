@@ -1,4 +1,4 @@
-import { rm, stat } from 'node:fs/promises'
+import { stat } from 'node:fs/promises'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import {
@@ -23,9 +23,10 @@ import {
   type TeamCasesPage
 } from '../../shared/team-cases'
 import { PACKAGE_MAX_BYTES } from '../../shared/session-package'
-import { createOwnedTemporaryDirectory, OS_TEMPORARY_PREFIXES } from '../owned-temporary-directory'
+import { OS_TEMPORARY_PREFIXES } from '../owned-temporary-directory'
 import type { UploadTeamCaseInput } from '../settings/team-api'
 import { assertPackageCapacity, PackageCapacityError } from './capacity'
+import { createPackageTemporaryDirectory } from './cleanup'
 
 type TeamErrorShape = Error & {
   code?: string
@@ -66,8 +67,6 @@ type ActiveDownload = {
   epoch: number
   controller: AbortController
   userCancelled?: boolean
-  tempDir?: string
-  handedOff: boolean
   name: string
   code: string
   snapshot: TeamCaseDownloadSnapshot
@@ -119,7 +118,8 @@ function buildSafePackageFilename(name: string, code: string, caseId: string): s
     .slice(0, 48)
     .replace(/-+$/, '')
   const stem = [sanitizedName, sanitizedCode].filter(Boolean).join('-') || `team-case-${caseId}`
-  return `${stem}.science`
+  const reserved = /^(?:con|prn|aux|nul|com[0-9¹²³]|lpt[0-9¹²³])(?:\.|$)/i.test(stem)
+  return `${reserved ? 'team-case-' : ''}${stem}.science`
 }
 
 function createAnonymousDownloadFetch(baseFetch: typeof fetch): typeof fetch {
@@ -158,6 +158,7 @@ function createAnonymousDownloadFetch(baseFetch: typeof fetch): typeof fetch {
 export class TeamCaseService {
   private connectionKey: string
   private connectionEpoch = 0
+  private previewEpoch = new AbortController()
   private disposed = false
   private activeListController: AbortController | null = null
   private readonly detailControllers = new Set<AbortController>()
@@ -173,6 +174,8 @@ export class TeamCaseService {
     if (nextKey === this.connectionKey) return
     this.connectionKey = nextKey
     this.connectionEpoch += 1
+    this.previewEpoch.abort()
+    this.previewEpoch = new AbortController()
     this.abortAllOperations()
   }
 
@@ -369,7 +372,6 @@ export class TeamCaseService {
       serverUrl: view.serverUrl,
       epoch,
       controller,
-      handedOff: false,
       name: caseId,
       code: '',
       snapshot: {
@@ -384,148 +386,61 @@ export class TeamCaseService {
     this.publish(run.snapshot)
 
     let ticket: TeamCaseDownloadTicket | undefined
+    let downloaded: Awaited<ReturnType<TeamCaseService['downloadVerifiedPackage']>> | undefined
 
     try {
-      ticket = await this.options.getTeamCaseDownload(caseId, controller.signal)
-      this.ensureDownloadStillCurrent(run)
-
-      run.name = ticket.name
-      run.code = ticket.code
-      run.snapshot = {
+      downloaded = await this.downloadVerifiedPackage(
         caseId,
-        name: ticket.name,
-        code: ticket.code,
-        state: 'preparing',
-        completedBytes: 0,
-        totalBytes: ticket.size_bytes
-      }
-      this.publish(run.snapshot)
-
-      if (!isAllowedTeamCaseDownloadUrl(ticket.url)) {
-        throw new TeamCaseFailure('invalid-response')
-      }
-
-      const now = this.options.now ?? Date.now
-      const expiresAtMs = Date.parse(ticket.expires_at)
-      if (!Number.isFinite(expiresAtMs)) {
-        throw new TeamCaseFailure('invalid-response')
-      }
-      if (now() >= expiresAtMs) {
-        throw new TeamCaseFailure('url-expired')
-      }
-
-      if (ticket.size_bytes <= 0) {
-        throw new TeamCaseFailure('invalid-response')
-      }
-      if (ticket.size_bytes > PACKAGE_MAX_BYTES) {
-        throw new TeamCaseFailure('capacity')
-      }
-
-      const tempDir = await createOwnedTemporaryDirectory(
-        this.options.tempRootDir ?? tmpdir(),
-        OS_TEMPORARY_PREFIXES.teamCase
-      )
-      run.tempDir = tempDir
-      this.ensureDownloadStillCurrent(run)
-
-      const checkCapacity = this.options.assertCapacity ?? assertPackageCapacity
-      await checkCapacity(tempDir, ticket.size_bytes)
-      this.ensureDownloadStillCurrent(run)
-
-      const destPath = join(tempDir, buildSafePackageFilename(ticket.name, ticket.code, caseId))
-      const anonymousFetch = createAnonymousDownloadFetch(
-        this.options.downloadFetch ?? globalThis.fetch
-      )
-      const downloadFile = this.options.download ?? resilientDownload
-
-      run.snapshot = {
-        caseId,
-        name: ticket.name,
-        code: ticket.code,
-        state: 'downloading',
-        completedBytes: 0,
-        totalBytes: ticket.size_bytes
-      }
-      this.publish(run.snapshot)
-
-      let lastReportedBytes = -1
-      await downloadFile(ticket.url, destPath, {
-        expectedSha256: ticket.sha256,
-        expectedSize: ticket.size_bytes,
-        expectedOrigin: new URL(ticket.url).origin,
-        maxRetries: 0,
-        signal: controller.signal,
-        fetchImpl: anonymousFetch,
-        onProgress: (progress) => {
-          if (this.disposed || epoch !== this.connectionEpoch || controller.signal.aborted) return
-          const completedBytes = Math.min(Math.max(0, progress.transferred), ticket!.size_bytes)
-          const nextState = completedBytes >= ticket!.size_bytes ? 'verifying' : 'downloading'
-          if (completedBytes === lastReportedBytes && run.snapshot.state === nextState) return
-          lastReportedBytes = completedBytes
+        controller.signal,
+        () => this.ensureDownloadStillCurrent(run),
+        (value) => {
+          ticket = value
+          run.name = value.name
+          run.code = value.code
           run.snapshot = {
             caseId,
-            name: ticket!.name,
-            code: ticket!.code,
-            state: nextState,
-            completedBytes,
-            totalBytes: ticket!.size_bytes
+            name: value.name,
+            code: value.code,
+            state: 'preparing',
+            completedBytes: 0,
+            totalBytes: value.size_bytes
           }
           this.publish(run.snapshot)
+        },
+        (completedBytes, totalBytes) => {
+          const state = completedBytes >= totalBytes ? 'verifying' : 'downloading'
+          if (run.snapshot.state === state && run.snapshot.completedBytes === completedBytes) return
+          run.snapshot = { ...run.snapshot, state, completedBytes, totalBytes }
+          this.publish(run.snapshot)
         }
-      })
-
+      )
+      const { path, release } = downloaded
       this.ensureDownloadStillCurrent(run)
+      if (this.options.isImportBusy?.()) throw new TeamCaseFailure('import-busy')
 
-      run.snapshot = {
-        caseId,
-        name: ticket.name,
-        code: ticket.code,
-        state: 'verifying',
-        completedBytes: ticket.size_bytes,
-        totalBytes: ticket.size_bytes
-      }
-      this.publish(run.snapshot)
-
-      const fileStat = await stat(destPath)
-      if (fileStat.size !== ticket.size_bytes) {
-        throw new TeamCaseFailure('verification-failed')
-      }
-
-      this.ensureDownloadStillCurrent(run)
-      if (this.options.isImportBusy?.()) {
-        throw new TeamCaseFailure('import-busy')
-      }
-
-      const releaseTempDir = (): Promise<void> =>
-        rm(tempDir, { recursive: true, force: true }).catch(() => undefined)
-
-      const accepted = await this.options.enqueuePackageFile(destPath, releaseTempDir)
+      const accepted = await this.options.enqueuePackageFile(path, release)
       if (!accepted) {
-        await releaseTempDir()
-        if (this.disposed || epoch !== this.connectionEpoch || controller.signal.aborted) {
-          throw new TeamCaseFailure('cancelled')
-        }
+        this.ensureDownloadStillCurrent(run)
         throw new TeamCaseFailure('import-busy')
       }
-
-      this.syncConnectionState()
-      if (this.disposed || run.epoch !== this.connectionEpoch || run.controller.signal.aborted) {
-        await this.options.cancelQueuedFile?.(destPath)
-        await releaseTempDir()
-        throw new TeamCaseFailure('cancelled')
+      try {
+        this.ensureDownloadStillCurrent(run)
+      } catch (error) {
+        await this.options.cancelQueuedFile?.(path)
+        throw error
       }
-
-      run.handedOff = true
+      const verifiedTicket = downloaded.ticket
+      downloaded = undefined
       if (this.activeDownload === run) {
         this.activeDownload = null
       }
       this.publish({
         caseId,
-        name: ticket.name,
-        code: ticket.code,
+        name: verifiedTicket.name,
+        code: verifiedTicket.code,
         state: 'handed-off',
-        completedBytes: ticket.size_bytes,
-        totalBytes: ticket.size_bytes
+        completedBytes: verifiedTicket.size_bytes,
+        totalBytes: verifiedTicket.size_bytes
       })
       return { status: 'handed-off', caseId }
     } catch (error) {
@@ -533,10 +448,8 @@ export class TeamCaseService {
       if (this.activeDownload === run) {
         this.activeDownload = null
       }
-      if (!run.handedOff && run.tempDir) {
-        await rm(run.tempDir, { recursive: true, force: true }).catch(() => undefined)
-        run.tempDir = undefined
-      }
+      await downloaded?.release()
+      downloaded = undefined
       if (errorCode === 'cancelled') {
         if (epoch === this.connectionEpoch && !this.disposed) {
           this.publish({
@@ -568,10 +481,118 @@ export class TeamCaseService {
       if (this.activeDownload === run) {
         this.activeDownload = null
       }
-      if (!run.handedOff && run.tempDir) {
-        await rm(run.tempDir, { recursive: true, force: true }).catch(() => undefined)
-        run.tempDir = undefined
+      await downloaded?.release()
+    }
+  }
+
+  previewConnection(): { signal: AbortSignal; isCurrent: () => boolean } {
+    this.syncConnectionState()
+    if (this.disposed) throw new TeamCaseFailure('cancelled')
+    const view = this.options.getTeamView()
+    if (view.state !== 'authenticated') throw new TeamCaseFailure(mapAuthUnavailableCode(view))
+    const { signal } = this.previewEpoch
+    return {
+      signal,
+      isCurrent: () => {
+        this.syncConnectionState()
+        return !signal.aborted && !this.disposed
       }
+    }
+  }
+
+  async downloadPreview(
+    caseId: string,
+    signal: AbortSignal,
+    progress: (completedBytes: number, totalBytes: number) => void
+  ): Promise<{ path: string; release: () => Promise<void> }> {
+    if (!isValidTeamCaseId(caseId)) throw new TeamCaseFailure('not-found')
+    const connection = this.previewConnection()
+    const combined = AbortSignal.any([signal, connection.signal])
+    const scope = {
+      epoch: this.connectionEpoch,
+      serverUrl: this.options.getTeamView().serverUrl,
+      controller: { signal: combined }
+    }
+    let ticket: TeamCaseDownloadTicket | undefined
+    try {
+      return await this.downloadVerifiedPackage(
+        caseId,
+        combined,
+        () => {
+          if (!connection.isCurrent()) throw new TeamCaseFailure('cancelled')
+          combined.throwIfAborted()
+        },
+        (value) => {
+          ticket = value
+        },
+        progress
+      )
+    } catch (error) {
+      throw new TeamCaseFailure(this.mapDownloadError(error, scope, ticket))
+    }
+  }
+
+  private async downloadVerifiedPackage(
+    caseId: string,
+    signal: AbortSignal,
+    check: () => void,
+    onTicket: (ticket: TeamCaseDownloadTicket) => void,
+    onProgress: (completedBytes: number, totalBytes: number) => void
+  ): Promise<{ path: string; release: () => Promise<void>; ticket: TeamCaseDownloadTicket }> {
+    check()
+    const ticket = await this.options.getTeamCaseDownload(caseId, signal)
+    check()
+    onTicket(ticket)
+    const serverUrl = this.options.getTeamView().serverUrl
+    if (
+      !isAllowedTeamCaseDownloadUrl(ticket.url) ||
+      (new URL(ticket.url).protocol === 'http:' &&
+        (!serverUrl ||
+          !isAllowedTeamCaseDownloadUrl(serverUrl) ||
+          new URL(serverUrl).protocol !== 'http:'))
+    )
+      throw new TeamCaseFailure('invalid-response')
+    const now = this.options.now ?? Date.now
+    const expiresAtMs = Date.parse(ticket.expires_at)
+    if (!Number.isFinite(expiresAtMs) || ticket.size_bytes <= 0)
+      throw new TeamCaseFailure('invalid-response')
+    if (now() >= expiresAtMs) throw new TeamCaseFailure('url-expired')
+    if (ticket.size_bytes > PACKAGE_MAX_BYTES) throw new TeamCaseFailure('capacity')
+
+    const stage = await createPackageTemporaryDirectory(
+      this.options.tempRootDir ?? tmpdir(),
+      OS_TEMPORARY_PREFIXES.teamCase
+    )
+    const release = (): Promise<void> => stage.release().catch(() => undefined)
+    try {
+      check()
+      const checkCapacity = this.options.assertCapacity ?? assertPackageCapacity
+      await checkCapacity(stage.directory, ticket.size_bytes)
+      check()
+      const path = join(stage.directory, buildSafePackageFilename(ticket.name, ticket.code, caseId))
+      const download = this.options.download ?? resilientDownload
+      onProgress(0, ticket.size_bytes)
+      await download(ticket.url, path, {
+        expectedSha256: ticket.sha256,
+        expectedSize: ticket.size_bytes,
+        expectedOrigin: new URL(ticket.url).origin,
+        maxRetries: 0,
+        signal,
+        fetchImpl: createAnonymousDownloadFetch(this.options.downloadFetch ?? globalThis.fetch),
+        onProgress: ({ transferred }) => {
+          if (!signal.aborted)
+            onProgress(Math.min(Math.max(0, transferred), ticket.size_bytes), ticket.size_bytes)
+        }
+      })
+      check()
+      onProgress(ticket.size_bytes, ticket.size_bytes)
+      if ((await stat(path)).size !== ticket.size_bytes)
+        throw new TeamCaseFailure('verification-failed')
+      check()
+      return { path, release, ticket }
+    } catch (error) {
+      await release()
+      throw error
     }
   }
 
@@ -588,6 +609,7 @@ export class TeamCaseService {
     if (this.disposed) return
     this.disposed = true
     this.connectionEpoch += 1
+    this.previewEpoch.abort()
     this.abortAllOperations()
   }
 
@@ -612,11 +634,6 @@ export class TeamCaseService {
     const active = this.activeDownload
     if (active) {
       active.controller.abort()
-      if (this.disposed && !active.handedOff && active.tempDir) {
-        const dir = active.tempDir
-        active.tempDir = undefined
-        void rm(dir, { recursive: true, force: true }).catch(() => undefined)
-      }
       this.activeDownload = null
     }
     this.publish(null)
@@ -691,7 +708,9 @@ export class TeamCaseService {
 
   private mapDownloadError(
     error: unknown,
-    run: ActiveDownload,
+    run: Pick<ActiveDownload, 'epoch' | 'serverUrl' | 'userCancelled'> & {
+      controller: Pick<AbortController, 'signal'>
+    },
     ticket?: TeamCaseDownloadTicket
   ): TeamCaseErrorCode {
     this.syncConnectionState()

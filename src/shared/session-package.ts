@@ -1,3 +1,18 @@
+import {
+  PACKAGE_ATTACHMENT_FILE_LIMIT,
+  PACKAGE_ATTACHMENT_LIMIT,
+  packageAttachmentDraftSchema,
+  packageAttachmentReferenceSchema,
+  packageNotePageSchema,
+  packageResourceKindSchema,
+  packageResourceProblemSchema,
+  packageResourceUploadSchema,
+  type PackageResourceProblem,
+  type PackageResourceUpload,
+  type PackageNotePage,
+  packageAttachmentSelectionSchema,
+  type PackageAttachmentDraft
+} from './package-attachment'
 import { z } from 'zod'
 import { useCaseSourceSchema } from './use-cases'
 import { PROJECT_NAME_MAX_LENGTH } from './projects'
@@ -83,11 +98,13 @@ export type PackageSelectableFile = PackageExcludedFile & {
 
 export type PackageFileSelection = {
   excludedStorageKeys: readonly string[]
+  excludedAttachmentResourceKeys?: readonly string[]
   includePdfNotes: boolean
   includeResearchFilms?: boolean
 }
 
 export type PackageSelectionSummary = {
+  packageAttachments?: z.infer<typeof packageAttachmentSelectionSchema>
   webOmissions?: PackageWebOmission[]
   pdfNotesAvailable?: boolean
   researchFilms?: { count: number; sizeBytes: number }
@@ -245,6 +262,12 @@ const sensitiveExportReviewSchema = z
 export type PackageOperationSnapshot = {
   id: string
   kind: 'export' | 'import' | 'fork'
+  packageNotePage?: PackageNotePage
+  packageResourceUpload?: PackageResourceUpload
+  packageResourceInvalidFormat?: true
+  packageResourceProblem?: PackageResourceProblem
+  packageAttachmentDuplicate?: string
+  packageAttachmentDraft?: PackageAttachmentDraft
   session?: SessionPackageRequest
   sessionTitle?: string
   exportDestination?: 'local' | 'org-case'
@@ -284,6 +307,36 @@ export type PackageOperationSnapshot = {
 
 export const packageOperationRequestSchema = z
   .discriminatedUnion('action', [
+    z.strictObject({
+      action: z.literal('inspect-attachment-resource'),
+      operationId: identity,
+      kind: packageResourceKindSchema,
+      pendingId: z.uuid()
+    }),
+    z.strictObject({
+      action: z.literal('inspect-attachment-upload'),
+      operationId: identity,
+      kind: packageResourceKindSchema.or(z.literal('file')),
+      pendingId: z.uuid(),
+      matchContentOnly: z.literal(true).optional()
+    }),
+    z.strictObject({
+      action: z.literal('read-attachment-note-page'),
+      operationId: identity,
+      offset: z.number().int().nonnegative(),
+      pendingId: z.uuid().optional()
+    }),
+    z.strictObject({
+      action: z.literal('update-attachment-draft'),
+      operationId: identity,
+      draft: packageAttachmentDraftSchema
+    }),
+    z.strictObject({
+      action: z.literal('delete-attachment'),
+      operationId: identity,
+      attachmentId: packageAttachmentReferenceSchema.shape.attachmentId,
+      baseRevision: packageAttachmentDraftSchema.shape.baseRevision
+    }),
     z.object({ action: z.literal('snapshot') }).strict(),
     z
       .strictObject({
@@ -406,6 +459,10 @@ export const packageInventoryEntrySchema = z
   .strict()
 
 const packageFeatureSchema = z.enum([
+  'attachment',
+  'attachment-resources-v1',
+  'attachment-folders-v1',
+  'attachment-capacity-v1',
   'literature',
   'ro-crate',
   'content-dedupe',
@@ -461,6 +518,17 @@ export const sessionPackagePreviewSchema = z
     messageCount: z.number().int().nonnegative(),
     fileCount: z.number().int().nonnegative(),
     totalBytes: z.number().int().nonnegative(),
+    packageAttachments: z
+      .strictObject({
+        count: z
+          .number()
+          .int()
+          .positive()
+          .max(PACKAGE_ATTACHMENT_FILE_LIMIT + 2 * PACKAGE_ATTACHMENT_LIMIT),
+        size: z.number().int().nonnegative(),
+        hasReadme: z.boolean()
+      })
+      .optional(),
     omissions: sessionPackageManifestSchema.shape.omissions,
     webOmissions: z.array(packageWebOmissionSchema).max(100).optional()
   })
@@ -513,6 +581,12 @@ const packageOperationSnapshotSchema: z.ZodType<PackageOperationSnapshot> = z
   .object({
     id: identity,
     kind: z.enum(['export', 'import', 'fork']),
+    packageNotePage: packageNotePageSchema.optional(),
+    packageResourceUpload: packageResourceUploadSchema.optional(),
+    packageResourceInvalidFormat: z.literal(true).optional(),
+    packageResourceProblem: packageResourceProblemSchema.optional(),
+    packageAttachmentDuplicate: z.string().min(1).max(512).optional(),
+    packageAttachmentDraft: packageAttachmentDraftSchema.optional(),
     session: sessionPackageRequestSchema.optional(),
     sessionTitle: z.string().max(1000).optional(),
     exportDestination: z.enum(['local', 'org-case']).optional(),
@@ -610,6 +684,7 @@ const packageOperationSnapshotSchema: z.ZodType<PackageOperationSnapshot> = z
       .optional(),
     summary: z
       .object({
+        packageAttachments: packageAttachmentSelectionSchema.optional(),
         webOmissions: z.array(packageWebOmissionSchema).max(100).optional(),
         retainedFiles: z
           .array(packageExcludedFileSchema.extend({ checksum: checksum.optional() }))
@@ -726,7 +801,10 @@ export const sessionPackageCommandContracts = {
             ])
             .optional(),
           z
-            .object({ nonInteractive: z.literal(true) })
+            .object({
+              nonInteractive: z.literal(true).optional(),
+              stagedUpload: z.literal(true).optional()
+            })
             .strict()
             .optional()
         ])

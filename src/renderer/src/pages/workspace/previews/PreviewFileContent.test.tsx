@@ -2,14 +2,22 @@
 import { act, useState } from 'react'
 import { createRoot, type Root } from 'react-dom/client'
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
+import { getByRole, queryByRole } from '@testing-library/dom'
 
-import type { PreviewFileItem } from '@/stores/preview-workbench-store'
+import { usePreviewWorkbenchStore, type PreviewFileItem } from '@/stores/preview-workbench-store'
 import type { PreviewFileRendererProps } from './preview-types'
 import { createCachedImageFetchResponse } from './cached-preview-image.test-support'
 import { createManagedPreviewTestTransport } from './managed-preview-test-support'
 import { PreviewFileContent } from './PreviewFileContent'
 import { useCachedPreviewImage } from './useCachedPreviewImage'
+import { PREVIEW_TEXT_MAX_BYTES } from './usePreviewFileContent'
 import { IMAGE_PREVIEW_BUSY_MESSAGE } from '../../../../../shared/preview-resources'
+import {
+  formatPackageNoteLink,
+  packageNoteFileDestination,
+  packageNoteResourceDestination,
+  type PackageAttachmentApi
+} from '../../../../../shared/package-attachment'
 import { PdfAnnotationsProvider } from '../pdf-annotations/PdfAnnotationsProvider'
 import type { PreviewDownloadVersionContext } from './preview-runtime-context'
 
@@ -213,6 +221,36 @@ describe('PreviewFileContent', () => {
     registerPreviewFrameSpy.mockClear()
   })
 
+  it('releases a failed video capability and plays from a fresh URL after retry', async () => {
+    await renderFile(
+      createFileItem({ name: 'experiment.mp4', path: '/workspace/experiment.mp4', format: 'video' })
+    )
+    const video = container.querySelector('video')!
+    expect(video?.controls).toBe(false)
+    expect(container.querySelector('[data-testid="video-preview-controls"]')).not.toBeNull()
+    expect(video.getAttribute('src')).toBe('open-science-preview://resource-1/file-1')
+    expect(window.api.previewResources.acquire).toHaveBeenCalledWith({
+      source: 'artifact',
+      projectId: 'project-1',
+      fileId: 'file-1',
+      mimeType: 'video/mp4'
+    })
+    expect(container.querySelector('[aria-label="Playback speed"]')).not.toBeNull()
+
+    await act(async () => video.dispatchEvent(new Event('error')))
+    expect(window.api.previewResources.release).toHaveBeenCalledWith({ resourceId: 'resource-1' })
+    expect(container.textContent).toContain('This video could not be played.')
+    expect(window.api.previewResources.acquire).toHaveBeenCalledTimes(1)
+
+    await act(async () => getByRole(container, 'button', { name: /^Retry$/ }).click())
+
+    expect(window.api.previewResources.acquire).toHaveBeenCalledTimes(2)
+    expect(container.querySelector('video')?.getAttribute('src')).toBe(
+      'open-science-preview://resource-2/file-1'
+    )
+    expect(container.textContent).not.toContain('This video could not be played.')
+  })
+
   it('downloads the selected historical version from the unsupported-preview fallback menu', async () => {
     const saveManagedFile = vi.fn().mockResolvedValue({ saved: false })
     window.api.saveManagedFile = saveManagedFile
@@ -319,6 +357,158 @@ describe('PreviewFileContent', () => {
       await vi.dynamicImportSettled()
     })
   }
+
+  it('opens relative links from a legacy package note tab using its pinned Session index', async () => {
+    vi.stubGlobal('IS_REACT_ACT_ENVIRONMENT', true)
+    const note = {
+      id: 'att_note',
+      name: 'introduction.md',
+      originalName: 'introduction.md',
+      sha256: 'a'.repeat(64),
+      mimeType: 'text/markdown',
+      categoryId: null,
+      addedAt: '2026-12-02T08:09:00Z',
+      size: 120
+    }
+    const data = { ...note, id: 'att_data', name: 'Data [A] (1)#%.csv', originalName: 'Data.csv' }
+    const otherFile = { ...data, id: 'att_other', sha256: 'b'.repeat(64) }
+    const resource = { kind: 'connector' as const, id: 'catalog/tools#x', name: 'Tools' }
+    const content = [
+      formatPackageNoteLink(data.name, packageNoteFileDestination(data.name)),
+      formatPackageNoteLink(resource.name, packageNoteResourceDestination(resource)),
+      '[Missing](../Data.csv)',
+      '[External](https://example.test)'
+    ].join('\n\n')
+    const index = {
+      schemaVersion: 1 as const,
+      projectId: 'project-1',
+      sessionId: 'session-1',
+      revision: 1,
+      categories: [],
+      files: [note, data],
+      resourceReferences: [resource]
+    }
+    window.api.packageAttachments = {
+      list: vi.fn().mockResolvedValue([
+        { index: { ...index, sessionId: 'other', files: [note, otherFile] }, readOnly: true },
+        { index, readOnly: true }
+      ]),
+      read: vi.fn<PackageAttachmentApi['read']>(async ({ encoding = 'utf8' }) => ({
+        content: encoding === 'base64' ? Buffer.from(content).toString('base64') : content,
+        encoding,
+        size: Buffer.byteLength(content),
+        truncated: false
+      })),
+      delete: vi.fn(),
+      stageForChat: vi.fn(),
+      expandDroppedPaths: vi.fn()
+    }
+    const workbench = usePreviewWorkbenchStore.getState()
+    try {
+      await renderFile(
+        createFileItem({
+          format: 'markdown',
+          source: 'packageAttachment',
+          name: note.name,
+          path: note.id + ':' + note.sha256,
+          managedFileId: undefined
+        })
+      )
+      await act(async () => getByRole(container, 'link', { name: data.name }).click())
+      expect(usePreviewWorkbenchStore.getState().items).toContainEqual(
+        expect.objectContaining({
+          type: 'file',
+          sessionId: index.sessionId,
+          path: data.id + ':' + data.sha256
+        })
+      )
+      await act(async () => getByRole(container, 'link', { name: resource.name }).click())
+      expect(usePreviewWorkbenchStore.getState().items).toContainEqual(
+        expect.objectContaining({
+          toolKind: 'package-resource',
+          sessionId: index.sessionId,
+          packageResource: resource
+        })
+      )
+      await act(async () => getByRole(container, 'link', { name: 'Missing' }).click())
+      const quote = getByRole(container, 'blockquote')
+      expect(quote.textContent).toContain('Missing')
+      expect(getByRole(quote, 'alert').textContent).toBe(
+        'The linked attachment could not be found in this package.'
+      )
+      expect(document.activeElement).toBe(quote)
+      expect(queryByRole(container, 'link', { name: 'Missing' })).toBeNull()
+      expect(usePreviewWorkbenchStore.getState().items).toHaveLength(workbench.items.length + 2)
+      await act(async () => getByRole(container, 'button', { name: 'External' }).click())
+      expect(getByRole(document.body, 'dialog', { name: 'Open external link?' })).toBeTruthy()
+    } finally {
+      usePreviewWorkbenchStore.setState(workbench)
+    }
+  })
+
+  it.each([
+    [
+      'line slice',
+      '````markdown\n' + 'code\n'.repeat(1999),
+      '\n'.repeat(2001) + 'x'.repeat(PREVIEW_TEXT_MAX_BYTES)
+    ],
+    ['byte page', '````markdown\n' + 'x'.repeat(PREVIEW_TEXT_MAX_BYTES + 1) + '\n', ''],
+    [
+      'split code line ending in fence markers',
+      '````\n' + 'x'.repeat(PREVIEW_TEXT_MAX_BYTES - 5) + '````\n```\n',
+      ''
+    ]
+  ])('keeps code examples literal across a package note %s', async (_, prefix, suffix) => {
+    vi.stubGlobal('IS_REACT_ACT_ENVIRONMENT', true)
+    const content = Buffer.from(
+      prefix + '[Example](./data.csv)\n````\n\n[Open data](./data.csv)' + suffix
+    )
+    const read = vi.fn<PackageAttachmentApi['read']>(
+      async ({ encoding = 'utf8', maxBytes = 8192, offset = 0 }) => {
+        const end = Math.min(content.length, offset + maxBytes)
+        return {
+          content: content.subarray(offset, end).toString(encoding),
+          size: content.length,
+          encoding,
+          offset,
+          truncated: end < content.length,
+          ...(end < content.length ? { nextOffset: end } : {})
+        }
+      }
+    )
+    window.api.packageAttachments = {
+      list: vi.fn().mockResolvedValue([]),
+      read,
+      delete: vi.fn(),
+      stageForChat: vi.fn(),
+      expandDroppedPaths: vi.fn()
+    }
+    await renderFile(
+      createFileItem({
+        format: 'markdown',
+        source: 'packageAttachment',
+        name: 'introduction.md',
+        isPackageNote: true,
+        path: 'att_note:' + 'a'.repeat(64),
+        size: content.length,
+        managedFileId: undefined
+      })
+    )
+    const turnPage = async (name: string): Promise<void> => {
+      await act(async () => getByRole(container, 'button', { name }).click())
+    }
+    for (let pass = 0; pass < 2; pass += 1) {
+      await turnPage('Next preview page')
+      expect(queryByRole(container, 'link', { name: 'Example' })).toBeNull()
+      expect(container.textContent).toContain('[Example](./data.csv)')
+      expect(getByRole(container, 'link', { name: 'Open data' })).toBeTruthy()
+      await turnPage('Previous preview page')
+      expect(queryByRole(container, 'link', { name: 'Open data' })).toBeNull()
+    }
+    expect(
+      read.mock.calls.every(([request]) => request.maxBytes! <= PREVIEW_TEXT_MAX_BYTES + 8192)
+    ).toBe(true)
+  })
 
   it.each([
     ['text', 'notes.txt', 'preview evidence'],
@@ -1019,36 +1209,43 @@ describe('PreviewFileContent', () => {
     expect(URL.createObjectURL).toHaveBeenCalledTimes(1)
   })
 
-  it('streams a large decoded image and releases its resource when the preview closes', async () => {
-    vi.mocked(window.api.previewResources.acquire).mockResolvedValueOnce({
-      id: 'large-image',
-      url: 'open-science-preview://large/image',
-      size: 2048,
-      mimeType: 'image/png',
-      version: 1,
-      width: 4100,
-      height: 4100
-    })
-    await renderFile(
-      createFileItem({
-        format: 'image',
-        name: 'large-chart.png',
-        path: '/workspace/large-chart.png',
-        mimeType: 'image/png'
+  it.each([
+    { source: 'local', width: 4100 },
+    { source: 'caseAttachment', width: 64 }
+  ] as const)(
+    'streams a $width-pixel $source image and releases it when the preview closes',
+    async ({ source, width }) => {
+      vi.mocked(window.api.previewResources.acquire).mockResolvedValueOnce({
+        id: 'large-image',
+        url: 'open-science-preview://large/image',
+        size: 2048,
+        mimeType: 'image/png',
+        version: 1,
+        width,
+        height: width
       })
-    )
-    await vi.waitFor(() =>
-      expect(container.querySelector('img')?.getAttribute('src')).toBe(
-        'open-science-preview://large/image'
+      await renderFile(
+        createFileItem({
+          format: 'image',
+          source,
+          name: 'large-chart.png',
+          path: '/workspace/large-chart.png',
+          mimeType: 'image/png'
+        })
       )
-    )
-    expect(fetch).not.toHaveBeenCalled()
+      await vi.waitFor(() =>
+        expect(container.querySelector('img')?.getAttribute('src')).toBe(
+          'open-science-preview://large/image'
+        )
+      )
+      expect(fetch).not.toHaveBeenCalled()
 
-    await act(async () => root.render(<div />))
-    expect(window.api.previewResources.release).toHaveBeenCalledExactlyOnceWith({
-      resourceId: 'large-image'
-    })
-  })
+      await act(async () => root.render(<div />))
+      expect(window.api.previewResources.release).toHaveBeenCalledExactlyOnceWith({
+        resourceId: 'large-image'
+      })
+    }
+  )
 
   it('shows the format-aware quiet progress state while a file is loading', async () => {
     vi.mocked(window.api.artifacts.readPreview).mockReturnValue(new Promise(() => undefined))

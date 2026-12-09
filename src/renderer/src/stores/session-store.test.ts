@@ -372,6 +372,65 @@ describe('session store', () => {
     expect(projected.messages).toEqual(source.messages)
   })
 
+  it('projects a durable unreadable-image marker onto the message upload and saves it', () => {
+    const pending = useSessionStore.getState().appendUserMessage({
+      sessionId: 'marker-session',
+      content: 'Look at p.png',
+      projectId: 'project-1',
+      cwd: '/workspace',
+      attachments: [
+        createUploadAttachment({
+          id: 'upload-p',
+          name: 'p.png',
+          originalName: 'p.png',
+          size: 47
+        })
+      ]
+    })
+    useSessionStore.getState().finishRun('marker-session')
+    const source = useSessionStore.getState().sessions.find(({ id }) => id === 'marker-session')!
+    const base = toPersistedSession(source)
+    const markUploads = <Message extends { id: string; uploads?: Array<{ id: string }> }>(
+      message: Message
+    ): Message =>
+      message.id === pending?.messageId
+        ? {
+            ...message,
+            uploads: message.uploads?.map((upload) =>
+              upload.id === 'upload-p' ? { ...upload, imageUnreadable: true as const } : upload
+            )
+          }
+        : message
+    const incoming: PersistedChatSession = {
+      ...base,
+      revision: (base.revision ?? 0) + 1,
+      updatedAt: base.updatedAt + 1,
+      messages: base.messages.map(markUploads),
+      ...(base.conversationGraph
+        ? {
+            conversationGraph: {
+              ...base.conversationGraph,
+              messages: base.conversationGraph.messages.map(markUploads)
+            }
+          }
+        : {})
+    }
+
+    useSessionStore.getState().applyDurableSessionProjection({
+      source,
+      session: incoming,
+      mode: 'runtime-transcript-authority'
+    })
+
+    const projected = useSessionStore.getState().sessions.find(({ id }) => id === 'marker-session')!
+    const upload = projected.messages.find(({ id }) => id === pending?.messageId)?.uploads?.[0]
+    expect(upload).toMatchObject({ id: 'upload-p', imageUnreadable: true })
+    expect(
+      toPersistedSession(projected).messages.find(({ id }) => id === pending?.messageId)
+        ?.uploads?.[0]
+    ).toMatchObject({ id: 'upload-p', imageUnreadable: true })
+  })
+
   it('keeps a newer runtime revision authoritative when Reading context was removed', () => {
     const merged = mergePersistedRuntimeIdentityProjection(
       {

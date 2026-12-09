@@ -313,6 +313,13 @@ type AcpPromptTurnWorkflowOptions = Readonly<{
   ) => Promise<void>
   assertRuntimeSessionAdmissionAvailable?: (sessionId: string) => Promise<void>
   waitForRuntimeSessionTerminalWrites?: (sessionId: string, signal: AbortSignal) => Promise<void>
+  // Persist the uploads whose image bytes could not be decoded so every client can show the warning.
+  markPromptUploadsUnreadable?: (input: {
+    projectId: string
+    sessionId: string
+    promptMessageId: string
+    uploads: ReadonlyArray<Readonly<{ id: string; versionId?: string }>>
+  }) => Promise<void>
   onPromptStarted: (sessionId: string, turnToken: string, promptAttemptId?: string) => void
   emitState: () => void
 }>
@@ -839,6 +846,32 @@ class AcpPromptTurnWorkflow {
       skillInputs = [...readyPrepared.skillActivityInputs]
       context = readyPrepared.transferContextTurn()
       emitUserMessage()
+      const unreadableUploads = readyPrepared.unreadableUploads
+      const unreadablePromptMessageId = request.provenanceContext?.promptMessageId
+      if (
+        unreadableUploads?.length &&
+        unreadablePromptMessageId &&
+        this.options.markPromptUploadsUnreadable
+      ) {
+        try {
+          await this.options.markPromptUploadsUnreadable({
+            projectId: this.options.resolveProjectId(sessionId),
+            sessionId,
+            promptMessageId: unreadablePromptMessageId,
+            uploads: unreadableUploads
+          })
+        } catch (error) {
+          // The prompt already carries the named notice; a marker write failure is not a turn failure.
+          try {
+            log.warn('unreadable image marker write failed', {
+              sessionId,
+              ...errorLogFields(error)
+            })
+          } catch {
+            // Diagnostics must not replace the prompt lifecycle.
+          }
+        }
+      }
       if (skillInputs.length > 0) {
         env.emitSkillActivities(sessionId, promptTurn, skillInputs, 'in_progress')
         skillStarted = true

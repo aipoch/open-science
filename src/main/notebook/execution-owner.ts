@@ -1431,6 +1431,7 @@ class NotebookExecutionOwner {
     )
     let executedOnLiveKernel = !blockedMutation
     let reachedExecutor = false
+    let connectorAttempts: readonly string[] | void
     const admittedInputs = queuedRun.inputFiles?.map((input) => ({ ...input }))
     const terminalized = await this.options.runTerminalization.runAdmitted({
       session,
@@ -1546,31 +1547,37 @@ class NotebookExecutionOwner {
                   controlInvocationId: runId,
                   controlInvocationNonce: releaseControlInvocation?.nonce
                 })
-                .finally(() => releaseControlInvocation?.())
+                .finally(() => {
+                  connectorAttempts = releaseControlInvocation?.()
+                })
             })()
-        ).catch((error: unknown) => {
-          // Preparation can yield after the Run starts but before the interpreter receives it.
-          if (
-            !reachedExecutor &&
-            signal?.aborted &&
-            error === signal.reason &&
-            !(error instanceof NotebookExecutionStopError)
-          ) {
-            return {
-              status: 'cancelled',
-              kernelDispatched: false,
-              stdout: '',
-              stderr: error instanceof Error ? error.message : String(error),
-              traceback: '',
-              cwdAfter: session.cwd,
-              outputs: []
+        )
+          .catch((error: unknown): NotebookSessionExecutionResult => {
+            // Preparation can yield after the Run starts but before the interpreter receives it.
+            if (
+              !reachedExecutor &&
+              signal?.aborted &&
+              error === signal.reason &&
+              !(error instanceof NotebookExecutionStopError)
+            ) {
+              return {
+                status: 'cancelled',
+                kernelDispatched: false,
+                stdout: '',
+                stderr: error instanceof Error ? error.message : String(error),
+                traceback: '',
+                cwdAfter: session.cwd,
+                outputs: []
+              }
             }
-          }
-          if (error instanceof NotebookExecutionAdmissionError)
+            if (error instanceof NotebookExecutionAdmissionError)
+              return errorToExecutionResult(error, session.cwd)
+            executedOnLiveKernel = false
             return errorToExecutionResult(error, session.cwd)
-          executedOnLiveKernel = false
-          return errorToExecutionResult(error, session.cwd)
-        }),
+          })
+          .then((result) =>
+            connectorAttempts?.length ? { ...result, connectorAttempts } : result
+          ),
       settleLive: () => {
         if (
           executedOnLiveKernel &&

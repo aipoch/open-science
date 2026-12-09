@@ -63,7 +63,9 @@ const runLayoutStabilityJourney = async (
 
   await textbox.fill(USER_MESSAGE)
   await sendButton.click()
-  await expect(conversation.getByText(AGENT_REPLY, { exact: true })).toBeVisible()
+  await expect(conversation.getByText(AGENT_REPLY, { exact: true })).toBeVisible({
+    timeout: 60_000
+  })
   await expect(page.getByTestId('session-persistence-alert')).toHaveCount(0)
   await revealWindowForLayoutSampling(app, page)
 

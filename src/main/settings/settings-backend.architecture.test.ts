@@ -487,6 +487,7 @@ describe('Settings backend ownership architecture', () => {
         'ResponsesToChatCompletionsBridge'
       )
     ).toEqual([
+      'canResumeReasoning',
       'close',
       'registerHostMessageSession',
       'registerMcpSession',
@@ -826,7 +827,7 @@ describe('Settings backend ownership architecture', () => {
       settingsBootstrap.indexOf('settingsServiceRef.current = settingsService')
     )
     expect(settingsModule).toContain(
-      'const capability = new SettingsService({\n      repository: settingsRepository,\n      onProviderHealthChanged: async () => {\n        await settingsSnapshotCommits.projectAfter(Promise.resolve())\n      },\n      installCoordinator: settingsInstallCoordinator,\n      skillRuntimeMcpEntryPath: mainEntryPath,\n      openAlexFetch: netFetchStandard,\n      applyNetworkProxy:'
+      'const capability = new SettingsService({\n      repository: settingsRepository,\n      reasoningReplayStore: () => new ResponsesReasoningReplayStore(resolveDataRoot()),\n      onProviderHealthChanged: async () => {\n        await settingsSnapshotCommits.projectAfter(Promise.resolve())\n      },\n      installCoordinator: settingsInstallCoordinator,\n      skillRuntimeMcpEntryPath: mainEntryPath,\n      openAlexFetch: netFetchStandard,\n      applyNetworkProxy:'
     )
     expect(settingsModule).toContain("name: 'settings-service'")
     expect(settingsModule).toContain('rollback: () => capability.dispose()')

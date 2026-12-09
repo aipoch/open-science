@@ -8,7 +8,7 @@ import {
   buildContributionTemplateZip,
   buildDeterministicSpecialistZip
 } from './contribution-template'
-import { validateSpecialistZip } from './zip-adapter'
+import { scanSpecialistArchive, validateSpecialistZip } from './zip-adapter'
 import type { SpecialistPackageCatalogSnapshot } from '../archive-contracts'
 const catalog: SpecialistPackageCatalogSnapshot = {
   appVersion: '0.9.2',
@@ -18,6 +18,15 @@ const catalog: SpecialistPackageCatalogSnapshot = {
   protectedSpecialistIds: []
 }
 afterEach(() => vi.unstubAllEnvs())
+it('rejects an incomplete archive before returning any extracted files', () => {
+  const archive = buildDeterministicSpecialistZip({
+    'README.txt': new TextEncoder().encode('A normal archive')
+  })
+  const result = scanSpecialistArchive(archive.subarray(0, archive.length - 1))
+  expect(result.files).toBeUndefined()
+  expect(result.diagnostics).toEqual([expect.objectContaining({ severity: 'error' })])
+})
+
 it('builds the fixed root package with valid application-generated metadata', () => {
   const archiveBytes = buildContributionTemplateZip({
     appVersion: '0.9.2',

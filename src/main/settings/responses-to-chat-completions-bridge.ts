@@ -2,7 +2,7 @@ import { resolveProviderHttpAccess } from './provider-http-access'
 import { Readable } from 'node:stream'
 import type { ReadableStream as NodeReadableStream } from 'node:stream/web'
 import { pipeline } from 'node:stream/promises'
-import { randomBytes } from 'node:crypto'
+import { createHash, randomBytes } from 'node:crypto'
 import { isDeepStrictEqual } from 'node:util'
 import type { ServerResponse } from 'node:http'
 import { providerErrorExcerpt } from '@aipoch/providers/errors'
@@ -14,10 +14,12 @@ import { observeProviderFailure, safeNetworkErrorCode } from './provider-failure
 import type {
   ResponsesConnection,
   ResponsesModelTarget,
+  ResponsesReplayOwner,
   ResponsesSkillCandidate,
   ResponsesSkillInput,
   ResponsesToChatCompletionsBridgeTarget
 } from './responses-transport-contract'
+import type { ResponsesReasoningReplayStore } from './responses-reasoning-replay-store'
 export type {
   ResponsesConnection,
   ResponsesModelTarget,
@@ -34,6 +36,7 @@ import {
   createResponsesAdapter,
   appendChatCompletionsPath,
   type ResponsesNamespacedTool,
+  type ResponsesTurn,
   ResponsesProtocolError,
   upstreamErrorMessage
 } from '@aipoch/providers/protocol'
@@ -73,6 +76,7 @@ export type ResponsesToChatCompletionsBridgeOptions = {
   skillSelectorTeamReceiptFromLoopback?: true
   reasoningCacheMaxEntries?: number
   reasoningCacheMaxCharacters?: number
+  reasoningReplayStore?: ResponsesReasoningReplayStore
 }
 
 type BridgeFetch = typeof fetch
@@ -90,6 +94,26 @@ const REQUEST_LOCAL_PLAN_TOOL_NAMES = new Set(['generate_plan', 'update_step_sta
 // appends `/chat/completions` — preserving any query/hash on the base.
 const chatUrl = (value: string): string => appendChatCompletionsPath(value)
 
+const reasoningTarget = (target: ResponsesToChatCompletionsBridgeTarget): string =>
+  createHash('sha256')
+    .update(
+      JSON.stringify([
+        target.replayIdentity,
+        target.baseUrl,
+        target.model,
+        target.vendorId,
+        target.reasoningEffortTransport,
+        target.reasoningSupported,
+        target.requestPolicy,
+        target.key
+      ])
+    )
+    .digest('hex')
+
+const startsWithoutProviderHistory = (input: unknown): boolean =>
+  !Array.isArray(input) ||
+  input.every((item) => item?.type === 'message' && item.role !== 'assistant')
+
 export class ResponsesToChatCompletionsBridge {
   private skillSelectionAbort = new AbortController()
   private readonly host: ProviderLoopbackHttpHost<ResponsesConnection>
@@ -104,6 +128,7 @@ export class ResponsesToChatCompletionsBridge {
   private readonly strictHostMessageSessionKeys = new Set<string>()
   private readonly sessionMcpTools = new Map<string, ResponsesNamespacedTool[]>()
   private readonly sessionMcpNamespaces = new Map<string, readonly string[]>()
+  private readonly replayOwners = new Map<string, ResponsesReplayOwner>()
   private readonly deterministicErrors = new DeterministicProviderErrorReplay<{
     message: string
     upstreamStatus: number
@@ -206,13 +231,20 @@ export class ResponsesToChatCompletionsBridge {
       this.target.vendorId !== target.vendorId ||
       this.target.reasoningEffortTransport !== target.reasoningEffortTransport ||
       this.target.reasoningSupported !== target.reasoningSupported ||
+      !isDeepStrictEqual(this.target.replayIdentity, target.replayIdentity) ||
       !isDeepStrictEqual(this.target.requestPolicy, target.requestPolicy) ||
       this.target.key !== target.key
-    this.target = target
     if (changed) {
+      if (this.replayOwners.size) {
+        this.options.reasoningReplayStore?.invalidateScopes(
+          this.replayOwners.keys(),
+          reasoningTarget(this.target)
+        )
+      }
       this.adapter.clear()
       this.deterministicErrors.clear()
     }
+    this.target = target
   }
 
   setModelTarget(target: ResponsesModelTarget): void {
@@ -265,19 +297,34 @@ export class ResponsesToChatCompletionsBridge {
   registerMcpSession(
     promptCacheKey: string,
     namespacedTools: ResponsesNamespacedTool[],
-    namespaces: readonly string[] = [...new Set(namespacedTools.map(({ namespace }) => namespace))]
+    namespaces: readonly string[] = [...new Set(namespacedTools.map(({ namespace }) => namespace))],
+    replayOwner?: ResponsesReplayOwner
   ): void {
     this.sessionMcpTools.set(promptCacheKey, namespacedTools)
     this.sessionMcpNamespaces.set(promptCacheKey, [...new Set(namespaces)])
+    if (replayOwner && this.options.reasoningReplayStore)
+      this.replayOwners.set(promptCacheKey, replayOwner)
+    else this.replayOwners.delete(promptCacheKey)
   }
 
   unregisterMcpSession(promptCacheKey: string): boolean {
+    this.replayOwners.delete(promptCacheKey)
     this.sessionMcpNamespaces.delete(promptCacheKey)
     return this.sessionMcpTools.delete(promptCacheKey)
   }
 
   async start(): Promise<ResponsesConnection> {
     return this.host.start()
+  }
+
+  canResumeReasoning(promptCacheKey: string, owner: ResponsesReplayOwner): boolean {
+    return (
+      this.options.reasoningReplayStore?.canResume(
+        promptCacheKey,
+        owner,
+        reasoningTarget(this.target)
+      ) ?? false
+    )
   }
 
   async close(): Promise<void> {
@@ -295,6 +342,7 @@ export class ResponsesToChatCompletionsBridge {
     this.strictHostMessageSessionKeys.clear()
     this.sessionMcpNamespaces.clear()
     this.sessionMcpTools.clear()
+    this.replayOwners.clear()
     await this.host.close()
   }
 
@@ -307,8 +355,8 @@ export class ResponsesToChatCompletionsBridge {
       return
     }
 
-    const target = this.target
     const body = (await request.readJsonObject()) as JsonObject
+    const target = this.target
     const promptCacheKey =
       typeof body.prompt_cache_key === 'string' ? body.prompt_cache_key : undefined
     const reviewerScoped =
@@ -418,17 +466,40 @@ export class ResponsesToChatCompletionsBridge {
       return
     }
     // Host admission must succeed before preparation reconciles the replay history.
-    const turn = this.adapter.prepare({
-      body: hostFilteredBody,
-      scope: promptCacheKey,
-      model: target.model,
-      tools: namespacedTools,
-      reasoning: {
-        reasoningEffortOverride: target.reasoningEffort,
-        vendorId: target.vendorId,
-        reasoningEffortTransport: target.reasoningEffortTransport
-      }
-    })
+    const owner = promptCacheKey === undefined ? undefined : this.replayOwners.get(promptCacheKey)
+    const checkpoint =
+      promptCacheKey &&
+      owner &&
+      !reviewerScoped &&
+      !toolLessScoped &&
+      !hostMessageBoundaryActive &&
+      !hostMessageScoped
+        ? this.options.reasoningReplayStore?.begin(promptCacheKey, owner, reasoningTarget(target))
+        : undefined
+    if (promptCacheKey && checkpoint?.previous) {
+      this.adapter.restoreReasoning(promptCacheKey, checkpoint.previous)
+    }
+    let turn: ResponsesTurn
+    try {
+      turn = this.adapter.prepare({
+        body: hostFilteredBody,
+        scope: promptCacheKey,
+        model: target.model,
+        tools: namespacedTools,
+        reasoning: {
+          reasoningEffortOverride: target.reasoningEffort,
+          vendorId: target.vendorId,
+          reasoningEffortTransport: target.reasoningEffortTransport
+        },
+        onReasoningCheckpoint:
+          checkpoint && (checkpoint.previous || startsWithoutProviderHistory(body.input))
+            ? checkpoint.complete
+            : undefined
+      })
+    } catch (error) {
+      if (checkpoint?.previous) checkpoint.complete(checkpoint.previous)
+      throw error
+    }
     const chatRequest = turn.request
     const chatRequestBody = JSON.stringify(chatRequest)
     const replayKey = providerRequestFingerprint(

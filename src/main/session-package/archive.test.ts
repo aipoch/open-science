@@ -640,3 +640,120 @@ it.each([
     })
   }
 )
+
+it('round trips flat Unicode package attachments outside the inventory and verifies their bytes', async () => {
+  const directory = await mkdtemp(join(tmpdir(), 'package-attachments-'))
+  directories.push(directory)
+  const inventory = []
+  for (const [path, kind] of [
+    ['README.md', 'readme'],
+    ['session.json', 'session'],
+    ['records.json', 'records']
+  ]) {
+    await writeFile(join(directory, path), '{}')
+    inventory.push({ path, kind, sizeBytes: 2, checksum: sha256('{}') })
+  }
+  const source = {
+    projectId: 'project',
+    sessionId: 'session',
+    projectName: 'Research',
+    title: 'Attachments'
+  }
+  const manifest = {
+    format: 'open-science-session',
+    schemaVersion: 1,
+    requiredFeatures: ['attachment'],
+    createdAt: 1,
+    source,
+    inventory,
+    excludedFiles: [],
+    omissions: []
+  }
+  const contents = Buffer.from([0xff, 0x71])
+  const name = '测量.json'
+  await writeFile(join(directory, 'manifest.json'), JSON.stringify(manifest))
+  await mkdir(join(directory, 'attachment'))
+  await writeFile(join(directory, 'attachment', name), contents)
+  await writeFile(
+    join(directory, 'attachment', 'attachment.json'),
+    JSON.stringify({
+      schemaVersion: 1,
+      projectId: source.projectId,
+      sessionId: source.sessionId,
+      revision: 1,
+      categories: [],
+      files: [
+        {
+          id: 'att_1',
+          name,
+          originalName: name,
+          categoryId: null,
+          size: contents.length,
+          sha256: sha256(contents),
+          mimeType: 'application/octet-stream',
+          addedAt: new Date().toISOString()
+        }
+      ]
+    })
+  )
+  const archive = join(directory, 'export.science')
+  await writePackageArchive(directory, archive)
+  const extracted = join(directory, 'extracted')
+  expect(await readPackageArchive(archive, extracted)).toEqual(manifest)
+  expect(await readFile(join(extracted, 'attachment', name))).toEqual(contents)
+  await writeFile(join(extracted, 'attachment', name), 'xx')
+  await expect(validatePackageDirectory(extracted)).rejects.toThrow(/checksum/)
+  await writeFile(
+    join(extracted, 'manifest.json'),
+    JSON.stringify({ ...manifest, requiredFeatures: [] })
+  )
+  await expect(validatePackageDirectory(extracted)).rejects.toThrow(/declaration/)
+})
+
+it('round trips an attachment index containing only resource references', async () => {
+  const directory = await mkdtemp(join(tmpdir(), 'package-resource-references-'))
+  directories.push(directory)
+  const source = {
+    projectId: 'project',
+    sessionId: 'session',
+    projectName: 'Research',
+    title: 'References'
+  }
+  const inventory = []
+  for (const [path, kind] of [
+    ['README.md', 'readme'],
+    ['session.json', 'session'],
+    ['records.json', 'records']
+  ]) {
+    await writeFile(join(directory, path), '{}')
+    inventory.push({ path, kind, sizeBytes: 2, checksum: sha256('{}') })
+  }
+  const manifest = {
+    format: 'open-science-session',
+    schemaVersion: 1,
+    createdAt: 1,
+    source,
+    inventory,
+    requiredFeatures: ['attachment', 'attachment-resources-v1'],
+    excludedFiles: [],
+    omissions: []
+  }
+  await writeFile(join(directory, 'manifest.json'), JSON.stringify(manifest))
+  await mkdir(join(directory, 'attachment'))
+  const index = JSON.stringify({
+    schemaVersion: 1,
+    projectId: source.projectId,
+    sessionId: source.sessionId,
+    revision: 1,
+    categories: [],
+    files: [],
+    resourceReferences: [{ kind: 'connector', id: 'pubmed', name: 'PubMed' }]
+  })
+  await writeFile(join(directory, 'attachment', 'attachment.json'), index)
+  const archive = join(directory, 'export.science')
+  await writePackageArchive(directory, archive)
+  const extracted = join(directory, 'extracted')
+  expect(await readPackageArchive(archive, extracted)).toEqual(manifest)
+  expect(await readdir(join(extracted, 'attachment'))).toEqual(['attachment.json'])
+  expect(await readFile(join(extracted, 'attachment', 'attachment.json'), 'utf8')).toEqual(index)
+})

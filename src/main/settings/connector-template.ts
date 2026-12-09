@@ -57,7 +57,7 @@ const connectorTemplateDigest = (contents: string): string => {
   return digest
 }
 
-const templateJson = (definition: ConnectorTemplateDefinition): string => {
+export const templateJson = (definition: ConnectorTemplateDefinition): string => {
   const { requiredSecrets, oauth } = definition
   return `${JSON.stringify(
     {
@@ -91,7 +91,7 @@ const templateJson = (definition: ConnectorTemplateDefinition): string => {
 const secretPlaceholders = (names: readonly string[]): Record<string, string> =>
   Object.fromEntries(names.map((name) => [name, `\${${name}}`]))
 
-const mcpClientJson = (definition: ConnectorTemplateDefinition): string =>
+export const mcpClientJson = (definition: ConnectorTemplateDefinition): string =>
   `${JSON.stringify(
     {
       mcpServers: {

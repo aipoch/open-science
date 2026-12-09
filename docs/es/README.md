@@ -53,17 +53,17 @@
 
 > Este documento es una traducción del `README.md` en inglés. En caso de discrepancia, prevalece la [versión en inglés](../../README.md).
 
-### 💡 AIPOCH Open-Science v1.4.2 — Novedades
+### 💡 AIPOCH Open-Science v1.4.3 — Novedades
 
-_4 de diciembre de 2026_
+_9 de diciembre de 2026_
 
-- **Corrija al agente mientras trabaja**: «Enviar ahora» entrega una aclaración al agente integrado mientras un turno sigue en curso, de modo que la corrección llega antes de que el turno continúe.
-- **Reintente un turno fallido sin crear una rama nueva**: reintentar el último turno fallido continúa la conversación y el mensaje originales, conservando las salidas anteriores, el diagnóstico del fallo y el borrador que no se había enviado.
-- **Un mercado de habilidades del team**: explore, previsualice, instale y actualice las habilidades que publica su team, y comparta una habilidad local con su team.
-- **Puntos del equipo en el historial de llamadas**: cuando un modelo lo sirve un servidor de Team, los puntos que consumió cada llamada —y el turno completo— se muestran al pie del mensaje y en el diálogo de la ventana de contexto.
-- **Lab ahora es Team**: la funcionalidad de team cambia de nombre en la navegación, los selectores de modelos y los ajustes; los servidores, los casos y las habilidades existentes siguen funcionando.
+- **Dictado sin conexión**: En macOS y Windows, junto a «Enviar ahora» hay un micrófono. El motor de voz y su modelo se descargan una vez y la grabación se reconoce en su propio equipo: las palabras se quedan en la conversación en la que empezó.
+- **Buscar en PubMed e importar**: Busque PubMed desde la biblioteca de literatura, revise los resultados e importe los artículos que quiera en una colección.
+- **Investigar en el navegador**: La aplicación web local ofrece ahora habilidades, especialistas, el inicio de sesión de Team, traspasos y descargas: los flujos que antes exigían el escritorio.
+- **Los archivos se transmiten por referencia**: Un adjunto ya no se envía de nuevo en cada turno, y el modelo lee exactamente la versión que adjuntó.
+- **Una aplicación más rápida y más pequeña**: Un arranque más rápido, un único entorno de ejecución compartido para las tareas delegadas que necesitan la misma configuración y un instalador más pequeño.
 
-[Notas completas v1.4.2](https://github.com/aipoch/open-science/releases/tag/v1.4.2)
+[Notas completas v1.4.3](https://github.com/aipoch/open-science/releases/tag/v1.4.3)
 
 <a id="share-your-research"></a>
 

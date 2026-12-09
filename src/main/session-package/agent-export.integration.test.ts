@@ -1074,6 +1074,52 @@ it('reports invalid and missing input and preserves the failure after restart', 
   )
 })
 
+it('transfers attachment bytes and categories through the Core MCP stdio tools', async () => {
+  await withPackageService(
+    async ({ root, sdk, service }) => {
+      await service.packageAttachments.commit(source, 'fixture', {
+        baseRevision: 0,
+        categories: [{ id: 'cat_data', name: '数据' }],
+        files: [],
+        markdown: 'Study notes'
+      })
+
+      const call = async (
+        name: string,
+        args: Record<string, unknown>
+      ): Promise<{ session: typeof source }> => {
+        const response = await sdk.callTool({ name, arguments: args })
+        expect(response.isError, `${name}: ${JSON.stringify(content(response))}`).not.toBe(true)
+        return content(response).result as { session: typeof source }
+      }
+      const destinationPath = join(root, 'attachments.science')
+      await call('export_session', { ...source, destinationPath })
+      const { session: imported } = await call('import_session', {
+        sourcePath: destinationPath,
+        targetProjectId: source.projectId
+      })
+      const importedIdentity = { projectId: imported.projectId, sessionId: imported.sessionId }
+      await call('export_session', {
+        ...importedIdentity,
+        destinationPath: join(root, 'forwarded.science')
+      })
+      const { session: forked } = await call('fork_session', importedIdentity)
+
+      for (const { projectId, sessionId } of [imported, forked]) {
+        const identity = { projectId, sessionId }
+        const index = await service.packageAttachments.read(identity)
+        expect(index).toMatchObject({
+          categories: [{ name: '数据' }],
+          files: [{ name: 'introduction.md' }]
+        })
+        const { path } = await service.packageAttachments.locate(identity, index!.files[0].id)
+        expect(await readFile(path, 'utf8')).toBe('Study notes')
+      }
+    },
+    { mcpGroup: 'core' }
+  )
+}, 30_000)
+
 it('exports verified archives through real CLI JSON and MCP stdio with exact operation lookup', async () => {
   await withPackageService(async (context) => {
     const { root, sdk, callCli, service, restartPackageService, invokePackageRpc } = context

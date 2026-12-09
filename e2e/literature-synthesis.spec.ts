@@ -194,6 +194,7 @@ test('creates, arranges, reopens and exports a cross-paper note with a real PDF 
     markdown.indexOf('Evidence note 2')
   )
   expect(markdown).not.toContain(directory)
+  await expect(workspace.getByText('Export complete', { exact: true })).toBeVisible()
   await page.screenshot({ path: testInfo.outputPath('synthesis-reopened.png') })
   await testInfo.attach('synthesis-markdown', { path: outputPath, contentType: 'text/markdown' })
 })
@@ -400,6 +401,99 @@ async function createChineseEditor(
   return { page, workspace, capture }
 }
 
+test('guides a reference without excerpts back to PDF annotation preparation', async ({
+  app
+}, testInfo) => {
+  const page = await app.completeOnboarding()
+  await page.evaluate(() => window.api.locale.setPreference({ preference: 'en' }))
+  await app.setMainWindowSizeAndViewport(1440, 1000)
+  const title = 'Reference awaiting PDF annotations'
+  await page.evaluate(
+    (item) => window.api.literature.transact({ kind: 'create-item', item }),
+    literatureItemInputSchema.parse({ itemType: 'journalArticle', title })
+  )
+  await openAllReferences(page)
+  await page.getByRole('checkbox', { name: `Select ${title}`, exact: true }).check()
+  await page.getByRole('button', { name: 'Create synthesis note', exact: true }).click()
+  const candidates = page.getByRole('dialog', { name: 'Choose excerpts.', exact: true })
+  await expect(
+    candidates.getByText(
+      'No excerpts are available for this reference. Add PDF annotations in the library, then return here.',
+      { exact: true }
+    )
+  ).toBeVisible()
+  await expect(candidates.getByRole('button', { name: 'Change selected references' })).toBeEnabled()
+  await candidates
+    .getByRole('textbox', { name: 'Note title', exact: true })
+    .fill('Preparation test')
+  await candidates.getByRole('button', { name: /^Create note/ }).click()
+  await expect(candidates.getByText('Select at least one excerpt.', { exact: true })).toBeVisible()
+  await page.screenshot({ path: testInfo.outputPath('synthesis-empty-excerpts-guidance.png') })
+  const notes = await page.evaluate(() => window.api.literature.synthesis({ action: 'list' }))
+  expect(notes.action === 'list' && notes.notes.length).toBe(0)
+})
+
+test('recovers a confirmed save conflict without losing the local draft', async ({
+  app
+}, testInfo) => {
+  const { page } = await createChineseEditor(app, testInfo)
+  await page.evaluate(() => window.api.locale.setPreference({ preference: 'en' }))
+  const workspace = page.getByRole('dialog', { name: 'Synthesis notes', exact: true })
+  const localText = 'Local draft retained during a concurrent edit.'
+  const analysis = workspace.getByRole('textbox', { name: 'Overall analysis', exact: true })
+  await analysis.fill(localText)
+  const remoteTitle = 'Saved by another editor'
+  await page.evaluate(async (title) => {
+    const listing = await window.api.literature.synthesis({ action: 'list' })
+    if (listing.action !== 'list' || listing.notes.length !== 1)
+      throw new Error('Expected one note')
+    const result = await window.api.literature.synthesis({
+      action: 'read',
+      noteId: listing.notes[0].id
+    })
+    if (result.action !== 'read') throw new Error('Expected note')
+    await window.api.literature.synthesis({
+      action: 'update',
+      requestId: crypto.randomUUID(),
+      noteId: result.note.id,
+      expectedRevision: result.note.revision,
+      title,
+      blocks: result.note.blocks.map((block) =>
+        block.type === 'excerpt' ? { type: block.type, id: block.id } : block
+      )
+    })
+  }, remoteTitle)
+  await workspace.getByRole('button', { name: 'Save', exact: true }).click()
+  await expect(
+    workspace.getByText(
+      'This note was changed in another editor. Your draft is kept. Copy it before reloading the saved version.',
+      { exact: true }
+    )
+  ).toBeVisible()
+  await expect(analysis).toHaveValue(localText)
+  await expect(workspace.getByRole('button', { name: 'Save', exact: true })).toBeDisabled()
+  await page.screenshot({ path: testInfo.outputPath('synthesis-save-conflict.png') })
+  await workspace.getByRole('button', { name: 'Copy draft', exact: true }).click()
+  const application = (app as unknown as { application: ElectronApplication }).application
+  await expect
+    .poll(() => application.evaluate(({ clipboard }) => clipboard.readText()))
+    .toContain(localText)
+  await workspace.getByRole('button', { name: 'Reload saved version', exact: true }).click()
+  const confirmation = page.getByRole('alertdialog', { name: 'Discard unsaved changes?' })
+  await expect(confirmation).toBeVisible()
+  await page.screenshot({ path: testInfo.outputPath('synthesis-reload-confirmation.png') })
+  await confirmation.getByRole('button', { name: 'Keep editing', exact: true }).click()
+  await expect(analysis).toHaveValue(localText)
+  await workspace.getByRole('button', { name: 'Reload saved version', exact: true }).click()
+  await confirmation.getByRole('button', { name: 'Discard changes', exact: true }).click()
+  await expect(workspace.getByRole('textbox', { name: 'Note title', exact: true })).toHaveValue(
+    remoteTitle
+  )
+  await expect(analysis).toHaveValue('')
+  await expect(workspace.getByText('Saved', { exact: true })).toBeVisible()
+  await page.screenshot({ path: testInfo.outputPath('synthesis-conflict-reloaded.png') })
+})
+
 test('zh-Hans selects excerpts at 375px, writes, returns from the PDF and exports Markdown', async ({
   app
 }, testInfo) => {
@@ -600,6 +694,14 @@ test('zh-Hans selects excerpts at 375px, writes, returns from the PDF and export
   expect((await quotation.boundingBox())!.height).toBeGreaterThan(desktopQuoteHeight)
   expect(await quotation.evaluate((el) => el.scrollWidth <= el.clientWidth)).toBe(true)
   await checkAnalysisSizing('narrow')
+  const noteTitle = workspace.getByRole('textbox', { name: '笔记标题', exact: true })
+  const returnButton = workspace.getByRole('button', { name: '返回综合笔记', exact: true })
+  await expect(noteTitle).toBeInViewport()
+  await expect(returnButton).toBeInViewport()
+  const titleBox = (await noteTitle.boundingBox())!
+  const returnBox = (await returnButton.boundingBox())!
+  expect(titleBox.y).toBeGreaterThanOrEqual(returnBox.y + returnBox.height)
+  expect(titleBox.width).toBeGreaterThanOrEqual(200)
   await capture('zh-narrow-editor')
   await workspace.getByText('中文证据批注 2', { exact: true }).scrollIntoViewIfNeeded()
   await expect(workspace.getByText('中文证据批注 2', { exact: true })).toBeInViewport()
@@ -664,6 +766,8 @@ test('zh-Hans selects excerpts at 375px, writes, returns from the PDF and export
   expect(markdown.indexOf('我的跨文献分析')).toBeLessThan(markdown.indexOf(quotedExcerpt))
   expect(markdown.indexOf(quotedExcerpt)).toBeLessThan(markdown.indexOf('中文证据批注 2'))
   expect(markdown).not.toContain(directory)
+  await expect(workspace.getByText('导出完成', { exact: true })).toBeVisible()
+  await capture('zh-export-completed')
   await testInfo.attach('zh-synthesis-markdown', { path: outputPath, contentType: 'text/markdown' })
 })
 

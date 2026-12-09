@@ -24,6 +24,9 @@ import { createPackageInspector } from '../session-package/inspection-worker'
 import createInspectionWorker from '../session-package/inspection-worker-entry?nodeWorker'
 import type { PackageSensitiveContentSource } from '../session-package/sensitive-content'
 import { SessionPackageService } from '../session-package/service'
+import { SessionPackageResources } from '../session-package/package-resources'
+import type { SpecialistPackageService } from '@aipoch/specialists/node'
+import type { SpecialistListItem } from '../../shared/specialist'
 import {
   createConversationExportService,
   registerConversationExportIpcHandler
@@ -61,6 +64,8 @@ export async function composeSessionPackages({
   sessionRepository,
   getDetectSessionExportBlockingSessions,
   getSessionExportOwners,
+  listSpecialists,
+  getSpecialistPackages,
   readImageTasks,
   filmFileAccess,
   modules
@@ -72,6 +77,8 @@ export async function composeSessionPackages({
   uploadRepository: ReturnType<typeof createDefaultUploadRepository>
   sessionRepository: ReturnType<typeof createDefaultSessionRepository>
   getDetectSessionExportBlockingSessions: () => () => ReturnType<typeof detectActiveSessions>
+  listSpecialists: () => Promise<SpecialistListItem[]>
+  getSpecialistPackages: () => SpecialistPackageService
   getSessionExportOwners: () => {
     archiveCoordinator: Pick<ArchiveCoordinator, 'reserveSessionExport'>
     sessionPersistenceCoordinator: Pick<SessionPersistenceCommands, 'reserveSessionExport'>
@@ -186,6 +193,11 @@ export async function composeSessionPackages({
   }
   const sessionPackageService = await modules.add(undefined, () => {
     const service = new SessionPackageService({
+      resources: new SessionPackageResources(
+        settingsService,
+        listSpecialists,
+        getSpecialistPackages
+      ),
       filmFileAccess,
       readImageTasks,
       webEvidence: {
@@ -382,6 +394,9 @@ export function composeSessionPackageSurfaces({
   runtime: ReturnType<typeof createAcpRuntime>
   translate: import('../locale/main-process-messages').NativeTranslator
 }): {
+  sessionRepository: ReturnType<typeof createDefaultSessionRepository>
+  projectRepository: ReturnType<typeof createDefaultProjectRepository>
+  sessionPackageService: import('../session-package/service').SessionPackageService
   conversationExportService: ReturnType<typeof createConversationExportService>
   sessionPackageDesktop: ReturnType<typeof createSessionPackageDesktop>
   browserPackageImport: BrowserPackageImport
@@ -453,6 +468,9 @@ export function composeSessionPackageSurfaces({
   }
   return {
     conversationExportService,
+    sessionPackageService,
+    sessionRepository,
+    projectRepository,
     sessionPackageDesktop,
     browserPackageImport,
     registerExternalTransferCheck: (check: () => boolean): (() => void) => {

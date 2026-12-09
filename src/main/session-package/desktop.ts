@@ -1,8 +1,24 @@
+import { findPackageAttachmentDuplicate } from './package-attachment-duplicates'
+import {
+  pendingPackageAttachment,
+  beginPackageAttachmentTransfers,
+  discardPackageAttachmentTransfers
+} from '../uploads/package-attachment-pending'
 import {
   ArchiveAvailabilityError,
   SessionExportBlockedError,
   sessionExportBlockerMessage
 } from '../archive/availability-error'
+import { readBoundedManagedFilePreview } from '../managed-file-preview'
+import { legacySpecialistResources } from './package-resources'
+import {
+  PACKAGE_NOTE_FILENAME,
+  PACKAGE_NOTE_PAGE_BYTES,
+  packageAttachmentDraftFromIndex,
+  packageAttachmentKey,
+  safePackageAttachmentName,
+  type PackageAttachmentDraft
+} from '../../shared/package-attachment'
 import { downloadUseCase, UseCaseDownloadError } from './use-case-download'
 import { resolveSessionPackageWebPolicy } from './web-evidence'
 import type { UseCaseSource } from '../../shared/use-cases'
@@ -218,6 +234,7 @@ export class SessionPackageDesktop {
       ) => Promise<void>
       reserveExport?: (identity: SessionPackageRequest, signal: AbortSignal) => Promise<() => void>
       reserveImport?: (projectId: string, signal: AbortSignal) => Promise<() => void>
+      onAttachmentsCommitted?: (projectId: string, kind?: 'upsert' | 'delete') => void
       onOperationChanged?: (snapshot: PackageOperationSnapshot) => void
       onSensitiveContentFailure?: (
         request: SessionPackageRequest,
@@ -676,6 +693,146 @@ export class SessionPackageDesktop {
           }
           return this.recoverySnapshot(recovery, undefined, false)
         })
+    }
+    if (
+      request.action === 'inspect-attachment-resource' ||
+      request.action === 'inspect-attachment-upload'
+    ) {
+      const snapshot = this.operations.snapshot
+      const resources = this.options.service.options.resources
+      const { operationId, kind, pendingId } = request
+      if (
+        snapshot?.id !== operationId ||
+        snapshot.kind !== 'export' ||
+        snapshot.state !== 'awaiting-selection' ||
+        !snapshot.summary?.packageAttachments ||
+        snapshot.summary.packageAttachments.readOnly ||
+        (kind !== 'file' && !resources)
+      )
+        throw new Error('Package attachment selection is unavailable.')
+      return (async () => {
+        const file = kind === 'file' ? await pendingPackageAttachment(operationId, pendingId) : null
+        const inspection =
+          kind === 'file' ? undefined : await resources?.inspect(operationId, kind, pendingId)
+        const packageResourceProblem = inspection && 'code' in inspection ? inspection : undefined
+        const packageResourceUpload = inspection && 'sha256' in inspection ? inspection : undefined
+        const current = this.operations.snapshot
+        if (current?.id !== operationId || current.state !== 'awaiting-selection') {
+          throw new Error('Package attachment selection is unavailable.')
+        }
+        const candidate = file
+          ? {
+              file,
+              matchContentOnly:
+                request.action === 'inspect-attachment-upload'
+                  ? request.matchContentOnly
+                  : undefined
+            }
+          : packageResourceUpload
+            ? { resource: packageResourceUpload }
+            : undefined
+        const packageAttachmentDuplicate =
+          candidate &&
+          (await findPackageAttachmentDuplicate(
+            operationId,
+            candidate,
+            current.summary?.packageAttachments?.index,
+            current.packageAttachmentDraft
+          ))
+        if (packageAttachmentDuplicate || packageResourceProblem) {
+          await discardPackageAttachmentTransfers(operationId, [pendingId])
+        }
+        return {
+          ...current,
+          summary: undefined,
+          files: undefined,
+          packageAttachmentDraft: undefined,
+          ...(packageAttachmentDuplicate
+            ? { packageAttachmentDuplicate }
+            : packageResourceProblem
+              ? { packageResourceProblem, packageResourceInvalidFormat: true as const }
+              : { packageResourceUpload })
+        }
+      })().catch(async (error: unknown) => {
+        await discardPackageAttachmentTransfers(operationId, [pendingId])
+        throw error
+      })
+    }
+    if (request.action === 'read-attachment-note-page') {
+      const snapshot = this.operations.snapshot
+      if (
+        snapshot?.id !== request.operationId ||
+        snapshot.kind !== 'export' ||
+        snapshot.state !== 'awaiting-selection' ||
+        !snapshot.summary?.packageAttachments ||
+        !snapshot.session
+      )
+        throw new Error('Package attachment selection is unavailable.')
+      const session = snapshot.session
+      const note = snapshot.summary.packageAttachments.index?.files.find(
+        (f) => f.name === PACKAGE_NOTE_FILENAME
+      )
+      const source = request.pendingId
+        ? pendingPackageAttachment(request.operationId, request.pendingId).then((upload) => {
+            if (
+              packageAttachmentKey(safePackageAttachmentName(upload.originalName)) !==
+              PACKAGE_NOTE_FILENAME
+            )
+              throw new Error('Invalid package description.')
+            return upload.path
+          })
+        : note
+          ? this.options.service.packageAttachments
+              .locate(session, note.id)
+              .then((file) => file.path)
+          : Promise.reject(new Error('Unknown package description.'))
+      return source.then(async (path) => {
+        const page = await readBoundedManagedFilePreview(
+          path,
+          { path, offset: request.offset, maxBytes: PACKAGE_NOTE_PAGE_BYTES, encoding: 'utf8' },
+          'Invalid preview encoding.'
+        )
+        return {
+          ...snapshot,
+          summary: undefined,
+          files: undefined,
+          packageAttachmentDraft: undefined,
+          packageNotePage: {
+            offset: request.offset,
+            end: page.nextOffset ?? page.size,
+            text: page.content
+          }
+        }
+      })
+    }
+    if (request.action === 'delete-attachment') {
+      return this.operations.deleteAttachment(request, (session) =>
+        this.options.withDataRootWrite(async () => {
+          const index = await this.options.service.packageAttachments.remove(
+            session,
+            request.attachmentId,
+            request.baseRevision
+          )
+          this.options.onAttachmentsCommitted?.(session.projectId, 'delete')
+          return index
+        })
+      )
+    }
+    if (request.action === 'update-attachment-draft') {
+      const previous = this.operations.snapshot?.packageAttachmentDraft
+      const before = [
+        ...(previous?.files.flatMap((f) => (f.pendingId ? [f.pendingId] : [])) ?? []),
+        ...(previous?.resourceUploads?.map((f) => f.pendingId) ?? [])
+      ]
+      const result = this.operations.respond(request)
+      const after = new Set([
+        ...request.draft.files.map((f) => f.pendingId),
+        ...(request.draft.resourceUploads?.map((f) => f.pendingId) ?? [])
+      ])
+      return discardPackageAttachmentTransfers(
+        request.operationId,
+        before.filter((id) => !after.has(id))
+      ).then(() => result)
     }
     if (request.action !== 'reveal') return this.operations.respond(request)
     const snapshot = this.operations.snapshot
@@ -1457,6 +1614,7 @@ export class SessionPackageDesktop {
         request,
         async (signal) => {
           operationSignal = signal
+          const attachmentOperationId = this.operations.snapshot!.id
           let release: (() => void) | undefined
           try {
             this.options.assertCanStart?.()
@@ -1495,12 +1653,96 @@ export class SessionPackageDesktop {
                       ? {}
                       : {
                           selectFiles: async (files, budgetSignal, summary, title) => {
-                            const excluded = await this.operations.selectFiles(
-                              files,
-                              budgetSignal,
-                              summary,
-                              title
-                            )
+                            beginPackageAttachmentTransfers(attachmentOperationId)
+                            let excluded: import('../../shared/session-package').PackageFileSelection
+                            for (;;) {
+                              const { packageAttachments: attachmentSelection, ...selection } =
+                                await this.operations.selectFiles(
+                                  files,
+                                  budgetSignal,
+                                  summary,
+                                  title
+                                )
+                              excluded = selection
+                              const index = attachmentSelection?.index
+                              const draft: PackageAttachmentDraft | undefined =
+                                this.operations.snapshot?.packageAttachmentDraft ??
+                                (attachmentSelection &&
+                                !attachmentSelection.readOnly &&
+                                (attachmentSelection.resources?.length ||
+                                  legacySpecialistResources(index ?? null).length)
+                                  ? packageAttachmentDraftFromIndex(index)
+                                  : undefined)
+                              if (!draft) {
+                                if (attachmentSelection)
+                                  await this.options.service.packageAttachments.lockExport(request)
+                                break
+                              }
+                              if (!attachmentSelection || attachmentSelection.readOnly)
+                                throw new Error('Package attachment selection is read-only.')
+                              try {
+                                const prepared = this.options.service.options.resources?.prepare(
+                                  attachmentOperationId,
+                                  attachmentSelection.resources ?? [],
+                                  index ?? null,
+                                  draft,
+                                  budgetSignal
+                                )
+                                await this.options.service.packageAttachments.commit(
+                                  request,
+                                  attachmentOperationId,
+                                  draft,
+                                  true,
+                                  prepared
+                                )
+                                excluded = {
+                                  ...excluded,
+                                  excludedAttachmentResourceKeys: draft.excludedResourceKeys
+                                }
+                                this.options.onAttachmentsCommitted?.(request.projectId)
+                                await discardPackageAttachmentTransfers(attachmentOperationId)
+                                break
+                              } catch (error) {
+                                signal.throwIfAborted()
+                                budgetSignal.throwIfAborted()
+                                const fresh =
+                                  await this.options.service.packageAttachments.selection(
+                                    request,
+                                    false
+                                  )
+                                const oldRevision = draft.baseRevision
+                                draft.baseRevision = fresh.index?.revision ?? 0
+                                if (oldRevision !== draft.baseRevision) {
+                                  const ids = new Set(fresh.index?.files.map((f) => f.id))
+                                  draft.files = draft.files.flatMap((f) =>
+                                    !f.id || ids.has(f.id)
+                                      ? [f]
+                                      : f.pendingId
+                                        ? [{ ...f, id: undefined }]
+                                        : []
+                                  )
+                                  for (const file of fresh.index?.files ?? [])
+                                    if (!draft.files.some((f) => f.id === file.id))
+                                      draft.files.push({
+                                        id: file.id,
+                                        originalName: file.originalName,
+                                        size: file.size,
+                                        categoryId: file.categoryId
+                                      })
+                                }
+                                summary = {
+                                  ...summary,
+                                  packageAttachments: {
+                                    ...fresh,
+                                    resources: attachmentSelection?.resources
+                                  }
+                                }
+                                this.operations.restoreAttachmentDraft(
+                                  draft,
+                                  error instanceof Error ? error.message : String(error)
+                                )
+                              }
+                            }
                             const selectedUpload = this.operations.uploadTarget
                             if (selectedUpload) {
                               signal.throwIfAborted()
@@ -1679,6 +1921,7 @@ export class SessionPackageDesktop {
             }, request)
           } finally {
             release?.()
+            await discardPackageAttachmentTransfers(attachmentOperationId)
           }
         },
         undefined,

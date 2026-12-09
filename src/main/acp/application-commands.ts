@@ -380,7 +380,20 @@ const registerAcpCommands = (
         if (!canSatisfyHumanApproval(invocation.callerContext)) {
           throw new Error('Only a current human caller can continue an interrupted turn.')
         }
-        return stateCommand(dependencies.workflows.continueInterruptedTurn(invocation.args[0]))
+        return stateCommand(
+          dependencies.workflows.continueInterruptedTurn(
+            withNotebookUserOperation(invocation.args[0], {
+              assertCurrent: () => {
+                if (
+                  !canSatisfyHumanApproval(invocation.callerContext) ||
+                  invocation.callerLease.signal.aborted ||
+                  !invocation.callerLease.isCurrent()
+                )
+                  throw new Error('Notebook user operation expired.')
+              }
+            })
+          )
+        )
       },
       'acp:reset-session-context': (invocation) =>
         preserveSessionSizeLimitCode(() =>

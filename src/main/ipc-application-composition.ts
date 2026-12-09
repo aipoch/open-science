@@ -83,6 +83,7 @@ import {
 import { LocalePreferenceOwner } from './locale/owner'
 import { netFetchStandard } from './network-fetch'
 import { TeamCaseService } from './session-package/team-cases'
+import { CaseAttachmentPreviews } from './session-package/case-attachments'
 import { createManagedPreviewProtocolHandler } from './managed-preview-handler'
 import { runtimeMetadata } from './runtime-metadata'
 import { uploadProjectFile } from './web-service/project-file-upload'
@@ -164,7 +165,7 @@ export type IpcRegistrationOptions = {
 }
 
 export type ApplicationRuntimeInterfaces = {
-  fetchPreview: (request: Request) => Promise<Response>
+  fetchPreview: (request: Request, remote?: boolean) => Promise<Response>
   openSessionPackageFile: (path: string | null) => void
   beginBrowserPackageImport: (url: unknown, cancelled?: boolean) => Promise<void>
   cancelBrowserPackageImport: (id: string) => Promise<void>
@@ -342,6 +343,8 @@ export const createApplicationModules = async (
     ...sessionFoundation,
     getDetectSessionExportBlockingSessions: () =>
       projectLifecycle.detectSessionExportBlockingSessions,
+    listSpecialists: () => specialistCatalog.specialistService.listCatalog(),
+    getSpecialistPackages: () => specialistPackages.specialistPackageService,
     getSessionExportOwners: () => ({
       archiveCoordinator: projectLifecycle.archiveCoordinator,
       sessionPersistenceCoordinator: sessionAuthority.sessionPersistenceCoordinator,
@@ -351,6 +354,9 @@ export const createApplicationModules = async (
     modules
   })
   const managedFiles = composeManagedFiles({
+    projectRepository: sessionPackages.projectRepository,
+    packageAttachments: sessionPackages.sessionPackageService.packageAttachments,
+    openCaseAttachment: (ownerId, path) => caseAttachments.openFile(ownerId, path),
     ...settingsBootstrap,
     managedFileVersionService: uploadStorage.managedFileVersionService,
     ...sessionFoundation,
@@ -827,6 +833,7 @@ export const createApplicationModules = async (
   })
   const artifactSurfaces = composeArtifactSurfaces({
     reportReproducibilityCheck,
+    sessionPackageService: sessionPackages.sessionPackageService,
     surfaceAdapters,
     declareElectronAdapter,
     ...storageStartup,
@@ -927,7 +934,9 @@ export const createApplicationModules = async (
     declareElectronAdapter
   })
   sessionAuthority.reviewerCommandOwnerRef.current = reviewerCommandOwner
+  const packageService = sessionPackages.sessionPackageService
   const teamCases = new TeamCaseService({
+    tempRootDir: packageService.packageTemporaryRoot,
     getTeamView: () =>
       settingsBootstrap.settingsService.getTeamView?.() ?? { state: 'unconfigured' },
     listTeamCases: (query, signal) =>
@@ -948,6 +957,11 @@ export const createApplicationModules = async (
       applicationEvents.publish('sessions:org-case-download-changed', snapshot),
     downloadFetch: netFetchStandard
   })
+  const caseAttachments = new CaseAttachmentPreviews({
+    team: teamCases,
+    tempRoot: packageService.packageTemporaryRoot,
+    prepareTempRoot: () => packageService.preparePackageTemporaryRoot()
+  })
   const unregisterTeamCaseUploader =
     sessionPackageSurfaces.sessionPackageDesktop.registerTeamCaseUploader?.((input, signal) =>
       teamCases.uploadCase(input, signal)
@@ -963,11 +977,12 @@ export const createApplicationModules = async (
   await modules.add(teamCases, (cases) => ({
     name: 'team-cases',
     capability: cases,
-    dispose: () => {
+    dispose: async () => {
       unregisterTeamCaseUploader?.()
       unregisterTeamTransferCheck?.()
       unsubscribeTeamCaseConnectionSync?.()
       cases.dispose()
+      await caseAttachments.dispose()
     }
   }))
   const commandDependencies = composeCommandDependencies({
@@ -1010,6 +1025,7 @@ export const createApplicationModules = async (
     artifactSurfaces,
     sessionPackageSurfaces,
     teamCases,
+    caseAttachments,
     reviewerCommandOwner,
     listAppIconPreviews
   })

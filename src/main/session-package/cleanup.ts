@@ -1,7 +1,19 @@
+import { mkdir, realpath, rm } from 'node:fs/promises'
 import {
+  createOwnedTemporaryDirectory,
   LEGACY_TEMPORARY_MAX_AGE_MS,
   sweepOwnedTemporaryDirectories as sweepOwnedScratch
 } from '../owned-temporary-directory'
+
+// Case transfers keep ownership until the preview or import handoff releases the directory.
+export async function createPackageTemporaryDirectory(
+  root: string,
+  prefix: string
+): Promise<{ directory: string; release: () => Promise<void> }> {
+  await mkdir(root, { recursive: true, mode: 0o700 })
+  const directory = await createOwnedTemporaryDirectory(await realpath(root), prefix)
+  return { directory, release: () => rm(directory, { recursive: true, force: true }) }
+}
 
 // Only exact private staging paths belong to cleanup; retry never repeats the transfer.
 export class PackageCleanupPendingError<T = unknown> extends Error {

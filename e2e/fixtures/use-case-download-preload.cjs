@@ -5,23 +5,30 @@ if (!process.versions.electron && process.env.OPEN_SCIENCE_E2E_USE_CASE_GATE) {
   const { readFileSync, existsSync, appendFileSync } = require('node:fs')
   const { join } = require('node:path')
   const { createHash } = require('node:crypto')
-  const bytes = readFileSync(
+  const gate = process.env.OPEN_SCIENCE_E2E_USE_CASE_GATE
+  const attachmentCase = existsSync(`${gate}.science`)
+  const legacy = readFileSync(
     join(
       __dirname,
       '../../src/main/session-package/fixtures/session-package-v0.31.1-minimal.science'
     )
   )
-  const manifest = Array.from({ length: 7 }, (_, index) => ({
-    name: `example-${index + 1}`,
-    title: `Example ${index + 1}`,
-    cover: { file_name: 'cover.png' },
-    case: {
-      file_name: 'example.science',
-      bytes: bytes.length,
-      sha256: createHash('sha256').update(bytes).digest('hex')
+  const sample = attachmentCase ? readFileSync(gate + '.science') : legacy
+  const packages = [sample, ...Array(6).fill(legacy)]
+  const manifest = packages.map((bytes, index) => {
+    return {
+      name: `example-${index + 1}`,
+      title:
+        attachmentCase && index === 0 ? 'Rainfall and river discharge' : `Example ${index + 1}`,
+      ...(attachmentCase && index === 0 ? { introduction: { file_name: 'introduction.md' } } : {}),
+      cover: { file_name: 'cover.png' },
+      case: {
+        file_name: 'example.science',
+        bytes: bytes.length,
+        sha256: createHash('sha256').update(bytes).digest('hex')
+      }
     }
-  }))
-  const gate = process.env.OPEN_SCIENCE_E2E_USE_CASE_GATE
+  })
   const original = globalThis.fetch
   globalThis.fetch = async (input, options) => {
     const url = String(input)
@@ -31,10 +38,21 @@ if (!process.versions.electron && process.env.OPEN_SCIENCE_E2E_USE_CASE_GATE) {
       return Response.json(manifest)
     }
     if (
-      /^https:\/\/statics\.aipoch\.com\/open-science\/usecases\/example-\d\/example\.science$/.test(
+      attachmentCase &&
+      url.endsWith('/introduction.md') &&
+      url.startsWith('https://statics.aipoch.com/open-science/usecases/')
+    ) {
+      return new Response(
+        '## Field observations\n\nCompare rainfall and river discharge across the field monitoring stations.'
+      )
+    }
+    const archive =
+      /^https:\/\/statics\.aipoch\.com\/open-science\/usecases\/example-(\d)\/example\.science$/.exec(
         url
       )
-    ) {
+    if (archive) {
+      const bytes = packages[Number(archive[1]) - 1]
+      if (attachmentCase) appendFileSync(`${gate}.package-requests`, 'request\n')
       if (existsSync(`${gate}.fail`)) return new Response(null, { status: 503 })
       let offset = 0
       return new Response(

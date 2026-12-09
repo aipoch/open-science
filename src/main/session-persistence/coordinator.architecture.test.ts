@@ -552,7 +552,8 @@ describe('Session persistence coordinator architecture', () => {
       'workspaceOwnership:optional',
       'preparePackageDeletion:optional',
       'deletionWork:optional',
-      'webEvidence:optional'
+      'webEvidence:optional',
+      'reasoningReplay:optional'
     ])
     expect(exportedNames(facadeFile, 'value')).toEqual(
       ['SessionPersistenceCoordinator', 'SessionRuntimeContextRevisionConflictError'].sort()
@@ -659,6 +660,7 @@ describe('Session persistence coordinator architecture', () => {
         'notifyFilesChanged',
         'preparePackageDeletion',
         'provenance',
+        'reasoningReplay',
         'repository',
         'stateOwner',
         'uploads',

@@ -190,7 +190,7 @@ const MIME_TYPES: Record<string, string> = {
 const COMPRESSIBLE_EXTENSIONS = new Set(['.css', '.html', '.js', '.mjs', '.json', '.svg'])
 
 type WebServerOptions = {
-  fetchPreview?: (request: Request) => Promise<Response>
+  fetchPreview?: (request: Request, remote?: boolean) => Promise<Response>
   host: string
   port: number
   token: string
@@ -1167,7 +1167,8 @@ const streamPreviewResource = async (
         method: request.method,
         headers,
         signal: abortController.signal
-      })
+      }),
+      Boolean(authorization)
     )
     // Recheck before committing headers; an already committed read may drain.
     if (abortController.signal.aborted || (authorization && !authorization.isCurrent())) {
@@ -3140,6 +3141,28 @@ const startWebHttpServer = async (options: WebServerOptions): Promise<RunningWeb
           )
           return
         }
+        const operation = parsed.data.args[0] as
+          { action?: unknown; transferId?: unknown; source?: unknown } | null | undefined
+        if (
+          auth.localBearer &&
+          (/^(?:caseAttachments|packageAttachments):/.test(channel) ||
+            (channel === 'preview-resources:acquire' &&
+              operation?.source === 'packageAttachment') ||
+            (channel === 'sessions:package-operation' &&
+              typeof operation?.action === 'string' &&
+              /^(?:inspect|read|update|delete)-attachment/.test(operation.action)) ||
+            (channel.startsWith('uploads:') &&
+              typeof operation?.transferId === 'string' &&
+              operation.transferId.startsWith('pkg-')))
+        ) {
+          webRpcError(
+            response,
+            403,
+            'method_not_found',
+            'Attachment interactions are only available in the app.'
+          )
+          return
+        }
         let clientLease: WebClientLease
         try {
           clientLease = webClientLeases.acquireHttp(clientPrincipalId, clientNonce, clientId)
@@ -3153,7 +3176,6 @@ const startWebHttpServer = async (options: WebServerOptions): Promise<RunningWeb
         const releaseDisconnectedClient = (): void => clientLease.release(true)
         request.once('aborted', releaseDisconnectedClient)
         response.once('close', releaseDisconnectedClient)
-        const operation = parsed.data.args[0] as { action?: unknown } | null | undefined
         const callerContext =
           channel === 'sessions:package-operation' &&
           (operation?.action === 'respond-export-review' ||
@@ -3466,13 +3488,32 @@ const startWebHttpServer = async (options: WebServerOptions): Promise<RunningWeb
     const replayInternalMessage = projection
       ? internalEventStream.publish(projection, payloadJson)
       : undefined
-    const remoteProjection =
+    let remoteProjection =
       projection && remoteEventChannels.has(projection.channel) ? projection : undefined
+    if (
+      remoteProjection &&
+      event.channel === 'sessions:package-operation-changed' &&
+      (event.payload.packageAttachmentDraft || event.payload.summary?.packageAttachments)
+    ) {
+      remoteProjection = {
+        ...remoteProjection,
+        payload: {
+          ...event.payload,
+          packageAttachmentDraft: undefined,
+          summary: event.payload.summary
+            ? { ...event.payload.summary, packageAttachments: undefined }
+            : undefined
+        }
+      }
+    }
     const remoteReplay = remoteProjection
-      ? remoteEventStream.publish(remoteProjection, payloadJson)
+      ? remoteEventStream.publish(
+          remoteProjection,
+          remoteProjection === projection ? payloadJson : undefined
+        )
       : undefined
     // Legacy sockets cannot hydrate invalidations. Encode their live-only message on demand.
-    let legacyInternalMessage: string | null | undefined
+    const legacyMessages = new Map<typeof projection, string | null>()
     for (const socket of sockets) {
       if (publicEventSockets.has(socket)) {
         for (const publicMessage of publicMessages) {
@@ -3481,18 +3522,22 @@ const startWebHttpServer = async (options: WebServerOptions): Promise<RunningWeb
       } else if (internalEventSockets.get(socket) === 'replay') {
         const message = externalSockets.has(socket) ? remoteReplay : replayInternalMessage
         if (message) sendCurrentWebSocketMessage(socket, message)
-      } else if (projection && (!externalSockets.has(socket) || remoteProjection)) {
-        if (legacyInternalMessage === undefined) {
-          legacyInternalMessage =
-            projectSessionEventPayload(projection) === projection.payload
-              ? JSON.stringify(projection)
+      } else {
+        const socketProjection = externalSockets.has(socket) ? remoteProjection : projection
+        if (!socketProjection) continue
+        let legacyMessage = legacyMessages.get(socketProjection)
+        if (legacyMessage === undefined) {
+          legacyMessage =
+            projectSessionEventPayload(socketProjection) === socketProjection.payload
+              ? JSON.stringify(socketProjection)
               : null
+          legacyMessages.set(socketProjection, legacyMessage)
         }
-        if (legacyInternalMessage === null) {
+        if (legacyMessage === null) {
           socket.close(1002, 'Reload to receive large Session updates')
           continue
         }
-        sendCurrentWebSocketMessage(socket, legacyInternalMessage)
+        sendCurrentWebSocketMessage(socket, legacyMessage)
       }
     }
   })

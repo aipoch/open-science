@@ -824,7 +824,12 @@ it('returns from Connector credentials to the same draft and guards leaving whil
 it('reveals repeated Skill requests inline and keeps the list on Back', async () => {
   const render = async (): Promise<void> => {
     await act(async () =>
-      root.render(<SharingMarketplacePage embedded skillDetailRequest={{ skillId: 'alpha' }} />)
+      root.render(
+        <SharingMarketplacePage
+          embedded
+          resourceDetailRequest={{ resource: 'skills', skillId: 'alpha' }}
+        />
+      )
     )
   }
   await render()
@@ -845,6 +850,34 @@ it('reveals repeated Skill requests inline and keeps the list on Back', async ()
     expect(container.querySelector('[data-resource-catalog="installed"]')).toBe(list)
     if (i === 0) await render()
   }
+})
+
+it('opens Connector and Specialist requests inline in the same resource center', async () => {
+  await act(async () =>
+    root.render(
+      <SharingMarketplacePage
+        embedded
+        resourceDetailRequest={{ resource: 'connectors', view: { kind: 'detail', id: 'openalex' } }}
+      />
+    )
+  )
+  const inline = (): Element | null =>
+    container.querySelector('[data-slot="resource-inline-detail"]')
+  expect(inline()?.querySelector('[data-testid="connector-target"]')?.textContent).toBe('openalex')
+  await act(async () =>
+    root.render(
+      <SharingMarketplacePage
+        embedded
+        resourceDetailRequest={{
+          resource: 'specialists',
+          specialistKind: 'builtin',
+          specialistId: 'curator'
+        }}
+      />
+    )
+  )
+  expect(inline()?.textContent).toContain('Specialists: builtin')
+  expect(document.querySelector('[role="dialog"]')).toBeNull()
 })
 
 it.each(['built-in', 'custom'] as const)(

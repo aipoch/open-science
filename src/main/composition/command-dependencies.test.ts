@@ -575,6 +575,33 @@ it('preserves explicit native package paths without upload resolution or release
   )
 })
 
+it('resolves and releases a clipboard-staged upload from the Electron renderer', async () => {
+  const f = fixture()
+  f.desktop.import.mockResolvedValue('imported')
+  await expect(
+    f
+      .compose()
+      .dataContent.electron.importSessionPackage(
+        invocation('electron', ['project', '/upload-token', { stagedUpload: true }]) as never
+      )
+  ).resolves.toBe('imported')
+  expect(f.input.uploadRepository.resolveManagedUploadPath).toHaveBeenCalledWith(
+    { path: '/upload-token' },
+    { sessionId: PENDING_UPLOAD_SESSION_ID }
+  )
+  expect(f.desktop.import).toHaveBeenCalledWith(
+    'client',
+    'lifecycle',
+    'project',
+    '/staged/package.science',
+    { onReleased: expect.any(Function) }
+  )
+  await f.desktop.import.mock.calls[0][4].onReleased()
+  expect(f.input.uploadRepository.deleteUpload).toHaveBeenCalledWith({
+    path: '/staged/package.science'
+  })
+})
+
 it('reports upload progress only while the invoking caller lease is live and current', () => {
   const f = fixture()
   const c = f.compose()

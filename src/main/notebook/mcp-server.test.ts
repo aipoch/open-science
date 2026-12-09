@@ -270,9 +270,7 @@ describe('notebook MCP server config', () => {
     expect(NOTEBOOK_SYSTEM_PROMPT_APPEND).toContain('OPEN_SCIENCE_RUNTIME_DIR')
     expect(NOTEBOOK_SYSTEM_PROMPT_APPEND).not.toContain('~/.open-science/runtime/')
     // The prompt guides relative writes to the working directory rather than a guessed absolute path.
-    expect(NOTEBOOK_SYSTEM_PROMPT_APPEND).toContain(
-      '`notebookPath` relative to the session Notebook working directory.'
-    )
+    expect(NOTEBOOK_SYSTEM_PROMPT_APPEND).toContain('`notebookPath` is Notebook-relative.')
     expect(NOTEBOOK_SYSTEM_PROMPT_APPEND).not.toContain(
       '~/.open-science/notebooks/default-project/<sessionId>/'
     )

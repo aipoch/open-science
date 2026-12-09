@@ -17,6 +17,7 @@ type AcpSessionResumePolicyInput = Readonly<{
   currentModelRoute?: AgentModelRoute
   previousProviderContinuityToken?: string
   currentProviderContinuityToken?: string
+  hasReasoningCheckpoint?: boolean
   resumeCapabilityAdvertised: boolean
 }>
 
@@ -277,6 +278,7 @@ class AcpSessionResumePolicy {
 
     if (
       input.currentModelRoute === 'codex-bridge' &&
+      input.hasReasoningCheckpoint !== true &&
       (!input.previousProviderContinuityToken ||
         !input.currentProviderContinuityToken ||
         input.previousProviderContinuityToken !== input.currentProviderContinuityToken)

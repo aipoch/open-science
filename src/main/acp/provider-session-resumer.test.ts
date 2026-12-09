@@ -90,6 +90,9 @@ const opencodeBackend: AcpBackendGenerationView = {
 
 type HarnessOptions = {
   assertResumeAllowed?: (frameworkId: string) => Promise<void>
+  hasBridgeReasoningCheckpoint?: ConstructorParameters<
+    typeof AcpProviderSessionResumer
+  >[0]['hasBridgeReasoningCheckpoint']
   attached?: boolean
   isWslSetupSession?: () => Promise<boolean>
   attachError?: Error
@@ -337,6 +340,7 @@ const createHarness = (options: HarnessOptions = {}): ResumerHarness => {
       }),
     assertCurrentConnection,
     assertResumeAllowed: options.assertResumeAllowed,
+    hasBridgeReasoningCheckpoint: options.hasBridgeReasoningCheckpoint,
     disconnectTimedOutConnection,
     resumeCapabilityAdvertised: () => options.supportsResume !== false,
     supportsSessionClose: () => options.supportsClose !== false,
@@ -1275,6 +1279,37 @@ describe('AcpProviderSessionResumer', () => {
       }
       expect(harness.provision).toHaveBeenCalledOnce()
       expect(harness.adopt).not.toHaveBeenCalled()
+    }
+  )
+
+  it.each([true, false])(
+    'checks bridge continuity for the persisted provider and project session (available=%s)',
+    async (available) => {
+      const providerSessionId = '019fb8c8-6c66-7f22-9653-17b5b287dbbb'
+      const hasBridgeReasoningCheckpoint = vi.fn(() => available)
+      const harness = createHarness({
+        initialBackend: { ...codexBridgeBackend, providerContinuityToken: 'current-bridge' },
+        providerSessionId,
+        hasBridgeReasoningCheckpoint
+      })
+
+      const result = await harness.resume({
+        providerSessionId,
+        providerContinuityToken: 'previous-bridge'
+      })
+
+      expect(hasBridgeReasoningCheckpoint).toHaveBeenCalledWith(
+        harness.connection,
+        providerSessionId,
+        { projectId: 'project-a', sessionId: 'stable-app-session' }
+      )
+      if (available) {
+        expect(result.providerSessionId).toBe(providerSessionId)
+        expect(harness.adopt).not.toHaveBeenCalled()
+      } else {
+        expect(harness.request).not.toHaveBeenCalled()
+        expect(harness.adopt).toHaveBeenCalledOnce()
+      }
     }
   )
 

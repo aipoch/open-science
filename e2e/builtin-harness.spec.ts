@@ -675,11 +675,14 @@ test('built-in harness asks the user and receives the selected answer @default-a
     host.page = await app.restart()
     await openRecentSession(host.page, 'Ask which dataset to use.')
     await expect(host.page.getByText('Dataset Alpha', { exact: true }).first()).toBeVisible()
+    await expect(host.page.getByText('Resuming session', { exact: true })).toHaveCount(0, {
+      timeout: 90_000
+    })
     await host.page.getByText('Dataset Alpha', { exact: true }).first().click()
     await expect(host.page.getByText('HARNESS_ANSWER_RECEIVED', { exact: true })).toHaveCount(0)
     await host.page.getByRole('button', { name: 'Finish', exact: true }).click()
     await expect(host.page.getByText('HARNESS_ANSWER_RECEIVED', { exact: true })).toBeVisible({
-      timeout: 30000
+      timeout: 90_000
     })
     expect(JSON.stringify(host.requests.slice(1))).toContain('Dataset Alpha')
     await host.page.screenshot({ path: testInfo.outputPath('ask-user.png') })

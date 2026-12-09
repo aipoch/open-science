@@ -41,6 +41,8 @@ export const createSessionPackageDesktop = ({
   onSensitiveContentFailure,
   cancelBrowserTransfer
 }: Owners): SessionPackageDesktop => {
+  const onAttachmentsCommitted = (projectId: string, kind: 'upsert' | 'delete' = 'upsert'): void =>
+    applicationEvents.publish('project-files:changed', { projectId, sources: [], kind })
   return new SessionPackageDesktop({
     service: sessionPackageService,
     exportReceiptProfile,
@@ -55,6 +57,7 @@ export const createSessionPackageDesktop = ({
     },
     reserveImport: (projectId, signal) =>
       archiveCoordinator.reserveProjectImport(projectId, signal),
+    onAttachmentsCommitted,
     onOperationChanged: (snapshot) =>
       applicationEvents.publish('sessions:package-operation-changed', snapshot),
     onSensitiveContentFailure,
@@ -64,11 +67,13 @@ export const createSessionPackageDesktop = ({
         sessionRepository.loadSession(identity.projectId, identity.sessionId)
       ])
       if (project && projectCreated) applicationEvents.publish('project:created', project)
-      if (importedSession)
+      if (importedSession) {
+        onAttachmentsCommitted(identity.projectId)
         applicationEvents.publish('session:created', {
           session: importedSession,
           originClientId: originClientId ?? 'session-package-import'
         })
+      }
     }
   })
 }

@@ -23,7 +23,9 @@ const CONTEXT_COMPACTION_PROMPT = 'Preview context compaction.'
 const CITATION_PREVIEW_PROMPT = 'Preview a cited source.'
 const AXE_PATH = resolve(process.cwd(), 'node_modules/axe-core/axe.min.js')
 
-test('truncates the model name before wrapping the composer send buttons', async ({ app }) => {
+test('truncates the model name before wrapping the composer send buttons', async ({
+  app
+}, testInfo) => {
   await app.completeOnboarding()
   const page = await app.configureFakeAgent()
   await app.setMainWindowSize(1280, 900)
@@ -56,6 +58,7 @@ test('truncates the model name before wrapping the composer send buttons', async
   await expect.poll(modelWidth).toBeLessThan(wideModelWidth)
   await expect.poll(async () => (await send.boundingBox())!.y).toBe((await add.boundingBox())!.y)
   expect((await send.boundingBox())!.x).toBeGreaterThan((await modelPicker.boundingBox())!.x)
+  await composer.screenshot({ path: testInfo.outputPath('narrow-composer.png') })
   await modelPicker.click()
   await expect(
     page.getByRole('menuitem', { name: /Model Provider and model for this chat/ })

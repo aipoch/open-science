@@ -1,5 +1,8 @@
 {
   "ownerPaths": [
+    "src/shared/package-attachment.test.ts",
+    "src/shared/package-attachment.ts",
+    "src/shared/package-resource-input.ts",
     "src/shared/acp.test.ts",
     "src/shared/acp.ts",
     "src/shared/agents-contract.test.ts",
@@ -58,6 +61,7 @@
     "src/shared/history-preamble.ts",
     "src/shared/sandbox-network-approval.ts",
     "src/shared/session-persistence/network-approvals.ts",
+    "src/shared/case-attachments.ts",
     "src/shared/team-cases.ts",
     "src/shared/use-cases.ts",
     "src/shared/use-cases.test.ts",
@@ -66,6 +70,8 @@
     "src/shared/session-package-web.ts"
   ],
   "interfacePaths": [
+    "src/shared/package-attachment.ts",
+    "src/shared/package-resource-input.ts",
     "src/shared/acp.ts",
     "src/shared/agents-contract.ts",
     "src/shared/conversation-export.ts",
@@ -188,14 +194,20 @@
     "src/shared/runtime-tool-identity.ts",
     "src/shared/history-preamble.ts",
     "src/shared/sandbox-network-approval.ts",
+    "src/shared/case-attachments.ts",
     "src/shared/team-cases.ts",
     "src/shared/use-cases.ts",
     "src/shared/session-history.ts",
     "src/shared/session-package-web.ts"
   ],
-  "consumerModules": ["shared_application_contracts"],
+  "consumerModules": [
+    "shared_application_contracts",
+    "main_session_package",
+    "renderer_package_import_surfaces"
+  ],
   "testFiles": {
     "owner": [
+      "src/shared/package-attachment.test.ts",
       "src/shared/acp.test.ts",
       "src/shared/agents-contract.test.ts",
       "src/shared/conversation-export.test.ts",

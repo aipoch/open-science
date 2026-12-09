@@ -1,6 +1,6 @@
 import { createHash } from 'node:crypto'
 import { existsSync } from 'node:fs'
-import { mkdtemp, readdir, rm, writeFile } from 'node:fs/promises'
+import { mkdtemp, readFile, readdir, rm, writeFile } from 'node:fs/promises'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { DownloadSourceError } from '@aipoch/resilient-download'
@@ -61,6 +61,94 @@ describe('TeamCaseService', () => {
 
   afterEach(async () => {
     await rm(tempRoot, { recursive: true, force: true })
+  })
+
+  it('rejects a loopback HTTP ticket from an HTTPS Team connection before downloading', async () => {
+    const downloadFetch = vi.fn<typeof fetch>()
+    const service = new TeamCaseService({
+      getTeamView: () => ({ state: 'authenticated', serverUrl: 'https://lab.example.com' }),
+      listTeamCases: vi.fn(),
+      getTeamCase: vi.fn(),
+      getTeamCaseDownload: vi.fn().mockResolvedValue({
+        ...makeCaseItem(),
+        url: 'http://localhost/case.science',
+        expires_at: '2026-12-31T00:00:00Z'
+      }),
+      enqueuePackageFile: vi.fn(),
+      downloadFetch,
+      tempRootDir: tempRoot,
+      now: () => Date.parse('2026-12-01T00:00:00Z')
+    })
+    await expect(service.importCase('case_1')).resolves.toMatchObject({
+      status: 'failed',
+      errorCode: 'invalid-response'
+    })
+    expect(downloadFetch).not.toHaveBeenCalled()
+  })
+
+  it('verifies the preview download independently of an import and invalidates the old connection', async () => {
+    const payload = Buffer.from('verified package')
+    const ticket: TeamCaseDownloadTicket = {
+      ...makeCaseItem(),
+      url: 'https://storage.example.com/case.science',
+      expires_at: '2026-12-31T00:00:00Z',
+      size_bytes: payload.length,
+      sha256: sha256Hex(payload)
+    }
+    const initial = {
+      state: 'authenticated',
+      serverUrl: 'https://lab.example.com',
+      accountId: 'a',
+      orgId: 'org'
+    } as const
+    let view: TeamView = initial
+    const entered = Promise.withResolvers<void>()
+    const resume = Promise.withResolvers<void>()
+    const fetch = vi
+      .fn<typeof globalThis.fetch>()
+      .mockImplementationOnce(async (url) => {
+        entered.resolve()
+        await resume.promise
+        return responseWithUrl(String(url), payload.toString())
+      })
+      .mockImplementation(async (url) => responseWithUrl(String(url), payload.toString()))
+    const enqueue = vi.fn(async (_path: string, release?: () => void) => {
+      release?.()
+      return true
+    })
+    const service = new TeamCaseService({
+      getTeamView: () => view,
+      listTeamCases: vi.fn(),
+      getTeamCase: vi.fn(),
+      getTeamCaseDownload: vi.fn(async () => ticket),
+      enqueuePackageFile: enqueue,
+      downloadFetch: fetch,
+      tempRootDir: tempRoot,
+      now: () => Date.parse('2026-12-01T00:00:00Z')
+    })
+    const connection = service.previewConnection()
+    const preview = service.downloadPreview('case_1', new AbortController().signal, () => {})
+    await entered.promise
+    expect(service.hasActiveDownload()).toBe(false)
+    await expect(service.importCase('case_1')).resolves.toMatchObject({ status: 'handed-off' })
+    expect(enqueue).toHaveBeenCalledOnce()
+    view = { ...initial, accountId: 'b' }
+    service.handleTeamViewChanged()
+    expect(connection.signal.aborted).toBe(true)
+    expect(connection.isCurrent()).toBe(false)
+    resume.resolve()
+    await expect(preview).rejects.toMatchObject({ errorCode: 'cancelled' })
+    const signal = new AbortController().signal
+    const verified = await service.downloadPreview('case_1', signal, () => {})
+    expect(await readFile(verified.path)).toEqual(payload)
+    await verified.release()
+    fetch.mockResolvedValueOnce(responseWithUrl(ticket.url, '!'.repeat(payload.length)))
+    await expect(service.downloadPreview('case_1', signal, () => {})).rejects.toMatchObject({
+      errorCode: 'verification-failed'
+    })
+    expect(enqueue).toHaveBeenCalledOnce()
+    await vi.waitFor(async () => expect(await readdir(tempRoot)).toEqual([]))
+    service.dispose()
   })
 
   it('maps unconfigured, signed-out, and expired Team states without hitting Team endpoints', async () => {

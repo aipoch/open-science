@@ -2272,7 +2272,8 @@ const ConversationPanel = ({
 
           <div
             className={cn(
-              'px-2 pb-[max(env(safe-area-inset-bottom),0.5rem)] md:px-4 md:pb-[6px]',
+              'pb-[max(env(safe-area-inset-bottom),0.5rem)] md:pb-[6px]',
+              !isImported && 'px-2 md:px-4',
               isNewConversation && 'pt-[max(24px,calc((100dvh-360px)/2))]'
             )}
           >
@@ -2284,7 +2285,7 @@ const ConversationPanel = ({
                   onPreviewResearch={canEditDraft ? setHoveredResearchPrompt : undefined}
                 />
               )}
-              <div className="px-1 md:px-3">
+              <div className={isImported ? 'px-4' : 'px-1 md:px-3'}>
                 <ComposerNoticeSlot
                   draftConflict={
                     composerError === DISCUSSION_DRAFT_CONFLICT
@@ -3774,7 +3775,7 @@ const ConversationPanel = ({
                             />
 
                             {/* Reserve the icon width when wrapping; grow only as wide as the picker. */}
-                            <div className="flex min-w-0 max-w-max flex-[1_1_3.75rem] justify-end empty:hidden">
+                            <div className="flex min-w-0 max-w-max flex-[1_1_2rem] justify-end empty:hidden">
                               <ComposerModelPicker
                                 configuration={modelConfiguration}
                                 unavailable={modelUnavailable}

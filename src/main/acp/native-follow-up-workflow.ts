@@ -24,6 +24,7 @@ import {
 } from '../harness-acp/config'
 import {
   toPersistedUploadedAttachment,
+  uploadIdentityKey,
   usesUploadReferences,
   type PersistedUploadedAttachment,
   type UploadedAttachment
@@ -85,6 +86,7 @@ type NativeFollowUpNotebookTurnInputs = Readonly<{
 type NativeFollowUpPreparedContent = Readonly<{
   prompt: readonly ContentBlock[]
   uploads?: readonly UploadedAttachment[]
+  unreadableUploads?: ReadonlyArray<Readonly<{ id: string; versionId?: string }>>
   notebookTurnInputs?: NativeFollowUpNotebookTurnInputs
   uploadReferences?: readonly UploadedAttachment[]
   close?: () => void
@@ -145,6 +147,7 @@ type NativeFollowUpTurnInputs = Readonly<{
 
 type NativeFollowUpMediaInput = Readonly<{
   content: string | ContentBlock[]
+  unreadableUploads?: ReadonlyArray<Readonly<{ id: string; versionId?: string }>>
   turnInputs?: NativeFollowUpTurnInputs
   uploadReferences?: readonly UploadedAttachment[]
   projectId: string
@@ -191,6 +194,9 @@ const finalizeNativeFollowUpPreparedContent = async (
   return {
     prompt: nativeFollowUpPromptBlocks(content),
     uploads: [...(input.turnInputs?.uploads ?? [])],
+    ...(input.unreadableUploads?.length
+      ? { unreadableUploads: Object.freeze([...input.unreadableUploads]) }
+      : {}),
     ...(input.uploadReferences ? { uploadReferences: input.uploadReferences } : {}),
     ...(input.close ? { close: input.close } : {}),
     ...(input.commitImageBudget ? { commitImageBudget: input.commitImageBudget } : {}),
@@ -214,6 +220,21 @@ const persistableUploads = (
   attachments
     .filter((attachment) => Boolean(attachment.versionId))
     .map(toPersistedUploadedAttachment)
+
+// The follow-up Message is published from these uploads, so the durable warning must be part of the
+// published snapshot. Match the same logical id and immutable Version as the normal prompt path.
+const markUnreadableUploads = (
+  uploads: readonly PersistedUploadedAttachment[],
+  unreadable: ReadonlyArray<Readonly<{ id: string; versionId?: string }>> | undefined
+): PersistedUploadedAttachment[] => {
+  if (!unreadable?.length) return [...uploads]
+  const identities = new Set(unreadable.map(uploadIdentityKey))
+  return uploads.map((upload) =>
+    identities.has(uploadIdentityKey(upload))
+      ? { ...upload, imageUnreadable: true as const }
+      : upload
+  )
+}
 
 const log = createLogger('acp')
 
@@ -400,6 +421,7 @@ class AcpNativeFollowUpWorkflow {
 
     let prompt: readonly ContentBlock[]
     let preparedUploads: readonly UploadedAttachment[] | undefined
+    let unreadableUploads: NativeFollowUpPreparedContent['unreadableUploads']
     let uploadReferences: readonly UploadedAttachment[] | undefined
     let notebookTurnInputs: NativeFollowUpNotebookTurnInputs | undefined
     let preparedTurnInputs: NativeFollowUpPreparedTurnInputs | undefined
@@ -460,6 +482,7 @@ class AcpNativeFollowUpWorkflow {
         const prepared = preparation.value
         prompt = prepared.prompt
         preparedUploads = prepared.uploads
+        unreadableUploads = prepared.unreadableUploads
         uploadReferences = prepared.uploadReferences
         notebookTurnInputs = prepared.notebookTurnInputs
         closePrepared = prepared.close
@@ -779,7 +802,10 @@ class AcpNativeFollowUpWorkflow {
 
     const messageId =
       builtInMessageId ?? this.options.createMessageId?.() ?? `message-${randomUUID()}`
-    const uploads = persistableUploads(preparedUploads ?? attachments)
+    const uploads = markUnreadableUploads(
+      persistableUploads(preparedUploads ?? attachments),
+      unreadableUploads
+    )
     const parts = request.parts ?? []
     if (publishUserMessage && !builtInTurn) {
       this.options.publishUserMessage({

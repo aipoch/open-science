@@ -26,7 +26,8 @@ import {
   GitBranch,
   Loader2,
   MessageCircleMore,
-  Pencil
+  Pencil,
+  TriangleAlert
 } from 'lucide-react'
 import { Collapsible } from 'radix-ui'
 import {
@@ -1123,6 +1124,9 @@ const MessageUploadAttachmentList = ({
       {attachments.map((attachment) => {
         // Use the original display name so pasted/renamed files match the composer chip.
         const attachmentName = getUploadedAttachmentName(attachment)
+        const unreadableLabel = attachment.imageUnreadable
+          ? `${t('Preview uploaded attachment {{name}}', { name: attachmentName })}. ${t('Image could not be read')}`
+          : t('Preview uploaded attachment {{name}}', { name: attachmentName })
         return (
           <button
             key={attachment.id}
@@ -1131,8 +1135,8 @@ const MessageUploadAttachmentList = ({
             onClick={() => {
               onPreviewUploadAttachment(attachment)
             }}
-            aria-label={t('Preview uploaded attachment {{name}}', { name: attachmentName })}
-            title={attachment.path}
+            aria-label={unreadableLabel}
+            title={attachment.imageUnreadable ? t('Image could not be read') : attachment.path}
           >
             <FileTypeIcon
               name={attachmentName}
@@ -1140,6 +1144,13 @@ const MessageUploadAttachmentList = ({
               className="size-3.5"
             />
             <ExtensionPreservingFileName name={attachmentName} compact />
+            {attachment.imageUnreadable ? (
+              <TriangleAlert
+                className="size-3.5 shrink-0 text-status-warning-foreground"
+                strokeWidth={2}
+                aria-hidden="true"
+              />
+            ) : null}
           </button>
         )
       })}

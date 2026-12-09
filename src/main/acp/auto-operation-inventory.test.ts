@@ -222,8 +222,9 @@ describe('Auto operation completeness against real tool registrations', () => {
         // and malformed/mutating negative cases remain in auto-operation-policy.test.ts.
         // Reviewed: main-process connection activation can replace the prepared execution intent
         // for its dispatch. The registered tools, RPC methods and Auto dispositions are unchanged.
+        // Notebook discovery validates the advertised catalog. Tool dispatch is unchanged.
         'notebook/mcp-server.ts':
-          'cc3aac80234b558fd071f7f8aacb09c6e231a3e063377a1c90a5447accee8f98',
+          '1e07365836d24957a6c27cd53b533f137ebbd76a76bee5789d5cddde2957de81',
 
         // Reviewed: explicit decisions take precedence over legacy approval and still reach
         // the existing Plan authorization checks. Decisions mixed with Plan content are rejected.

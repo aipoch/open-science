@@ -57,6 +57,7 @@
     "src/renderer/src/pages/workspace/WorkspaceMessageScroller.interaction.test.tsx",
     "src/renderer/src/pages/workspace/WorkspaceMessageScroller.render.test.tsx",
     "src/renderer/src/pages/workspace/WorkspaceMessageScroller.tsx",
+    "src/renderer/src/pages/workspace/PackageAttachmentBanner.tsx",
     "src/renderer/src/pages/workspace/workspace-window-find.test.ts",
     "src/renderer/src/pages/workspace/workspace-window-find.ts",
     "src/renderer/src/pages/workspace/WorkspaceSkillActivityRow.tsx",

@@ -12,18 +12,22 @@ import {
   type ReactNode
 } from 'react'
 import { Trans, useTranslation } from 'react-i18next'
-import ReactMarkdown from 'react-markdown'
+import ReactMarkdown, { type Components as ReadableMarkdownComponents } from 'react-markdown'
 import remarkGfm from 'remark-gfm'
 import { cjk } from '@streamdown/cjk'
 import { createMathPlugin } from '@streamdown/math'
 import {
   Streamdown,
+  defaultRehypePlugins,
   type AllowedTags,
   type Components,
   type LinkSafetyConfig,
   type PluginConfig,
+  type StreamdownProps,
   type ThemeInput
 } from 'streamdown'
+import type { Schema } from 'hast-util-sanitize'
+import type { Plugin, Pluggable } from 'unified'
 import 'katex/dist/katex.min.css'
 
 import { createMarkdownPluginNeedsScanner } from './code-fence'
@@ -54,6 +58,8 @@ type AgentMarkdownExtension = {
   allowedTags: AllowedTags
   components: Components
   literalTagContent?: string[]
+  beforeLinkHardening?: Pluggable
+  fallbackLink?: ReadableMarkdownComponents['a']
 }
 
 type AgentMarkdownProps = {
@@ -98,8 +104,12 @@ const NETWORK_FETCHING_MEDIA_ELEMENTS = [
   'use'
 ] as const
 
-type AgentMarkdownErrorBoundaryProps = {
+type ReadableMarkdownFallbackProps = {
   content: string
+  fallbackLink?: AgentMarkdownExtension['fallbackLink']
+}
+
+type AgentMarkdownErrorBoundaryProps = ReadableMarkdownFallbackProps & {
   isAnimating: boolean
   children: ReactNode
   fallback?: ReactNode
@@ -122,12 +132,18 @@ const fallbackComponents = {
   )
 }
 
-// This renderer has no rich plugins, external media, or active links. It keeps common Markdown
+// This renderer defaults to inert links and has no rich plugins or external media. It keeps Markdown
 // readable if Streamdown or one of its optional renderers fails on a streamed message.
-const ReadableMarkdownFallback = ({ content }: { content: string }): React.JSX.Element => (
+const ReadableMarkdownFallback = ({
+  content,
+  fallbackLink
+}: ReadableMarkdownFallbackProps): React.JSX.Element => (
   <div data-agent-markdown-fallback="" className="agent-markdown-root max-w-full min-w-0">
     <div className="agent-markdown prose prose-sm prose-p:my-1 prose-ul:my-1 prose-ol:my-1 prose-li:my-0.5 prose-headings:my-2">
-      <ReactMarkdown remarkPlugins={fallbackRemarkPlugins} components={fallbackComponents}>
+      <ReactMarkdown
+        remarkPlugins={fallbackRemarkPlugins}
+        components={fallbackLink ? { ...fallbackComponents, a: fallbackLink } : fallbackComponents}
+      >
         {content}
       </ReactMarkdown>
     </div>
@@ -135,7 +151,7 @@ const ReadableMarkdownFallback = ({ content }: { content: string }): React.JSX.E
 )
 
 class ReadableMarkdownFallbackBoundary extends Component<
-  { content: string },
+  ReadableMarkdownFallbackProps,
   { hasError: boolean }
 > {
   state = { hasError: false }
@@ -159,7 +175,7 @@ class ReadableMarkdownFallbackBoundary extends Component<
         </pre>
       )
     }
-    return <ReadableMarkdownFallback content={this.props.content} />
+    return <ReadableMarkdownFallback {...this.props} />
   }
 }
 
@@ -298,7 +314,12 @@ class AgentMarkdownErrorBoundary extends Component<
   render(): ReactNode {
     if (this.state.hasError) {
       if (this.props.fallback !== undefined) return this.props.fallback
-      return <ReadableMarkdownFallbackBoundary content={this.props.content} />
+      return (
+        <ReadableMarkdownFallbackBoundary
+          content={this.props.content}
+          fallbackLink={this.props.fallbackLink}
+        />
+      )
     }
 
     return this.props.children
@@ -332,6 +353,24 @@ const RichAgentMarkdown = memo(
       () => (extension ? { ...AGENT_ALLOWED_TAGS, ...extension.allowedTags } : AGENT_ALLOWED_TAGS),
       [extension]
     )
+    const beforeLinkHardening = extension?.beforeLinkHardening
+    const rehypePlugins = useMemo((): StreamdownProps['rehypePlugins'] => {
+      if (!beforeLinkHardening) return undefined
+      const [sanitize, schema] = defaultRehypePlugins.sanitize as [Plugin, Schema]
+      return [
+        defaultRehypePlugins.raw,
+        [
+          sanitize,
+          {
+            ...schema,
+            tagNames: [...(schema.tagNames ?? []), ...Object.keys(allowedTags)],
+            attributes: { ...schema.attributes, ...allowedTags }
+          }
+        ],
+        beforeLinkHardening,
+        defaultRehypePlugins.harden
+      ]
+    }, [allowedTags, beforeLinkHardening])
     const plugins = useMarkdownPlugins(renderedContent)
     const renderedComponents = useMemo(() => {
       const merged = {
@@ -362,6 +401,7 @@ const RichAgentMarkdown = memo(
           controls={AGENT_CONTROLS}
           linkSafety={agentLinkSafety}
           components={renderedComponents}
+          rehypePlugins={rehypePlugins}
           dir="auto"
           mode={isAnimating || incrementalBlocks ? 'streaming' : 'static'}
           isAnimating={isAnimating}
@@ -400,7 +440,12 @@ const PresentedAgentMarkdown = memo(
     extension,
     fallback
   }: RichAgentMarkdownProps): React.JSX.Element => (
-    <AgentMarkdownErrorBoundary content={content} isAnimating={isAnimating} fallback={fallback}>
+    <AgentMarkdownErrorBoundary
+      content={content}
+      isAnimating={isAnimating}
+      fallback={fallback}
+      fallbackLink={extension?.fallbackLink}
+    >
       <RichAgentMarkdown
         content={content}
         isAnimating={isAnimating}

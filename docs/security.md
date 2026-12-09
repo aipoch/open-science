@@ -122,9 +122,10 @@ and endpoint in Settings when choosing these models.
 
 Read-only Connectors still send query terms, identifiers, filters, or other tool arguments to their
 sources. Literature lookup may query several services with DOI/PMID identifiers; a metadata lookup
-is not an automatic upload of the local PDF. Remote jobs transfer the scripts and selected inputs
-needed for the job. In the Web UI, uploaded files first go to the machine running Open-Science,
-which can be different from the machine running the browser.
+is not an automatic upload of the local PDF. A PubMed search sends the search terms to PubMed, and
+the metadata of each selected result is retrieved from the same service. Remote jobs transfer the
+scripts and selected inputs needed for the job. In the Web UI, uploaded files first go to the machine
+running Open-Science, which can be different from the machine running the browser.
 
 Built-in web search sends the search query and its filters to Exa, a third-party search service,
 without an account. Reading a public page contacts that page's host, which receives the requested
@@ -156,6 +157,25 @@ opaque origin. That document runs the film's scripts, but it has no network conn
 submit forms, and cannot open windows or navigate the application. The viewer's own page comes from
 the application and admits only local nested documents, such as the scene frames a 3D film player
 uses.
+
+Dictation downloads a speech engine and its language model on demand, and both are checked against
+the same size and digest. The engine comes from the project CDN; the language model comes from the
+project CDN first and falls back to its upstream source. Those downloads carry no session content,
+and the recording is transcribed on the machine rather than sent to a service. The downloaded files
+stay in the app's own storage. Dictation is available on macOS and Windows; the Linux desktop
+build has no speech engine, so the microphone control is not shown there.
+
+An exported session, and a session uploaded as a team case, can include the web research it
+collected — the searches it ran, the sources it linked, the excerpts its providers returned, and
+the text it fetched. That material leaves the machine with the package. Credentials, runtime
+cursors, and presentation handles stay excluded.
+
+A research package can also carry supplemental attachments: the files chosen at export, each with a
+category, a folder to draw them from, and a Markdown description. Those files travel with the
+package through an import, a re-export, and a fork, so they leave the machine with the package and
+reach whoever receives it. A pasted `.science` package is imported rather than attached, and a
+clipboard file that has no filesystem path is staged through the managed upload boundary before the
+import reads it.
 
 Enabling Agent tracing for a project exports trace spans for the built-in Agent's turns, model
 requests, and tool executions to an OTLP/HTTP receiver configured in the app's launch settings or

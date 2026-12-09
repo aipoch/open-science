@@ -231,7 +231,7 @@ const assertImagePixelLimit = (
 ): void => {
   if (exceedsDecodedImagePixelLimit(size, limit)) {
     throw new ImageContentError(
-      'IMAGE_PROCESSING_FAILED',
+      'IMAGE_PIXEL_LIMIT_EXCEEDED',
       `Decoded image exceeds the ${limit}-pixel processing limit.`
     )
   }

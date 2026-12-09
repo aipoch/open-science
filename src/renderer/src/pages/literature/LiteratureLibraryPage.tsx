@@ -2730,7 +2730,7 @@ const LiteratureLibraryPage = (): React.JSX.Element => {
             {confirmSynthesisReferences ? (
               <LiteratureSelectionBoundary store={synthesisReferenceSelection}>
                 {({ selectedIds }) => (
-                  <div className="mt-3 flex shrink-0 flex-wrap items-center justify-end gap-2 border-t pt-3">
+                  <div className="mt-3 flex shrink-0 flex-wrap items-center justify-end gap-2 border-t border-border pt-3">
                     <span role="status" className="mr-auto text-sm text-muted-foreground">
                       {t('{{count}} selected', { count: selectedIds.size })}
                     </span>

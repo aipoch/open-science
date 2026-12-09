@@ -1,6 +1,6 @@
 import { useEffect, useMemo, useRef, useState } from 'react'
 import { useTranslation } from 'react-i18next'
-import { ChevronDown } from 'lucide-react'
+import { ChevronDown, Loader2 } from 'lucide-react'
 import { Button } from '@/components/ui/button'
 import { Input } from '@/components/ui/input'
 import {
@@ -21,6 +21,7 @@ export function SynthesisCandidates({
   candidates,
   titles,
   busy,
+  saving = false,
   append,
   onChangeReferences,
   onOpenSource,
@@ -32,6 +33,7 @@ export function SynthesisCandidates({
   candidates: SynthesisCandidate[]
   titles: Record<string, string>
   busy: boolean
+  saving?: boolean
   append: boolean
   onChangeReferences?(): void
   onOpenSource?(candidate: SynthesisCandidate, initiator: HTMLButtonElement): void
@@ -305,7 +307,7 @@ export function SynthesisCandidates({
                 {paperCandidates.length === 0 ? (
                   <p className="mt-2 text-sm text-muted-foreground">
                     {t(
-                      'No unique annotations found for this reference. Shared PDF annotations appear once.'
+                      'No excerpts are available for this reference. Add PDF annotations in the library, then return here.'
                     )}
                   </p>
                 ) : paperShown.length === 0 ? (
@@ -433,8 +435,9 @@ export function SynthesisCandidates({
         <Button
           title={t('Use selected excerpts')}
           disabled={
-            append && (busy || !selectedCandidates.length || selectedCandidates.length > 100)
+            busy || (append && (!selectedCandidates.length || selectedCandidates.length > 100))
           }
+          aria-busy={busy}
           onClick={() => {
             if (busy) return
             if (!append) {
@@ -451,8 +454,16 @@ export function SynthesisCandidates({
             if (selectedCandidates.length <= 100) onConfirm(title.trim(), selectedCandidates)
           }}
         >
+          {saving ? (
+            <Loader2
+              className="size-4 animate-spin motion-reduce:animate-none"
+              aria-hidden="true"
+            />
+          ) : null}
           {busy
-            ? t('Saving…')
+            ? saving
+              ? t('Saving…')
+              : t('Loading')
             : append
               ? `${t('Append excerpts')} (${selectedCandidates.length})`
               : t('Create note ({{count}} excerpts)', {

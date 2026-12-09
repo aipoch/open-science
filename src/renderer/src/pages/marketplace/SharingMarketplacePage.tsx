@@ -47,7 +47,11 @@ import { TooltipProvider } from '@/components/ui/tooltip'
 import { Button } from '@/components/ui/button'
 import { ConfirmActionDialog } from '@/components/ui/confirm-action-dialog'
 import { cn } from '@/lib/utils'
-import { useNavigationStore, type ResourceCenterResource } from '@/stores/navigation-store'
+import {
+  useNavigationStore,
+  type ResourceCenterIntent,
+  type ResourceCenterResource
+} from '@/stores/navigation-store'
 import { useMarketplaceStore } from '@/stores/marketplace-store'
 import { useSpecialistStore } from '@/stores/specialist-store'
 import { useProjectStore } from '@/stores/project-store'
@@ -165,17 +169,18 @@ type ResourceDetail =
 
 export const SharingMarketplacePage = ({
   embedded = false,
-  skillDetailRequest,
+  resourceDetailRequest,
   previewScope
 }: {
   embedded?: boolean
-  skillDetailRequest?: { skillId: string }
+  resourceDetailRequest?: ResourceCenterIntent
   previewScope?: string
 }): React.JSX.Element => {
   const { t } = useTranslation()
   const returnToProject = useNavigationStore((state) => state.returnToProject)
   const resourceCenterIntent = useNavigationStore((state) => state.resourceCenterIntent)
-  const initialIntent = embedded ? undefined : resourceCenterIntent
+  const intent = embedded ? resourceDetailRequest : resourceCenterIntent
+  const initialIntent = intent
   const [settingsOrigin, setSettingsOrigin] = useState(initialIntent?.settingsOrigin)
   const appliedIntent = useRef(initialIntent)
   const clearResourceCenterIntent = useNavigationStore((state) => state.clearResourceCenterIntent)
@@ -194,7 +199,7 @@ export const SharingMarketplacePage = ({
   // Returning from the full case library restores the project panel that handed off its list.
   const [activeResource, setActiveResource] = useState<ResourceCenterResource>(() => {
     const list = useNavigationStore.getState().marketplaceListContext
-    return embedded && !skillDetailRequest && list && list.projectId === activeProjectId
+    return embedded && !initialIntent && list && list.projectId === activeProjectId
       ? 'marketplace'
       : (initialIntent?.resource ?? 'skills')
   })
@@ -353,23 +358,10 @@ export const SharingMarketplacePage = ({
     )
   }, [previewScope, editorBusy, leaveState, promptToLeave])
 
-  const appliedSkillRequest = useRef<typeof skillDetailRequest>(undefined)
-  useEffect(() => {
-    if (!embedded || !skillDetailRequest || appliedSkillRequest.current === skillDetailRequest)
-      return
-    appliedSkillRequest.current = skillDetailRequest
-    requestLeave(() => {
-      setActiveResource('skills')
-      setVisitedResources((current) => new Set([...current, 'skills']))
-      setDetail({ resource: 'skills', view: { kind: 'detail', id: skillDetailRequest.skillId } })
-    })
-  }, [embedded, skillDetailRequest, requestLeave])
-
   const toggleLabel = collapsed ? t('Expand sidebar panel') : t('Collapse sidebar panel')
 
   useEffect(() => {
-    if (embedded || !resourceCenterIntent) return
-    const intent = resourceCenterIntent
+    if (!intent) return
     if (appliedIntent.current !== intent) {
       appliedIntent.current = intent
       requestLeave(() => {
@@ -400,8 +392,8 @@ export const SharingMarketplacePage = ({
         }
       })
     }
-    clearResourceCenterIntent()
-  }, [clearResourceCenterIntent, resourceCenterIntent, embedded, requestLeave])
+    if (!embedded) clearResourceCenterIntent()
+  }, [clearResourceCenterIntent, intent, embedded, requestLeave])
 
   const commitResourceSelection = (resource: ResourceCenterResource): void => {
     setActiveResource(resource)

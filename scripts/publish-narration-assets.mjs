@@ -49,38 +49,42 @@ export async function verifyNarrationAssets(directory, catalog) {
     const hash = createHash('sha256')
     for await (const chunk of createReadStream(path)) hash.update(chunk)
     if ((await stat(path)).size !== asset.size || hash.digest('hex') !== asset.sha256)
-      throw new Error(`Narration asset does not match the reviewed catalog: ${asset.file}`)
+      throw new Error(`Model asset does not match the reviewed catalog: ${asset.file}`)
   }
 }
 
-export async function checkNarrationCdn(catalog, fetchImpl = fetch, { verifyBytes = false } = {}) {
+export async function checkNarrationCdn(
+  catalog,
+  fetchImpl = fetch,
+  { verifyBytes = false, timeoutMs = 30_000 } = {}
+) {
   await Promise.all(
     catalog.assets.map(async (asset) => {
       const response = await fetchImpl(asset.url, {
         method: verifyBytes ? 'GET' : 'HEAD',
         redirect: 'error',
-        signal: AbortSignal.timeout(30_000)
+        signal: AbortSignal.timeout(timeoutMs)
       })
       if (
         !response.ok ||
         (!verifyBytes && Number(response.headers.get('content-length')) !== asset.size)
       )
-        throw new Error(`Narration CDN is unavailable or has the wrong size: ${asset.file}`)
+        throw new Error(`Model CDN is unavailable or has the wrong size: ${asset.file}`)
       if (verifyBytes) {
-        if (!response.body) throw new Error(`Narration CDN has no readable body: ${asset.file}`)
+        if (!response.body) throw new Error(`Model CDN has no readable body: ${asset.file}`)
         const hash = createHash('sha256')
         // Fetch decodes CDN compression; Content-Length describes the encoded transfer, if present.
         let bytes = 0
         for await (const chunk of response.body) {
           bytes += chunk.byteLength
           if (bytes > asset.size)
-            throw new Error(`Narration CDN is unavailable or has the wrong size: ${asset.file}`)
+            throw new Error(`Model CDN is unavailable or has the wrong size: ${asset.file}`)
           hash.update(chunk)
         }
         if (bytes !== asset.size)
-          throw new Error(`Narration CDN is unavailable or has the wrong size: ${asset.file}`)
+          throw new Error(`Model CDN is unavailable or has the wrong size: ${asset.file}`)
         if (hash.digest('hex') !== asset.sha256)
-          throw new Error(`Narration CDN has the wrong SHA-256: ${asset.file}`)
+          throw new Error(`Model CDN has the wrong SHA-256: ${asset.file}`)
       }
     })
   )
@@ -90,21 +94,18 @@ export async function publishNarrationAssets(
   directory,
   catalog,
   environment = process.env,
-  invoke = spawnSync
+  invoke = spawnSync,
+  cdnUrl = researchNarrationCdnUrl
 ) {
   for (const asset of catalog.assets) {
-    if (
-      asset.url !== researchNarrationCdnUrl(asset) ||
-      !Number.isSafeInteger(asset.size) ||
-      asset.size <= 0
-    )
-      throw new Error('Invalid narration publication asset')
+    if (asset.url !== cdnUrl(asset) || !Number.isSafeInteger(asset.size) || asset.size <= 0)
+      throw new Error('Invalid model publication asset')
   }
   if (
     environment.CDN_BASE_URL?.replace(/\/$/, '') !== 'https://statics.aipoch.com' ||
     environment.S3_PREFIX?.split('/')[0] !== 'open-science'
   )
-    throw new Error('CDN configuration must match the narration client URLs')
+    throw new Error('CDN configuration must match the client URLs')
   await verifyNarrationAssets(directory, catalog)
   const bucket = environment.S3_BUCKET
   if (!bucket) throw new Error('S3_BUCKET is required')
@@ -126,7 +127,7 @@ export async function publishNarrationAssets(
       timeout: 600_000
     })
     if (result.error || result.status !== 0)
-      throw new Error(`Narration CDN object operation failed. ${failureDetails(result)}`)
+      throw new Error(`Model CDN object operation failed. ${failureDetails(result)}`)
     return JSON.parse(result.stdout)
   }
 
@@ -153,12 +154,12 @@ export async function publishNarrationAssets(
     if (!head.error && head.status === 0) {
       const info = JSON.parse(head.stdout)
       if (info.ContentLength !== asset.size || info.ChecksumSHA256 !== checksum)
-        throw new Error(`Published Narration bytes differ: ${asset.file}`)
+        throw new Error(`Published model bytes differ: ${asset.file}`)
       continue
     }
     if (head.error || !/\((?:404|NoSuchKey|NotFound)\)/.test(head.stderr ?? ''))
       throw new Error(
-        `Cannot inspect the Narration CDN object; refusing to publish. ${failureDetails(head)}`
+        `Cannot inspect the model CDN object; refusing to publish. ${failureDetails(head)}`
       )
 
     aws([
@@ -196,5 +197,5 @@ if (process.argv[1] && resolve(process.argv[1]) === fileURLToPath(import.meta.ur
     throw new Error(
       'Usage: publish-narration-assets.mjs stage | verify | check | publish [directory]'
     )
-  console.log(`Narration CDN ${mode} complete (${catalog.assets.length} shared objects).`)
+  console.log(`Model CDN ${mode} complete (${catalog.assets.length} shared objects).`)
 }
