@@ -3,7 +3,7 @@ import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { deflateRawSync } from 'node:zlib'
 
-import { describe, expect, it } from 'vitest'
+import { describe, expect, it, vi } from 'vitest'
 
 import {
   inspectOuterArchive,
@@ -367,20 +367,49 @@ describe('isImportableSkillArchivePath', () => {
   })
 
   it('accounts for outer files in the nested extraction limit', async () => {
-    const inner = buildZip([
-      { path: 'SKILL.md', content: Buffer.from('---\nname: Tool\n---\nBody') }
-    ])
-    const centralOffset = inner.readUInt32LE(inner.length - 6)
-    inner.writeUInt32LE(128 * 1024 * 1024, centralOffset + 24)
-    const outer = buildZip([
-      ...Array.from({ length: 3 }, (_, index) => ({
-        path: `asset-${index}.bin`,
-        content: Buffer.alloc(44 * 1024 * 1024)
-      })),
-      { path: 'tool.zip', content: inner }
-    ])
+    const nested: ZipInput = {
+      path: 'tool.zip',
+      method: 0,
+      content: buildZip([
+        { path: 'SKILL.md', content: Buffer.from(`---\nname: Tool\n---\n${'x'.repeat(3072)}`) }
+      ])
+    }
+    const asset: ZipInput = { path: 'asset.bin', content: Buffer.alloc(6 * 1024) }
+    const storage = await mkdtemp(join(tmpdir(), 'skill-archive-preview-'))
 
-    await expectMatchesPreview(outer, false)
+    // Scale down the shared limit before loading the real sniffer and importer.
+    vi.resetModules()
+    vi.doMock('./skill-import-limits', async (importOriginal) => {
+      const actual = await importOriginal<typeof import('./skill-import-limits')>()
+      return {
+        ...actual,
+        SKILL_IMPORT_LIMITS: { ...actual.SKILL_IMPORT_LIMITS, maxBundleBytes: 8 * 1024 }
+      }
+    })
+    try {
+      const [{ isImportableSkillArchive }, { UserSkillRepository }] = await Promise.all([
+        import('./skill-archive-sniffer'),
+        import('./user-skill-repository')
+      ])
+      const repository = new UserSkillRepository(storage)
+      for (const [inputs, expected] of [
+        [[nested], true],
+        [[asset, nested], false]
+      ] as const) {
+        const archive = buildZip([...inputs])
+        await expect(
+          isImportableSkillArchive({
+            size: archive.length,
+            read: async (position, length) => archive.subarray(position, position + length)
+          })
+        ).resolves.toBe(expected)
+        expect((await repository.previewZip(archive)).previews.length > 0).toBe(expected)
+      }
+    } finally {
+      vi.doUnmock('./skill-import-limits')
+      vi.resetModules()
+      await rm(storage, { recursive: true, force: true })
+    }
   })
 
   it('rejects a nested archive when strict extraction cannot inflate a sibling', async () => {
