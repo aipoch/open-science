@@ -2094,7 +2094,9 @@ class AcpRuntimeCoordinator {
     const admission = this.runtimeAdmissions.get(runtime)
     const notebookOperation = notebookUserOperation(request)
     const notebookAdmission =
-      request.notebookSubmission && notebookOperation && !notebookOperation.task
+      notebookOperation &&
+      !notebookOperation.task &&
+      (request.notebookSubmission || notebookOperation.retryNotStartedPrompt)
         ? new AbortController()
         : undefined
     const attempt: PendingPromptStart = {

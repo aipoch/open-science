@@ -7,6 +7,8 @@ import {
   EXPLICIT_MODEL_PROVIDER_UNAVAILABLE_MESSAGE,
   TEAM_NO_COMPATIBLE_MODEL_MESSAGE,
   NO_ACTIVE_PROVIDER_MESSAGE,
+  NOTEBOOK_TOOLS_UNAVAILABLE_CODE,
+  NOTEBOOK_TOOLS_UNAVAILABLE_MESSAGE,
   unwrapIpcErrorDetail
 } from '../messages'
 import type { Recognizer } from '../contract'
@@ -43,6 +45,15 @@ export const recognizeAgentRuntime: Recognizer = ({ text = '', code, origin }) =
     }
   }
   const message = text.trim()
+  if (
+    (origin === 'agent-runtime' && code === NOTEBOOK_TOOLS_UNAVAILABLE_CODE) ||
+    unwrapIpcErrorDetail(message) === NOTEBOOK_TOOLS_UNAVAILABLE_MESSAGE
+  )
+    return {
+      category: 'environment',
+      reason: 'environment/notebook-tools-unavailable',
+      diagnostics: {}
+    }
   if (
     origin === 'operation' &&
     code === 'resume-operation' &&

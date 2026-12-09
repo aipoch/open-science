@@ -234,7 +234,9 @@ describe('ACP application commands', () => {
     expect(dependencies.runtime.disconnect).toHaveBeenCalledWith()
     expect(dependencies.workflows.createSession).toHaveBeenCalledWith(createSession)
     expect(dependencies.workflows.resumeSession).toHaveBeenCalledWith(resumeSession)
-    expect(dependencies.workflows.continueInterruptedTurn).toHaveBeenCalledWith(interruptedTurn)
+    expect(dependencies.workflows.continueInterruptedTurn).toHaveBeenCalledWith(
+      expect.objectContaining(interruptedTurn)
+    )
     expect(dependencies.workflows.resetSessionContext).toHaveBeenCalledWith(resumeSession)
     expect(dependencies.runtime.compactSession).toHaveBeenCalledWith(compactSession)
     expect(dependencies.runtime.cancelPrompt).toHaveBeenCalledWith({
@@ -303,6 +305,8 @@ describe('ACP application commands', () => {
     ).rejects.toThrow('Only a current human caller can continue an interrupted turn.')
 
     expect(dependencies.workflows.continueInterruptedTurn).toHaveBeenCalledTimes(1)
+    const [continued] = vi.mocked(dependencies.workflows.continueInterruptedTurn).mock.calls[0]
+    expect(notebookUserOperation(continued)).toEqual({ assertCurrent: expect.any(Function) })
   })
 
   it('grants Notebook submission authority only to ordinary prompts from a human caller', async () => {

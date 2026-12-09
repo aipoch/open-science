@@ -125,6 +125,14 @@ export const reasonCatalog: Partial<Record<FailureReason, NoticePresentation>> =
     secondaryActions: ['retry'],
     feedback: 'link'
   },
+  'environment/notebook-tools-unavailable': {
+    level: 'warning',
+    titleKey: 'Notebook tools are temporarily unavailable',
+    descriptionKey: 'Retry to send this request with Notebook.',
+    primaryAction: 'retry',
+    secondaryActions: [],
+    feedback: 'none'
+  },
   'configuration/lab-no-compatible-model': {
     ...noticeCatalog.configuration,
     titleKey: 'No compatible model',

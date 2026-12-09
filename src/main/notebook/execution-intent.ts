@@ -41,6 +41,7 @@ export class NotebookExecutionIntent {
   private continuedRefusal = false
   private continuingRefusal?: NotebookExecutionIntent
   private userPreparationPending = false
+  private notebookDiscoveryFailed = false
   private userMemoryRecheck?: () => void
   private readonly branches = new Map<
     string,
@@ -71,6 +72,10 @@ export class NotebookExecutionIntent {
 
   get refusalReason(): string | undefined {
     return this.refusal?.reason
+  }
+
+  get canRetryNotebookDiscovery(): boolean {
+    return this.notebookDiscoveryFailed && this.refusalReason === ABANDONED_NOTEBOOK_PREPARATION
   }
 
   get recheckMemory(): NotebookMemoryRecheck | undefined {
@@ -204,10 +209,11 @@ export class NotebookExecutionIntent {
     this.continuingRefusal = undefined
   }
 
-  abandonUserExecution(): void {
+  abandonUserExecution(options?: { notebookDiscoveryFailed: boolean }): void {
     this.userMemoryRecheck = undefined
     if (this.userPreparationPending) {
       this.userPreparationPending = false
+      this.notebookDiscoveryFailed = options?.notebookDiscoveryFailed === true && !this.refusal
       this.block(ABANDONED_NOTEBOOK_PREPARATION)
     }
     this.continuingRefusal = undefined
@@ -311,6 +317,7 @@ export type NotebookTaskContinuationOperation = Readonly<{
 type NotebookUserOperation = Readonly<{
   refusalId?: string
   projectId?: string
+  retryNotStartedPrompt?: true
   admissionSignal?: AbortSignal
   task?: NotebookTaskContinuationOperation['task']
   assertCurrent(): void

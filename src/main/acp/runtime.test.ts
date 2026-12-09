@@ -23233,7 +23233,13 @@ describe('ACP runtime session management', () => {
     const steering: unknown[] = []
     const events: AcpRuntimeEvent[] = []
     const fetchSpy = vi.spyOn(globalThis, 'fetch').mockImplementation(async (url, init) => {
-      expect(String(url)).toContain('/session/s1/message')
+      const pathname = new URL(String(url)).pathname
+      if (pathname === '/mcp') {
+        expect(init?.method).toBe('POST')
+        const { name } = JSON.parse(String(init?.body)) as { name: string }
+        return Response.json({ [name]: { status: 'connected' } })
+      }
+      expect(pathname).toContain('/session/s1/message')
       const body = JSON.parse(String(init?.body)) as { parts: unknown[] }
       steering.push(body)
       return new Response(JSON.stringify({ info: { role: 'user' }, parts: body.parts }), {
@@ -26482,9 +26488,7 @@ describe('ACP runtime session management', () => {
     })
     expect(fakeAgent.newSessions[0]._meta).toMatchObject({
       systemPrompt: {
-        append: expect.stringContaining(
-          '`notebookPath` relative to the session Notebook working directory.'
-        )
+        append: expect.stringContaining('`notebookPath` is Notebook-relative.')
       }
     })
     const createdSessionMeta = JSON.stringify(fakeAgent.newSessions[0]._meta)
