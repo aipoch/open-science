@@ -184,11 +184,13 @@ it('lazily opens official attachments, handles note links in the same dialog and
 
   const dialog = await openCaseDetails()
   const workspacePreview = usePreviewWorkbenchStore.getState()
-  const banner = dialog.getByRole('button', { name: 'Science package attachments' })
-  expect(banner.getAttribute('aria-expanded')).toBe('false')
+  const getBanner = (): HTMLElement =>
+    dialog.getByRole('button', { name: 'Science package attachments' })
+  expect(getBanner().getAttribute('aria-expanded')).toBe('false')
   expect(open).not.toHaveBeenCalled()
-  await act(async () => fireEvent.click(banner))
+  await act(async () => fireEvent.click(getBanner()))
   await act(async () => vi.dynamicImportSettled())
+  expect(document.activeElement).toBe(getBanner())
   const requestId = open.mock.calls[0][0].requestId
   expect(open).toHaveBeenCalledWith({ requestId, source: { kind: 'official', slug: 'case-1' } })
   expect(read).toHaveBeenLastCalledWith(
@@ -211,11 +213,12 @@ it('lazily opens official attachments, handles note links in the same dialog and
   expect(dialog.getByText('Reference skill', { selector: 'h3' })).toBeTruthy()
   expect(within(document.body).getAllByRole('dialog')).toHaveLength(1)
 
-  await act(async () => fireEvent.click(banner))
+  await act(async () => fireEvent.click(getBanner()))
   expect(close).toHaveBeenCalledWith({ requestId })
-  expect(banner.getAttribute('aria-expanded')).toBe('false')
-  expect(document.activeElement).toBe(banner)
-  await act(async () => fireEvent.click(banner))
+  const collapsedBanner = getBanner()
+  expect(collapsedBanner.getAttribute('aria-expanded')).toBe('false')
+  expect(document.activeElement).toBe(collapsedBanner)
+  await act(async () => fireEvent.click(getBanner()))
   expect(open).toHaveBeenCalledTimes(2)
   expect(open.mock.lastCall).not.toEqual(open.mock.calls[0])
   expect(dialog.getByRole('link', { name: 'Open data' })).toBeTruthy()

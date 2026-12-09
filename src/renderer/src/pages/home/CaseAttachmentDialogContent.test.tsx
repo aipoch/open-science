@@ -84,13 +84,14 @@ it('discards a cancelled open, supports retry, and shows an empty case without r
   const progress = vi.fn(async () => null)
   vi.stubGlobal('api', { ...window.api, caseAttachments: { open, close, read, progress } })
   const dialog = await openCaseDetails()
-  const banner = dialog.getByRole('button', { name: 'Science package attachments' })
+  const getBanner = (): HTMLElement =>
+    dialog.getByRole('button', { name: 'Science package attachments' })
 
-  await act(async () => fireEvent.click(banner))
+  await act(async () => fireEvent.click(getBanner()))
   expect(dialog.getByText('Loading attachments…')).toBeTruthy()
-  await act(async () => fireEvent.click(banner))
+  await act(async () => fireEvent.click(getBanner()))
   expect(close).toHaveBeenCalledWith({ requestId: open.mock.calls[0][0].requestId })
-  await act(async () => fireEvent.click(banner))
+  await act(async () => fireEvent.click(getBanner()))
   expect(dialog.getByText('Could not load case attachments.')).toBeTruthy()
   await act(async () => pending.resolve({ index: caseAttachmentIndex }))
   expect(dialog.getByText('Could not load case attachments.')).toBeTruthy()

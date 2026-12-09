@@ -76,6 +76,8 @@ export function CaseAttachmentDialogContent({
   const wide = useMediaQuery('(min-width: 1024px)')
   const stackedTouchAction = wide ? undefined : 'touch-auto!'
   const previewRef = useRef<HTMLElement>(null)
+  const attachmentToggleRef = useRef<HTMLButtonElement>(null)
+  const restoreAttachmentToggleFocus = useRef(false)
   const source = isRemoteWebSurface() ? undefined : requestedSource
   const kind = source?.kind
   const id = source?.kind === 'official' ? source.slug : source?.caseId
@@ -91,6 +93,14 @@ export function CaseAttachmentDialogContent({
   const selection = load?.status === 'ready' ? load.selection : undefined
   const selectedFile = selection && 'file' in selection ? selection.file : undefined
   const selectedResource = selection && 'resource' in selection ? selection.resource : undefined
+
+  useLayoutEffect(() => {
+    // Toggling the split layout replaces the button inside the panel group.
+    if (restoreAttachmentToggleFocus.current) {
+      restoreAttachmentToggleFocus.current = false
+      attachmentToggleRef.current?.focus({ preventScroll: true })
+    }
+  }, [expanded])
 
   useLayoutEffect(() => {
     if (!requestId || !kind || !id) return
@@ -214,6 +224,7 @@ export function CaseAttachmentDialogContent({
               index={index}
               expanded={expanded}
               listId={listId}
+              triggerRef={attachmentToggleRef}
               className={cn(
                 'mb-2 max-w-none',
                 !wide &&
@@ -223,8 +234,8 @@ export function CaseAttachmentDialogContent({
               selectedKey={
                 selectedFile?.id ?? (selectedResource && packageResourceKey(selectedResource))
               }
-              onToggle={(event) => {
-                event.currentTarget.focus({ preventScroll: true })
+              onToggle={() => {
+                restoreAttachmentToggleFocus.current = true
                 if (expanded) setRequest(undefined)
                 else start()
               }}

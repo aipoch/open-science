@@ -211,6 +211,7 @@ export function PackageAttachmentBannerView({
   listId,
   listRef: externalListRef,
   rememberHeightFor,
+  triggerRef,
   onToggle,
   onOpenFile,
   onOpenReference,
@@ -223,6 +224,7 @@ export function PackageAttachmentBannerView({
   layout?: 'inline' | 'workspace-overlay'
   listId: string
   listRef?: React.RefObject<HTMLDivElement | null>
+  triggerRef?: React.Ref<HTMLButtonElement>
   rememberHeightFor?: string
   onToggle: (event: React.MouseEvent<HTMLButtonElement>) => void
   onOpenFile: (file: AttachmentFile) => void
@@ -424,6 +426,7 @@ export function PackageAttachmentBannerView({
       >
         <h2 ref={headingRef} className={overlay ? 'shrink-0' : undefined}>
           <button
+            ref={triggerRef}
             type="button"
             className="group flex min-h-10 w-full cursor-pointer items-center gap-2.5 rounded-xl px-3 py-2 text-start text-sm text-text-000 transition-colors hover:bg-primary/8 focus-visible:keyboard-focus focus-visible:-outline-offset-2 motion-reduce:transition-none [@media(pointer:coarse)]:min-h-11"
             aria-label={title}
