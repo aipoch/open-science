@@ -629,6 +629,54 @@ describe('AcpPromptContentOwner', () => {
     }
   )
 
+  it('reports a valid image over the pixel limit as too large without marking it unreadable', async () => {
+    const root = await createRoot()
+    const hugePng = await sharp({
+      create: { width: 8001, height: 8000, channels: 3, background: 'white' }
+    })
+      .png({ compressionLevel: 1 })
+      .toBuffer()
+    const uploads = new UploadRepository(root)
+    const staged = await stageUploadFixtures(uploads, {
+      files: [
+        { name: 'huge.png', mimeType: 'image/png', content: hugePng.toString('base64') },
+        { name: 'ok.png', mimeType: 'image/png', content: imageBytes.toString('base64') }
+      ]
+    })
+    const owner = new AcpPromptContentOwner({
+      uploadRepository: uploads,
+      fileReferenceResolver: createManagedFileReferenceResolver({ uploads })
+    })
+
+    const prepared = await owner.prepare({
+      appSessionId: 'target-session',
+      projectId: 'default-project',
+      text: 'Look at huge.png and ok.png.',
+      historyImages: [],
+      historyUploads: [],
+      currentUploads: staged,
+      references: [],
+      codexSkillInputs: [],
+      skillImportEnabled: false
+    })
+
+    try {
+      const blocks = contentBlocks(prepared.content)
+      const notice = blocks.find(
+        (block) => block.type === 'text' && block.text.includes('"huge.png"')
+      )
+      if (notice?.type !== 'text') throw new Error('Expected an oversized-image notice.')
+      expect(notice.text).toContain('exceeds the image size or pixel processing limits')
+      expect(notice.text).toContain('too large to process')
+      expect(notice.text).not.toContain('damaged')
+      expect(blocks.filter((block) => block.type === 'image')).toHaveLength(1)
+      // A valid but oversized image is omitted, but the attachment chip stays healthy.
+      expect(prepared.unreadableUploads).toBeUndefined()
+    } finally {
+      prepared.close()
+    }
+  })
+
   it('keeps the readable images when one attachment in the same message is corrupt', async () => {
     const root = await createRoot()
     // A headless-but-truncated PNG decodes its metadata and then fails inside sharp, which is the
@@ -677,7 +725,7 @@ describe('AcpPromptContentOwner', () => {
       expect(notice.text).toContain('62 B')
       expect(notice.text).not.toContain('"q.jpg"')
       expect(notice.text).not.toContain('"r.png"')
-      expect(prepared.unreadableUploadIds).toEqual([staged[1]!.id])
+      expect(prepared.unreadableUploads).toEqual([{ id: staged[1]!.id }])
       // The broken upload stays in the turn inputs for reference, but not as an image.
       expect(prepared.turnInputs?.uploads.map((upload) => upload.name)).toEqual([
         'q.jpg',

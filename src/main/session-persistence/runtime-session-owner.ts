@@ -754,10 +754,12 @@ export class RuntimeSessionOwner {
     projectId: string
     sessionId: string
     promptMessageId: string
-    uploadIds: readonly string[]
+    uploads: ReadonlyArray<Readonly<{ id: string; versionId?: string }>>
   }): Promise<void> {
-    const uploadIds = new Set(input.uploadIds)
-    if (uploadIds.size === 0) return
+    const identities = new Set(
+      input.uploads.map((upload) => `${upload.id}\u0000${upload.versionId ?? ''}`)
+    )
+    if (identities.size === 0) return
     const scope: RuntimeSessionTurnScope = {
       projectId: input.projectId,
       sessionId: input.sessionId,
@@ -767,14 +769,16 @@ export class RuntimeSessionOwner {
       runtimeSegmentId: '',
       executionId: `attachment-integrity:${input.promptMessageId}`
     }
-    const markMessage = <Message extends { uploads?: Array<{ id: string }> }>(
+    const markMessage = <Message extends { uploads?: Array<{ id: string; versionId?: string }> }>(
       message: Message
     ): Message => {
-      if (!message.uploads?.some((upload) => uploadIds.has(upload.id))) return message
+      const matches = (upload: { id: string; versionId?: string }): boolean =>
+        identities.has(`${upload.id}\u0000${upload.versionId ?? ''}`)
+      if (!message.uploads?.some(matches)) return message
       return {
         ...message,
         uploads: message.uploads.map((upload) =>
-          uploadIds.has(upload.id) ? { ...upload, imageUnreadable: true as const } : upload
+          matches(upload) ? { ...upload, imageUnreadable: true as const } : upload
         )
       }
     }

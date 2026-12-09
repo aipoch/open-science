@@ -155,7 +155,7 @@ type ReadyPreparedPromptHandle = Readonly<{
   skillActivityInputs: ReadonlyArray<Readonly<{ name: string; path: string }>>
   skillRuntimeAllowlist?: readonly string[]
   preDispatchModelCalls?: readonly AcpProviderModelCallUsage[]
-  unreadableUploadIds?: readonly string[]
+  unreadableUploads?: ReadonlyArray<Readonly<{ id: string; versionId?: string }>>
   transferContextTurn: () => ContextWindowTurnHandle
   close: () => void
 }>
@@ -798,8 +798,8 @@ class AcpPromptPreparationOwner {
         ...(preDispatchModelCalls.length > 0
           ? { preDispatchModelCalls: Object.freeze([...preDispatchModelCalls]) }
           : {}),
-        ...(prepared.unreadableUploadIds?.length
-          ? { unreadableUploadIds: Object.freeze([...prepared.unreadableUploadIds]) }
+        ...(prepared.unreadableUploads?.length
+          ? { unreadableUploads: Object.freeze([...prepared.unreadableUploads]) }
           : {}),
         transferContextTurn: (): ContextWindowTurnHandle => {
           if (closed) throw new Error('Prepared prompt is already closed.')

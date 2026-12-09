@@ -6,6 +6,7 @@ import {
   buildDeferredMediaNotice,
   buildLocalFileAttachmentNotice,
   buildOversizedAttachmentNotice,
+  buildOversizedImageNotice,
   buildUnreadableImageNotice,
   formatBytes,
   imageAttachmentMimeType,
@@ -223,6 +224,20 @@ describe('buildUnreadableImageNotice', () => {
     expect(notice).toContain('0 B')
     expect(notice).toContain('it is empty')
     expect(notice).not.toContain('damaged')
+  })
+})
+
+describe('buildOversizedImageNotice', () => {
+  it('describes a valid image that exceeded a safety limit without calling it damaged', () => {
+    const notice = buildOversizedImageNotice({ name: 'huge.png', size: 3_000_000 })
+
+    expect(notice).toContain('"huge.png"')
+    expect(notice).toContain('2.9 MB')
+    expect(notice).toContain('exceeds the image size or pixel processing limits')
+    expect(notice).toContain('too large to process')
+    expect(notice).toContain('The other attachments were processed normally')
+    expect(notice).not.toContain('damaged')
+    expect(notice).not.toContain('could not be read')
   })
 })
 

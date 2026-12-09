@@ -168,7 +168,7 @@ const createHarness = (
     preemptCompaction?: AcpPromptTurnWorkflowOptions['finalization']['preemptCompaction']
     prepare?: AcpPromptTurnWorkflowOptions['preparation']['prepare']
     markPromptUploadsUnreadable?: AcpPromptTurnWorkflowOptions['markPromptUploadsUnreadable']
-    unreadableUploadIds?: readonly string[]
+    unreadableUploads?: ReadonlyArray<Readonly<{ id: string; versionId?: string }>>
     providerReconnectPending?: () => boolean
     resolveComputeExecutionTargetIds?: (sessionId: string) => readonly string[]
     skillRuntimeAllowlist?: readonly string[]
@@ -262,7 +262,7 @@ const createHarness = (
     content: 'provider content',
     skillActivityInputs: [{ name: 'Research', path: '/skills/research/SKILL.md' }],
     ...(input.skillRuntimeAllowlist ? { skillRuntimeAllowlist: input.skillRuntimeAllowlist } : {}),
-    ...(input.unreadableUploadIds ? { unreadableUploadIds: input.unreadableUploadIds } : {}),
+    ...(input.unreadableUploads ? { unreadableUploads: input.unreadableUploads } : {}),
     transferContextTurn: vi.fn(() => context),
     close: vi.fn()
   } satisfies ReadyPreparedPromptHandle
@@ -466,7 +466,7 @@ it('records unreadable uploads without failing the turn when the marker write fa
     throw new Error('Session storage is unavailable.')
   })
   const harness = createHarness({
-    unreadableUploadIds: ['upload-1', 'upload-2'],
+    unreadableUploads: [{ id: 'upload-1', versionId: 'version-1' }, { id: 'upload-2' }],
     markPromptUploadsUnreadable
   })
 
@@ -478,7 +478,7 @@ it('records unreadable uploads without failing the turn when the marker write fa
     projectId: 'project-1',
     sessionId: 's1',
     promptMessageId: 'message-1',
-    uploadIds: ['upload-1', 'upload-2']
+    uploads: [{ id: 'upload-1', versionId: 'version-1' }, { id: 'upload-2' }]
   })
   expect(harness.executor).toHaveBeenCalledOnce()
 })

@@ -318,7 +318,7 @@ type AcpPromptTurnWorkflowOptions = Readonly<{
     projectId: string
     sessionId: string
     promptMessageId: string
-    uploadIds: readonly string[]
+    uploads: ReadonlyArray<Readonly<{ id: string; versionId?: string }>>
   }) => Promise<void>
   onPromptStarted: (sessionId: string, turnToken: string, promptAttemptId?: string) => void
   emitState: () => void
@@ -846,10 +846,10 @@ class AcpPromptTurnWorkflow {
       skillInputs = [...readyPrepared.skillActivityInputs]
       context = readyPrepared.transferContextTurn()
       emitUserMessage()
-      const unreadableUploadIds = readyPrepared.unreadableUploadIds
+      const unreadableUploads = readyPrepared.unreadableUploads
       const unreadablePromptMessageId = request.provenanceContext?.promptMessageId
       if (
-        unreadableUploadIds?.length &&
+        unreadableUploads?.length &&
         unreadablePromptMessageId &&
         this.options.markPromptUploadsUnreadable
       ) {
@@ -858,7 +858,7 @@ class AcpPromptTurnWorkflow {
             projectId: this.options.resolveProjectId(sessionId),
             sessionId,
             promptMessageId: unreadablePromptMessageId,
-            uploadIds: unreadableUploadIds
+            uploads: unreadableUploads
           })
         } catch (error) {
           // The prompt already carries the named notice; a marker write failure is not a turn failure.

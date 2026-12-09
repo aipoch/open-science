@@ -515,28 +515,61 @@ describe('RuntimeSessionOwner', () => {
       sha256: 'a'.repeat(64)
     }
     const healthy = { ...broken, id: 'upload-healthy', name: 'q.jpg', originalName: 'q.jpg' }
+    const newVersionOfSameFile = {
+      ...broken,
+      name: 'p.png',
+      versionId: 'version-new',
+      versionNumber: 2
+    }
     initial.messages[0]!.uploads = [broken, healthy]
     initial.conversationGraph!.messages[0]!.uploads = [broken, healthy]
+    initial.messages.push({
+      id: 'earlier-message',
+      role: 'user',
+      content: 'Earlier',
+      status: 'complete',
+      eventIds: [],
+      createdAt: 0,
+      updatedAt: 0,
+      uploads: [newVersionOfSameFile]
+    })
+    initial.conversationGraph!.messages.push({
+      id: 'earlier-message',
+      role: 'user',
+      content: 'Earlier',
+      status: 'complete',
+      eventIds: [],
+      createdAt: 0,
+      updatedAt: 0,
+      agentFrameId: turn.agentFrameId,
+      introducedOnBranchId: turn.messageBranchId,
+      revisionRootMessageId: 'earlier-message',
+      runtimeSegmentId: turn.runtimeSegmentId,
+      uploads: [newVersionOfSameFile]
+    })
     const { owner, sessions, mutateSession } = harness([initial])
 
     await owner.markPromptUploadsUnreadable({
       projectId: turn.projectId,
       sessionId: turn.sessionId,
       promptMessageId: turn.promptMessageId,
-      uploadIds: [broken.id]
+      uploads: [{ id: broken.id, versionId: broken.versionId }]
     })
 
     const durable = sessions.get(turn.sessionId)!
     const expected = [{ ...broken, imageUnreadable: true }, healthy]
     expect(durable.messages[0]!.uploads).toEqual(expected)
     expect(durable.conversationGraph!.messages[0]!.uploads).toEqual(expected)
+    // The same logical upload at a newer Version is healthy and must not inherit the marker.
+    expect(durable.messages[1]!.uploads).toEqual([newVersionOfSameFile])
+    expect(durable.conversationGraph!.messages[1]!.uploads).toEqual([newVersionOfSameFile])
     expect(mutateSession).toHaveBeenCalledOnce()
 
     await owner.markPromptUploadsUnreadable({
       projectId: turn.projectId,
       sessionId: turn.sessionId,
       promptMessageId: turn.promptMessageId,
-      uploadIds: []
+      uploads: []
     })
     expect(mutateSession).toHaveBeenCalledOnce()
   })
