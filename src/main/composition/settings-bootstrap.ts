@@ -29,6 +29,7 @@ import { netFetchStandard } from '../network-fetch'
 import { UserSkillSpecialistPackageAdapter } from '@aipoch/skills'
 import { SpecialistService } from '../specialist/service'
 import { resolveConfigRoot, resolveDataRoot } from '../storage-root'
+import { ResponsesReasoningReplayStore } from '../settings/responses-reasoning-replay-store'
 import { initializeDataLocation } from '../storage/initialize-location'
 import { probeWindowsVolume } from '../wsl/windows-volume-probe'
 import { FileWslSetupOperationJournal } from '../wsl/wsl-setup-operation-journal'
@@ -314,6 +315,7 @@ export async function composeSettingsBootstrap({
   const settingsService = await modules.add(undefined, () => {
     const capability = new SettingsService({
       repository: settingsRepository,
+      reasoningReplayStore: () => new ResponsesReasoningReplayStore(resolveDataRoot()),
       onProviderHealthChanged: async () => {
         await settingsSnapshotCommits.projectAfter(Promise.resolve())
       },

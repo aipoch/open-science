@@ -59,6 +59,7 @@ import {
 } from '../notebook/shell-runtime'
 import { createCodexBridgeMcpTools, namespaceFor } from '../settings/codex-bridge-tools'
 import type { ResponsesNamespacedTool } from '@aipoch/providers/protocol'
+import type { ResponsesReplayOwner } from '../settings/responses-transport-contract'
 import { notebookExecutionIntent, type NotebookExecutionIntent } from '../notebook/execution-intent'
 
 const log = createLogger('acp')
@@ -300,7 +301,8 @@ type SessionCapabilityOwnerOptions = {
   registerBridgeMcpSession?: (
     sessionId: string,
     tools: ResponsesNamespacedTool[],
-    namespaces: readonly string[]
+    namespaces: readonly string[],
+    owner?: ResponsesReplayOwner
   ) => void
   unregisterBridgeMcpSession?: (sessionId: string) => boolean | undefined
   artifacts?: SessionCapabilityArtifactOptions
@@ -547,7 +549,8 @@ export class AcpSessionCapabilityOwner {
         this.options.registerBridgeMcpSession?.(
           providerSessionId,
           built.bridgeMcpTools ?? [],
-          built.bridgeMcpNamespaces ?? []
+          built.bridgeMcpNamespaces ?? [],
+          request.projectId ? { projectId: request.projectId, sessionId: appSessionId } : undefined
         )
         this.bridgeMcpSessionKeys.set(appSessionId, providerSessionId)
       },

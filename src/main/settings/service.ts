@@ -51,6 +51,7 @@ import type {
 import { TeamAccountOwner } from './team-account-owner'
 import type { UploadTeamCaseInput } from './team-api'
 import { ProviderTransportOwner } from './provider-transport-owner'
+import type { ResponsesReasoningReplayStore } from './responses-reasoning-replay-store'
 import { providerNetworkDestinationIsTrusted } from '../../shared/provider-network-authorization'
 import {
   HarnessSessionOwner,
@@ -258,6 +259,7 @@ export type UninstallResult = {
 }
 
 export type SettingsServiceOptions = {
+  reasoningReplayStore?: () => ResponsesReasoningReplayStore
   repository?: SettingsRepository
   configRoot?: string
   installCoordinator?: SettingsInstallCoordinator
@@ -737,6 +739,7 @@ class SettingsService {
       })
     )
     this.backendResolver = new AgentBackendResolver({
+      reasoningReplayStore: options.reasoningReplayStore,
       onProviderFailure: (target, failure) => providerHealth.observe(target, failure),
       readSettings: () => this.repository.getSettings(),
       providers: this.providers,

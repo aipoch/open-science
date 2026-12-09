@@ -158,6 +158,10 @@ type SessionPersistenceDeletionOwnerOptions = {
   workspaceOwnership?: SessionWorkspaceOwnership
   preparePackageDeletion?: (session: PersistedChatSession) => Promise<void>
   webEvidence?: { releaseSession(projectId: string, sessionId: string): Promise<void> }
+  reasoningReplay?: {
+    deleteSession(projectId: string, sessionId: string): void
+    deleteProject(projectId: string): void
+  }
   log: Logger
   assertArchiveMutable(projectId: string, sessionId: string): void
   notifyFilesChanged(event: ProjectFilesChangedEvent): void
@@ -190,6 +194,7 @@ class SessionPersistenceDeletionOwner {
   private readonly workspaceOwnership: SessionWorkspaceOwnership | undefined
   private readonly preparePackageDeletion: SessionPersistenceDeletionOwnerOptions['preparePackageDeletion']
   private readonly webEvidence: SessionPersistenceDeletionOwnerOptions['webEvidence']
+  private readonly reasoningReplay: SessionPersistenceDeletionOwnerOptions['reasoningReplay']
   private readonly log: Logger
   private readonly assertArchiveMutable: (projectId: string, sessionId: string) => void
   private readonly notifyFilesChanged: (event: ProjectFilesChangedEvent) => void
@@ -205,6 +210,7 @@ class SessionPersistenceDeletionOwner {
     this.workspaceOwnership = options.workspaceOwnership
     this.preparePackageDeletion = options.preparePackageDeletion
     this.webEvidence = options.webEvidence
+    this.reasoningReplay = options.reasoningReplay
     this.log = options.log
     this.assertArchiveMutable = options.assertArchiveMutable
     this.notifyFilesChanged = options.notifyFilesChanged
@@ -433,20 +439,25 @@ class SessionPersistenceDeletionOwner {
             kind: 'reset'
           })
           onDeleted(deletedSessionIds)
-          // A failed Web cleanup leaves the prepared Session tombstone available for retry.
-          if (this.webEvidence) {
-            const outcomes = await Promise.allSettled(
-              deletedSessionIds.map((id) => this.webEvidence!.releaseSession(projectId, id))
+          // A failed cleanup leaves the prepared Session tombstone available for retry.
+          const webEvidence = this.webEvidence
+          const cleanup = webEvidence
+            ? deletedSessionIds.map((id) => webEvidence.releaseSession(projectId, id))
+            : []
+          cleanup.unshift(
+            Promise.resolve().then(() => this.reasoningReplay?.deleteProject(projectId))
+          )
+          const outcomes = await Promise.allSettled(cleanup)
+          const failures = outcomes.filter(
+            (outcome): outcome is PromiseRejectedResult => outcome.status === 'rejected'
+          )
+          if (failures.length)
+            throw new AggregateError(
+              failures.map((failure) => failure.reason),
+              outcomes[0].status === 'rejected'
+                ? 'Project Session cleanup is incomplete.'
+                : 'Web evidence cleanup is incomplete.'
             )
-            const failures = outcomes.filter(
-              (outcome): outcome is PromiseRejectedResult => outcome.status === 'rejected'
-            )
-            if (failures.length)
-              throw new AggregateError(
-                failures.map((failure) => failure.reason),
-                'Web evidence cleanup is incomplete.'
-              )
-          }
           return { status: 'completed' }
         } catch (error) {
           if (sessionAuthorityDeleted || !this.workspaceOwnership) throw error
@@ -613,6 +624,16 @@ class SessionPersistenceDeletionOwner {
 
     // Authority is gone. Each participant must get its completion attempt even if another fails;
     // their existing recovery paths own any unfinished work, and none may be rolled back to active.
+    if (this.reasoningReplay) {
+      failurePhase = 'release-provider-reasoning'
+      operation.phase(failurePhase)
+      try {
+        this.reasoningReplay.deleteSession(projectId, sessionId)
+      } catch (error) {
+        operation.fail(error, { failurePhase })
+        cleanupErrors.push(error)
+      }
+    }
     if (this.webEvidence) {
       failurePhase = 'release-web-evidence'
       operation.phase(failurePhase)

@@ -67,6 +67,7 @@ import {
 } from './protocol-forwarding-bridge'
 import type { ProviderRuntimeTarget } from './provider-accounts'
 import type { CodexHarnessConnection } from './codex-harness-auth'
+import type { ResponsesReasoningReplayStore } from './responses-reasoning-replay-store'
 
 import {
   ResponsesToChatCompletionsBridge,
@@ -158,6 +159,7 @@ type ProviderTransportGeneration = Readonly<{
 }>
 
 type ProviderTransportOwnerOptions = {
+  reasoningReplayStore?: () => ResponsesReasoningReplayStore
   onProviderFailure?: (
     target: ProviderRuntimeTarget,
     failure: ProviderFailureObservation
@@ -236,6 +238,7 @@ export type HarnessProviderLease = Readonly<{
 }>
 
 class ProviderTransportOwner {
+  private readonly reasoningReplayStore?: () => ResponsesReasoningReplayStore
   private readonly onProviderFailure: ProviderTransportOwnerOptions['onProviderFailure']
   private readonly createResponsesToChatCompletionsBridge: (
     target: ResponsesToChatCompletionsBridgeTarget,
@@ -287,6 +290,7 @@ class ProviderTransportOwner {
   }
 
   constructor(options: ProviderTransportOwnerOptions = {}) {
+    this.reasoningReplayStore = options.reasoningReplayStore
     this.onProviderFailure = options.onProviderFailure
     this.createResponsesToChatCompletionsBridge =
       options.createResponsesToChatCompletionsBridge ??
@@ -1348,6 +1352,10 @@ class ProviderTransportOwner {
         }),
         reasoningEffortTransport: candidate.provider.reasoningEffortTransport,
         model: candidate.effectiveModel ?? candidate.provider.model,
+        replayIdentity: {
+          providerId: candidate.providerId,
+          configRevision: candidate.configRevision
+        },
         reasoningEffort: effort,
         namespacedTools: [...(input.plan.codexBridgeTools ?? [])],
         reviewerScope: { namespacedTools: [...(input.plan.reviewerBridgeTools ?? [])] }
@@ -1372,7 +1380,10 @@ class ProviderTransportOwner {
       (initialTargetId ? targets.get(initialTargetId) : undefined) ??
       createTarget(input.activeTarget, input.plan.sessionEffort)
     const generationId = this.nextGenerationId()
-    const bridge = this.createResponsesToChatCompletionsBridge(target)
+    const replayStore = this.reasoningReplayStore?.()
+    const bridge = replayStore
+      ? this.createResponsesToChatCompletionsBridge(target, { reasoningReplayStore: replayStore })
+      : this.createResponsesToChatCompletionsBridge(target)
     const entry = { bridge, connection: bridge.start() }
     this.responsesToChatCompletionsBridges.set(generationId, entry)
 
@@ -1407,9 +1418,12 @@ class ProviderTransportOwner {
         registerHostMessageSession: (key, tools, options) =>
           entry.bridge.registerHostMessageSession(key, tools, options),
         unregisterHostMessageSession: (key) => entry.bridge.unregisterHostMessageSession(key),
-        registerMcpSession: (key, tools, namespaces) =>
-          entry.bridge.registerMcpSession?.(key, tools, namespaces),
+        registerMcpSession: (key, tools, namespaces, owner) =>
+          owner
+            ? entry.bridge.registerMcpSession?.(key, tools, namespaces, owner)
+            : entry.bridge.registerMcpSession?.(key, tools, namespaces),
         unregisterMcpSession: (key) => entry.bridge.unregisterMcpSession?.(key) ?? false,
+        canResumeReasoning: (key, owner) => entry.bridge.canResumeReasoning?.(key, owner) ?? false,
         setReasoningEffort: (effort) => entry.bridge.setReasoningEffort(effort),
         setModelTarget: (target) => entry.bridge.setModelTarget(target),
         release

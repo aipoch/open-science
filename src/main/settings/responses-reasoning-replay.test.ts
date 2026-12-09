@@ -1,10 +1,17 @@
+import { mkdtemp, rm } from 'node:fs/promises'
+import { tmpdir } from 'node:os'
+import { join } from 'node:path'
+import { DatabaseSync } from 'node:sqlite'
 import { describe, expect, it } from 'vitest'
 
+import { ResponsesReasoningReplayStore } from './responses-reasoning-replay-store'
 import { ResponsesToChatCompletionsBridge } from './responses-to-chat-completions-bridge'
 
 type Json = Record<string, unknown>
 
 // Drive the real loopback HTTP boundary; only the external provider is controlled.
+const replayTarget = { baseUrl: 'https://provider.example/v1', model: 'deepseek-flash' }
+
 const createReplayHarness = async (
   replies: Array<{ id?: string; message: Json }>,
   options: ConstructorParameters<typeof ResponsesToChatCompletionsBridge>[2] = {}
@@ -15,7 +22,7 @@ const createReplayHarness = async (
 }> => {
   const requests: Array<{ messages: Json[] }> = []
   const bridge = new ResponsesToChatCompletionsBridge(
-    { baseUrl: 'https://provider.example/v1', model: 'deepseek-flash' },
+    replayTarget,
     async (_url, init) => {
       requests.push(JSON.parse(String(init?.body)))
       const reply = replies[requests.length - 1]
@@ -333,6 +340,120 @@ describe('thinking-mode history through the Responses bridge', () => {
       expect(h.requests[3].messages[0]).not.toHaveProperty('reasoning_content')
     } finally {
       await h.bridge.close()
+    }
+  })
+
+  it.each([true, false])(
+    'restores a completed bridge session after restart (thinking=%s)',
+    async (thinking) => {
+      const dataRoot = await mkdtemp(join(tmpdir(), 'responses-replay-'))
+      const owner = { projectId: 'project', sessionId: 'app-session' }
+      const body = { type: 'message', role: 'user', content: 'Read the image.' }
+      const calls = ['call-one', 'call-two'].map((id) => ({
+        id,
+        type: 'function',
+        function: { name: 'view_image', arguments: '{}' }
+      }))
+      const reasoning = 'Read both images before answering.'
+      const first = await createReplayHarness(
+        [
+          {
+            message: {
+              role: 'assistant',
+              content: 'Reading the images.',
+              ...(thinking ? { reasoning_content: reasoning, tool_calls: calls } : {})
+            }
+          }
+        ],
+        { reasoningReplayStore: new ResponsesReasoningReplayStore(dataRoot) }
+      )
+      let second: Awaited<ReturnType<typeof createReplayHarness>> | undefined
+      try {
+        first.bridge.registerMcpSession('session-a', [], [], owner)
+        const output = await first.post([body])
+        expect(first.bridge.canResumeReasoning('session-a', owner)).toBe(true)
+        await first.bridge.close()
+
+        second = await createReplayHarness([], {
+          reasoningReplayStore: new ResponsesReasoningReplayStore(dataRoot)
+        })
+        expect(
+          second.bridge.canResumeReasoning('session-a', { ...owner, projectId: 'other' })
+        ).toBe(false)
+        expect(second.bridge.canResumeReasoning('session-a', owner)).toBe(true)
+        second.bridge.registerMcpSession('session-a', [], [], owner)
+        await second.post([
+          body,
+          ...output.toReversed(),
+          ...(thinking
+            ? calls.map(({ id }) => ({
+                type: 'function_call_output',
+                call_id: id,
+                output: 'Image read.'
+              }))
+            : []),
+          { type: 'message', role: 'user', content: 'What was in the image?' }
+        ])
+        expect(
+          second.requests[0].messages.filter((message) => message.role === 'assistant')
+        ).toEqual([
+          {
+            role: 'assistant',
+            content: [{ type: 'text', text: 'Reading the images.' }],
+            ...(thinking ? { reasoning_content: reasoning, tool_calls: calls.toReversed() } : {})
+          }
+        ])
+
+        second.bridge.setTarget({ ...replayTarget, model: 'other' })
+        expect(second.bridge.canResumeReasoning('session-a', owner)).toBe(false)
+        second.bridge.setTarget(replayTarget)
+        expect(second.bridge.canResumeReasoning('session-a', owner)).toBe(false)
+        await second.post([body, ...output])
+        expect(second.bridge.canResumeReasoning('session-a', owner)).toBe(false)
+      } finally {
+        await Promise.all([first.bridge.close(), second?.bridge.close()])
+        await rm(dataRoot, { recursive: true, force: true })
+      }
+    }
+  )
+
+  it('rejects interrupted, evicted, corrupt and deleted checkpoints', async () => {
+    const dataRoot = await mkdtemp(join(tmpdir(), 'responses-replay-'))
+    const store = new ResponsesReasoningReplayStore(dataRoot)
+    const owner = { projectId: 'project', sessionId: 'app-session' }
+    try {
+      store.begin('original', owner, 'target')?.complete([
+        {
+          itemIds: Array.from({ length: 4096 }, (_, i) => `["function_call","call-${i}"]`),
+          text: 'Reasoning'
+        }
+      ])
+      expect(store.canResume('original', owner, 'target')).toBe(true)
+      store.begin('recent', owner, 'target')?.complete([])
+      expect(store.canResume('original', owner, 'target')).toBe(false)
+
+      const interrupted = store.begin('recent', owner, 'target')
+      expect(interrupted?.previous).toEqual([])
+      expect(new ResponsesReasoningReplayStore(dataRoot).canResume('recent', owner, 'target')).toBe(
+        false
+      )
+      store.deleteSession(owner.projectId, owner.sessionId)
+      interrupted?.complete([])
+      expect(store.canResume('recent', owner, 'target')).toBe(false)
+
+      store.begin('recent', owner, 'target')?.complete([])
+      const db = new DatabaseSync(join(dataRoot, 'codex-bridge-cache', 'reasoning.sqlite'))
+      try {
+        db.exec("UPDATE reasoning_checkpoint_v1 SET snapshot = 'corrupt'")
+      } finally {
+        db.close()
+      }
+      expect(store.canResume('recent', owner, 'target')).toBe(false)
+      store.begin('recent', owner, 'target')?.complete([])
+      store.deleteProject(owner.projectId)
+      expect(store.canResume('recent', owner, 'target')).toBe(false)
+    } finally {
+      await rm(dataRoot, { recursive: true, force: true })
     }
   })
 })
