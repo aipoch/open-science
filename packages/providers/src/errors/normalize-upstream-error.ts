@@ -35,7 +35,7 @@ const AUTH =
 const BILLING =
   /insufficient[_ -]quota|quota[_ -]exceeded|billing[_ -](?:error|limit|quota|balance)|credit balance (?:is )?too low|usage_limit_reached|subscription_sharing_usage_limit_exceeded/i
 const CONTEXT =
-  /media[_\s-]?unstrippable|request[_\s-]?(?:entity[_\s-]?)?too[_\s-]?large|maximum context length|context[_\s-]?(?:length|window)[_\s-]?exceeded|prompt is too long/i
+  /media[_\s-]?unstrippable|request[_\s-]?(?:entity[_\s-]?)?too[_\s-]?large|maximum context length|input exceeds the context limit(?:\s*\(\d+ tokens\))?|context[_\s-]?(?:length|window)[_\s-]?exceeded|prompt is too long/i
 const INVALID_REQUEST =
   /invalid[_ -]request[_ -]error|invalid (?:parameter|temperature|output format)|unsupported parameter/i
 const CONTENT_FILTER_CODE =

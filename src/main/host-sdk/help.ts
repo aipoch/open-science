@@ -25,7 +25,8 @@ const HOST_SDK_OPERATION_IDS = Object.freeze(
     'host.llm',
     'host.listModels',
     'host.sessions',
-    'host.viewImage'
+    'host.viewImage',
+    'host.readPdfPage'
   ].sort()
 )
 
@@ -34,6 +35,7 @@ type HostSdkSubagentOperation = HostCapabilityOperationKey
 type HostSdkHelpContext = Readonly<{
   callerRole: 'main' | 'delegate'
   delegationAllowed?: boolean
+  readPdfPageAvailable?: boolean
   capabilities: Readonly<
     Record<HostSdkSubagentOperation, boolean> & Partial<Record<HostCapabilityKey, boolean>>
   >
@@ -708,6 +710,63 @@ const RESOLVE_MESSAGE_DESCRIPTOR: HostSdkHelpOperationDescriptor = {
     'resolveMessage',
     'Only root Main can resolve uncertain delivery.'
   )
+}
+
+const READ_PDF_PAGE_DESCRIPTOR: HostSdkHelpOperationDescriptor = {
+  kind: 'operation',
+  id: 'host.readPdfPage',
+  path: 'host.readPdfPage',
+  aliases: ['readPdfPage'],
+  summary: 'Read one physical page of a registered Session PDF.',
+  backgroundSafety: 'unsafe',
+  backgroundSafetyReason: 'Page images are delivered only in a foreground REPL result.',
+  callForms: [
+    { signature: 'await host.readPdfPage({ path, page, includeImage? })', accepts: 'object' }
+  ],
+  request: {
+    fields: [
+      {
+        name: 'path',
+        type: 'string',
+        required: true,
+        description: 'Exact registered Notebook input path.'
+      },
+      {
+        name: 'page',
+        type: 'integer',
+        required: true,
+        description: 'One-based physical page number.'
+      },
+      {
+        name: 'includeImage',
+        type: 'boolean',
+        required: false,
+        description: 'Stage the page image for the current model or Vision relay.'
+      }
+    ]
+  },
+  options: NO_OPTIONS,
+  returns: {
+    type: 'object',
+    description: 'Page text, page count, truncation and optional image status.'
+  },
+  constraints: [
+    'Only registered inputs in the current Session are readable.',
+    'Empty text does not establish visual content.'
+  ],
+  examples: [
+    {
+      title: 'Read page three',
+      code: 'await host.readPdfPage({ path: "inputs/report.pdf", page: 3, includeImage: true })'
+    }
+  ],
+  resolveAvailability: ({ readPdfPageAvailable }) =>
+    readPdfPageAvailable
+      ? { status: 'available' }
+      : {
+          status: 'unavailable',
+          reason: 'Requires registered Notebook inputs and an active foreground control invocation.'
+        }
 }
 
 const VIEW_IMAGE_DESCRIPTOR: HostSdkHelpOperationDescriptor = {
@@ -1778,7 +1837,8 @@ const OPERATION_DESCRIPTORS: readonly HostSdkHelpOperationDescriptor[] = [
   SESSIONS_DESCRIPTOR,
   STOP_CHILD_DESCRIPTOR,
   SUBMIT_OUTPUT_DESCRIPTOR,
-  VIEW_IMAGE_DESCRIPTOR
+  VIEW_IMAGE_DESCRIPTOR,
+  READ_PDF_PAGE_DESCRIPTOR
 ]
 
 const registeredOperationIds = [...OPERATION_DESCRIPTORS]

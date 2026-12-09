@@ -12,6 +12,7 @@ import {
   ImageContentError,
   MAX_IMAGE_LONG_EDGE,
   prepareImageContentData,
+  type AttachmentByteSource,
   type ImageCrop,
   type PreparedImageContentData
 } from '../uploads/attachment-media'
@@ -102,7 +103,8 @@ type HostViewImageServiceOptions = Readonly<{
     options: { crop?: ImageCrop; maxSize?: number },
     signal?: AbortSignal,
     expectedCanonicalPath?: string,
-    managedVersion?: boolean
+    managedVersion?: boolean,
+    source?: AttachmentByteSource
   ) => Promise<PreparedImageContentData>
 }>
 
@@ -353,7 +355,18 @@ export class HostViewImageService {
   async stage(
     sourceValue: unknown,
     optionsValue: unknown,
-    context: HostViewImageContext
+    context: HostViewImageContext,
+    prepareTrustedImage?: NonNullable<HostViewImageServiceOptions['prepareImage']>,
+    resolveTrustedSource?: (path: string) => Promise<
+      | {
+          path: string
+          size: number
+          readRange(begin: number, end: number): Promise<Uint8Array>
+          close(): Promise<void>
+          verifyUnchanged(): Promise<void>
+        }
+      | undefined
+    >
   ): Promise<HostViewImageResult> {
     if (this.stopped) throw new HostViewImageError('service is shut down.')
     context.signal.throwIfAborted()
@@ -444,17 +457,32 @@ export class HostViewImageService {
       let filePath: string
       let sourceKind: HostViewImageResult['sourceKind']
       let expectedCanonicalPath: string | undefined
+      let trustedBytes: AttachmentByteSource | undefined
       let managedLease:
         Awaited<ReturnType<HostViewImageManagedFileReader['openVersion']>> | undefined
       if ('path' in source) {
-        if (!context.executionCwd) {
-          throw new HostViewImageError(
-            'source.path requires a trusted execution workspace for the current invocation.'
-          )
+        const retained = await resolveTrustedSource?.(source.path)
+        if (retained) {
+          managedLease = retained
+          trustedBytes = {
+            size: retained.size,
+            readBytes: () =>
+              retained.size
+                ? retained.readRange(0, retained.size)
+                : Promise.resolve(new Uint8Array())
+          }
+          filePath = retained.path
+          sourceKind = 'workspacePath'
+        } else {
+          if (!context.executionCwd) {
+            throw new HostViewImageError(
+              'source.path requires a trusted execution workspace for the current invocation.'
+            )
+          }
+          filePath = await resolveWorkspaceSource(context.executionCwd, source.path)
+          expectedCanonicalPath = filePath
+          sourceKind = 'workspacePath'
         }
-        filePath = await resolveWorkspaceSource(context.executionCwd, source.path)
-        expectedCanonicalPath = filePath
-        sourceKind = 'workspacePath'
       } else {
         const items = await this.options.catalog.readHostArtifactCatalog({
           projectId: context.projectId,
@@ -498,14 +526,21 @@ export class HostViewImageService {
       let image: PreparedImageContentData
       try {
         context.producerScope?.assertActive()
-        image = await this.prepareImage(
+        image = await (prepareTrustedImage ?? this.prepareImage)(
           filePath,
           options,
           signal,
           expectedCanonicalPath,
-          Boolean(managedLease)
+          Boolean(managedLease),
+          ...(trustedBytes ? ([trustedBytes] as const) : [])
         )
         context.producerScope?.assertActive()
+        if (
+          managedLease &&
+          'verifyUnchanged' in managedLease &&
+          typeof managedLease.verifyUnchanged === 'function'
+        )
+          await managedLease.verifyUnchanged()
       } finally {
         const lease = managedLease
         managedLease = undefined

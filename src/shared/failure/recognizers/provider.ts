@@ -10,7 +10,7 @@ const AUTH =
 const BILLING =
   /insufficient[_ -](?:quota|balance)|quota[_ -]exceeded|billing[_ -](?:error|limit|quota|balance)|credit balance (?:is )?too low|usage_limit_reached|subscription_sharing_usage_limit_exceeded/i
 const CONTEXT =
-  /media[_\s-]?unstrippable|request[_\s-]?(?:entity[_\s-]?)?too[_\s-]?large|maximum context length|context[_\s-]?(?:length|window)[_\s-]?exceeded|prompt is too long/i
+  /media[_\s-]?unstrippable|request[_\s-]?(?:entity[_\s-]?)?too[_\s-]?large|maximum context length|input exceeds the context limit(?:\s*\(\d+ tokens\))?|context[_\s-]?(?:length|window)[_\s-]?exceeded|prompt is too long/i
 const NETWORK =
   /timeout|timed out|ECONNRESET|ECONNREFUSED|ETIMEDOUT|ENOTFOUND|DNS|TLS|connection (?:reset|closed|interrupted)/i
 
@@ -142,6 +142,11 @@ export const recognizeProvider: Recognizer = ({
       : { category: 'service', reason: 'service/provider-error', diagnostics: {} }
   if (/rate[_ -]?limit|too many requests/i.test(detail))
     return { category: 'service', reason: 'service/rate-limited', diagnostics: {} }
+  if (
+    (status === undefined || status === 400 || status === 422) &&
+    /\bunsupported parameter\b/i.test(detail)
+  )
+    return { category: 'configuration', reason: 'configuration/request-invalid', diagnostics: {} }
   if (
     ['server_error', 'internal_server_error', 'overloaded_error', 'api_error'].includes(
       structuredCode

@@ -909,3 +909,48 @@ it('identifies a bridge denial across structured and wrapped SDK errors', () => 
       'configuration/model-http-destination-not-allowed'
     )
 })
+
+describe('OpenCode provider context limit', () => {
+  it('classifies a flattened unsupported parameter as a provider request error', () => {
+    const error = agentError('Internal error: Unsupported parameter: temperature', {
+      service: 'session',
+      errorName: 'APIError'
+    })
+    const facts = collectPromptFailureFacts(error)
+    expect(facts.origin).toBe('provider')
+    expect(classifyFailure(facts)).toMatchObject({ reason: 'configuration/request-invalid' })
+    expect(
+      classifyFailure({ origin: 'agent-runtime', text: 'Unsupported parameter: temperature' })
+        .reason
+    ).not.toBe('configuration/request-invalid')
+  })
+  it('classifies the OpenCode 1.19.6 loopback ACP wire after an HTTP 400', () => {
+    const error = agentError('Internal error: Input exceeds the context limit (1048568 tokens)', {
+      service: 'session',
+      errorName: 'APIError'
+    })
+    const facts = collectPromptFailureFacts(error)
+    expect(facts.origin).toBe('provider')
+    expect(classifyFailure(facts)).toMatchObject({
+      reason: 'input/context-overflow',
+      contextOverflowSource: 'provider'
+    })
+  })
+
+  it.each([
+    ['Input exceeds the context limit (1048568 tokens)', 'input/context-overflow'],
+    ['Unsupported parameter: temperature', 'configuration/request-invalid']
+  ] as const)('classifies nested HTTP 400: %s', (message, reason) => {
+    const body = JSON.stringify({ error: { message, type: 'invalid_request_error' } })
+    const error = agentError(`Internal error: 400 BadRequest: ${body}`, {
+      service: 'session',
+      errorName: 'APIError',
+      statusCode: 400
+    })
+    const facts = collectPromptFailureFacts(error)
+    expect(facts.origin).toBe('provider')
+    const failure = classifyFailure(facts)
+    expect(failure.reason).toBe(reason)
+    if (reason === 'input/context-overflow') expect(failure.contextOverflowSource).toBe('provider')
+  })
+})

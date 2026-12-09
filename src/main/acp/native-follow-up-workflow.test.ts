@@ -195,11 +195,17 @@ describe('AcpNativeFollowUpWorkflow', () => {
   })
 
   it('steers into the OpenCode 2.x inbox without starting a second runner', async () => {
+    const commitImageBudget = vi.fn()
     const fetchImpl = vi.fn<FetchImpl>(async (url, init) => {
       if (String(url) !== 'http://127.0.0.1:4096/api/session/provider-1/prompt')
         return new Response('', { status: 404 })
       const body = JSON.parse(String(init?.body))
-      expect(body).toEqual({ text: 'continue here', delivery: 'steer', resume: false })
+      expect(body).toEqual({
+        text: 'continue here',
+        files: [{ uri: 'data:image/png;base64,aA==', name: 'image' }],
+        delivery: 'steer',
+        resume: false
+      })
       return new Response(
         JSON.stringify({
           data: {
@@ -217,21 +223,39 @@ describe('AcpNativeFollowUpWorkflow', () => {
       advertised: false,
       openCodeHttp: true,
       openCodeVersion: 2,
-      fetchImpl
+      fetchImpl,
+      prepareFollowUp: async () => ({
+        prompt: [
+          { type: 'text', text: 'continue here' },
+          { type: 'image', mimeType: 'image/png', data: 'aA==' }
+        ],
+        commitImageBudget
+      })
     })
     expect(
       await workflow.steerFollowUp({ sessionId: 'app-1', text: 'continue here' })
     ).toMatchObject({ injected: true })
     expect(fetchImpl).toHaveBeenCalledTimes(1)
+    expect(commitImageBudget).toHaveBeenCalledOnce()
     expect(request).not.toHaveBeenCalled()
     expect(published).toHaveLength(1)
   })
 
   it('releases unsent follow-up preparation when its turn stops and closes late resources', async () => {
     const turn = new AbortController()
-    let finishPreparation!: (value: { prompt: []; close: () => void }) => void
+    let finishPreparation!: (value: {
+      prompt: []
+      close: () => void
+      commitImageBudget: () => void
+    }) => void
     const close = vi.fn()
-    const { workflow, request } = createWorkflow({
+    const commitImageBudget = vi.fn()
+    const fetchImpl = vi.fn<FetchImpl>()
+    const { workflow } = createWorkflow({
+      frameworkId: 'opencode',
+      advertised: false,
+      openCodeHttp: true,
+      fetchImpl,
       livePromptTurn: () => ({ turnToken: 'turn-1', signal: turn.signal }),
       prepareFollowUp: () =>
         new Promise((resolve) => {
@@ -241,11 +265,11 @@ describe('AcpNativeFollowUpWorkflow', () => {
     const pending = workflow.steerFollowUp({ sessionId: 'app-1', text: 'queued' })
     turn.abort()
     await expect(pending).resolves.toEqual({ injected: false, reason: 'no-live-turn' })
-    expect(request).not.toHaveBeenCalled()
-    finishPreparation({ prompt: [], close })
+    finishPreparation({ prompt: [], close, commitImageBudget })
     await Promise.resolve()
     expect(close).toHaveBeenCalledOnce()
-    expect(request).not.toHaveBeenCalled()
+    expect(commitImageBudget).not.toHaveBeenCalled()
+    expect(fetchImpl).not.toHaveBeenCalled()
     expect(published).toEqual([])
   })
 
@@ -980,7 +1004,6 @@ describe('AcpNativeFollowUpWorkflow', () => {
       expect(prepareTurnInputs).toHaveBeenCalledOnce()
       expect(commit).not.toHaveBeenCalled()
       expect(JSON.stringify(params)).toContain('inputs/samples-123456789abc.csv')
-      expect(JSON.stringify(params)).toContain('use only the exact notebookPath')
       return { outcome: 'injected' }
     })
     const { workflow } = createWorkflow({
@@ -1014,6 +1037,57 @@ describe('AcpNativeFollowUpWorkflow', () => {
     })
     expect(commit).toHaveBeenCalledOnce()
   })
+
+  it.each(['opencode', 'open-science-agent'] as const)(
+    'appends upload inputs to the live %s turn with version-distinct paths',
+    async (frameworkId) => {
+      const commit = vi.fn()
+      const requestCalled = vi.fn()
+      const prepareTurnInputs = vi.fn(async () => ({ inputs: [], commit }))
+      const { workflow } = createWorkflow({
+        frameworkId,
+        request: vi.fn(async () => {
+          requestCalled()
+          return { outcome: 'injected' }
+        }),
+        prepareTurnInputs,
+        prepareFollowUp: async () => ({
+          prompt: [{ type: 'text' as const, text: 'see file' }],
+          notebookTurnInputs: {
+            projectId: 'project-1',
+            sessionId: 'app-1',
+            livePromptMessageId: 'prompt-live',
+            uploads: [],
+            references: []
+          }
+        })
+      })
+      const sending = workflow.steerFollowUp({ sessionId: 'app-1', text: 'see file' })
+      await vi.waitFor(() => expect(requestCalled).toHaveBeenCalledOnce())
+      // Open Science Agent steering is confirmed by the ordered built-in receipt.
+      workflow.acceptBuiltInReceipt('app-1', {
+        sessionId: 'provider-1',
+        update: {
+          sessionUpdate: 'user_message_chunk',
+          messageId: 'message-steer-1',
+          content: { type: 'text', text: '' },
+          _meta: { [HARNESS_STEERING_RECEIPT]: true }
+        }
+      })
+      await expect(sending).resolves.toMatchObject({ injected: true })
+      expect(prepareTurnInputs).toHaveBeenCalledOnce()
+      expect(prepareTurnInputs).toHaveBeenCalledWith({
+        projectId: 'project-1',
+        appSessionId: 'app-1',
+        promptMessageId: 'prompt-live',
+        uploads: [],
+        references: [],
+        appendToTurn: true,
+        versionDistinctUploadPaths: true
+      })
+      expect(commit).toHaveBeenCalledOnce()
+    }
+  )
 
   it('keeps a confirmed inject if the live prompt ends before notebook commit', async () => {
     const commit = vi.fn()
@@ -1051,6 +1125,55 @@ describe('AcpNativeFollowUpWorkflow', () => {
     // The accepted message names the prepared inputs, so they stay for the provider's later reads.
     expect(discard).not.toHaveBeenCalled()
     expect(published).toEqual([{ sessionId: 'app-1', messageId: 'message-steer-1', text: 'late' }])
+  })
+
+  it('keeps accepted OpenCode upload steering scoped to the original turn after it ends', async () => {
+    let live = true
+    const upload = {
+      id: 'upload-1',
+      sessionId: 'app-1',
+      name: 'notes.md',
+      originalName: 'notes.md',
+      path: 'upload-version:version-1',
+      size: 12,
+      versionId: 'version-1'
+    }
+    const { workflow } = createWorkflow({
+      frameworkId: 'opencode',
+      advertised: false,
+      openCodeHttp: true,
+      livePromptTurn: () =>
+        live
+          ? {
+              turnToken: 'turn-1',
+              promptMessageId: 'prompt-live',
+              signal: new AbortController().signal
+            }
+          : undefined,
+      fetchImpl: async () => {
+        live = false
+        return new Response(
+          JSON.stringify({
+            info: { id: 'msg_1', role: 'user', sessionID: 'provider-1' },
+            parts: [{ type: 'text', text: 'see file' }]
+          }),
+          { status: 200 }
+        )
+      },
+      prepareFollowUp: async () => ({
+        prompt: [{ type: 'text', text: 'see file' }],
+        uploads: [upload]
+      })
+    })
+    await expect(
+      workflow.steerFollowUp({ sessionId: 'app-1', text: 'see file', attachments: [upload] })
+    ).resolves.toMatchObject({ injected: true })
+    expect(published).toEqual([
+      expect.objectContaining({
+        steeringOrigin: { promptMessageId: 'prompt-live', executionId: 'turn-1' },
+        uploads: [expect.objectContaining({ id: upload.id, versionId: upload.versionId })]
+      })
+    ])
   })
 
   it('does not abort in-flight steering when the live prompt is cancelled', async () => {

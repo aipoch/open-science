@@ -723,6 +723,8 @@
         "e2e/fixtures/project.ts",
         "e2e/fixtures/renderer-failure-gate.ts",
         "e2e/fixtures/research-analysis.mjs",
+        "e2e/fixtures/upload-manifest.mjs",
+        "e2e/fixtures/upload-manifest.d.mts",
         "e2e/fixtures/kernel-fence.mjs",
         "e2e/fixtures/kernel-fence.d.mts",
         "e2e/fixtures/sanitized-performance.png",
@@ -878,6 +880,7 @@
         "e2e/fixtures/kernel-fence.mjs",
         "e2e/fixtures/macos-acceptance.mjs",
         "e2e/fixtures/research-analysis.mjs",
+        "e2e/fixtures/upload-manifest.mjs",
         "e2e/fixtures/session-outcome-fault.ts"
       ],
       "tests": ["scripts/fake-agent-session-write-fault.test.ts"],

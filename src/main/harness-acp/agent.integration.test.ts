@@ -2303,9 +2303,13 @@ it('rejects stdio commands at the Built-in Agent ACP boundary', async () => {
   expect(await readdir(f.directory)).toEqual([])
 })
 
-it.each([false, true])(
-  'compacts and continues after overflow through the subscription bridge (%s)',
-  async (subscription) => {
+it.each([
+  [false, false],
+  [true, false],
+  [false, true]
+])(
+  'compacts and continues after overflow through the subscription bridge (subscription=%s, provider phrase=%s)',
+  async (subscription, providerPhrase) => {
     type Request = WireRequest & { input?: unknown[] }
     const bodies: Request[] = []
     const messages = (body: Request): unknown[] => body.input ?? body.messages
@@ -2323,7 +2327,11 @@ it.each([false, true])(
           JSON.stringify({
             error: subscription
               ? { code: 'context_length_exceeded', message: 'private account detail' }
-              : { message: "This model's maximum context length is 32768 tokens" }
+              : {
+                  message: providerPhrase
+                    ? 'Input exceeds the context limit (1048568 tokens)'
+                    : "This model's maximum context length is 32768 tokens"
+                }
           })
         )
         return

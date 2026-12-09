@@ -656,6 +656,7 @@ describe('Settings backend ownership architecture', () => {
       'currentModelCall',
       'listModelsCall',
       'viewImageCall',
+      'readPdfPageCall',
       'requestUserInput',
       'listAuthorizedDirectories',
       'memoryListCategories',
