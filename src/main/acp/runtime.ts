@@ -1724,6 +1724,9 @@ class AcpRuntime {
     })
     return finalizeNativeFollowUpPreparedContent({
       content: prepared.content,
+      ...(prepared.unreadableUploads?.length
+        ? { unreadableUploads: prepared.unreadableUploads }
+        : {}),
       ...(prepared.uploadReferences ? { uploadReferences: prepared.uploadReferences } : {}),
       ...(prepared.turnInputs ? { turnInputs: prepared.turnInputs } : {}),
       projectId: this.liveSessionProjectId(request.sessionId) ?? '',

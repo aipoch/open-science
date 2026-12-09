@@ -1644,6 +1644,51 @@ describe('upload message persistence', () => {
     ])
     expect(JSON.stringify(restored)).not.toContain('/Users/private/input.csv')
   })
+
+  it('preserves the durable unreadable-image marker and drops malformed values', () => {
+    const base = {
+      id: 'session-1',
+      projectId: 'project-a',
+      title: 'Uploads',
+      cwd: '/workspace',
+      status: 'idle' as const,
+      createdAt: 1,
+      updatedAt: 1
+    }
+    const upload = {
+      id: 'upload-1',
+      versionId: 'upload-version-1',
+      versionNumber: 1,
+      sessionId: 'session-1',
+      name: 'p.png',
+      originalName: 'p.png',
+      size: 47,
+      sha256: 'a'.repeat(64)
+    }
+    const restored = normalizeSessionFile({
+      ...base,
+      messages: [
+        {
+          id: 'message-1',
+          role: 'user',
+          content: 'Look at p.png',
+          status: 'complete',
+          eventIds: [],
+          uploads: [
+            { ...upload, imageUnreadable: true },
+            { ...upload, id: 'upload-2', imageUnreadable: 'yes' }
+          ],
+          createdAt: 1,
+          updatedAt: 1
+        }
+      ]
+    })
+
+    expect(restored?.messages[0].uploads).toEqual([
+      { ...upload, imageUnreadable: true },
+      { ...upload, id: 'upload-2' }
+    ])
+  })
 })
 
 describe('message image persistence', () => {

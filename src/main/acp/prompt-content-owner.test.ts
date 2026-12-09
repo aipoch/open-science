@@ -399,6 +399,16 @@ describe('AcpPromptContentOwner', () => {
       expect(
         blocks.some((block) => block.type === 'resource' || block.type === 'resource_link')
       ).toBe(false)
+      // The upload-reference filter must not hide the reason a native image was omitted.
+      const omitted = blocks.find(
+        (block) => block.type === 'text' && block.text.includes('<omitted_image>')
+      )
+      if (omitted?.type !== 'text') throw new Error('Expected an omitted-image notice.')
+      expect(omitted.text).toContain('"plot.png"')
+      expect(omitted.text).toContain('could not be read')
+      expect(prepared.unreadableUploads).toEqual([
+        { id: corrupt.attachment.id, versionId: corrupt.attachment.versionId }
+      ])
       expect(prepared.uploadReferences).toEqual(
         [history, ...uploads].map(({ attachment }) => attachment)
       )
@@ -590,27 +600,25 @@ describe('AcpPromptContentOwner', () => {
         codexSkillInputs: [],
         skillImportEnabled: false
       })
-      if (kind === 'empty') {
-        await expect(preparation).rejects.toMatchObject({
-          code: 'IMAGE_PROCESSING_FAILED',
-          sourceBytes: 0,
-          message: expect.stringContaining(`Image "${name}" is empty (0 bytes).`),
-          cause: expect.objectContaining({
-            code: 'IMAGE_PROCESSING_FAILED',
-            message: 'Failed to safely process 0-byte image.'
-          })
-        })
-        await expect(preparation).rejects.toThrow(
-          source === 'history-upload'
-            ? 'Start a new conversation and upload a non-empty image.'
-            : 'Remove this attachment or select a non-empty image.'
-        )
-      } else if (kind === 'corrupt') {
-        await expect(preparation).rejects.toMatchObject({
-          code: 'IMAGE_PROCESSING_FAILED',
-          sourceBytes: bytes.length,
-          message: `Failed to safely process ${bytes.length}-byte image.`
-        })
+      if (kind === 'empty' || kind === 'corrupt') {
+        const prepared = await preparation
+        try {
+          const blocks = contentBlocks(prepared.content)
+          expect(blocks.filter((block) => block.type === 'image')).toEqual([])
+          const notice = blocks.find(
+            (block) => block.type === 'text' && block.text.includes(`"${name}"`)
+          )
+          if (notice?.type !== 'text') throw new Error('Expected an unreadable-image notice.')
+          expect(notice.text).toContain(
+            kind === 'empty' ? 'it is empty' : 'the file is damaged or is not a supported image'
+          )
+          expect(notice.text).toContain(`Tell the user that "${name}" could not be read`)
+          if (source === 'current-upload') {
+            expect(prepared.turnInputs?.uploads.map((upload) => upload.name)).toEqual([name])
+          }
+        } finally {
+          prepared.close()
+        }
       } else {
         const prepared = await preparation
         try {
@@ -630,6 +638,114 @@ describe('AcpPromptContentOwner', () => {
       expect(await readFile(path)).toEqual(bytes)
     }
   )
+
+  it('reports a valid image over the pixel limit as too large without marking it unreadable', async () => {
+    const root = await createRoot()
+    const hugePng = await sharp({
+      create: { width: 8001, height: 8000, channels: 3, background: 'white' }
+    })
+      .png({ compressionLevel: 1 })
+      .toBuffer()
+    const uploads = new UploadRepository(root)
+    const staged = await stageUploadFixtures(uploads, {
+      files: [
+        { name: 'huge.png', mimeType: 'image/png', content: hugePng.toString('base64') },
+        { name: 'ok.png', mimeType: 'image/png', content: imageBytes.toString('base64') }
+      ]
+    })
+    const owner = new AcpPromptContentOwner({
+      uploadRepository: uploads,
+      fileReferenceResolver: createManagedFileReferenceResolver({ uploads })
+    })
+
+    const prepared = await owner.prepare({
+      appSessionId: 'target-session',
+      projectId: 'default-project',
+      text: 'Look at huge.png and ok.png.',
+      historyImages: [],
+      historyUploads: [],
+      currentUploads: staged,
+      references: [],
+      codexSkillInputs: [],
+      skillImportEnabled: false
+    })
+
+    try {
+      const blocks = contentBlocks(prepared.content)
+      const notice = blocks.find(
+        (block) => block.type === 'text' && block.text.includes('"huge.png"')
+      )
+      if (notice?.type !== 'text') throw new Error('Expected an oversized-image notice.')
+      expect(notice.text).toContain('exceeds the image size or pixel processing limits')
+      expect(notice.text).toContain('too large to process')
+      expect(notice.text).not.toContain('damaged')
+      expect(blocks.filter((block) => block.type === 'image')).toHaveLength(1)
+      // A valid but oversized image is omitted, but the attachment chip stays healthy.
+      expect(prepared.unreadableUploads).toBeUndefined()
+    } finally {
+      prepared.close()
+    }
+  })
+
+  it('keeps the readable images when one attachment in the same message is corrupt', async () => {
+    const root = await createRoot()
+    // A headless-but-truncated PNG decodes its metadata and then fails inside sharp, which is the
+    // reported failure shape ("vipspng: libpng read error"), not an early header rejection.
+    const truncatedPng = imageBytes.subarray(0, 62)
+    const uploads = new UploadRepository(root)
+    const staged = await stageUploadFixtures(uploads, {
+      files: [
+        { name: 'q.jpg', mimeType: 'image/jpeg', content: imageBytes.toString('base64') },
+        {
+          name: 'p.png',
+          mimeType: 'image/png',
+          content: truncatedPng.toString('base64')
+        },
+        { name: 'r.png', mimeType: 'image/png', content: imageBytes.toString('base64') }
+      ]
+    })
+    const owner = new AcpPromptContentOwner({
+      uploadRepository: uploads,
+      fileReferenceResolver: createManagedFileReferenceResolver({ uploads })
+    })
+
+    const prepared = await owner.prepare({
+      appSessionId: 'target-session',
+      projectId: 'default-project',
+      text: 'Compare q.jpg, r.png, and p.png.',
+      historyImages: [],
+      historyUploads: [],
+      currentUploads: staged,
+      references: [],
+      codexSkillInputs: [],
+      skillImportEnabled: false
+    })
+
+    try {
+      const blocks = contentBlocks(prepared.content)
+      // The two readable images still reach the model.
+      expect(blocks.filter((block) => block.type === 'image')).toHaveLength(2)
+      const notices = blocks.filter(
+        (block) => block.type === 'text' && block.text.includes('could not be read')
+      )
+      expect(notices).toHaveLength(1)
+      const notice = notices[0]
+      if (notice?.type !== 'text') throw new Error('Expected an unreadable-image notice.')
+      expect(notice.text).toContain('"p.png"')
+      expect(notice.text).toContain('62 B')
+      expect(notice.text).not.toContain('"q.jpg"')
+      expect(notice.text).not.toContain('"r.png"')
+      expect(prepared.unreadableUploads).toEqual([{ id: staged[1]!.id }])
+      // The broken upload stays in the turn inputs for reference, but not as an image.
+      expect(prepared.turnInputs?.uploads.map((upload) => upload.name)).toEqual([
+        'q.jpg',
+        'p.png',
+        'r.png'
+      ])
+    } finally {
+      prepared.close()
+    }
+  })
 
   it('injects the send-time PDF page snapshot instead of a document-prefix preview', async () => {
     const root = await createRoot()

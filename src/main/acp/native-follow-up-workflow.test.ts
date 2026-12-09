@@ -688,6 +688,54 @@ describe('AcpNativeFollowUpWorkflow', () => {
     expect(close).toHaveBeenCalledOnce()
   })
 
+  it('marks unreadable follow-up uploads in the published message by exact version', async () => {
+    const broken = {
+      id: 'upload-p',
+      sessionId: 'app-1',
+      name: 'p.png',
+      originalName: 'p.png',
+      path: '/managed/p.png',
+      mimeType: 'image/png',
+      size: 47,
+      versionId: 'version-1',
+      versionNumber: 1
+    }
+    const healthy = {
+      id: 'upload-q',
+      sessionId: 'app-1',
+      name: 'q.jpg',
+      originalName: 'q.jpg',
+      path: '/managed/q.jpg',
+      mimeType: 'image/jpeg',
+      size: 2048,
+      versionId: 'version-2',
+      versionNumber: 1
+    }
+    const { workflow } = createWorkflow({
+      prepareFollowUp: async () => ({
+        prompt: [{ type: 'text' as const, text: 'see images' }],
+        uploads: [broken, healthy],
+        unreadableUploads: [
+          { id: 'upload-p', versionId: 'version-1' },
+          // Same logical upload at another Version is healthy and must not inherit the warning.
+          { id: 'upload-q', versionId: 'version-0' }
+        ]
+      })
+    })
+    await expect(
+      workflow.steerFollowUp({
+        sessionId: 'app-1',
+        text: 'see images',
+        attachments: [broken, healthy]
+      })
+    ).resolves.toMatchObject({ injected: true })
+    expect(published[0]?.uploads).toEqual([
+      expect.objectContaining({ id: 'upload-p', versionId: 'version-1', imageUnreadable: true }),
+      expect.objectContaining({ id: 'upload-q', versionId: 'version-2' })
+    ])
+    expect(published[0]?.uploads?.[1]).not.toHaveProperty('imageUnreadable')
+  })
+
   it('closes retained prepared resources during workflow teardown', async () => {
     const close = vi.fn()
     const { workflow } = createWorkflow({
@@ -1379,6 +1427,23 @@ describe('finalizeNativeFollowUpPreparedContent', () => {
         projectId: 'project-1'
       })
     )
+  })
+
+  it('carries unreadable uploads into finalized follow-up content', async () => {
+    await expect(
+      finalizeNativeFollowUpPreparedContent({
+        content: 'see image',
+        unreadableUploads: [{ id: 'upload-p', versionId: 'version-1' }],
+        projectId: 'project-1',
+        sessionId: 'app-1',
+        supportsImageInput: true,
+        historyImageCount: 0
+      })
+    ).resolves.toEqual({
+      prompt: [{ type: 'text', text: 'see image' }],
+      uploads: [],
+      unreadableUploads: [{ id: 'upload-p', versionId: 'version-1' }]
+    })
   })
 
   it('defers live-prompt notebook inputs until inject is confirmed', async () => {

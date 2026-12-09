@@ -2523,6 +2523,7 @@
     "Preview of {{name}}": "Aperçu de {{name}}",
     "Preview unavailable": "Aperçu indisponible",
     "Preview uploaded attachment {{name}}": "Aperçu de la pièce jointe téléversée {{name}}",
+    "Image could not be read": "L'image n'a pas pu être lue",
     "Preview {{name}}": "Aperçu {{name}}",
     "Preview {{title}}": "Aperçu {{title}}",
     "Preview — matches the list and picker.": "Aperçu : correspond à la liste et au sélecteur.",

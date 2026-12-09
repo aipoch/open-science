@@ -40,7 +40,8 @@ import {
 } from '../../shared/conversation-graph'
 import {
   MAIN_DURABLE_CONTINUATION_LIFECYCLE_CLIENT_ID,
-  MAIN_PERMISSION_WAIT_LIFECYCLE_CLIENT_ID
+  MAIN_PERMISSION_WAIT_LIFECYCLE_CLIENT_ID,
+  MAIN_RUNTIME_TRANSCRIPT_LIFECYCLE_CLIENT_ID
 } from '../../shared/lifecycle-events'
 import type { ShellRuntimeBinding } from '../../shared/notebook'
 import { latestTurnAnchor, type PersistedChatSession } from '../../shared/session-persistence'
@@ -522,6 +523,16 @@ const createAcpRuntime = ({
           mutateSession: (scope, mutate, options) =>
             sessionPersistenceCoordinator.mutateRuntimeSession(scope, mutate, options),
           finalizeArtifacts: finalizeRuntimeArtifacts,
+          publishSessionUpdated: (session) => {
+            try {
+              broadcastToRenderers('session:updated', {
+                session,
+                originClientId: MAIN_RUNTIME_TRANSCRIPT_LIFECYCLE_CLIENT_ID
+              })
+            } catch (error) {
+              log.warn('runtime attachment Session publication failed', errorLogFields(error))
+            }
+          },
           onTerminalCommitExhausted: (_scope, event, retry, waitForWriteRelease) =>
             sessionPersistenceCoordinator.recordRuntimeTerminalFailure?.(
               event,

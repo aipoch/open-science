@@ -863,6 +863,8 @@ const composeAcpRuntimePromptOwners = (
     recordAdmittedPrompt: (request) => base.handoffContinuity.recordAdmittedPrompt(request),
     ...(options.runtimeSessions
       ? {
+          markPromptUploadsUnreadable: (input) =>
+            options.runtimeSessions!.markPromptUploadsUnreadable(input),
           beginRuntimeSessionTurn: async (
             request,
             executionId,

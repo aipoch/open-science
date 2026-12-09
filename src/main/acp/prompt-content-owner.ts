@@ -22,6 +22,7 @@ import {
   createUploadVersionReference,
   imageAttachmentMimeType,
   PENDING_UPLOAD_SESSION_ID,
+  uploadIdentityKey,
   type UploadedAttachment
 } from '../../shared/uploads'
 import {
@@ -47,6 +48,8 @@ import {
   buildDeferredMediaNotice,
   buildLocalFileAttachmentNotice,
   buildOversizedAttachmentNotice,
+  buildOversizedImageNotice,
+  buildUnreadableImageNotice,
   isDatasetAttachment,
   isTabularAttachment,
   isTextLikeAttachment,
@@ -111,6 +114,9 @@ type PreparedAcpPromptContent = {
   commitImageBudget?: () => void
   uploadReferences?: UploadedAttachment[]
   imageSources?: ReadonlyArray<VisionEvidenceSource | undefined>
+  // Uploads whose image bytes could not be decoded. The runtime marks these exact Message
+  // attachments (logical file and immutable Version) so the user sees which file to replace.
+  unreadableUploads?: ReadonlyArray<Readonly<{ id: string; versionId?: string }>>
   turnInputs?: AcpPromptTurnInputs
   close: () => void
 }
@@ -289,6 +295,7 @@ class AcpPromptContentOwner {
     const resolvedReferences: FileReference[] = []
     let historyImageCount = 0
     const imageSources: Array<VisionEvidenceSource | undefined> = []
+    const unreadableUploads = new Map<string, { id: string; versionId?: string }>()
 
     let content: string | ContentBlock[]
     if (
@@ -435,6 +442,13 @@ class AcpPromptContentOwner {
           })
           if (!resolved) continue
 
+          if (resolved.unreadableImage && index >= input.historyUploads.length) {
+            const identity = uploadIdentityKey(resolved.attachment)
+            unreadableUploads.set(identity, {
+              id: resolved.attachment.id,
+              ...(resolved.attachment.versionId ? { versionId: resolved.attachment.versionId } : {})
+            })
+          }
           promptUploads[index] = resolved.attachment
           const versionId = resolved.attachment.versionId
           const source = versionId
@@ -461,7 +475,11 @@ class AcpPromptContentOwner {
             }
             if (
               input.uploadReferencesOnly &&
-              !(block.type === 'text' && block.text.includes('<attached_skill_package>'))
+              !(
+                block.type === 'text' &&
+                (block.text.includes('<attached_skill_package>') ||
+                  block.text.includes('<omitted_image>'))
+              )
             )
               continue
             const previousImageCount = imageSources.length
@@ -529,6 +547,7 @@ class AcpPromptContentOwner {
         ? { uploadReferences: promptUploads }
         : {}),
       ...(imageSources.length > 0 ? { imageSources } : {}),
+      ...(unreadableUploads.size > 0 ? { unreadableUploads: [...unreadableUploads.values()] } : {}),
       ...(hasTurnInputs
         ? {
             turnInputs: {
@@ -671,8 +690,9 @@ class AcpPromptContentOwner {
     fileTextBudget: PromptFileTextBudget,
     snapshots: TurnResourceSnapshotStore,
     nativeImage = false
-  ): Promise<{ attachment: UploadedAttachment; blocks: ContentBlock[] }> {
+  ): Promise<{ attachment: UploadedAttachment; blocks: ContentBlock[]; unreadableImage?: true }> {
     if (!this.options.uploadRepository) throw new Error('Upload storage is not configured.')
+    let unreadableImage = false
 
     if (this.options.managedFileVersions) {
       const identity = {
@@ -685,7 +705,11 @@ class AcpPromptContentOwner {
           ? await this.options.managedFileVersions.openVersion(identity, attachment.versionId)
           : await this.options.managedFileVersions.openLatest(identity)
 
-      let prepared: { attachment: UploadedAttachment; blocks: ContentBlock[] }
+      let prepared: {
+        attachment: UploadedAttachment
+        blocks: ContentBlock[]
+        unreadableImage?: true
+      }
       try {
         const exactAttachment: UploadedAttachment = {
           id: lease.logicalFile.id,
@@ -754,8 +778,15 @@ class AcpPromptContentOwner {
             },
             fileTextBudget,
             isHistoryUpload,
-            isHistoryUpload ? 'history-upload' : 'current-upload'
-          )
+            isHistoryUpload ? 'history-upload' : 'current-upload',
+            undefined,
+            undefined,
+            undefined,
+            () => {
+              unreadableImage = true
+            }
+          ),
+          ...(unreadableImage ? { unreadableImage: true as const } : {})
         }
       } catch (error) {
         await lease.close().catch(() => undefined)
@@ -805,8 +836,15 @@ class AcpPromptContentOwner {
         },
         fileTextBudget,
         isHistoryUpload,
-        isHistoryUpload ? 'history-upload' : 'current-upload'
-      )
+        isHistoryUpload ? 'history-upload' : 'current-upload',
+        undefined,
+        undefined,
+        undefined,
+        () => {
+          unreadableImage = true
+        }
+      ),
+      ...(unreadableImage ? { unreadableImage: true as const } : {})
     }
   }
 
@@ -950,7 +988,8 @@ class AcpPromptContentOwner {
     source: PromptFileSource,
     pdfReadingPosition?: PdfReadingPosition,
     linkedPdfContext?: LinkedPdfContext,
-    pdfPreparationScope?: Extract<PdfPreparationScope, 'full-document'>
+    pdfPreparationScope?: Extract<PdfPreparationScope, 'full-document'>,
+    onUnreadableImage?: () => void
   ): Promise<ContentBlock[]> {
     const { absolutePath, uri, skillImportUri, name, mimeType, size, allowSkillImportReference } =
       descriptor
@@ -983,6 +1022,13 @@ class AcpPromptContentOwner {
         JSON.stringify({ name, uri, mimeType, size }),
         '</attached_local_file>'
       ].join('\n')
+    })
+    // The upload-reference filter must keep an omitted-image explanation while still dropping
+    // ordinary attachment blocks. The tag is internal framing for that filter; the Agent reads
+    // the notice inside it.
+    const omittedImageNotice = (notice: string): ContentBlock => ({
+      type: 'text',
+      text: ['<omitted_image>', notice, '</omitted_image>'].join('\n')
     })
 
     const normalizedName = name.toLowerCase()
@@ -1041,35 +1087,48 @@ class AcpPromptContentOwner {
         }
         if (input.imageCompatibilityRelay) return [resourceLink]
         return [
-          {
-            type: 'text',
-            text: buildDeferredMediaNotice({ name, size, kind: 'image' })
-          },
+          omittedImageNotice(buildDeferredMediaNotice({ name, size, kind: 'image' })),
           resourceLink
         ]
       }
-      const { data, mimeType: outMimeType } = await buildImageContentData(
-        absolutePath,
-        imageMimeType,
-        size,
-        descriptor.trustedLease ? () => this.readPromptFileBytes(descriptor) : undefined
-      ).catch((error: unknown) => {
-        if (
-          error instanceof ImageContentError &&
-          error.code === 'IMAGE_PROCESSING_FAILED' &&
-          error.sourceBytes === 0
-        ) {
-          const recovery = isHistoryUpload
-            ? 'Start a new conversation and upload a non-empty image.'
-            : 'Remove this attachment or select a non-empty image.'
-          throw new ImageContentError(
-            error.code,
-            `Image "${name}" is empty (0 bytes). ${recovery}`,
-            { sourceBytes: 0, limitBytes: error.limitBytes, cause: error }
+      let imageData: { data: string; mimeType: string }
+      try {
+        imageData = await buildImageContentData(
+          absolutePath,
+          imageMimeType,
+          size,
+          descriptor.trustedLease ? () => this.readPromptFileBytes(descriptor) : undefined
+        )
+      } catch (error) {
+        // One image must not discard the rest of the turn. Separate a genuinely unreadable file
+        // from a valid image that merely exceeds a safety limit: the former gets a durable warning
+        // marker and a damaged/empty notice, the latter only a "too large" notice.
+        if (!(error instanceof ImageContentError)) throw error
+        const unreadable =
+          error.code === 'IMAGE_DECODE_FAILED' || error.code === 'IMAGE_PROCESSING_FAILED'
+        const tooLarge =
+          error.code === 'IMAGE_PIXEL_LIMIT_EXCEEDED' ||
+          error.code === 'IMAGE_PAYLOAD_TOO_LARGE' ||
+          error.code === 'IMAGE_SOURCE_TOO_LARGE'
+        if (!unreadable && !tooLarge) throw error
+        const omittedBytes = error.sourceBytes ?? size ?? 0
+        log.warn('image attachment omitted from prompt; continuing without it', {
+          name,
+          size: omittedBytes,
+          source,
+          code: error.code,
+          ...errorLogFields(error)
+        })
+        if (unreadable) onUnreadableImage?.()
+        return [
+          omittedImageNotice(
+            unreadable
+              ? buildUnreadableImageNotice({ name, size: omittedBytes })
+              : buildOversizedImageNotice({ name, size: omittedBytes })
           )
-        }
-        throw error
-      })
+        ]
+      }
+      const { data, mimeType: outMimeType } = imageData
 
       // Preserve the early charge on existing image paths. Native upload admission charges only
       // after the exact lease has closed and the image fits the request.

@@ -3,7 +3,9 @@ import { describe, expect, it } from 'vitest'
 import {
   createUploadVersionReference,
   formatUploadSizeLimit,
+  toPersistedUploadedAttachment,
   uploadApplicationCommandContracts,
+  uploadedAttachmentSchema,
   parseUploadVersionReference
 } from './uploads'
 
@@ -38,6 +40,33 @@ describe('upload Version references', () => {
     expect(parseUploadVersionReference('upload-version:version-legacy')).toEqual({
       versionId: 'version-legacy'
     })
+  })
+})
+
+describe('unreadable image marker', () => {
+  const attachment = {
+    id: 'upload-1',
+    sessionId: 'session-1',
+    name: 'p.png',
+    originalName: 'p.png',
+    path: 'uploads/p.png',
+    mimeType: 'image/png',
+    size: 47,
+    versionId: 'version-1',
+    versionNumber: 1,
+    checksum: 'a'.repeat(64)
+  }
+
+  it('rejects a renderer-supplied marker at the upload IPC boundary', () => {
+    const marked = { ...attachment, imageUnreadable: true as const }
+
+    expect(() => uploadedAttachmentSchema.parse(marked)).toThrow()
+    expect(toPersistedUploadedAttachment(marked)).not.toHaveProperty('imageUnreadable')
+  })
+
+  it('stays absent unless prompt preparation proved the image unreadable', () => {
+    expect(uploadedAttachmentSchema.parse(attachment)).not.toHaveProperty('imageUnreadable')
+    expect(toPersistedUploadedAttachment(attachment)).not.toHaveProperty('imageUnreadable')
   })
 })
 

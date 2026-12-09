@@ -111,6 +111,8 @@ export type UploadedAttachment = {
   createdAt?: string
 }
 
+// Upload IPC/finalization contract. The durable unreadable-image marker is deliberately absent:
+// only Main prompt preparation may prove that an image cannot be decoded and set it on a Message.
 const uploadedAttachmentSchema = z
   .object({
     draftReceipt: z.string().optional(),
@@ -146,7 +148,15 @@ export type PersistedUploadedAttachment = {
   // every newly written Session JSON remains path-free and uses sha256 as its checksum name.
   path?: string
   checksum?: string
+  // Durable proof that prompt preparation could not decode this image. It survives reload so the
+  // message bubble can keep warning the user to replace the file.
+  imageUnreadable?: true
 }
+
+// A prepared prompt upload and a Message attachment are the same file only when both the logical
+// upload id and the immutable content version match. A newer Version must never inherit a warning.
+export const uploadIdentityKey = (upload: Readonly<{ id: string; versionId?: string }>): string =>
+  `${upload.id}\u0000${upload.versionId ?? ''}`
 
 export const toPersistedUploadedAttachment = (
   attachment: UploadedAttachment

@@ -2459,6 +2459,7 @@
     "Preview of {{name}}": "{{name}} 미리보기",
     "Preview unavailable": "미리보기를 사용할 수 없음",
     "Preview uploaded attachment {{name}}": "업로드한 첨부 파일 {{name}} 미리보기",
+    "Image could not be read": "이미지를 읽을 수 없습니다",
     "Preview {{name}}": "{{name}} 미리보기",
     "Preview {{title}}": "{{title}} 미리보기",
     "Preview — matches the list and picker.": "미리보기 — 목록 및 선택기와 일치합니다.",

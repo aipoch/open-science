@@ -2523,6 +2523,7 @@
     "Preview of {{name}}": "Vista previa de {{name}}",
     "Preview unavailable": "Vista previa no disponible",
     "Preview uploaded attachment {{name}}": "Vista previa del archivo adjunto cargado {{name}}",
+    "Image could not be read": "No se pudo leer la imagen",
     "Preview {{name}}": "Vista previa {{name}}",
     "Preview {{title}}": "Vista previa {{title}}",
     "Preview — matches the list and picker.": "Vista previa: coincide con la lista y el selector.",

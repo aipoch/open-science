@@ -167,6 +167,8 @@ const createHarness = (
     preflightPlan?: AcpPromptTurnWorkflowOptions['plan']['preflight']
     preemptCompaction?: AcpPromptTurnWorkflowOptions['finalization']['preemptCompaction']
     prepare?: AcpPromptTurnWorkflowOptions['preparation']['prepare']
+    markPromptUploadsUnreadable?: AcpPromptTurnWorkflowOptions['markPromptUploadsUnreadable']
+    unreadableUploads?: ReadonlyArray<Readonly<{ id: string; versionId?: string }>>
     providerReconnectPending?: () => boolean
     resolveComputeExecutionTargetIds?: (sessionId: string) => readonly string[]
     skillRuntimeAllowlist?: readonly string[]
@@ -260,6 +262,7 @@ const createHarness = (
     content: 'provider content',
     skillActivityInputs: [{ name: 'Research', path: '/skills/research/SKILL.md' }],
     ...(input.skillRuntimeAllowlist ? { skillRuntimeAllowlist: input.skillRuntimeAllowlist } : {}),
+    ...(input.unreadableUploads ? { unreadableUploads: input.unreadableUploads } : {}),
     transferContextTurn: vi.fn(() => context),
     close: vi.fn()
   } satisfies ReadyPreparedPromptHandle
@@ -388,6 +391,7 @@ const createHarness = (
     resumeAfterReload,
     recordAdmittedPrompt: vi.fn(() => journal.push('handoff')),
     beginRuntimeSessionTurn: input.beginRuntimeSessionTurn,
+    markPromptUploadsUnreadable: input.markPromptUploadsUnreadable,
     onPromptStarted: vi.fn(() => {
       journal.push('start')
       input.onPromptStarted?.()
@@ -455,6 +459,28 @@ it('publishes both the automatic Skill selection and main prompt Team receipts',
     expect.objectContaining({ teamTurnBilling: { recordRefs: [selectorRef, mainRef] } }),
     expect.objectContaining({ kind: 'stopped' })
   )
+})
+
+it('records unreadable uploads without failing the turn when the marker write fails', async () => {
+  const markPromptUploadsUnreadable = vi.fn(async () => {
+    throw new Error('Session storage is unavailable.')
+  })
+  const harness = createHarness({
+    unreadableUploads: [{ id: 'upload-1', versionId: 'version-1' }, { id: 'upload-2' }],
+    markPromptUploadsUnreadable
+  })
+
+  await expect(harness.workflow.run(request(), { kind: 'user' })).resolves.toMatchObject({
+    stopReason: 'end_turn'
+  })
+
+  expect(markPromptUploadsUnreadable).toHaveBeenCalledWith({
+    projectId: 'project-1',
+    sessionId: 's1',
+    promptMessageId: 'message-1',
+    uploads: [{ id: 'upload-1', versionId: 'version-1' }, { id: 'upload-2' }]
+  })
+  expect(harness.executor).toHaveBeenCalledOnce()
 })
 
 describe('Task Run tracing authority', () => {
