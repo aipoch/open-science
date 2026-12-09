@@ -592,6 +592,7 @@ const useWorkspaceComposerController = ({
   }, [])
 
   const uploadController = useWorkspaceComposerUploadController({
+    attachmentTarget: activeSession,
     initialDraft,
     activeDraftKeyRef,
     docRef,

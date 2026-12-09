@@ -240,6 +240,7 @@ describe('Session package desktop composition baseline', () => {
         publish.mock.calls.filter(([channel]) => channel !== 'sessions:package-operation-changed')
       ).toEqual([
         ...(projectCreated ? [['project:created', project]] : []),
+        ['project-files:changed', { projectId: identity.projectId, sources: [], kind: 'upsert' }],
         ['session:created', { session, originClientId: origin ?? 'session-package-import' }]
       ])
       expect(releaseImport).toHaveBeenCalledTimes(projectCreated ? 0 : 1)

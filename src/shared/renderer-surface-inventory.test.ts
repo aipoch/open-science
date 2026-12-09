@@ -54,6 +54,8 @@ const GENERATED_SOURCE_OMISSIONS = [
   'acp.continueNotebookExecution',
   'update.openProcessManager',
   'researchVideo.onActivityChanged',
+  'packageAttachments.expandDroppedPaths',
+  'packageAttachments.cancelDroppedPaths',
   'packagePresentation.getState',
   'packagePresentation.onStateChanged',
   'packagePresentation.cancelTransfer',
@@ -195,6 +197,7 @@ const WEB_UNAVAILABLE_CHANNELS = [
 ] as const
 
 const REMOTE_LOCAL_ONLY_CHANNELS: GroupedInventory = {
+  caseAttachments: ['close', 'open', 'progress', 'read'],
   connectors: ['credential-replay-pending', 'credential-respond'],
   specialist: [
     'cancel-handoff',

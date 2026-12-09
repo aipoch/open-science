@@ -28,6 +28,7 @@ export const NOTEBOOK_INPUTS_DIR = 'inputs'
 export const MAX_NOTEBOOK_INPUT_FILENAME_BYTES = 255
 export const NOTEBOOK_INPUT_DIGEST_LENGTH = 64
 export const NOTEBOOK_RUN_FILE = 'run.json'
+export const NOTEBOOK_RUN_CONNECTOR_ATTEMPT_LIMIT = 256
 // Execution authorization canonicalizes omitted control/shell deadlines to the same defaults used
 // by the MCP schema and process owner. These are runtime constants, not persisted schema fields.
 export const NOTEBOOK_REPL_DEFAULT_TIMEOUT_MS = 30 * 60 * 1_000 + 15_000
@@ -455,6 +456,9 @@ export type NotebookRunRecord = {
   kernelDispatched?: boolean
   // False proves no user source began execution; absent evidence remains conservative.
   executionStarted?: boolean
+  // Distinct connector catalog IDs resolved by the host during this REPL Run, including failures.
+  // Keep arguments, tool results and errors out of this resource evidence.
+  connectorAttempts?: readonly string[]
   // Sticky for the kernel epoch: every later Python run retains the complete loaded-helper set,
   // even when that cell omitted helperModules.
   helperModules?: NotebookHelperModuleEvidence[]

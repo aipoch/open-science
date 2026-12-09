@@ -10,6 +10,7 @@ import {
 type ExtensionPreservingFileNameProps = {
   name: string
   className?: string
+  keepEnding?: boolean
   // Retained for existing card callers; both densities follow the same width-based rule.
   compact?: boolean
 }
@@ -23,7 +24,8 @@ type MeasuredName = {
 // All file-name surfaces share a measured prefix / ellipsis / suffix / extension layout.
 const ExtensionPreservingFileName = ({
   name,
-  className
+  className,
+  keepEnding
 }: ExtensionPreservingFileNameProps): React.JSX.Element => {
   const rootRef = useRef<HTMLSpanElement>(null)
   const [measured, setMeasured] = useState<MeasuredName>()
@@ -68,7 +70,7 @@ const ExtensionPreservingFileName = ({
       const fitWidth = Math.min(width, naturalWidth)
       if (naturalWidth <= 0 || fittedWidth === fitWidth) return
       fittedWidth = fitWidth
-      const parts = getExtensionPreservingFileNameParts(name, { width, measure })
+      const parts = getExtensionPreservingFileNameParts(name, { width, measure, keepEnding })
       setMeasured((previous) =>
         previous?.name === name &&
         previous.naturalWidth === naturalWidth &&
@@ -98,7 +100,7 @@ const ExtensionPreservingFileName = ({
       observer.disconnect()
       fonts?.removeEventListener('loadingdone', onFontLoaded)
     }
-  }, [name, className])
+  }, [name, className, keepEnding])
 
   const current = measured?.name === name ? measured : undefined
   const { head, tail, extension, isAbbreviated } =

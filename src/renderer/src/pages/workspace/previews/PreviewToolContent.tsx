@@ -329,6 +329,27 @@ export const PreviewToolContent = ({
       useNavigationStore.getState().openSchedule(activeProjectId)
   }, [activeProjectId, isActive, item.id, item.toolKind])
 
+  if (item.toolKind === 'package-resource' && item.packageResource) {
+    const { kind, id, name } = item.packageResource
+    const kinds = { skill: t('Skill'), connector: t('Connector'), specialist: t('Specialist') }
+    return (
+      <dl className="size-full space-y-3 overflow-auto p-4 text-sm">
+        <div>
+          <dt className="text-muted-foreground">{t('Name')}</dt>
+          <dd className="break-words">{name}</dd>
+        </div>
+        <div>
+          <dt className="text-muted-foreground">{t('Type')}</dt>
+          <dd>{kinds[kind]}</dd>
+        </div>
+        <div>
+          <dt className="text-muted-foreground">{t('Resource ID')}</dt>
+          <dd className="font-mono break-all">{id}</dd>
+        </div>
+      </dl>
+    )
+  }
+
   if (item.toolKind === 'replay')
     return (
       <Suspense
@@ -384,7 +405,7 @@ export const PreviewToolContent = ({
           <MarketplacePreview
             key={activeProjectId ?? 'no-active-project'}
             embedded
-            skillDetailRequest={item.skillDetailRequest}
+            resourceDetailRequest={item.resourceDetailRequest}
             previewScope={workbenchPreviewGuardScope(activeProjectId, item.id)}
           />
         </div>

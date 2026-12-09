@@ -29,6 +29,7 @@ import { previewCloseGuards } from './preview-close-guard'
 import { create } from 'zustand'
 
 import type { NotebookSessionReference } from '../../../shared/notebook'
+import { packageAttachmentPreviewPath } from '../../../shared/package-attachment'
 import type { UploadedAttachment } from '../../../shared/uploads'
 import { getUploadedAttachmentPath } from '../../../shared/uploads'
 import type { PdfReadingPosition } from '../../../shared/session-persistence'
@@ -253,9 +254,13 @@ const upsertPreviewItem = (
 
 // Rebuilds a project's live slice from its persisted durable subset, repairing a dangling active tab.
 const restoredToSlice = (restored: RestoredPreviewSlice, projectId: string): PreviewSlice => {
-  const items = (restored.items ?? []).map((item) =>
-    createStoredPreviewItem(withProjectScope(item, projectId))
-  )
+  const items = (restored.items ?? []).map((item) => {
+    if (item.type === 'file' && item.source === 'packageAttachment' && !item.path.includes(':')) {
+      const digest = /:([a-f0-9]{64})$/.exec(item.id)?.[1]
+      if (digest) item = { ...item, path: packageAttachmentPreviewPath(item.path, digest) }
+    }
+    return createStoredPreviewItem(withProjectScope(item, projectId))
+  })
   const activeItemId = items.some((item) => item.id === restored.activeItemId)
     ? restored.activeItemId
     : items[0]?.id
@@ -411,13 +416,15 @@ const createProjectLibraryPreviewItem = (
   ...(libraryScopeRequest ? { libraryScopeRequest } : {})
 })
 
-const createProjectMarketplacePreviewItem = (skillId?: string): PreviewToolItem => ({
+const createProjectMarketplacePreviewItem = (
+  resourceDetailRequest?: PreviewToolItem['resourceDetailRequest']
+): PreviewToolItem => ({
   id: PROJECT_MARKETPLACE_PREVIEW_ID,
   sessionId: '__project_marketplace__',
   type: 'tool',
   toolKind: 'marketplace',
   title: 'Resource center',
-  ...(skillId ? { skillDetailRequest: { skillId } } : {})
+  ...(resourceDetailRequest ? { resourceDetailRequest } : {})
 })
 
 export const createProjectSchedulePreviewItem = (): PreviewToolItem => ({

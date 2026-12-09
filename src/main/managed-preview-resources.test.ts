@@ -1090,6 +1090,37 @@ describe('ManagedPreviewResources', () => {
     expect(tail.data).toHaveLength(1)
   })
 
+  it('uses stored package attachment MIME metadata even when the renderer suggests a different type', async () => {
+    const content = Buffer.from('Plain attachment data')
+    const resolvePath = vi.fn().mockRejectedValue(new Error('The package lease must be used.'))
+    const close = vi.fn().mockResolvedValue(undefined)
+    const resources = new ManagedPreviewResources({
+      resolvePath,
+      openPackageAttachment: vi.fn().mockResolvedValue({
+        path: '/managed/extensionless',
+        size: content.length,
+        versionToken: 1,
+        snapshot: { dev: 1n, ino: 2n, size: BigInt(content.length), mtimeNs: 3n },
+        mimeType: 'text/plain',
+        read: vi.fn(),
+        readRange: async (start: number, end: number) => content.subarray(start, end),
+        verifyUnchanged: async () => {},
+        close
+      })
+    })
+    const resource = await resources.acquire(17, {
+      source: 'packageAttachment',
+      projectId: 'project',
+      sessionId: 'session',
+      path: `att_note:${'a'.repeat(64)}`,
+      mimeType: 'text/html'
+    })
+    expect(resource.mimeType).toBe('text/plain')
+    expect(resolvePath).not.toHaveBeenCalled()
+    resources.release(17, { resourceId: resource.id })
+    expect(close).toHaveBeenCalledOnce()
+  })
+
   it('normalizes trusted MIME metadata for files without an extension', async () => {
     const filePath = await createFile(Buffer.from('<script></script>'), 'generated-report')
     const resources = new ManagedPreviewResources({

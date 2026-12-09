@@ -1,4 +1,5 @@
 import type { DictationOwner } from '../dictation/owner'
+import { createPackageAttachmentCommands } from '../session-package/package-attachment-commands'
 import { sessionMetadataReceipt } from '../../shared/session-persistence'
 import type { ImageTaskOwner } from '../image-model/tasks'
 import { hasCallerAuthority } from '../caller-context'
@@ -115,6 +116,7 @@ export function composeCommandDependencies({
   artifactSurfaces,
   sessionPackageSurfaces,
   teamCases,
+  caseAttachments,
   reviewerCommandOwner,
   listAppIconPreviews
 }: {
@@ -130,6 +132,7 @@ export function composeCommandDependencies({
   runtimeRef: { current: ReturnType<typeof createAcpRuntime> | undefined }
   sessionFoundation: Awaited<ReturnType<typeof composeSessionFoundation>>
   sessionPackages: Awaited<ReturnType<typeof composeSessionPackages>>
+  caseAttachments?: import('../session-package/case-attachments').CaseAttachmentPreviews
   teamCases?: Pick<TeamCaseService, 'listCases' | 'getCase' | 'importCase' | 'cancelImport'>
   managedFiles: ReturnType<typeof composeManagedFiles>
   schedules: ScheduleManagement
@@ -303,6 +306,7 @@ export function composeCommandDependencies({
     },
     dataContent: {
       useCaseCatalog,
+      caseAttachments,
       teamCases: teamCases ?? {
         listCases: async () => ({ ok: false, errorCode: 'unconfigured' }),
         getCase: async () => ({ ok: false, errorCode: 'unconfigured' }),
@@ -445,6 +449,12 @@ export function composeCommandDependencies({
           ),
         delete: (request) => sessionPackages.previewStateRepository.delete(request.projectId)
       },
+      packageAttachments: createPackageAttachmentCommands(
+        sessionPackageSurfaces,
+        projectLifecycle.uploadCommandOwner,
+        (projectId) =>
+          broadcastToRenderers('project-files:changed', { projectId, sources: [], kind: 'delete' })
+      ),
       projectFiles: projectLifecycle.projectFilesHandlers,
       projects: projectLifecycle.projectHandlers,
       sessions: {

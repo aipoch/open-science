@@ -319,7 +319,9 @@ it('opens a Skill reference in the project pane without changing the draft or co
   expect(usePreviewWorkbenchStore.getState()).toMatchObject({
     panelState: 'open',
     activeItemId: 'tool:project:marketplace',
-    items: [expect.objectContaining({ skillDetailRequest: { skillId: 'lit' } })]
+    items: [
+      expect.objectContaining({ resourceDetailRequest: { resource: 'skills', skillId: 'lit' } })
+    ]
   })
   expect(domToDoc(editor())).toEqual(doc)
   expect(onDocChange).not.toHaveBeenCalled()

@@ -68,6 +68,8 @@ export type OfficePreviewOpenRequest = OfficePreviewPresentation &
         | { source: 'notebook-input' }
         | { source: 'literature' }
         | { source: 'local' }
+        | { source: 'caseAttachment' }
+        | { source: 'packageAttachment'; projectId?: string; sessionId?: string }
         | { source: 'staged-edit' }
       ))
   )
@@ -75,11 +77,19 @@ export type OfficePreviewOpenRequest = OfficePreviewPresentation &
 export const getOfficeManagedPreviewRequest = (
   request: OfficePreviewOpenRequest
 ): AcquireManagedPreviewRequest => {
+  if (request.source === 'packageAttachment')
+    return {
+      source: request.source,
+      path: request.path,
+      projectId: request.projectId,
+      sessionId: request.sessionId
+    }
   if (
     request.source === 'compute-output' ||
     request.source === 'notebook-input' ||
     request.source === 'literature' ||
     request.source === 'local' ||
+    request.source === 'caseAttachment' ||
     request.source === 'staged-edit'
   ) {
     return { source: request.source, path: request.path }
@@ -251,7 +261,13 @@ export const isOfficePreviewOpenRequest = (value: unknown): value is OfficePrevi
     request.source === 'notebook-input' ||
     request.source === 'literature' ||
     request.source === 'local' ||
-    request.source === 'staged-edit'
+    (request.source === 'caseAttachment' &&
+      request.projectId === undefined &&
+      request.sessionId === undefined) ||
+    request.source === 'staged-edit' ||
+    (request.source === 'packageAttachment' &&
+      isNonEmptyString(request.projectId) &&
+      isNonEmptyString(request.sessionId))
       ? isNonEmptyString(request.path)
       : (request.source === 'artifact' || request.source === 'upload') &&
         isNonEmptyString(request.projectId) &&

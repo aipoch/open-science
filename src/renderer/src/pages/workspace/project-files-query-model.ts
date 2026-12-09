@@ -1,3 +1,4 @@
+import { usePackageAttachments } from '@/lib/package-attachments/use-package-attachments'
 import {
   useCallback,
   useEffect,
@@ -106,11 +107,12 @@ type ProjectFilesFilterOption = {
   id: string
   label: string
   count: number
-  kind: 'all' | 'uploads' | 'session'
+  kind: 'all' | 'uploads' | 'session' | 'packageAttachments'
   originSession?: ProjectFileOriginSession
 }
 
 type ProjectFilesQueryModel = {
+  packageAttachments: ReturnType<typeof usePackageAttachments>
   indexes: Record<'catalogIndex' | 'index' | 'sessionOptionsIndex', ProjectFilesIndexState>
   filter: {
     effectiveFilterId: string
@@ -325,6 +327,8 @@ const useProjectFilesQueryModel = (activeProjectId: string | undefined): Project
     },
     [getSessionTitle, t]
   )
+  const packageAttachments = usePackageAttachments(activeProjectId)
+  const attachmentCount = packageAttachments.groups.reduce((n, g) => n + g.index.files.length, 0)
   const filterOptions = useMemo<ProjectFilesFilterOption[]>(() => {
     const options: ProjectFilesFilterOption[] = [
       {
@@ -338,6 +342,12 @@ const useProjectFilesQueryModel = (activeProjectId: string | undefined): Project
         label: t('Your uploads'),
         count: catalogIndex.overview.uploadCount,
         kind: 'uploads'
+      },
+      {
+        id: 'package-attachments',
+        label: t('Science package attachments'),
+        count: attachmentCount,
+        kind: 'packageAttachments'
       },
       ...filterGroupItems.filter(isVisibleArtifactGroup).map((group) => ({
         id: `session:${group.sessionId}`,
@@ -375,6 +385,7 @@ const useProjectFilesQueryModel = (activeProjectId: string | undefined): Project
     catalogIndex.artifactsBySession,
     catalogIndex.overview,
     filterGroupItems,
+    attachmentCount,
     archivedSessionIdSet,
     isVisibleArtifactGroup,
     selectedSessionFallback,
@@ -486,7 +497,7 @@ const useProjectFilesQueryModel = (activeProjectId: string | undefined): Project
   // Search follows the selected collection but leaves catalog cursors mounted, so clearing the query
   // restores the previous grouped view without rebuilding its loaded pages.
   const searchIndex = useProjectFilesIndex(
-    isSearchActive ? activeProjectId : undefined,
+    isSearchActive && effectiveFilterId !== 'package-attachments' ? activeProjectId : undefined,
     undefined,
     isSearchActive ? { filenameContains: debouncedSearchQuery } : undefined,
     searchScope,
@@ -526,9 +537,25 @@ const useProjectFilesQueryModel = (activeProjectId: string | undefined): Project
       selectedFilterOption.originSession
     ]
   )
+  const attachmentQuery = searchQuery.trim().toLowerCase()
+  const visibleAttachmentGroups = useMemo(
+    () =>
+      effectiveFilterId === 'package-attachments' && attachmentQuery
+        ? packageAttachments.groups.map((group) => ({
+            ...group,
+            index: {
+              ...group.index,
+              files: group.index.files.filter((file) =>
+                file.originalName.toLowerCase().includes(attachmentQuery)
+              )
+            }
+          }))
+        : packageAttachments.groups,
+    [attachmentQuery, effectiveFilterId, packageAttachments.groups]
+  )
   // Catalog counts remain authoritative even when a collapsed section has not loaded its file page.
   // Search counts come from the scoped search index because they describe matches, not the catalog.
-  const visibleFileCount = isSearchActive
+  const indexedFileCount = isSearchActive
     ? isAllFilter
       ? index.overview.totalCount
       : isUploadsFilter
@@ -629,6 +656,7 @@ const useProjectFilesQueryModel = (activeProjectId: string | undefined): Project
     (index.uploads.totalCount > 0 || Boolean(index.uploads.error))
 
   return {
+    packageAttachments: { ...packageAttachments, groups: visibleAttachmentGroups },
     indexes: { catalogIndex, index, sessionOptionsIndex },
     filter: {
       effectiveFilterId,
@@ -658,7 +686,10 @@ const useProjectFilesQueryModel = (activeProjectId: string | undefined): Project
       showsUploadsSection,
       visibleArtifactFiles,
       visibleArtifactGroups,
-      visibleFileCount,
+      visibleFileCount:
+        effectiveFilterId === 'package-attachments'
+          ? visibleAttachmentGroups.reduce((count, group) => count + group.index.files.length, 0)
+          : indexedFileCount,
       visibleUploadFiles
     }
   }

@@ -3,7 +3,7 @@ import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { deflateRawSync } from 'node:zlib'
 
-import { describe, expect, it } from 'vitest'
+import { describe, expect, it, vi } from 'vitest'
 
 import {
   inspectOuterArchive,
@@ -11,6 +11,7 @@ import {
   isImportableSkillArchivePath
 } from './skill-archive-sniffer'
 import { UserSkillRepository } from './user-skill-repository'
+import { InvalidSkillZipError } from './zip-extract'
 
 type ZipInput = { path: string; content: Buffer; method?: number }
 
@@ -82,12 +83,20 @@ const inspect = async (archive: Buffer): Promise<boolean> => {
   }
 }
 
-const expectMatchesPreview = async (archive: Buffer, expected: boolean): Promise<void> => {
+const expectMatchesPreview = async (
+  archive: Buffer,
+  expected: boolean | 'invalid'
+): Promise<void> => {
   const storage = await mkdtemp(join(tmpdir(), 'skill-archive-preview-'))
   try {
-    const preview = await new UserSkillRepository(storage).previewZip(archive)
-    await expect(inspect(archive)).resolves.toBe(expected)
-    expect(preview.previews.length > 0).toBe(expected)
+    const detected = await inspect(archive)
+    const preview = new UserSkillRepository(storage).previewZip(archive)
+    if (expected === 'invalid') {
+      await expect(preview).rejects.toThrow(InvalidSkillZipError)
+    } else {
+      expect((await preview).previews.length > 0).toBe(expected)
+    }
+    expect(detected).toBe(expected === true)
   } finally {
     await rm(storage, { recursive: true, force: true })
   }
@@ -165,6 +174,25 @@ describe('isImportableSkillArchivePath', () => {
     await expectMatchesPreview(archive, true)
   })
 
+  it('rejects a Skill with an unsafe path even when it looks like metadata', async () => {
+    const archive = buildZip([
+      { path: 'tool/SKILL.md', content: Buffer.from('---\nname: Tool\n---\nBody') },
+      { path: 'tool//.cache', content: Buffer.from('invalid path') }
+    ])
+
+    await expectMatchesPreview(archive, false)
+  })
+
+  it('rejects a Skill with duplicate paths in loose and nested archives', async () => {
+    const archive = buildZip([
+      { path: 'tool/SKILL.md', content: Buffer.from('---\nname: Tool\n---\nBody') },
+      { path: 'tool/skill.md', content: Buffer.from('---\nname: Duplicate\n---\nBody') }
+    ])
+
+    await expectMatchesPreview(archive, false)
+    await expectMatchesPreview(buildZip([{ path: 'tool.zip', content: archive }]), false)
+  })
+
   it('ignores app-owned root metadata when sniffing archive eligibility', async () => {
     const archive = buildZip([
       {
@@ -229,19 +257,20 @@ describe('isImportableSkillArchivePath', () => {
     await expect(inspect(Buffer.from('not a zip'))).resolves.toBe(false)
   })
 
-  it('matches importer EOCD lookup when a valid bundle has trailing bytes', async () => {
+  it('accepts a declared ZIP comment and rejects undeclared trailing bytes', async () => {
     const bundle = buildZip([
       {
         path: 'trailing-data/SKILL.md',
         content: Buffer.from('---\nname: Trailing Data\n---\nBody')
       }
     ])
-    const withTrailingData = Buffer.concat([bundle, Buffer.alloc(70 * 1024, 0x61)])
-
-    await expectMatchesPreview(withTrailingData, true)
+    const comment = Buffer.alloc(0xffff, 0x61)
+    await expectMatchesPreview(Buffer.concat([bundle, comment]), 'invalid')
+    bundle.writeUInt16LE(comment.length, bundle.length - 2)
+    await expectMatchesPreview(Buffer.concat([bundle, comment]), true)
   })
 
-  it('keeps earlier valid entries when a later central record is malformed', async () => {
+  it('rejects the archive when a later central record is malformed', async () => {
     const manifestPath = 'central-tail/SKILL.md'
     const archive = buildZip([
       {
@@ -255,10 +284,10 @@ describe('isImportableSkillArchivePath', () => {
     const secondCentralOffset = centralOffset + 46 + Buffer.byteLength(manifestPath)
     archive.writeUInt32LE(0xdeadbeef, secondCentralOffset)
 
-    await expectMatchesPreview(archive, true)
+    await expectMatchesPreview(archive, 'invalid')
   })
 
-  it('classifies the current entry before an overlong central extra field stops the walk', async () => {
+  it('rejects a central extra field that extends beyond the directory', async () => {
     const manifestPath = 'central-extra/SKILL.md'
     const rejectedPath = 'central-extra/bad.bin'
     const archive = buildZip([
@@ -273,7 +302,20 @@ describe('isImportableSkillArchivePath', () => {
     const secondCentralOffset = centralOffset + 46 + Buffer.byteLength(manifestPath)
     archive.writeUInt16LE(0xffff, secondCentralOffset + 30)
 
-    await expectMatchesPreview(archive, false)
+    await expectMatchesPreview(archive, 'invalid')
+  })
+
+  it('rejects overlapping file data within the local entries', async () => {
+    const manifestPath = 'tool/SKILL.md'
+    const archive = buildZip([
+      { path: manifestPath, content: Buffer.from('---\nname: Tool\n---\nBody'), method: 0 },
+      { path: 'tool/readme.txt', content: Buffer.from('Readme'), method: 0 }
+    ])
+    const centralOffset = archive.readUInt32LE(archive.length - 6)
+    const compressedSize = archive.readUInt32LE(centralOffset + 20)
+    archive.writeUInt32LE(compressedSize + 1, centralOffset + 20)
+
+    await expectMatchesPreview(archive, 'invalid')
   })
 
   it('does not classify an ordinary ZIP by a nested filename or an ineligible deep manifest', async () => {
@@ -322,6 +364,52 @@ describe('isImportableSkillArchivePath', () => {
 
     await expectMatchesPreview(storedOuter, true)
     await expectMatchesPreview(deflatedOuter, true)
+  })
+
+  it('accounts for outer files in the nested extraction limit', async () => {
+    const nested: ZipInput = {
+      path: 'tool.zip',
+      method: 0,
+      content: buildZip([
+        { path: 'SKILL.md', content: Buffer.from(`---\nname: Tool\n---\n${'x'.repeat(3072)}`) }
+      ])
+    }
+    const asset: ZipInput = { path: 'asset.bin', content: Buffer.alloc(6 * 1024) }
+    const storage = await mkdtemp(join(tmpdir(), 'skill-archive-preview-'))
+
+    // Scale down the shared limit before loading the real sniffer and importer.
+    vi.resetModules()
+    vi.doMock('./skill-import-limits', async (importOriginal) => {
+      const actual = await importOriginal<typeof import('./skill-import-limits')>()
+      return {
+        ...actual,
+        SKILL_IMPORT_LIMITS: { ...actual.SKILL_IMPORT_LIMITS, maxBundleBytes: 8 * 1024 }
+      }
+    })
+    try {
+      const [{ isImportableSkillArchive }, { UserSkillRepository }] = await Promise.all([
+        import('./skill-archive-sniffer'),
+        import('./user-skill-repository')
+      ])
+      const repository = new UserSkillRepository(storage)
+      for (const [inputs, expected] of [
+        [[nested], true],
+        [[asset, nested], false]
+      ] as const) {
+        const archive = buildZip([...inputs])
+        await expect(
+          isImportableSkillArchive({
+            size: archive.length,
+            read: async (position, length) => archive.subarray(position, position + length)
+          })
+        ).resolves.toBe(expected)
+        expect((await repository.previewZip(archive)).previews.length > 0).toBe(expected)
+      }
+    } finally {
+      vi.doUnmock('./skill-import-limits')
+      vi.resetModules()
+      await rm(storage, { recursive: true, force: true })
+    }
   })
 
   it('rejects a nested archive when strict extraction cannot inflate a sibling', async () => {
@@ -383,7 +471,7 @@ describe('isImportableSkillArchivePath', () => {
     )
   })
 
-  it('matches importer clamping for an incomplete stored manifest entry', async () => {
+  it('rejects a nested stored manifest that extends beyond the entry data', async () => {
     const manifestPath = 'SKILL.md'
     const manifest = Buffer.from('---\nname: Clamped Stored Manifest\n---\nBody')
     const inner = buildZip([{ path: manifestPath, content: manifest, method: 0 }])
@@ -392,7 +480,7 @@ describe('isImportableSkillArchivePath', () => {
 
     await expectMatchesPreview(
       buildZip([{ path: 'nested/clamped.zip', content: inner, method: 0 }]),
-      true
+      false
     )
   })
 

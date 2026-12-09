@@ -23,7 +23,8 @@ vi.mock('@radix-ui/react-focus-scope', () => ({
   }
 }))
 
-vi.mock('radix-ui', () => ({
+vi.mock('radix-ui', async (importOriginal) => ({
+  ...(await importOriginal<typeof import('radix-ui')>()),
   Dialog: {
     Root: ({ open, modal, children }: PropsWithChildren<{ open?: boolean; modal?: boolean }>) => {
       rootSpy({ open, modal })

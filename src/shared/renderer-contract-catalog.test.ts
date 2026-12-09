@@ -320,6 +320,7 @@ describe('renderer contract catalog', () => {
         parameterCodec.web !== 'surface-native'
     )
     expect(explicitEquivalentTransforms).toEqual([
+      'packageAttachments.expandDroppedPaths',
       'runtime.describeUsage',
       'runtime.getEnablement',
       'runtime.listPackageCounts',
@@ -583,6 +584,10 @@ describe('renderer contract catalog', () => {
       'bookmarks.list',
       'bookmarks.resolvePdfSource',
       'bookmarks.updateNote',
+      'caseAttachments.close',
+      'caseAttachments.open',
+      'caseAttachments.progress',
+      'caseAttachments.read',
       'lifecycle.claimRuntimeWriter',
       'literature.addPdf',
       'literature.cancelPdfImport',
@@ -704,6 +709,10 @@ describe('renderer contract catalog', () => {
       'bookmarks:list',
       'bookmarks:resolve-pdf-source',
       'bookmarks:update-note',
+      'caseAttachments:close',
+      'caseAttachments:open',
+      'caseAttachments:progress',
+      'caseAttachments:read',
       'lifecycle:claim-runtime-writer',
       'literature:add-pdf',
       'literature:cancel-pdf-import',

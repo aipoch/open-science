@@ -2,6 +2,7 @@ import type { IpcMainInvokeEvent } from 'electron'
 import { beforeEach, describe, expect, it, vi } from 'vitest'
 
 import { ApplicationCommandError } from '../shared/application-command-contract'
+import { ELECTRON_APPLICATION_COMMAND_CHANNELS } from '../shared/renderer-contract-catalog'
 import type { ApplicationCommandByNameDispatcher } from './application-command-composition'
 import type { ApplicationCallerLease } from './application-command-router'
 import { bindCallerLeaseToEvent } from './caller-lifecycle'
@@ -18,128 +19,6 @@ vi.mock('./ipc-handler-registry', () => ({
 }))
 import { registerApplicationCommandElectronAdapter } from './application-command-electron-adapter'
 
-const validatedChannels = [
-  'acp:discard-unavailable-plan',
-  'acp:respond-elicitation',
-  'acp:respond-permission',
-  'acp:respond-plan',
-  'bookmarks:create',
-  'bookmarks:delete',
-  'bookmarks:list',
-  'bookmarks:resolve-pdf-source',
-  'bookmarks:update-note',
-  'lifecycle:claim-runtime-writer',
-  'literature:add-pdf',
-  'literature:cancel-pdf-import',
-  'literature:cancel-related',
-  'literature:citation-styles',
-  'literature:collect',
-  'literature:complete-metadata',
-  'literature:export-record',
-  'literature:format-document',
-  'literature:format-references',
-  'literature:full-text',
-  'literature:get',
-  'literature:get-candidate-states',
-  'literature:import-pdf',
-  'literature:import-records',
-  'literature:jobs',
-  'literature:journals',
-  'literature:lookup-metadata',
-  'literature:overview-batch',
-  'literature:publication-check',
-  'literature:related',
-  'literature:search',
-  'literature:search-source',
-  'literature:sources',
-  'literature:study-snapshot',
-  'literature:supplement-attachment',
-  'literature:supplement-attachment-progress',
-  'literature:supplements',
-  'literature:transact',
-  'memory:clear-all',
-  'memory:create-category',
-  'memory:create-entry',
-  'memory:delete-category',
-  'memory:delete-entry',
-  'memory:set-enabled',
-  'memory:snapshot',
-  'memory:update-category',
-  'memory:update-entry',
-  'pdf-annotations:cancel-import',
-  'pdf-annotations:create',
-  'pdf-annotations:delete',
-  'pdf-annotations:import-native',
-  'pdf-annotations:list',
-  'pdf-annotations:reconcile',
-  'pdf-annotations:update',
-  'pdf-structure:cancel',
-  'pdf-structure:clear-cache',
-  'pdf-structure:parse',
-  'pdf-structure:read-cached',
-  'pdf-structure:read-thumbnail',
-  'projects:cancel-prompt-optimization',
-  'projects:create',
-  'projects:delete',
-  'projects:get',
-  'projects:list',
-  'projects:list-deletion-cleanup',
-  'projects:optimize-prompt',
-  'projects:record-optimization-event',
-  'projects:retry-deletion-cleanup',
-  'projects:update',
-  'projects:update-archive',
-  'resource-recording:get-state',
-  'resource-recording:start',
-  'resource-recording:stop',
-  'schedules:create',
-  'schedules:delete',
-  'schedules:edit',
-  'schedules:get',
-  'schedules:history',
-  'schedules:list',
-  'session-replay:get',
-  'session-replay:get-selection-snapshot',
-  'session-replay:list',
-  'session-replay:list-selection-snapshots',
-  'session-replay:save-selection-snapshot',
-  'session-replay:save-view',
-  'session-replay:unlink-session',
-  'sessions:cancel-diagnostics',
-  'sessions:delete-recovery-file',
-  'sessions:delete-session',
-  'sessions:edit-details',
-  'sessions:export-diagnostics',
-  'sessions:export-package',
-  'sessions:filter-pdf-context-candidates',
-  'sessions:fork',
-  'sessions:import-package',
-  'sessions:inspect-diagnostics',
-  'sessions:link-pdf-context',
-  'sessions:org-case-cancel-import',
-  'sessions:org-case-detail',
-  'sessions:org-case-import',
-  'sessions:org-cases-list',
-  'sessions:package-operation',
-  'sessions:rename',
-  'sessions:retry-runtime-terminal-commit',
-  'sessions:set-delegation-policy',
-  'sessions:set-pinned',
-  'sessions:unlink-pdf-context',
-  'sessions:update-archive',
-  'sessions:use-case-catalog',
-  'sessions:use-case-introduction',
-  'settings:get-settings',
-  'tags:create',
-  'tags:delete',
-  'tags:reorder',
-  'tags:set-assignment',
-  'tags:snapshot',
-  'tags:update',
-  'uploads:finalize-session',
-  'uploads:recover-draft'
-] as const
-
 const eventWithLease = (): IpcMainInvokeEvent => {
   const event = { sender: { id: 7 } } as unknown as IpcMainInvokeEvent
   const lease: ApplicationCallerLease = Object.freeze({
@@ -155,7 +34,7 @@ const eventWithLease = (): IpcMainInvokeEvent => {
 const dispatcher = (
   invoke: ApplicationCommandByNameDispatcher['invoke']
 ): ApplicationCommandByNameDispatcher => ({
-  commandNames: () => validatedChannels,
+  commandNames: () => ELECTRON_APPLICATION_COMMAND_CHANNELS,
   invoke
 })
 
@@ -193,7 +72,7 @@ describe('Electron Application Command adapter', () => {
     const event = eventWithLease()
 
     await expect(handlers.get('projects:list')?.(event)).resolves.toEqual({ ok: true, result })
-    expect([...handlers.keys()]).toEqual(validatedChannels)
+    expect([...handlers.keys()]).toEqual(ELECTRON_APPLICATION_COMMAND_CHANNELS)
     expect(invoke).toHaveBeenCalledWith(
       'projects:list',
       expect.objectContaining({

@@ -1,0 +1,494 @@
+import { z } from 'zod'
+import { MAX_UPLOAD_FILE_BYTES, uploadedAttachmentSchema } from './uploads'
+import { defineApplicationCommandContract } from './application-command-contract'
+
+export const PACKAGE_NOTE_FILENAME = 'introduction.md'
+export const PACKAGE_NOTE_PAGE_BYTES = 64 * 1024
+export const PACKAGE_NOTE_INLINE_BYTES = 512 * 1024
+export const packageNotePageSchema = z
+  .strictObject({
+    offset: z.number().int().nonnegative(),
+    end: z.number().int().nonnegative(),
+    text: z.string()
+  })
+  .refine((page) => page.end > page.offset || (page.end === 0 && page.offset === 0 && !page.text))
+export type PackageNotePage = z.infer<typeof packageNotePageSchema>
+export const PACKAGE_ATTACHMENT_LIMIT = 50
+export const PACKAGE_ATTACHMENT_FILE_LIMIT = 100
+const LEGACY_PACKAGE_ATTACHMENT_FILE_LIMIT = 50
+export const PACKAGE_ATTACHMENT_CATEGORY_LIMIT = 50
+export const PACKAGE_ATTACHMENT_FOLDER_LEVELS = 4
+export const packageResourceKindSchema = z.enum(['skill', 'connector', 'specialist'])
+export const packageResourceSchema = z.strictObject({
+  kind: packageResourceKindSchema,
+  id: z.string().min(1).max(512),
+  name: z.string().min(1).max(512)
+})
+export type PackageResource = z.infer<typeof packageResourceSchema>
+export type PackageResourceKind = PackageResource['kind']
+const packageResourceCandidateSchema = packageResourceSchema.extend({
+  referenceOnly: z.literal(true).optional(),
+  archiveFormat: z.enum(['ZIP', 'JSON']).optional()
+})
+export type PackageResourceCandidate = z.infer<typeof packageResourceCandidateSchema>
+export const packageResourceKey = (resource: Pick<PackageResource, 'kind' | 'id'>): string =>
+  `${resource.kind}:${resource.id}`
+export const isLocalPackageResourceId = (id: string): boolean => /^local-[0-9a-f-]{36}$/i.test(id)
+export const packageResourceUploadSchema = packageResourceSchema
+  .extend({
+    pendingId: z.uuid(),
+    size: z.number().int().nonnegative().max(MAX_UPLOAD_FILE_BYTES),
+    sha256: z
+      .string()
+      .regex(/^[a-f0-9]{64}$/)
+      .optional(),
+    contentSha256: z
+      .string()
+      .regex(/^[a-f0-9]{64}$/)
+      .optional(),
+    fileName: z.string().min(1).optional()
+  })
+  .refine(({ id, pendingId }) => id === `local-${pendingId}`)
+export type PackageResourceUpload = z.infer<typeof packageResourceUploadSchema>
+export const packageResourceProblemSchema = z.strictObject({
+  code: z.enum([
+    'RESOURCE_FORMAT_INVALID',
+    'RESOURCE_TYPE_UNSUPPORTED',
+    'RESOURCE_TOO_LARGE',
+    'ZIP_UNREADABLE',
+    'SKILL_NOT_FOUND',
+    'SKILL_NAME_MISSING',
+    'CONNECTOR_JSON_INVALID',
+    'CONNECTOR_CONFIG_INVALID',
+    'SPECIALIST_PACKAGE_INCOMPLETE'
+  ]),
+  technicalInfo: z.string().max(2048)
+})
+export type PackageResourceProblem = z.infer<typeof packageResourceProblemSchema>
+export const packageAttachmentKey = (name: string): string => name.normalize('NFC').toLowerCase()
+const forbidden = /[<>:"/\\|?*\u0000-\u001f\u007f-\u009f]/gu // eslint-disable-line no-control-regex
+const device = /^(?:con|prn|aux|nul|com[1-9¹²³]|lpt[1-9¹²³])(?:\.|$)/i
+const utf8 = new TextEncoder()
+const prefixWithin = (text: string, max: number): string => {
+  let used = 0
+  let result = ''
+  for (const character of text) {
+    used += utf8.encode(character).length
+    if (used > max) break
+    result += character
+  }
+  return result
+}
+export function safePackageAttachmentName(original: string): string {
+  let name =
+    original
+      .normalize('NFC')
+      .replace(forbidden, '_')
+      .replace(/[. ]+$/, '')
+      .replace(/^\./, '_') || '_'
+  if (device.test(name)) name = '_' + name
+  if (utf8.encode(name).length > 255) {
+    const dot = name.lastIndexOf('.')
+    const extension = dot > 0 ? prefixWithin(name.slice(dot), 251) : ''
+    name =
+      prefixWithin(dot > 0 ? name.slice(0, dot) : name, 255 - utf8.encode(extension).length) +
+      extension
+  }
+  return name.replace(/[. ]+$/, '') || '_'
+}
+export const isPackageAttachmentName = (name: string): boolean =>
+  safePackageAttachmentName(name) === name &&
+  packageAttachmentKey(name) !== 'attachment.json' &&
+  (packageAttachmentKey(name) !== PACKAGE_NOTE_FILENAME || name === PACKAGE_NOTE_FILENAME)
+
+const categoryId = z.string().regex(/^cat_[a-zA-Z0-9-]+$/)
+const categoryName = z.string().refine(
+  (name) =>
+    name === name.trim() &&
+    [...name].length > 0 &&
+    [...name].length <= 64 &&
+    // eslint-disable-next-line no-control-regex
+    !/[\u0000-\u001f\u007f-\u009f]/u.test(name)
+)
+export const normalizePackageAttachmentCategoryName = (value: string): string | undefined => {
+  const result = categoryName.safeParse(value.trim())
+  return result.success ? result.data : undefined
+}
+const draftCategory = z.strictObject({
+  id: categoryId,
+  name: categoryName,
+  parentId: categoryId.optional()
+})
+export type PackageAttachmentCategory = z.infer<typeof draftCategory>
+const category = z.object({
+  ...draftCategory.shape,
+  createdAt: z.string().datetime({ offset: true })
+})
+
+export function packageAttachmentCategoryPath(
+  categories: readonly PackageAttachmentCategory[],
+  id: string | null | undefined
+): PackageAttachmentCategory[] {
+  const path: PackageAttachmentCategory[] = []
+  for (let current = id; current && path.length < PACKAGE_ATTACHMENT_FOLDER_LEVELS;) {
+    const folder = categories.find((category) => category.id === current)
+    if (!folder) break
+    path.unshift(folder)
+    current = folder.parentId
+  }
+  return path
+}
+
+const validAttachmentCategories = (categories: readonly PackageAttachmentCategory[]): boolean =>
+  new Set(categories.map(({ id }) => id)).size === categories.length &&
+  new Set(
+    categories.map(({ name, parentId }) => JSON.stringify([parentId, packageAttachmentKey(name)]))
+  ).size === categories.length &&
+  categories.every(({ id }) => !packageAttachmentCategoryPath(categories, id)[0]?.parentId)
+
+const file = z.object({
+  id: z.string().regex(/^att_[a-zA-Z0-9-]+$/),
+  name: z.string().refine(isPackageAttachmentName),
+  originalName: z.string().min(1),
+  categoryId: categoryId.nullable(),
+  size: z.number().int().nonnegative().max(MAX_UPLOAD_FILE_BYTES),
+  sha256: z.string().regex(/^[a-f0-9]{64}$/),
+  mimeType: z.string().min(1),
+  resource: packageResourceSchema.optional(),
+  resourceContentSha256: z
+    .string()
+    .regex(/^[a-f0-9]{64}$/)
+    .optional(),
+  wholeSpecialistPackage: z.literal(true).optional(),
+  addedAt: z.string().datetime({ offset: true }),
+  updatedAt: z.string().datetime({ offset: true }).optional()
+})
+export const packageAttachmentIndexSchema = z
+  .object({
+    schemaVersion: z.literal(1),
+    projectId: z.string().min(1),
+    sessionId: z.string().min(1),
+    revision: z.number().int().positive(),
+    categories: z
+      .array(category)
+      .max(PACKAGE_ATTACHMENT_CATEGORY_LIMIT)
+      .refine(validAttachmentCategories),
+    files: z.array(file).max(PACKAGE_ATTACHMENT_FILE_LIMIT + PACKAGE_ATTACHMENT_LIMIT),
+    resourceReferences: z.array(packageResourceSchema).max(PACKAGE_ATTACHMENT_LIMIT).optional()
+  })
+  .refine((index) => {
+    const ids = new Set(index.categories.map((c) => c.id))
+    const resourceKeys = [
+      ...(index.resourceReferences ?? []).map(packageResourceKey),
+      ...index.files.flatMap(({ resource }) => (resource ? [packageResourceKey(resource)] : []))
+    ]
+    const resourceFiles = index.files.filter((file) => file.resource).length
+    return (
+      new Set(resourceKeys).size === resourceKeys.length &&
+      resourceFiles <= PACKAGE_ATTACHMENT_LIMIT &&
+      index.files.length - resourceFiles <= PACKAGE_ATTACHMENT_FILE_LIMIT &&
+      new Set(index.files.map((f) => f.id)).size === index.files.length &&
+      new Set(index.files.map((f) => packageAttachmentKey(f.name))).size === index.files.length &&
+      index.files.every(
+        (f) =>
+          (!f.wholeSpecialistPackage || f.resource?.kind === 'specialist') &&
+          (!f.resource || (f.categoryId === null && f.name !== PACKAGE_NOTE_FILENAME)) &&
+          (f.categoryId === null || (f.name !== PACKAGE_NOTE_FILENAME && ids.has(f.categoryId)))
+      )
+    )
+  })
+export type PackageAttachmentIndex = z.infer<typeof packageAttachmentIndexSchema>
+export const hasPackageResources = (index: PackageAttachmentIndex): boolean =>
+  Boolean(index.resourceReferences?.length || index.files.some((file) => file.resource))
+export const hasNestedPackageAttachmentFolders = (index: PackageAttachmentIndex): boolean =>
+  index.categories.some(({ parentId }) => Boolean(parentId))
+export const hasExtendedPackageAttachmentCapacity = (index: PackageAttachmentIndex): boolean =>
+  index.files.filter(({ resource }) => !resource).length > LEGACY_PACKAGE_ATTACHMENT_FILE_LIMIT
+
+// A file with both identifiers is an explicitly confirmed replacement.
+export const packageAttachmentDraftSchema = z.strictObject({
+  baseRevision: z.number().int().nonnegative(),
+  categories: z
+    .array(draftCategory)
+    .max(PACKAGE_ATTACHMENT_CATEGORY_LIMIT)
+    .refine(validAttachmentCategories),
+  files: z
+    .array(
+      z
+        .strictObject({
+          id: file.shape.id.optional(),
+          pendingId: z.uuid().optional(),
+          categoryId: categoryId.nullable(),
+          deleted: z.boolean().optional(),
+          canonicalName: file.shape.name.optional(),
+          originalName: z.string().min(1),
+          size: file.shape.size
+        })
+        .refine((f) => !!(f.id || f.pendingId))
+    )
+    .max(2 * PACKAGE_ATTACHMENT_FILE_LIMIT + PACKAGE_ATTACHMENT_LIMIT),
+  markdownPages: z.array(packageNotePageSchema).optional(),
+  uploadedMarkdown: z.string().optional(),
+  markdown: z.string().optional(),
+  excludedResourceKeys: z
+    .array(z.string().max(530))
+    .max(5 * PACKAGE_ATTACHMENT_LIMIT)
+    .optional(),
+  resourceUploads: z
+    .array(packageResourceUploadSchema)
+    .max(PACKAGE_ATTACHMENT_LIMIT)
+    .refine((uploads) => new Set(uploads.map(({ pendingId }) => pendingId)).size === uploads.length)
+    .optional()
+})
+export type PackageAttachmentDraft = z.infer<typeof packageAttachmentDraftSchema>
+
+export const packageAttachmentDraftFromIndex = (
+  index: PackageAttachmentIndex | null | undefined
+): PackageAttachmentDraft => ({
+  baseRevision: index?.revision ?? 0,
+  categories:
+    index?.categories.map(({ id, name, parentId }) => ({
+      id,
+      name,
+      ...(parentId ? { parentId } : {})
+    })) ?? [],
+  files:
+    index?.files.map(({ id, originalName, size, categoryId }) => ({
+      id,
+      originalName,
+      size,
+      categoryId
+    })) ?? []
+})
+
+function availablePackageAttachmentName(
+  name: string,
+  pendingId: string | undefined,
+  taken: ReadonlySet<string>
+): string {
+  if (packageAttachmentKey(name) === PACKAGE_NOTE_FILENAME) return PACKAGE_NOTE_FILENAME
+  if (!pendingId || !taken.has(packageAttachmentKey(name))) return name
+  let candidate = name
+  const dot = name.lastIndexOf('.')
+  const stem = dot < 0 ? name : name.slice(0, dot)
+  const extension = dot < 0 ? '' : name.slice(dot)
+  for (let suffix = 0; taken.has(packageAttachmentKey(candidate)); suffix++) {
+    const prefix = 'att_' + pendingId + '-' + (suffix ? suffix + '-' : '')
+    const byteBudget = 255 - prefix.length
+    const tail = prefixWithin(extension, byteBudget - 1)
+    candidate = safePackageAttachmentName(
+      prefix + prefixWithin(stem, byteBudget - utf8.encode(tail).length) + tail
+    )
+  }
+  return candidate
+}
+
+type DraftFile = PackageAttachmentDraft['files'][number]
+
+export function packageAttachmentDraftNames(
+  index: PackageAttachmentIndex | null | undefined,
+  rows: readonly DraftFile[]
+): Map<DraftFile, string> {
+  const storedNames = new Map(index?.files.map(({ id, name }) => [id, name]))
+  // Keep stored and previously assigned destinations reserved before allocating any new ones.
+  const taken = new Set(Array.from(storedNames.values(), packageAttachmentKey))
+  const names = new Map<DraftFile, string>()
+  for (const row of rows) {
+    if (row.deleted) continue
+    const stored = row.id ? storedNames.get(row.id) : undefined
+    if (stored) names.set(row, stored)
+    else if (row.canonicalName !== undefined) {
+      const name = row.canonicalName.normalize('NFC')
+      const key = packageAttachmentKey(name)
+      const originalKey = packageAttachmentKey(safePackageAttachmentName(row.originalName))
+      if (
+        !isPackageAttachmentName(name) ||
+        key === PACKAGE_NOTE_FILENAME ||
+        originalKey === PACKAGE_NOTE_FILENAME ||
+        originalKey === 'attachment.json' ||
+        taken.has(key)
+      )
+        throw new Error('Invalid package attachment filename.')
+      names.set(row, name)
+      taken.add(key)
+    }
+  }
+  for (const row of rows) {
+    if (row.deleted || names.has(row)) continue
+    const name = availablePackageAttachmentName(
+      safePackageAttachmentName(row.originalName),
+      row.pendingId,
+      taken
+    )
+    names.set(row, name)
+    taken.add(packageAttachmentKey(name))
+  }
+  return names
+}
+
+const packageNoteResourceDirectory = '.resources'
+const encodePackageNoteSegment = (value: string): string =>
+  encodeURIComponent(value.toWellFormed()).replace(/[!'()*]|^\.{1,2}$/g, (characters) =>
+    Array.from(
+      characters,
+      (character) => '%' + character.charCodeAt(0).toString(16).toUpperCase()
+    ).join('')
+  )
+
+export const packageNoteFileDestination = (name: string): string =>
+  './' + encodePackageNoteSegment(name.normalize('NFC'))
+
+export const packageNoteResourceDestination = (
+  resource: Pick<PackageResource, 'kind' | 'id'>
+): string =>
+  './' +
+  packageNoteResourceDirectory +
+  '/' +
+  resource.kind +
+  '/' +
+  encodePackageNoteSegment(resource.id)
+
+export function formatPackageNoteLink(label: string, destination: string): string {
+  const escaped = label.replace(/[\r\n]+/g, ' ').replace(/[\\[\]*_\x60~<>&|!$]/g, '\\$&')
+  return '[' + escaped + '](' + destination + ')'
+}
+
+type PackageNoteLinkTarget =
+  { file: PackageAttachmentIndex['files'][number] } | { resource: PackageResource }
+
+export function parsePackageNoteDestination(
+  destination: string
+): { name: string } | Pick<PackageResource, 'kind' | 'id'> | undefined {
+  if (/[?#\\]/u.test(destination)) return undefined
+  const path = destination.startsWith('./') ? destination.slice(2) : destination
+  const segments = path.split('/')
+  try {
+    if (segments.length === 1) {
+      const name = decodeURIComponent(path).normalize('NFC')
+      if (!isPackageAttachmentName(name) || name === PACKAGE_NOTE_FILENAME) return undefined
+      return { name }
+    }
+    if (segments.length === 3 && segments[0] === packageNoteResourceDirectory) {
+      const kind = packageResourceKindSchema.safeParse(segments[1])
+      if (!kind.success) return undefined
+      const [, , encodedId] = segments
+      const id = decodeURIComponent(encodedId)
+      return { kind: kind.data, id }
+    }
+  } catch (error) {
+    if (!(error instanceof URIError)) throw error
+  }
+  return undefined
+}
+
+export function resolvePackageNoteLink(
+  index: PackageAttachmentIndex,
+  destination: string
+): PackageNoteLinkTarget | undefined {
+  const target = parsePackageNoteDestination(destination)
+  if (!target) return undefined
+  if ('name' in target) {
+    const file = index.files.find((file) => file.name.normalize('NFC') === target.name)
+    return file ? { file } : undefined
+  }
+  const matches = (resource: PackageResource): boolean =>
+    resource.kind === target.kind && resource.id === target.id
+  const file = index.files.find((file) => file.resource && matches(file.resource))
+  if (file) return { file }
+  const resource = index.resourceReferences?.find(matches)
+  return resource ? { resource } : undefined
+}
+
+export const packageAttachmentSelectionSchema = z.strictObject({
+  index: packageAttachmentIndexSchema.nullable(),
+  readOnly: z.boolean(),
+  markdown: z.string().optional(),
+  resources: z
+    .array(packageResourceCandidateSchema)
+    .max(2 * PACKAGE_ATTACHMENT_LIMIT)
+    .optional()
+})
+
+export const packageAttachmentProjectSchema = z.strictObject({
+  projectId: z.string().regex(/^[A-Za-z0-9][A-Za-z0-9._-]{0,199}$/)
+})
+export const packageAttachmentReferenceSchema = packageAttachmentProjectSchema.extend({
+  sessionId: packageAttachmentProjectSchema.shape.projectId,
+  attachmentId: file.shape.id
+})
+export const packageAttachmentReadSchema = packageAttachmentReferenceSchema.extend({
+  expectedSha256: file.shape.sha256.optional(),
+  encoding: z.enum(['utf8', 'base64']).optional(),
+  offset: z.number().int().nonnegative().optional(),
+  maxBytes: z.number().int().positive().optional()
+})
+export const packageAttachmentDeleteSchema = packageAttachmentReferenceSchema.extend({
+  expectedSha256: file.shape.sha256
+})
+export const packageAttachmentPreviewPath = (id: string, sha256: string): string =>
+  `${id}:${sha256}`
+export function parsePackageAttachmentPreviewPath(path: string): {
+  attachmentId: string
+  expectedSha256: string
+} {
+  const [attachmentId, expectedSha256, extra] = path.split(':', 3)
+  if (extra !== undefined) throw new Error('Invalid package attachment preview reference.')
+  return packageAttachmentDeleteSchema.pick({ attachmentId: true, expectedSha256: true }).parse({
+    attachmentId,
+    expectedSha256
+  })
+}
+export const packageAttachmentStageSchema = packageAttachmentReferenceSchema.extend({
+  targetSessionId: packageAttachmentProjectSchema.shape.projectId
+})
+export const packageAttachmentCommandContracts = {
+  list: defineApplicationCommandContract(
+    z.tuple([packageAttachmentProjectSchema]),
+    z.array(
+      z.strictObject({
+        index: packageAttachmentIndexSchema,
+        title: z.string(),
+        readOnly: z.boolean()
+      })
+    )
+  ),
+  read: defineApplicationCommandContract(
+    z.tuple([packageAttachmentReadSchema]),
+    z.strictObject({
+      content: z.string(),
+      encoding: z.enum(['utf8', 'base64']),
+      size: z.number().int().nonnegative(),
+      truncated: z.boolean(),
+      offset: z.number().int().nonnegative().optional(),
+      nextOffset: z.number().int().nonnegative().optional()
+    })
+  ),
+  delete: defineApplicationCommandContract(z.tuple([packageAttachmentDeleteSchema]), z.void()),
+  stageForChat: defineApplicationCommandContract(
+    z.tuple([packageAttachmentStageSchema]),
+    uploadedAttachmentSchema
+  )
+}
+export type PackageAttachmentReference = z.infer<typeof packageAttachmentReferenceSchema>
+export type PackageAttachmentGroup = {
+  index: PackageAttachmentIndex
+  title: string
+  readOnly: boolean
+}
+export interface PackageAttachmentApi {
+  list(request: z.infer<typeof packageAttachmentProjectSchema>): Promise<PackageAttachmentGroup[]>
+  read(
+    request: z.infer<typeof packageAttachmentReadSchema>
+  ): Promise<import('./artifacts').ArtifactPreviewResult>
+  delete(request: z.infer<typeof packageAttachmentDeleteSchema>): Promise<void>
+  stageForChat(
+    request: z.infer<typeof packageAttachmentStageSchema>
+  ): Promise<import('./uploads').UploadedAttachment>
+}
+export type PackageAttachmentDropResult = {
+  files: { root: number; relative: string }[]
+  skipped: number
+  limitReached?: true
+}
+export const PACKAGE_ATTACHMENT_DROP_VISIT_LIMIT = 2048
+export const PACKAGE_ATTACHMENT_DROP_DEPTH_LIMIT = 32

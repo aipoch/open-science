@@ -481,6 +481,7 @@ type ElectronApp = {
   readonly page: Page
   openAdditionalRenderer: (options?: { mouseAndTouch?: boolean }) => Promise<Page>
   readNotebookFixtureRuns: (projectId: string, sessionId: string) => Promise<NotebookRunRecord[]>
+  restoreTeamFixtureSession: (serverUrl: string) => Promise<Page>
   authenticatedWebUrl: () => Promise<string>
   allowRendererConsoleError: (text: string) => void
   captureMainLog: (name: string) => Promise<string>
@@ -515,7 +516,10 @@ type ElectronApp = {
   ) => Promise<Page>
   createTestDirectory: (name: string) => Promise<string>
   holdNextFakeSessionCreate: () => Promise<{ started: string; release: string; closed: string }>
-  configureSessionPackageDialogs: (options?: { availableBytes?: number }) => Promise<string>
+  configureSessionPackageDialogs: (options?: {
+    availableBytes?: number
+    cancelSave?: boolean
+  }) => Promise<string>
   observeSensitiveExportDialog: () => Promise<JSHandle<Electron.MessageBoxOptions[]>>
   restartWithPackage: (path: string) => Promise<Page>
   emitPackageFileOpen: (path: string) => Promise<void>
@@ -529,7 +533,11 @@ type ElectronApp = {
   launchSecondInstance: () => Promise<Page>
   mainWindowState: () => Promise<{ minimized: boolean; visible: boolean }>
   observeMainWindowMenuPopup: (offset: number) => Promise<JSHandle<NativeMenuProbe>>
-  trustSourcePreviewCertificate: (certificate: string) => Promise<void>
+  serveVideoPreviewsFrom: (origin: string) => Promise<void>
+  trustLoopbackCertificate: (
+    certificate: string,
+    target?: 'source-preview' | 'main'
+  ) => Promise<void>
   setDefaultSessionCookie: (url: string) => Promise<void>
   readClipboardText: () => Promise<string>
   observeNativeFileReveal: () => Promise<JSHandle<{ revealed: string[]; opened: string[] }>>
@@ -1385,6 +1393,29 @@ class ElectronAppHarness implements ElectronApp {
     return new NotebookRunRepository(dataRoot).readSessionRuns(projectId, sessionId)
   }
 
+  async restoreTeamFixtureSession(serverUrl: string): Promise<Page> {
+    if (new URL(serverUrl).hostname !== '127.0.0.1')
+      throw new Error('Expected loopback Team fixture')
+    const tokens = {
+      accessToken: 'fixture-access',
+      refreshToken: 'fixture-refresh',
+      tokenExpiresAt: Date.now() + 3600000
+    }
+    // Seed the supported legacy encoding in this disposable profile only. The real account owner
+    // restores the session by validating it against the test server before the Team tab is shown.
+    await writeFile(
+      join(this.roots.storageRoot, 'team-credentials.json'),
+      JSON.stringify({
+        version: 1,
+        serverUrl,
+        credentialRef: 'plain:' + Buffer.from(JSON.stringify(tokens)).toString('base64'),
+        updatedAt: Date.now()
+      }),
+      { mode: 0o600 }
+    )
+    return this.restart()
+  }
+
   async authenticatedWebUrl(): Promise<string> {
     let port: number | undefined
     await expect
@@ -1629,17 +1660,24 @@ class ElectronAppHarness implements ElectronApp {
     }, url)
   }
 
-  async configureSessionPackageDialogs(options?: { availableBytes?: number }): Promise<string> {
+  async configureSessionPackageDialogs(options?: {
+    availableBytes?: number
+    cancelSave?: boolean
+  }): Promise<string> {
     const archive = join(this.testRoot, 'research.science')
     if (options?.availableBytes !== undefined)
       await writeFile(
         join(this.roots.storageRoot, 'e2e-available-disk-bytes'),
         String(options.availableBytes)
       )
-    await this.runningApplication.evaluate(({ dialog }, archive) => {
-      dialog.showSaveDialog = async () => ({ canceled: false, filePath: archive })
-      dialog.showOpenDialog = async () => ({ canceled: false, filePaths: [archive] })
-    }, archive)
+    await this.runningApplication.evaluate(
+      ({ dialog }, { archive, cancelSave }) => {
+        dialog.showSaveDialog = async () =>
+          cancelSave ? { canceled: true, filePath: '' } : { canceled: false, filePath: archive }
+        dialog.showOpenDialog = async () => ({ canceled: false, filePaths: [archive] })
+      },
+      { archive, cancelSave: options?.cancelSave }
+    )
     return archive
   }
 
@@ -1730,12 +1768,35 @@ class ElectronAppHarness implements ElectronApp {
     })
   }
 
+  async serveVideoPreviewsFrom(origin: string): Promise<void> {
+    await this.runningApplication.evaluate(({ ipcMain }, url) => {
+      const channel = 'preview-resources:acquire'
+      ipcMain.removeHandler(channel)
+      ipcMain.handle(channel, (_event, request: { path: string; mimeType: string }) => {
+        const filename = request.path.split(/[\\/]/).at(-1)!
+        return {
+          id: `video-fixture-${filename}`,
+          url: new URL(encodeURIComponent(filename), url).href,
+          mimeType: request.mimeType,
+          size: 0,
+          version: 1
+        }
+      })
+    }, origin)
+  }
+
   // Trust only the current test's loopback certificate; retain normal verification elsewhere.
-  async trustSourcePreviewCertificate(certificate: string): Promise<void> {
-    await this.runningApplication.evaluate(({ session }, certificate) => {
-      session
-        .fromPartition('persist:open-science-source-preview-v1')
-        .setCertificateVerifyProc((request, callback) => {
+  async trustLoopbackCertificate(
+    certificate: string,
+    target: 'source-preview' | 'main' = 'source-preview'
+  ): Promise<void> {
+    await this.runningApplication.evaluate(
+      ({ session }, { certificate, target }) => {
+        const fixtureSession =
+          target === 'main'
+            ? session.defaultSession
+            : session.fromPartition('persist:open-science-source-preview-v1')
+        fixtureSession.setCertificateVerifyProc((request, callback) => {
           callback(
             request.hostname === '127.0.0.1' &&
               request.certificate.data.trim() === certificate.trim()
@@ -1743,7 +1804,9 @@ class ElectronAppHarness implements ElectronApp {
               : -3
           )
         })
-    }, certificate)
+      },
+      { certificate, target }
+    )
   }
 
   async setDefaultSessionCookie(url: string): Promise<void> {

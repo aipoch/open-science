@@ -507,6 +507,7 @@
         "e2e/wsl-setup-conversation.spec.ts",
         "e2e/session-package.spec.ts",
         "e2e/home-use-cases.spec.ts",
+        "e2e/case-attachment-preview.spec.ts",
         "e2e/session-package-drop.spec.ts",
         "e2e/session-fork.spec.ts",
         "e2e/session-diagnostics.spec.ts",
@@ -532,7 +533,9 @@
         "e2e/markdown-publication-policy.spec.ts",
         "e2e/session-data-file-links.spec.ts",
         "e2e/office-spreadsheet-search.spec.ts",
-        "e2e/fixtures/pptx.ts"
+        "e2e/video-preview.spec.ts",
+        "e2e/fixtures/pptx.ts",
+        "e2e/fixtures/video-preview/**"
       ],
       "capabilities": ["desktop_e2e_source", "e2e_workspace"]
     },

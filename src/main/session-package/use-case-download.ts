@@ -3,12 +3,11 @@ import {
   DownloadSourceError,
   resilientDownload
 } from '@aipoch/resilient-download'
-import { createOwnedTemporaryDirectory } from './cleanup'
-import { mkdir, rm } from 'node:fs/promises'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { parseUseCases, USE_CASE_MANIFEST_URL, type UseCase } from '../../shared/use-cases'
 import { assertPackageCapacity, PackageCapacityError, packageDiskReserveBytes } from './capacity'
+import { createPackageTemporaryDirectory } from './cleanup'
 
 export type UseCaseDownloadFailureReason =
   | 'manifest'
@@ -208,14 +207,12 @@ export const downloadUseCase = async (
     throw new UseCaseDownloadError('manifest', 'Could not load use cases.', { cause: error })
   }
   if (!item) throw new UseCaseDownloadError('unavailable', 'Use case is unavailable.')
-  let directory: string
-  try {
-    await mkdir(temporaryRoot, { recursive: true, mode: 0o700 })
-    directory = await createOwnedTemporaryDirectory(temporaryRoot, 'open-science-use-case-')
-  } catch (error) {
+  const { directory, release } = await createPackageTemporaryDirectory(
+    temporaryRoot,
+    'open-science-use-case-'
+  ).catch((error: unknown) => {
     throw classifyDownloadError(error)
-  }
-  const release = (): Promise<void> => rm(directory, { recursive: true, force: true })
+  })
   // A slug is a portable filename, including on Windows where published titles can contain colons.
   const path = join(directory, `case-${slug}.science`)
   try {

@@ -1976,6 +1976,103 @@ describe('startWebHttpServer', () => {
     socket.close()
   })
 
+  it.each(['live', 'replayed'])(
+    'preserves local attachment state and redacts it for remote Web in %s events',
+    async (delivery) => {
+      const server = await startTestWebHttpServer({
+        host: '127.0.0.1',
+        port: 0,
+        token: 'test-token',
+        staticRoot: '/unused',
+        rpc: { channels: () => [], invoke: vi.fn() },
+        externalAccess: {
+          authorizeHttp: async () => accessOnlyExternalAccess(),
+          authorizeWebSocket: async () => accessOnlyExternalAccess()
+        },
+        bootstrap: {
+          appName: 'Open-Science',
+          appVersion: 'test',
+          configRoot: '/unused',
+          platform: process.platform,
+          versions: { node: process.versions.node }
+        }
+      })
+      servers.push(server)
+      const origin = `http://127.0.0.1:${server.port}`
+      const channel = 'sessions:package-operation-changed'
+      const packageAttachmentDraft = {
+        baseRevision: 1,
+        categories: [],
+        files: [],
+        markdown: 'Draft note'
+      }
+      const packageAttachments = { index: null, readOnly: false, markdown: 'Saved note' }
+      const summary = { retainedFiles: [], metadataBytes: 42 }
+      const state = {
+        id: 'export-1',
+        kind: 'export',
+        state: 'awaiting-selection',
+        progress: { phase: 'selecting' }
+      } as const
+      const payload = {
+        ...state,
+        packageAttachmentDraft,
+        summary: { ...summary, packageAttachments }
+      }
+      const urls = await Promise.all(
+        ['local', 'remote'].map(async (surface) => {
+          const url = new URL('/events', origin)
+          url.protocol = 'ws:'
+          if (surface === 'local') url.searchParams.set('token', 'test-token')
+          if (delivery === 'replayed') {
+            const headers: HeadersInit =
+              surface === 'local' ? { authorization: 'Bearer test-token' } : {}
+            const response = await fetch(`${origin}/api/bootstrap`, { headers })
+            expect(response.ok).toBe(true)
+            const { eventStream } = (await response.json()) as {
+              eventStream: { streamId: string; latestSequence: number }
+            }
+            url.searchParams.set('eventProtocol', String(WEB_EVENT_STREAM_PROTOCOL_VERSION))
+            url.searchParams.set('stream', eventStream.streamId)
+            url.searchParams.set('after', String(eventStream.latestSequence))
+          }
+          return url
+        })
+      )
+      if (delivery === 'replayed') applicationEvents.publish(channel, payload)
+      const sockets = urls.map((url) => new WebSocket(url))
+      try {
+        const frames = Promise.all(
+          sockets.map(
+            (socket) =>
+              new Promise<unknown>((resolve, reject) => {
+                socket.on('message', (data) => {
+                  const frame = JSON.parse(data.toString())
+                  if (frame.channel === channel) resolve(frame.payload)
+                })
+                socket.once('error', reject)
+              })
+          )
+        )
+        if (delivery === 'live') {
+          await Promise.all(
+            sockets.map(
+              (socket) =>
+                new Promise<void>((resolve, reject) => {
+                  socket.once('open', resolve)
+                  socket.once('error', reject)
+                })
+            )
+          )
+          applicationEvents.publish(channel, payload)
+        }
+        await expect(frames).resolves.toEqual([payload, { ...state, summary }])
+      } finally {
+        for (const socket of sockets) socket.terminate()
+      }
+    }
+  )
+
   it('replays internal renderer events published while the Web client is disconnected', async () => {
     const server = await startTestWebHttpServer({
       host: '127.0.0.1',
@@ -5710,6 +5807,76 @@ describe('startWebHttpServer', () => {
       expect(release).toHaveBeenCalledOnce()
     })
   })
+})
+
+it('admits case preview from the local browser and forwards remote media location to its owner', async () => {
+  const invoke = vi.fn(async () => ({ index: null }))
+  const fetchPreview = vi.fn(async (_request: Request, remote?: boolean) =>
+    remote ? new Response(null, { status: 404 }) : new Response('case media')
+  )
+  const server = await startTestWebHttpServer({
+    host: '127.0.0.1',
+    port: 0,
+    token: 'test-token',
+    staticRoot: '/unused',
+    rpc: {
+      channels: () => [
+        'caseAttachments:open',
+        'packageAttachments:list',
+        'preview-resources:acquire'
+      ],
+      invoke
+    },
+    fetchPreview,
+    externalAccess: {
+      authorizeHttp: async () => accessOnlyExternalAccess(),
+      authorizeWebSocket: async () => undefined
+    },
+    bootstrap: {
+      appName: 'Open-Science',
+      appVersion: 'test',
+      configRoot: '/unused',
+      platform: 'test',
+      versions: { node: 'test' }
+    }
+  })
+  servers.push(server)
+  const base = `http://127.0.0.1:${server.port}`
+  const local = { authorization: 'Bearer test-token', origin: base }
+  const rpc = (
+    headers: Record<string, string>,
+    channel = 'caseAttachments:open',
+    args: unknown[] = []
+  ): Promise<Response> =>
+    fetch(`${base}/rpc/${channel}`, {
+      method: 'POST',
+      headers: {
+        'content-type': 'application/json',
+        'x-open-science-client': 'case-preview',
+        ...headers
+      },
+      body: JSON.stringify({ protocolVersion: WEB_RPC_PROTOCOL_VERSION, args })
+    })
+  expect((await rpc(local)).status).toBe(200)
+  expect((await rpc({ authorization: local.authorization })).status).toBe(403)
+  expect((await rpc({})).status).toBe(403)
+  const input = [{ projectId: 'project' }]
+  expect((await rpc(local, 'packageAttachments:list', input)).status).toBe(200)
+  expect(
+    (await rpc({ authorization: local.authorization }, 'packageAttachments:list', input)).status
+  ).toBe(403)
+  expect(
+    (
+      await rpc({ authorization: local.authorization }, 'preview-resources:acquire', [
+        { source: 'packageAttachment', projectId: 'project' }
+      ])
+    ).status
+  ).toBe(403)
+  expect(invoke).toHaveBeenCalledTimes(2)
+  const url = `${base}/preview/opaque-case-media`
+  expect(await (await fetch(url, { headers: local })).text()).toBe('case media')
+  expect((await fetch(url)).status).toBe(404)
+  expect(fetchPreview.mock.calls.map(([, remote]) => remote)).toEqual([false, true])
 })
 
 describe('Web preview reconnect owner contract', () => {

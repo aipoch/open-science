@@ -1,6 +1,7 @@
 import { sessionPackageCommandContracts } from '../../shared/session-package'
 import { afterEach, describe, expect, it, vi } from 'vitest'
 import { SessionPackageOperation } from './operation'
+import type { PackageAttachmentIndex } from '../../shared/package-attachment'
 
 afterEach(() => vi.useRealTimers())
 
@@ -63,6 +64,63 @@ const deferred = (): { promise: Promise<void>; resolve: () => void } => {
 }
 
 describe('SessionPackageOperation', () => {
+  it('waits for saved attachment deletion before accepting an export selection', async () => {
+    const owner = new SessionPackageOperation()
+    const resource = { kind: 'skill' as const, id: 'analysis', name: 'Analysis' }
+    const index: PackageAttachmentIndex = {
+      ...session,
+      schemaVersion: 1,
+      revision: 1,
+      categories: [],
+      files: [
+        {
+          id: 'saved',
+          name: 'analysis.zip',
+          originalName: 'analysis.zip',
+          resource,
+          categoryId: null,
+          size: 1,
+          mimeType: 'application/zip',
+          sha256: 'a'.repeat(64),
+          addedAt: '2026-01-01T00:00:00Z'
+        }
+      ]
+    }
+    const run = owner.run('export', session, () =>
+      owner.selectFiles([], undefined, {
+        metadataBytes: 0,
+        retainedFiles: [],
+        packageAttachments: { index, readOnly: false, resources: [resource] }
+      })
+    )
+    const operationId = owner.snapshot!.id
+    const select = { action: 'select' as const, operationId, excludedStorageKeys: [] }
+    const committed = Promise.withResolvers<PackageAttachmentIndex>()
+    try {
+      const removal = owner.deleteAttachment(
+        {
+          action: 'delete-attachment',
+          operationId,
+          baseRevision: 1,
+          attachmentId: 'saved'
+        },
+        () => committed.promise
+      )
+      expect(() => owner.respond(select)).toThrow(/Wait for the attachment/)
+      const nextIndex = { ...index, revision: 2, files: [] }
+      committed.resolve(nextIndex)
+      await removal
+      owner.respond(select)
+      await expect(run).resolves.toMatchObject({
+        packageAttachments: { index: nextIndex, resources: [] }
+      })
+    } finally {
+      committed.resolve(index)
+      owner.cancel()
+      await run.catch(() => undefined)
+    }
+  })
+
   it('persists the agent import identity before import work begins', async () => {
     const persisted: unknown[] = []
     const completion = deferred()

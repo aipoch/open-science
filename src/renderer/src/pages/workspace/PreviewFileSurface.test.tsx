@@ -17,6 +17,8 @@ import { useProjectStore } from '@/stores/project-store'
 import { i18next } from '@/i18n'
 import { installWebRendererContracts } from '../../../web/api-installer'
 import { createNotebookInputPreviewKey } from '../../../../shared/notebook'
+import { packageAttachmentPreviewPath } from '../../../../shared/package-attachment'
+import { registerPackageAttachmentReceiver } from './project-file-mention-transfer'
 import {
   createInitialSessionState,
   type ChatSession,
@@ -5736,6 +5738,51 @@ const seedWorkspaceStores = (): void => {
 }
 
 describe('PreviewFileSurface View in context entry', () => {
+  it('stages a package attachment by ID and shows a failed staging action', async () => {
+    seedWorkspaceStores()
+    const receive = vi.fn().mockResolvedValueOnce(true).mockRejectedValueOnce(new Error('failed'))
+    const unregister = registerPackageAttachmentReceiver(receive)
+    try {
+      const item: PreviewFileItem = {
+        id: 'package-note',
+        type: 'file',
+        format: 'markdown',
+        projectId: 'project-1',
+        sessionId: 'session-1',
+        source: 'packageAttachment',
+        name: 'introduction.md',
+        title: 'introduction.md',
+        path: packageAttachmentPreviewPath('att_note', 'a'.repeat(64))
+      }
+      await act(async () => root.render(<PreviewFileSurface item={item} onClose={vi.fn()} />))
+      const add = async (): Promise<void> => {
+        await act(async () => {
+          container
+            .querySelector('[data-testid="preview-content"]')
+            ?.dispatchEvent(new MouseEvent('contextmenu', { bubbles: true, cancelable: true }))
+        })
+        const menu = document.querySelector('[data-testid="preview-content-context-menu"]')
+        const action = [...(menu?.querySelectorAll<HTMLElement>('[role="menuitem"]') ?? [])].find(
+          (row) => row.textContent === 'Add to chat'
+        )
+        expect(action).toBeDefined()
+        await act(async () => action?.click())
+      }
+      await add()
+      expect(receive).toHaveBeenCalledExactlyOnceWith({
+        projectId: 'project-1',
+        sessionId: 'session-1',
+        attachmentId: 'att_note'
+      })
+      await add()
+      expect(container.querySelector('[role="alert"]')?.textContent).toContain(
+        'Could not attach the file. Try again.'
+      )
+    } finally {
+      unregister()
+    }
+  })
+
   it('locates the source message of the selected artifact version after navigation', async () => {
     seedWorkspaceStores()
     useSearchMessageFocusStore.setState({ pending: undefined })

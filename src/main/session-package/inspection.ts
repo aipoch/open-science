@@ -1,6 +1,7 @@
 import { SessionExportBlockedError, type SessionExportBlocker } from '../archive/availability-error'
 import { validateResearchFilms } from './research-films'
 import { validatePackageLiteratureSession } from './literature'
+import { PACKAGE_NOTE_FILENAME } from '../../shared/package-attachment'
 import { join } from 'node:path'
 import { decodeSessionFile, type PersistedChatSession } from '../../shared/session-persistence'
 import { hasCurrentRunningDelegatedAttempt } from '../../shared/delegated-work-projection'
@@ -10,7 +11,12 @@ import type {
   SessionPackagePreview
 } from '../../shared/session-package'
 import type { PackageWebOmission } from '../../shared/session-package-web'
-import { readPackageArchive, readPackageJson, type VerifiedArchive } from './archive'
+import {
+  readArchivePackageAttachments,
+  readPackageArchive,
+  readPackageJson,
+  type VerifiedArchive
+} from './archive'
 import { immutableUploadKeys, parseNativeRecords } from './native-snapshot'
 import { validatePackageRecords } from './validation'
 
@@ -107,5 +113,14 @@ export const inspectSessionPackage = async (
     immutableUploadKeys(records)
   )
   onProgress?.({ phase: 'validating', importStage: 'validate-preview', stageProgress: 1 })
-  return preview(manifest, session, records.webEvidence?.omissions)
+  const result = preview(manifest, session, records.webEvidence?.omissions)
+  if (manifest.requiredFeatures?.includes('attachment')) {
+    const { files, resourceReferences } = await readArchivePackageAttachments(directory)
+    result.packageAttachments = {
+      count: files.length + (resourceReferences?.length ?? 0),
+      size: files.reduce((total, file) => total + file.size, 0),
+      hasReadme: files.some((file) => file.name === PACKAGE_NOTE_FILENAME)
+    }
+  }
+  return result
 }

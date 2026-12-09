@@ -7,6 +7,7 @@ import { useTranslation } from 'react-i18next'
 import { Button } from '@/components/ui/button'
 import { ScrollBar } from '@/components/ui/scroll-area'
 import { ErrorNotice } from '@/components/error-notice'
+import { cn } from '@/lib/utils'
 import type { UseCase } from '../../../../shared/use-cases'
 import type { UseCaseIntroductionLoader } from './use-case-introduction-loader'
 import { UseCaseCover } from './UseCaseCover'
@@ -142,54 +143,80 @@ export type UseCaseDetailsContentProps = {
   renderDownloadStatus: (item: UseCase) => ReactNode
 }
 
-export const UseCaseDetailsContent = ({
+export const UseCaseDetailsHeader = ({
   item,
-  introductions,
   onOpenMarketplace,
   renderImport,
-  renderDownloadStatus
-}: UseCaseDetailsContentProps): React.JSX.Element => {
+  renderDownloadStatus,
+  wrapActions = false
+}: Omit<UseCaseDetailsContentProps, 'introductions'> & {
+  wrapActions?: boolean
+}): React.JSX.Element => {
   const { t } = useTranslation()
   return (
-    <div className="@container flex min-h-0 flex-1 flex-col overflow-hidden" key={item.slug}>
-      <div
-        data-case-detail-header
-        className="max-h-[50%] shrink-0 overflow-y-auto px-4 py-2 shadow-sm"
-      >
-        <div className="flex items-start justify-between gap-3">
-          <div className="min-w-0 flex-1">
-            {item.category && <p className="mb-1 text-xs text-text-200">{item.category}</p>}
-            <h2 className="break-words text-xl font-semibold leading-tight tracking-tight text-text-000">
-              {item.title}
-            </h2>
-          </div>
-          <div className="flex shrink-0 flex-wrap items-center justify-end gap-2">
-            {renderImport(item)}
-            {onOpenMarketplace && (
-              <Button
-                variant="ghost"
-                size="lg"
-                onClick={onOpenMarketplace}
-                className="gap-2 text-muted-foreground"
-              >
-                {t('Go to case library')}
-                <ArrowUpRight className="size-4" aria-hidden="true" />
-              </Button>
-            )}
-          </div>
+    <>
+      <div className={cn('flex items-start justify-between gap-3', wrapActions && 'flex-wrap')}>
+        <div className={cn('min-w-0 flex-1', wrapActions && 'basis-40')}>
+          {item.category && <p className="mb-1 text-xs text-text-200">{item.category}</p>}
+          <h2 className="break-words text-xl font-semibold leading-tight tracking-tight text-text-000">
+            {item.title}
+          </h2>
         </div>
-        {renderDownloadStatus(item)}
-      </div>
-      <div data-case-detail-scroll className="min-h-0 flex-1 overflow-y-auto px-4 pb-4 pt-2">
-        <div className="relative mx-auto mb-8 aspect-[16/9] w-full max-w-[640px] overflow-hidden rounded-xl border border-border">
-          <UseCaseCover key={item.imageUrl} src={item.imageUrl} />
+        <div
+          className={cn(
+            'flex shrink-0 flex-wrap items-center justify-end gap-2',
+            wrapActions && 'ms-auto max-w-full'
+          )}
+        >
+          {renderImport(item)}
+          {onOpenMarketplace && (
+            <Button
+              variant="ghost"
+              size="lg"
+              onClick={onOpenMarketplace}
+              className="gap-2 text-muted-foreground"
+            >
+              {t('Go to case library')}
+              <ArrowUpRight className="size-4" aria-hidden="true" />
+            </Button>
+          )}
         </div>
-        <UseCaseIntroduction
-          key={item.introductionUrl ?? item.slug}
-          item={item}
-          introductions={introductions}
-        />
       </div>
-    </div>
+      {renderDownloadStatus(item)}
+    </>
   )
 }
+
+export const UseCaseDetailsBody = ({
+  item,
+  introductions
+}: Pick<UseCaseDetailsContentProps, 'item' | 'introductions'>): React.JSX.Element => (
+  <div data-case-detail-scroll className="min-h-0 flex-1 overflow-y-auto px-4 pb-4 pt-2">
+    <div className="relative mx-auto mb-8 aspect-[16/9] w-full max-w-[640px] overflow-hidden rounded-xl border border-border">
+      <UseCaseCover key={item.imageUrl} src={item.imageUrl} />
+    </div>
+    <UseCaseIntroduction
+      key={item.introductionUrl ?? item.slug}
+      item={item}
+      introductions={introductions}
+    />
+  </div>
+)
+
+export const UseCaseDetailsContent = ({
+  introductions,
+  ...headerProps
+}: UseCaseDetailsContentProps): React.JSX.Element => (
+  <div
+    className="@container flex min-h-0 flex-1 flex-col overflow-hidden"
+    key={headerProps.item.slug}
+  >
+    <div
+      data-case-detail-header
+      className="max-h-[50%] shrink-0 overflow-y-auto px-4 py-2 shadow-sm"
+    >
+      <UseCaseDetailsHeader {...headerProps} />
+    </div>
+    <UseCaseDetailsBody item={headerProps.item} introductions={introductions} />
+  </div>
+)

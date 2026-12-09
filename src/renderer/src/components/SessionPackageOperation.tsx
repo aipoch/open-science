@@ -1,3 +1,5 @@
+import { openPackageAttachment } from '@/lib/package-attachments/package-attachment-actions'
+import { PACKAGE_NOTE_FILENAME } from '../../../shared/package-attachment'
 import { PackageWebOmissions } from './PackageWebOmissions'
 import { importSessionPackage } from '@/lib/session-package-import'
 import {
@@ -12,13 +14,15 @@ import { useEffect, useId, useRef, useState } from 'react'
 import type { TFunction } from 'i18next'
 import { useTranslation } from 'react-i18next'
 import * as Dialog from '@/components/ui/dialog'
+import { ConfirmActionDialog } from '@/components/ui/confirm-action-dialog'
 import { WorkflowDialogLayout } from '@/components/ui/workflow-dialog-frame'
 import {
   Check,
-  ChevronRight,
+  ChevronDown,
   CircleAlert,
   Clock3,
   Copy,
+  Gauge,
   Info,
   LoaderCircle,
   PackageOpen,
@@ -35,6 +39,7 @@ import {
   SelectValue
 } from '@/components/ui/select'
 import { ErrorNotice } from '@/components/error-notice'
+import { noticeToneClassNames } from '@/components/ui/notice-chrome'
 import { Tooltip, TooltipContent, TooltipProvider, TooltipTrigger } from '@/components/ui/tooltip'
 import {
   dialogBodyClassName,
@@ -44,6 +49,9 @@ import {
   dialogHeaderClassName,
   dialogOverlayClassName,
   dialogPanelClassName,
+  dialogSectionChevronClassName,
+  dialogSectionClassName,
+  dialogSectionTriggerClassName,
   dialogTitleClassName
 } from '@/components/ui/dialog-chrome'
 import { packageOperationActive, usePackageOperationStore } from '@/stores/package-operation-store'
@@ -54,6 +62,7 @@ import type {
 } from '../../../shared/session-package'
 
 import { PackageFileSelection } from './PackageFileSelection'
+import type { PackageAttachmentSize } from './PackageAttachmentSelection'
 import {
   formatPackageBytes as bytes,
   PACKAGE_IO_RATE_OPTIONS,
@@ -83,6 +92,21 @@ const openPackageSession = (operation: PackageOperationSnapshot): boolean => {
     return useNavigationStore.getState().openSession(projectId, sessionId, 'user')
   return useNavigationStore.getState().openSession(projectId, sessionId, 'user', () => {
     const session = useSessionStore.getState().sessions.find((item) => item.id === sessionId)
+    const revision = useNavigationStore.getState().explicitNavigationRevision
+    void window.api.packageAttachments
+      ?.list({ projectId })
+      .then((groups) => {
+        const group = groups.find((g) => g.index.sessionId === sessionId)
+        const note = group?.index.files.find((f) => f.name === PACKAGE_NOTE_FILENAME)
+        if (
+          group &&
+          note &&
+          useNavigationStore.getState().explicitNavigationRevision === revision &&
+          useSessionStore.getState().selectedSessionId === sessionId
+        )
+          openPackageAttachment(group, note)
+      })
+      .catch(() => undefined)
     usePreviewWorkbenchStore
       .getState()
       .upsertAndActivateItem(
@@ -601,6 +625,7 @@ export const SessionPackageOperation = ({
 }): React.JSX.Element | null => {
   const { t } = useTranslation()
   const speedId = useId()
+  const transferSettingsTitleId = useId()
   const riskId = useId()
   const {
     operation: sourceOperation,
@@ -640,6 +665,11 @@ export const SessionPackageOperation = ({
       )?.name
   )
   const [operationError, setError] = useState<{ id: string; message: string }>()
+  const [discardAttachmentDraftFor, setDiscardAttachmentDraftFor] = useState<string>()
+  const [busyAttachmentOperation, setBusyAttachmentOperation] = useState<string>()
+  const discardTriggerRef = useRef<HTMLElement | null>(null)
+  const [attachmentSize, setAttachmentSize] = useState<PackageAttachmentSize>()
+  const [attachmentWarningDismissedFor, setAttachmentWarningDismissedFor] = useState<string>()
   const [retrying, setRetrying] = useState(false)
   const retryPending = useRef(false)
   const [copiedUploadOperationId, setCopiedUploadOperationId] = useState<string>()
@@ -682,7 +712,19 @@ export const SessionPackageOperation = ({
     if (!subscribe) return
     let received = false
     let disposed = false
+    let eventRevision = 0
     const remove = subscribe((snapshot) => {
+      const revision = ++eventRevision
+      if (!native && snapshot?.kind === 'export' && snapshot.state === 'awaiting-selection') {
+        void window.api.sessions
+          .packageOperation({ action: 'snapshot' })
+          .then((current) => {
+            if (!disposed && eventRevision === revision) receive(current)
+          })
+          .catch(() => undefined)
+        received = true
+        return
+      }
       received = true
       if (!disposed) receive(snapshot)
     })
@@ -816,6 +858,15 @@ export const SessionPackageOperation = ({
     }
   }
   const selecting = operation.state === 'awaiting-selection' && !operation.sensitiveExportReview
+  const editingAttachments =
+    selecting && operation.kind === 'export' && Boolean(operation.summary?.packageAttachments)
+  const hasAttachmentWork =
+    Boolean(operation.packageAttachmentDraft) || busyAttachmentOperation === operation.id
+  const canHideProgress = active && !(editingAttachments && hasAttachmentWork)
+  const confirmingDiscard = editingAttachments && discardAttachmentDraftFor === operation.id
+  const attachmentBytes = attachmentSize?.operationId === operation.id ? attachmentSize.bytes : 0
+  const showAttachmentSizeWarning =
+    attachmentBytes > 10 * 1024 ** 2 && attachmentWarningDismissedFor !== operation.id
   const OperationIcon =
     operation.state === 'succeeded' ? Check : waiting ? Clock3 : busy ? LoaderCircle : PackageOpen
   const respond = async (request: PackageOperationRequest): Promise<void> => {
@@ -836,6 +887,15 @@ export const SessionPackageOperation = ({
         id: errorId,
         message: caught instanceof Error ? caught.message : String(caught)
       })
+    }
+  }
+  const cancelExportSelection = (): void => {
+    if (hasAttachmentWork) {
+      const activeElement = document.activeElement
+      discardTriggerRef.current = activeElement instanceof HTMLElement ? activeElement : null
+      setDiscardAttachmentDraftFor(operation.id)
+    } else {
+      void respond({ action: 'cancel', operationId: operation.id })
     }
   }
   const dismiss = (): void => {
@@ -903,94 +963,123 @@ export const SessionPackageOperation = ({
       setRetrying(false)
     }
   }
-  const transferSettings =
+  const transferContent =
     active && (!waiting || selecting) && operation.progress.phase !== 'cleaning' ? (
-      <details className="group border-t border-border pt-3 text-sm">
-        <summary className="flex w-fit cursor-pointer list-none items-center gap-1 rounded-sm text-muted-foreground hover:text-foreground focus-visible:outline-2 focus-visible:outline-ring [&::-webkit-details-marker]:hidden">
-          <ChevronRight className="size-3.5 group-open:rotate-90" aria-hidden="true" />
-          {selecting ? t('Transfer settings') : t('Transfer details')}
-        </summary>
-        <div className="mt-4 space-y-4">
-          {operation.progress.currentFile ? (
-            <p className="break-all text-xs text-muted-foreground">
-              {operation.progress.currentFile}
-            </p>
-          ) : null}
-          {operation.progress.totalFiles !== undefined ? (
-            <p className="text-xs tabular-nums text-muted-foreground">
-              {t('Files: {{completed}} / {{total}}', {
-                completed: operation.progress.completedFiles ?? 0,
-                total: operation.progress.totalFiles
-              })}
-            </p>
-          ) : null}
-          {busy && operation.ioBytesPerSecond !== undefined ? (
-            <p className="text-xs tabular-nums text-muted-foreground">
-              {t('Disk activity: {{speed}}/s', { speed: bytes(operation.ioBytesPerSecond) })}
-            </p>
-          ) : null}
-          <div className="flex items-center justify-between gap-4">
-            <div className="flex items-center gap-1">
-              <Label htmlFor={speedId}>{t('Disk activity limit')}</Label>
-              <TooltipProvider delayDuration={200}>
-                <Tooltip>
-                  <TooltipTrigger asChild>
-                    <Button
-                      variant="ghost"
-                      size="icon-xs"
-                      aria-label={t('Disk activity limit')}
-                      className="text-muted-foreground"
-                    >
-                      <Info className="size-3.5" aria-hidden="true" />
-                    </Button>
-                  </TooltipTrigger>
-                  <TooltipContent className="max-w-72">
-                    {t(
-                      'Lower speeds reduce disk activity and take longer. The limit is shared by reads and writes.'
-                    )}
-                  </TooltipContent>
-                </Tooltip>
-              </TooltipProvider>
-            </div>
-            <Select
-              value={
-                operation.transferBytesPerSecond === undefined
-                  ? 'auto'
-                  : String(operation.transferBytesPerSecond)
-              }
-              disabled={operation.state === 'cancelling'}
-              onValueChange={(value) =>
-                void respond({
-                  action: 'set-speed',
-                  operationId: operation.id,
-                  bytesPerSecond: value === 'auto' ? null : Number(value)
-                })
-              }
-            >
-              <SelectTrigger
-                id={speedId}
-                aria-label={t('Disk activity limit')}
-                className="w-36 shrink-0 tabular-nums"
-              >
-                <SelectValue>
-                  {operation.transferBytesPerSecond === undefined
-                    ? t('Auto')
-                    : t('{{speed}}/s', { speed: bytes(operation.transferBytesPerSecond) })}
-                </SelectValue>
-              </SelectTrigger>
-              <SelectContent>
-                <SelectItem value="auto">{t('Auto')}</SelectItem>
-                {PACKAGE_IO_RATE_OPTIONS.map((rate) => (
-                  <SelectItem key={rate} value={String(rate)}>
-                    {t('{{speed}}/s', { speed: bytes(rate) })}
-                  </SelectItem>
-                ))}
-              </SelectContent>
-            </Select>
+      <div className={selecting ? 'space-y-2' : 'space-y-3 p-3'}>
+        {operation.progress.currentFile ? (
+          <p className="break-all text-xs text-muted-foreground">
+            {operation.progress.currentFile}
+          </p>
+        ) : null}
+        {operation.progress.totalFiles !== undefined ? (
+          <p className="text-xs tabular-nums text-muted-foreground">
+            {t('Files: {{completed}} / {{total}}', {
+              completed: operation.progress.completedFiles ?? 0,
+              total: operation.progress.totalFiles
+            })}
+          </p>
+        ) : null}
+        {busy && operation.ioBytesPerSecond !== undefined ? (
+          <p className="text-xs tabular-nums text-muted-foreground">
+            {t('Disk activity: {{speed}}/s', { speed: bytes(operation.ioBytesPerSecond) })}
+          </p>
+        ) : null}
+        <div
+          className={selecting ? 'grid gap-1' : 'flex flex-wrap items-center justify-between gap-3'}
+        >
+          <div className="flex items-center gap-1">
+            <Label htmlFor={speedId} className={selecting ? 'text-muted-foreground' : undefined}>
+              {t('Disk activity limit')}
+            </Label>
+            <TooltipProvider delayDuration={200}>
+              <Tooltip>
+                <TooltipTrigger asChild>
+                  <Button
+                    variant="ghost"
+                    size="icon-xs"
+                    aria-label={t('Disk activity limit')}
+                    className="text-muted-foreground"
+                  >
+                    <Info className="size-3.5" aria-hidden="true" />
+                  </Button>
+                </TooltipTrigger>
+                <TooltipContent className="max-w-72">
+                  {t(
+                    'Lower speeds reduce disk activity and take longer. The limit is shared by reads and writes.'
+                  )}
+                </TooltipContent>
+              </Tooltip>
+            </TooltipProvider>
           </div>
+          <Select
+            value={
+              operation.transferBytesPerSecond === undefined
+                ? 'auto'
+                : String(operation.transferBytesPerSecond)
+            }
+            disabled={operation.state === 'cancelling'}
+            onValueChange={(value) =>
+              void respond({
+                action: 'set-speed',
+                operationId: operation.id,
+                bytesPerSecond: value === 'auto' ? null : Number(value)
+              })
+            }
+          >
+            <SelectTrigger
+              id={speedId}
+              aria-label={t('Disk activity limit')}
+              className={cn('tabular-nums', !selecting && 'w-36 shrink-0')}
+            >
+              <SelectValue>
+                {operation.transferBytesPerSecond === undefined
+                  ? t('Auto')
+                  : t('{{speed}}/s', { speed: bytes(operation.transferBytesPerSecond) })}
+              </SelectValue>
+            </SelectTrigger>
+            <SelectContent>
+              <SelectItem value="auto">{t('Auto')}</SelectItem>
+              {PACKAGE_IO_RATE_OPTIONS.map((rate) => (
+                <SelectItem key={rate} value={String(rate)}>
+                  {t('{{speed}}/s', { speed: bytes(rate) })}
+                </SelectItem>
+              ))}
+            </SelectContent>
+          </Select>
         </div>
-      </details>
+      </div>
     ) : null
+  const transferSettings =
+    transferContent &&
+    (selecting ? (
+      <section aria-labelledby={transferSettingsTitleId} className="space-y-2 text-sm">
+        <h4 id={transferSettingsTitleId} className="text-sm font-semibold text-foreground">
+          {t('Transfer settings')}
+        </h4>
+        {transferContent}
+      </section>
+    ) : (
+      <details className={cn('group/transfer', dialogSectionClassName)}>
+        <Button
+          asChild
+          variant="ghost"
+          className={cn(
+            dialogSectionTriggerClassName,
+            'cursor-pointer list-none group-open/transfer:rounded-b-none [&::-webkit-details-marker]:hidden'
+          )}
+        >
+          <summary>
+            <Gauge className="size-4 shrink-0 text-muted-foreground" aria-hidden="true" />
+            <span className="min-w-0 flex-1">{t('Transfer details')}</span>
+            <ChevronDown
+              className={cn(dialogSectionChevronClassName, 'group-open/transfer:rotate-180')}
+              aria-hidden="true"
+            />
+          </summary>
+        </Button>
+        {transferContent}
+      </details>
+    ))
   const openImported = async (): Promise<void> => {
     try {
       await useProjectStore.getState().loadProjects()
@@ -1072,10 +1161,36 @@ export const SessionPackageOperation = ({
   )
   return (
     <>
-      <Dialog.Root key={dialog.revision} open={presentationOpen} onOpenChange={setOpen}>
+      <Dialog.Root
+        key={dialog.revision}
+        open={presentationOpen}
+        onOpenChange={(value) => {
+          if (!value && editingAttachments) cancelExportSelection()
+          else setOpen(value)
+        }}
+      >
         <Dialog.Portal>
           <Dialog.Overlay className={dialogOverlayClassName} />
           <Dialog.Content
+            resizable={editingAttachments}
+            resizeResetKey={operation.id}
+            onInteractOutside={(event) => {
+              if (confirmingDiscard) event.preventDefault()
+            }}
+            onEscapeKeyDown={(event) => {
+              if (confirmingDiscard) {
+                event.preventDefault()
+                setDiscardAttachmentDraftFor(undefined)
+                return
+              }
+              if (
+                event.target instanceof HTMLElement &&
+                (event.target.hasAttribute('data-attachment-category-editor') ||
+                  event.target.hasAttribute('data-attachment-note-picker-open'))
+              ) {
+                event.preventDefault()
+              }
+            }}
             onOpenAutoFocus={(event) => {
               // Start at the task context; focusing the close control would open its tooltip.
               event.preventDefault()
@@ -1085,14 +1200,20 @@ export const SessionPackageOperation = ({
               'flex flex-col overflow-hidden p-0',
               operation.kind === 'fork'
                 ? 'max-h-[min(85svh,800px,var(--windows-content-max-height))] w-[min(560px,calc(100vw-2rem))]'
-                : '[--workflow-dialog-max-height:min(85svh,640px,var(--windows-content-max-height))] top-[calc(var(--windows-content-center-y)-var(--workflow-dialog-max-height)/2)] max-h-[var(--workflow-dialog-max-height)] w-[min(640px,calc(100vw-2rem))] -translate-y-0 transition-[height] duration-[220ms] ease-[cubic-bezier(0.2,0.8,0.2,1)] motion-reduce:transition-none'
+                : 'max-h-[var(--workflow-dialog-max-height)] transition-[height] duration-[220ms] ease-[cubic-bezier(0.2,0.8,0.2,1)] motion-reduce:transition-none',
+              operation.kind === 'import' &&
+                'top-[calc(var(--windows-content-center-y)-var(--workflow-dialog-max-height)/2)] -translate-y-0',
+              editingAttachments
+                ? '[--workflow-dialog-max-height:min(88svh,800px,var(--windows-content-max-height))] w-[min(1000px,calc(100vw-2rem))] data-[state=open]:zoom-in-100'
+                : operation.kind !== 'fork' &&
+                    '[--workflow-dialog-max-height:min(85svh,640px,var(--windows-content-max-height))] w-[min(640px,calc(100vw-2rem))]'
             )}
           >
             <WorkflowDialogLayout
               enabled={operation.kind !== 'fork'}
               stage={`${operation.id}:${selecting ? operation.progress.phase : active ? 'progress' : operation.state}`}
             >
-              <div className={`${dialogHeaderClassName} flex-col items-stretch gap-3`}>
+              <div className={cn(dialogHeaderClassName, 'flex-col items-stretch gap-0')}>
                 <div className="min-w-0 w-full space-y-1">
                   <div className="flex items-start gap-2">
                     <Dialog.Title
@@ -1118,14 +1239,18 @@ export const SessionPackageOperation = ({
                               variant="ghost"
                               size="icon-sm"
                               className={dialogCloseButtonClassName}
-                              aria-label={active ? t('Hide progress') : t('Dismiss')}
-                              onClick={() => (active ? setOpen(false) : dismiss())}
+                              aria-label={canHideProgress ? t('Hide progress') : t('Dismiss')}
+                              onClick={() => {
+                                if (canHideProgress) setOpen(false)
+                                else if (editingAttachments) cancelExportSelection()
+                                else dismiss()
+                              }}
                             >
                               <X className="size-4" aria-hidden="true" />
                             </Button>
                           </TooltipTrigger>
                           <TooltipContent>
-                            {active
+                            {canHideProgress
                               ? t('Hide this window. The operation will continue.')
                               : t('Dismiss')}
                           </TooltipContent>
@@ -1151,6 +1276,45 @@ export const SessionPackageOperation = ({
                         : t('Import creates a new read-only Session. No code runs automatically.')}
                   </Dialog.Description>
                 </div>
+                {editingAttachments && (
+                  <div
+                    className={cn(
+                      'grid transition-[grid-template-rows] duration-150 ease-out motion-reduce:transition-none',
+                      showAttachmentSizeWarning ? 'grid-rows-[1fr]' : 'grid-rows-[0fr]'
+                    )}
+                  >
+                    <div
+                      className={cn(
+                        'min-h-0 overflow-hidden',
+                        !showAttachmentSizeWarning && 'invisible'
+                      )}
+                      inert={!showAttachmentSizeWarning}
+                      aria-hidden={!showAttachmentSizeWarning || undefined}
+                    >
+                      <ErrorNotice
+                        inline
+                        role="alert"
+                        tone="amber"
+                        className="mt-2 rounded-md bg-status-warning-surface px-3 py-1.5 dark:bg-status-warning-dark-surface [&>div]:items-center"
+                        content={
+                          <p className="text-status-warning-foreground dark:text-status-warning-dark-foreground">
+                            {t(
+                              'Attachments total {{size}}. Large packages may be harder to share.',
+                              { size: `${(attachmentBytes / 1024 ** 2).toFixed(1)} MiB` }
+                            )}
+                          </p>
+                        }
+                        dismissButton={{
+                          label: t('Dismiss attachment size warning'),
+                          onClick: () => {
+                            titleRef.current?.focus({ preventScroll: true })
+                            setAttachmentWarningDismissedFor(operation.id)
+                          }
+                        }}
+                      />
+                    </div>
+                  </div>
+                )}
               </div>
               {!selecting ? (
                 <div
@@ -1368,12 +1532,20 @@ export const SessionPackageOperation = ({
               ) : (
                 <PackageFileSelection
                   key={operation.id}
+                  operationId={operation.id}
+                  attachmentDraft={operation.packageAttachmentDraft}
                   files={operation.files ?? []}
                   summary={operation.summary}
                   defaultTitle={operation.sessionTitle ?? fallbackSessionTitle}
                   canUploadToTeam={canUploadToTeam}
                   initialTeamCase={teamCaseDraft}
                   openTeamCaseByDefault={retryTeamCaseUpload}
+                  onAttachmentSizeChange={setAttachmentSize}
+                  onAttachmentBusyChange={(busy) => {
+                    setBusyAttachmentOperation((current) =>
+                      busy ? operation.id : current === operation.id ? undefined : current
+                    )
+                  }}
                   notice={
                     <>
                       {notices}
@@ -1381,13 +1553,14 @@ export const SessionPackageOperation = ({
                         <ErrorNotice
                           inline
                           role="alert"
-                          tone="amber"
+                          level="warning"
+                          className={cn('rounded-md px-3 py-2.5', noticeToneClassNames.warning)}
                           description={packageErrorText(error ?? operation.error, t)}
                         />
                       ) : null}
                     </>
                   }
-                  onCancel={() => void respond({ action: 'cancel', operationId: operation.id })}
+                  onCancel={cancelExportSelection}
                   onSelect={(
                     excludedStorageKeys,
                     includePdfNotes,
@@ -1399,7 +1572,7 @@ export const SessionPackageOperation = ({
                         ? { name: uploadTarget.name, description: uploadTarget.description }
                         : null
                     )
-                    void respond({
+                    return respond({
                       action: 'select',
                       operationId: operation.id,
                       excludedStorageKeys,
@@ -1526,6 +1699,27 @@ export const SessionPackageOperation = ({
                 </div>
               ) : null}
             </WorkflowDialogLayout>
+            <ConfirmActionDialog
+              open={confirmingDiscard}
+              title={t('Discard changes?')}
+              description={t('Some changes have not been saved.')}
+              cancelLabel={t('Keep editing')}
+              confirmLabel={t('Discard changes')}
+              destructive
+              onCancel={() => setDiscardAttachmentDraftFor(undefined)}
+              onConfirm={() => {
+                setDiscardAttachmentDraftFor(undefined)
+                void respond({ action: 'cancel', operationId: operation.id })
+              }}
+              onCloseAutoFocus={(event) => {
+                const trigger = discardTriggerRef.current
+                discardTriggerRef.current = null
+                if (!presentationOpen || !editingAttachments) return
+                event.preventDefault()
+                const focusTarget = trigger?.isConnected ? trigger : titleRef.current
+                focusTarget?.focus({ preventScroll: true })
+              }}
+            />
           </Dialog.Content>
         </Dialog.Portal>
       </Dialog.Root>

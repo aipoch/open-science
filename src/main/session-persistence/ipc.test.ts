@@ -141,7 +141,7 @@ describe('session deletion finalizers', () => {
     expect(clearBinding).toHaveBeenCalledTimes(2)
   })
 
-  it.each(['authority', 'projection', 'permissions', 'binding', 'none'] as const)(
+  it.each(['authority', 'projection', 'permissions', 'binding', 'attachments', 'none'] as const)(
     'preserves the commit boundary and attempts finalizers after %s failure',
     async (failurePhase) => {
       const failure = new Error(`injected ${failurePhase} failure`)
@@ -159,11 +159,18 @@ describe('session deletion finalizers', () => {
         calls.push('binding')
         if (failurePhase === 'binding') throw failure
       })
-      // These are the two wrappers used by the production composition root, in the same order.
+      const removeAttachments = vi.fn(async () => {
+        calls.push('attachments')
+        if (failurePhase === 'attachments') throw Object.assign(failure, { code: 'EACCES' })
+      })
+      const commitSessionDeletion = vi.fn(async () => {})
       const deleteSession = vi.fn(
         withSessionDeletionCleanup(
-          withSessionDeletionCleanup(deleteAuthority, prunePermissions),
-          clearBinding
+          withSessionDeletionCleanup(
+            withSessionDeletionCleanup(deleteAuthority, prunePermissions),
+            clearBinding
+          ),
+          removeAttachments
         )
       )
       const owner = new SessionDeletionOwner({
@@ -174,6 +181,11 @@ describe('session deletion finalizers', () => {
         persistence: {
           deleteSession: ({ projectId, sessionId }) => deleteSession(projectId, sessionId)
         },
+        backgroundResults: {
+          prepareSessionDeletion: vi.fn(),
+          abortSessionDeletion: vi.fn(),
+          commitSessionDeletion
+        },
         log: { warn: vi.fn() }
       })
       const request = { projectId: 'project-a', sessionId: 'session-1' }
@@ -183,9 +195,13 @@ describe('session deletion finalizers', () => {
       if (failurePhase === 'authority') {
         expect(result).toEqual({ status: 'failed', reason: 'persistence', runtimeDetached: true })
         expect(calls).toEqual(['authority'])
+        expect(commitSessionDeletion).not.toHaveBeenCalled()
         await expect(deleteSession.mock.results[0].value).rejects.toBe(failure)
       } else {
-        expect.soft(calls).toEqual(['authority', 'permissions', 'binding'])
+        expect.soft(calls).toEqual(['authority', 'permissions', 'binding', 'attachments'])
+        expect
+          .soft(commitSessionDeletion)
+          .toHaveBeenCalledWith(request.projectId, request.sessionId)
         expect.soft(prunePermissions).toHaveBeenCalledWith(request.projectId, request.sessionId)
         expect.soft(clearBinding).toHaveBeenCalledWith(request.projectId, request.sessionId)
         expect(result).toEqual({

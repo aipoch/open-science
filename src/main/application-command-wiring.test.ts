@@ -629,6 +629,7 @@ describe('production application command wiring', () => {
 
 const rootFixture = vi.hoisted(() => ({
   owners: {} as Record<string, unknown>,
+  sessionPackageService: { packageAttachments: {} },
   holdUpdateAdmission: vi.fn<() => () => void>(),
   registerLocalModelIpcHandlers: vi.fn()
 }))
@@ -808,6 +809,7 @@ async function startDesktopTestRuntime(
     pptxDrafts: { subscribe: vi.fn() },
     settingsService: {},
     settingsRepository: { getSettings: async () => ({}) },
+    sessionPackageService: rootFixture.sessionPackageService,
     sessionPackageDesktop: {},
     notebookEnvironmentLifecycle: { managedSetup: {} },
     computeIpcModule: { handlers: {} },
@@ -1081,6 +1083,7 @@ it('connects committed deletion to the same credential broker used by approval s
   expect(background.getJobRepository()).toBe(owners.jobRepository)
   expect(background.getHostRepository()).toBe(owners.hostRepository)
   const managed = vi.mocked(composeManagedFiles).mock.calls.at(-1)![0]
+  expect(managed.packageAttachments).toBe(rootFixture.sessionPackageService.packageAttachments)
   expect(managed.getNotebookInputRegistry()).toBe(owners.notebookInputRegistry)
   managed.readLiteratureItems(['paper'])
   expect(owners.literatureCatalog.getMany).toHaveBeenCalledWith(['paper'])

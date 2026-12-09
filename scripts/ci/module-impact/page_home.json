@@ -1,5 +1,7 @@
 {
   "ownerPaths": [
+    "src/renderer/src/pages/home/CaseAttachmentDialogContent.test.tsx",
+    "src/renderer/src/pages/home/CaseAttachmentDialogContent.tsx",
     "src/renderer/src/pages/home/DeleteProjectDialog.tsx",
     "src/renderer/src/pages/home/HomePage.persistence.test.tsx",
     "src/renderer/src/pages/home/HomePage.render.test.tsx",
@@ -40,6 +42,7 @@
   "consumerModules": [],
   "testFiles": {
     "owner": [
+      "src/renderer/src/pages/home/CaseAttachmentDialogContent.test.tsx",
       "src/renderer/src/pages/home/HomePage.persistence.test.tsx",
       "src/renderer/src/pages/home/HomePage.render.test.tsx",
       "src/renderer/src/pages/home/ProjectFormDialog.behavior.test.tsx",
