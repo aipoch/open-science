@@ -5,7 +5,10 @@ import type {
   HistoryReplayTarget
 } from '../../../../shared/history-replay-contract'
 import { resolveModelContextWindow } from '../../../../shared/provider-model-policy'
-import { buildSessionHistoryReplay } from '../../../../shared/session-history-replay'
+import {
+  buildSessionHistoryReplay,
+  buildSessionHistoryAttachmentBindings
+} from '../../../../shared/session-history-replay'
 import { isHiddenControlMessage } from '../../../../shared/session-persistence'
 import type {
   AgentFrameworkId,
@@ -96,3 +99,12 @@ export type {
   HistoryReplayDescriptor,
   HistoryReplayTarget
 } from '../../../../shared/history-preamble'
+
+export const buildWorkspaceHistoryAttachmentBindings = (
+  messages: ChatMessage[],
+  projectId?: string
+): UploadedAttachment[] =>
+  buildSessionHistoryAttachmentBindings(
+    messages.filter((message) => !isHiddenControlMessage(message)),
+    projectId
+  )

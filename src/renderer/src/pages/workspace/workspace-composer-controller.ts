@@ -264,6 +264,7 @@ type WorkspaceComposerControllerInput = {
   }
   canStageAttachments: boolean
   supportsImageInput: boolean | undefined
+  uploadReferencesEnabled?: boolean
   uploads: ComposerUploadApi
   onSessionSizeLimit?: (sessionId: string) => void
 }
@@ -387,6 +388,7 @@ const useWorkspaceComposerController = ({
   historyPolicy,
   canStageAttachments,
   supportsImageInput,
+  uploadReferencesEnabled,
   uploads,
   onSessionSizeLimit
 }: WorkspaceComposerControllerInput): WorkspaceComposerController => {
@@ -603,6 +605,7 @@ const useWorkspaceComposerController = ({
     requestCaret,
     canStageAttachments,
     supportsImageInput,
+    uploadReferencesEnabled,
     uploads,
     readingContextSourcesRef,
     restoreReadingContextSources,

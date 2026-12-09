@@ -216,21 +216,20 @@ export const extractPdfTextPages = async (
   filePath: string,
   requestedPages?: number[],
   maxChars = MAX_PDF_TEXT_CHARS,
-  signal?: AbortSignal
+  signal?: AbortSignal,
+  source?: AttachmentByteSource
 ): Promise<TargetedPdfTextResult> => {
   signal?.throwIfAborted()
-  const fileInfo = await stat(filePath)
-  if (fileInfo.size > MAX_AUTO_EXTRACT_PDF_BYTES) {
-    throw new Error(
-      `PDF source is ${fileInfo.size} bytes, exceeding the automatic extraction limit.`
-    )
+  const size = source?.size ?? (await stat(filePath)).size
+  if (size > MAX_AUTO_EXTRACT_PDF_BYTES) {
+    throw new Error(`PDF source is ${size} bytes, exceeding the automatic extraction limit.`)
   }
   return withPdfTextExtractionSlot(async () => {
     signal?.throwIfAborted()
     const { readPdfPageText } = await import('./pdf-reading-order')
     const pdfjs = (await import('pdfjs-dist/legacy/build/pdf.mjs')) as typeof import('pdfjs-dist')
     const { cMapUrl, standardFontDataUrl } = resolvePdfjsAssetUrls()
-    const fileData = await readFile(filePath, { signal })
+    const fileData = source ? await source.readBytes() : await readFile(filePath, { signal })
     const loadingTask = pdfjs.getDocument({
       data: new Uint8Array(fileData),
       cMapUrl,

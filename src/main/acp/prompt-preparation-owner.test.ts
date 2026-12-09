@@ -6,6 +6,7 @@ import { createLogger, flushLogs, initLogger } from '@aipoch/diagnostics/node'
 
 import type { AcpPromptRequest } from '../../shared/acp'
 import type { FileReference } from '../../shared/artifacts'
+import type { UploadedAttachment } from '../../shared/uploads'
 import { claudeCodeFramework } from '../agent-framework/claude-code'
 import { codeBuddyFramework } from '../agent-framework/codebuddy'
 import { codexFramework } from '../agent-framework/codex'
@@ -15,7 +16,11 @@ import { HARNESS_USER_TEXT_RANGE } from '../harness-acp/config'
 import { OPEN_SCIENCE_SKILL_RUNTIME_SESSION_OPTION } from '../skills/runtime-mcp-server'
 import type { ContextWindowTurnHandle } from './context-usage-tracker'
 import type { ImageInputCompatibilityOwner } from './image-input-compatibility-owner'
-import { AcpPromptPreparationOwner, type PreparedPromptHandle } from './prompt-preparation-owner'
+import {
+  AcpPromptPreparationOwner,
+  appendUploadReferenceManifest,
+  type PreparedPromptHandle
+} from './prompt-preparation-owner'
 import { AcpSessionPresentationPolicy } from './session-presentation-policy'
 import { AcpTurnSkillOwner } from './turn-skill-owner'
 import * as sandbox from '@aipoch/notebook-network-sandbox'
@@ -193,6 +198,172 @@ const setup = (
 }
 
 describe('AcpPromptPreparationOwner', () => {
+  it('restores historical bindings without recording them as current turn attachments', async () => {
+    const fixture = setup()
+    const historic = {
+      id: 'old',
+      versionId: 'old-version',
+      sessionId: 'session-1',
+      name: 'old.png',
+      originalName: 'old.png',
+      path: '',
+      size: 10
+    }
+    const current = {
+      ...historic,
+      id: 'new',
+      versionId: 'new-version',
+      name: 'new.txt',
+      originalName: 'new.txt'
+    }
+    fixture.promptContent.prepare.mockResolvedValueOnce({
+      content: 'provider-content',
+      historyImageCount: 0,
+      uploadReferences: [historic, current],
+      turnInputs: { uploads: [historic, current], references: [] },
+      close: fixture.promptClose
+    })
+    fixture.registerTurnInputs.mockImplementation(async (input) =>
+      input.uploads.map((upload: typeof historic) => ({
+        sourceKind: 'upload-version',
+        inputFileVersionId: upload.versionId,
+        filename: upload.name,
+        notebookPath: `inputs/${upload.versionId}`
+      }))
+    )
+    const handle = await fixture.prepare({
+      request: request({
+        historyAttachments: [historic],
+        historyAttachmentBindings: [historic],
+        attachments: [current]
+      }),
+      backend: {
+        framework: opencodeFramework,
+        session: { modelRequired: false },
+        prompt: { systemPromptAppends: [] },
+        context: { window: 100_000, supportsImageInput: true },
+        adapter: { nativeMcpEnabled: true, bridgeMcpAliasesEnabled: false }
+      }
+    })
+    expect(handle.status).toBe('ready')
+    expect(fixture.registerTurnInputs).toHaveBeenNthCalledWith(
+      1,
+      expect.objectContaining({
+        uploads: [historic],
+        materializeOnly: true,
+        optionalHistoricalUploadVersionIds: ['old-version']
+      })
+    )
+    expect(fixture.registerTurnInputs).toHaveBeenNthCalledWith(
+      2,
+      expect.objectContaining({ uploads: [current] })
+    )
+    if (handle.status !== 'ready') throw new Error('Expected a prepared prompt')
+    expect(handle.content).toBe(
+      'provider-content\n\nAttached files (in upload order)\n' +
+        '{"history":[{"name":"old.png","notebookPath":"inputs/old-version"}],' +
+        '"current":[{"name":"new.txt","notebookPath":"inputs/new-version"}]}'
+    )
+    handle.close()
+  })
+
+  it('lists history alone in upload order and omits paths for unregistered files', () => {
+    const uploads: UploadedAttachment[] = [
+      { id: 'a', versionId: 'v1', name: 'notes.html', originalName: 'Notes "one".html' },
+      { id: 'b', versionId: 'v2', name: 'plot.png', originalName: 'plot.png' },
+      { id: 'c', name: 'unknown.bin', originalName: '' }
+    ].map((upload) => ({ ...upload, path: 'file:///private/input', sessionId: 'session', size: 1 }))
+    const content = appendUploadReferenceManifest(
+      'continue',
+      uploads,
+      [
+        {
+          sourceKind: 'upload-version',
+          inputFileVersionId: 'v1',
+          filename: 'notes.html',
+          notebookPath: 'inputs/one'
+        },
+        {
+          sourceKind: 'upload-version',
+          inputFileVersionId: 'v2',
+          filename: 'plot.png',
+          notebookPath: 'inputs/two'
+        }
+      ],
+      uploads.length
+    )
+    expect(content).toBe(
+      `continue\n\nAttached files (in upload order)\n${JSON.stringify([
+        { name: 'Notes "one".html', notebookPath: 'inputs/one' },
+        { name: 'plot.png', notebookPath: 'inputs/two' },
+        { name: 'unknown.bin' }
+      ])}`
+    )
+  })
+
+  it('maps only admitted current uploads to their positions among pasted and referenced images', () => {
+    const uploads: UploadedAttachment[] = ['version-a', 'version-a', 'version-a', 'version-b'].map(
+      (versionId) => ({
+        id: versionId,
+        versionId,
+        name: 'plot.png',
+        originalName: 'plot.png',
+        path: '',
+        sessionId: 'session',
+        size: 1
+      })
+    )
+    const image = { type: 'image' as const, mimeType: 'image/png', data: 'aA==' }
+    const delivered = {
+      ...image,
+      _meta: { 'open-science/upload-image-index': 1, 'other-key': true }
+    }
+    const content = appendUploadReferenceManifest(
+      [
+        { type: 'text', text: 'Compare these.' },
+        image,
+        delivered,
+        { ...image, _meta: { 'open-science/upload-image-index': 3 } },
+        image
+      ],
+      uploads,
+      [
+        {
+          sourceKind: 'upload-version',
+          inputFileVersionId: 'version-a',
+          filename: 'plot.png',
+          notebookPath: 'inputs/plot-a.png'
+        },
+        {
+          sourceKind: 'upload-version',
+          inputFileVersionId: 'version-b',
+          filename: 'plot.png',
+          notebookPath: 'inputs/plot-b.png'
+        }
+      ],
+      1
+    )
+    expect(content).toEqual([
+      {
+        type: 'text',
+        text:
+          'Compare these.\n\nAttached files (in upload order)\n' +
+          JSON.stringify({
+            history: [{ name: 'plot.png', notebookPath: 'inputs/plot-a.png' }],
+            current: [
+              { name: 'plot.png', imageNumber: 2, notebookPath: 'inputs/plot-a.png' },
+              { name: 'plot.png', notebookPath: 'inputs/plot-a.png' },
+              { name: 'plot.png', imageNumber: 3, notebookPath: 'inputs/plot-b.png' }
+            ]
+          })
+      },
+      image,
+      { ...image, _meta: { 'other-key': true } },
+      image,
+      image
+    ])
+  })
+
   it('marks only the original user text in a prepared built-in Agent prompt', async () => {
     const userText = 'Analyze the result.'
     const fixture = setup(undefined, { recallForPrompt: async () => 'recalled memory' })
@@ -204,6 +375,16 @@ describe('AcpPromptPreparationOwner', () => {
     fixture.promptContent.prepare.mockImplementationOnce(async (input) => ({
       content: [{ type: 'text', text: (input as { text: string }).text }, preview],
       historyImageCount: 0,
+      uploadReferences: [
+        {
+          id: 'file-1',
+          sessionId: 'session-1',
+          name: 'data.csv',
+          originalName: 'data.csv',
+          path: '',
+          size: 10
+        }
+      ],
       close: fixture.promptClose
     }))
     const handle = await fixture.prepare({
@@ -225,10 +406,11 @@ describe('AcpPromptPreparationOwner', () => {
       expect(first.text).toContain('replayed history')
       expect(first.text).toContain('recalled memory')
       expect(first.text).toContain('Skill guidance')
-      expect(first._meta?.[HARNESS_USER_TEXT_RANGE]).toEqual([
-        first.text.length - userText.length,
-        first.text.length
-      ])
+      const range = first._meta?.[HARNESS_USER_TEXT_RANGE] as [number, number]
+      expect(first.text.slice(...range)).toBe(userText)
+      expect(first.text.slice(range[1])).toBe(
+        '\n\nAttached files (in upload order)\n[{"name":"data.csv"}]'
+      )
       expect(attachment).toEqual(preview)
     } finally {
       handle.close()
@@ -780,8 +962,6 @@ describe('AcpPromptPreparationOwner', () => {
         text: expect.stringContaining('"notebookPath":"inputs/samples-123456789abc.csv"')
       }
     ])
-    expect(JSON.stringify(handle.content)).toContain('Do not copy inputs to /tmp')
-    expect(JSON.stringify(handle.content)).toContain('including its inputs/ prefix')
     handle.close()
   })
 
@@ -1131,6 +1311,40 @@ describe('AcpPromptPreparationOwner', () => {
     expect(fixture.contextUsage.beginTurn).not.toHaveBeenCalled()
     expect(fixture.registerTurnInputs).not.toHaveBeenCalled()
   })
+
+  it.each([
+    [opencodeFramework, true, true, true],
+    [harnessFramework, true, true, true],
+    [opencodeFramework, false, true, false],
+    [harnessFramework, false, true, false],
+    [opencodeFramework, undefined, true, false],
+    [codexFramework, true, false, false]
+  ] as const)(
+    'selects native upload images only on an explicitly enabled reference framework (%s, %s)',
+    async (framework, supportsImageInput, referenceOnly, nativeUploadImages) => {
+      const fixture = setup()
+      const currentImages = [{ mimeType: 'image/png' as const, data: 'aA==', byteLength: 1 }]
+      const handle = await fixture.prepare({
+        request: request({ currentImages }),
+        backend: {
+          framework,
+          session: { modelRequired: false },
+          prompt: { systemPromptAppends: [] },
+          context: { window: 100_000, supportsImageInput },
+          adapter: { nativeMcpEnabled: true, bridgeMcpAliasesEnabled: false }
+        }
+      })
+
+      expect(handle.status).toBe('ready')
+      expect(fixture.promptContent.prepare).toHaveBeenCalledWith(
+        expect.objectContaining({ currentImages, uploadReferencesOnly: referenceOnly })
+      )
+      expect(
+        Boolean(fixture.promptContent.prepare.mock.calls[0]?.[0].nativeCurrentUploadImages)
+      ).toBe(nativeUploadImages)
+      handle.close()
+    }
+  )
 
   it('relays prepared image content only for a text-only active backend', async () => {
     const imageInputCompatibility = {

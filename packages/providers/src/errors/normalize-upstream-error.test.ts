@@ -77,3 +77,15 @@ it('keeps user cancellation distinct from an HTTP failure while releasing the bo
   await expect(pending).rejects.toMatchObject({ name: 'AbortError' })
   expect(response.body?.locked).toBe(false)
 })
+
+it.each([
+  ['Input exceeds the context limit (1048568 tokens)', 'context_length_exceeded'],
+  ['Unsupported parameter: temperature', 'invalid_request_error'],
+  ['maximum context length exceeded', 'context_length_exceeded']
+] as const)('classifies a model service HTTP 400: %s', async (message, reason) => {
+  const response = await upstream((reply) => {
+    reply.writeHead(400, { 'content-type': 'application/json' })
+    reply.end(JSON.stringify({ error: { message, type: 'invalid_request_error' } }))
+  })
+  expect(await normalizeUpstreamError(response, new AbortController().signal)).toEqual({ reason })
+})

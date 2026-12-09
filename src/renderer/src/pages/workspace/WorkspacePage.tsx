@@ -1,3 +1,4 @@
+import { usesUploadReferences } from '../../../../shared/uploads'
 import { canDownloadArtifacts } from './browser-artifact-download'
 import { TEAM_PROVIDER_TYPE } from '../../../../shared/team'
 import type { ScheduleSummary } from '../../../../shared/session-schedules'
@@ -625,6 +626,9 @@ const WorkspacePage = ({
     historyPolicy: composerHistoryPolicy,
     canStageAttachments: canEditDraft,
     supportsImageInput,
+    uploadReferencesEnabled: usesUploadReferences(
+      activeSession?.agentFrameworkId ?? selectedAgentFrameworkId
+    ),
     uploads: window.api.uploads,
     onSessionSizeLimit
   })
@@ -803,6 +807,9 @@ const WorkspacePage = ({
       isSessionPersistenceReady &&
       (!activeSession || !persistenceBlockedSessionIds.includes(activeSession.id)),
     supportsImageInput,
+    uploadReferencesEnabled: usesUploadReferences(
+      activeSession?.agentFrameworkId ?? selectedAgentFrameworkId
+    ),
     agentConfiguration: activeAgentConfiguration,
     agentConfigurationReady: !agentConfigurationUnavailable,
     permissionProfile: activePermissionProfile,

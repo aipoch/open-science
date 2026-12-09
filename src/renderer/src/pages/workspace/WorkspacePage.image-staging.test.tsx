@@ -108,6 +108,7 @@ const createSession = (overrides: Partial<ChatSession> = {}): ChatSession => {
 
   return {
     id: 'sess-a',
+    agentFrameworkId: 'codex',
     projectId: 'proj-1',
     title: 'sess-a',
     cwd: '/workspace/proj-1',
@@ -271,6 +272,51 @@ describe('WorkspacePage image attachment gating', () => {
     })
     expect(runtime.sendMessage.mock.calls[0][0].attachments).toEqual([staged])
   })
+
+  it.each(['opencode', 'open-science-agent'] as const)(
+    'stages and submits mixed uploads without image support for %s',
+    async (frameworkId) => {
+      setActiveProviderImageSupport(false)
+      useSessionStore.setState({ sessions: [createSession({ agentFrameworkId: frameworkId })] })
+      const image: UploadedAttachment = {
+        id: 'image',
+        sessionId: '.pending',
+        name: 'pic.png',
+        originalName: 'pic.png',
+        path: '/uploads/pic.png',
+        mimeType: 'image/png',
+        size: 3
+      }
+      const text: UploadedAttachment = {
+        id: 'text',
+        sessionId: '.pending',
+        name: 'note.txt',
+        originalName: 'note.txt',
+        path: '/uploads/note.txt',
+        mimeType: 'text/plain',
+        size: 3
+      }
+      stageLocalFile.mockResolvedValueOnce(image).mockResolvedValueOnce(text)
+      runtime.sendMessage.mockResolvedValue({ sessionId: 'sess-a' })
+      await renderPage()
+      await act(async () => {
+        conversationProps.composer.actions.stageFiles([
+          imageFile(),
+          new File(['abc'], 'note.txt', { type: 'text/plain' })
+        ])
+      })
+      await act(async () => {
+        await vi.waitFor(() => expect(conversationProps.composer.view.attachments).toHaveLength(2))
+      })
+      await act(async () => {
+        conversationProps.conversation.actions.submit.draft({ forcedSkillIds: [] })
+      })
+      await act(async () => {
+        await vi.waitFor(() => expect(runtime.sendMessage).toHaveBeenCalledOnce())
+      })
+      expect(runtime.sendMessage.mock.calls[0][0].attachments).toEqual([image, text])
+    }
+  )
 
   it('blocks staging an image when the active model does not support image input', async () => {
     setActiveProviderImageSupport(false)

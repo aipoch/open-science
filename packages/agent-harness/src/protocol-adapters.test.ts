@@ -464,6 +464,19 @@ describe('independent protocol adapter subpaths', () => {
       signature: 'signed'
     })
   })
+  it.each(['context_length_exceeded', 'invalid_request_error'] as const)(
+    'propagates the machine reason of an HTTP 400 response: %s',
+    async (reason) => {
+      const model = createChatCompletionsModel({
+        endpoint: 'https://fixture.example/chat',
+        model: 'fixture',
+        apiKey: () => 'key',
+        fetch: async () =>
+          Response.json({ error: { code: reason, type: 'invalid_request_error' } }, { status: 400 })
+      })
+      await expect(finish(model)).rejects.toMatchObject({ status: 400, diagnostics: { reason } })
+    }
+  )
   it('maps image content through Chat Completions without enabling files', async () => {
     const fetch = vi.fn(async () =>
       response(

@@ -34,7 +34,12 @@ import {
   FileReferenceResolver
 } from './file-reference-resolver'
 import { AcpClassificationImageLoader } from './classification-image-loader'
-import { AcpPromptContentOwner, resolvePdfPreparationScope } from './prompt-content-owner'
+import {
+  AcpPromptContentOwner,
+  resolvePdfPreparationScope,
+  type PrepareAcpPromptContentInput,
+  type PreparedAcpPromptContent
+} from './prompt-content-owner'
 import { ImageInputCompatibilityOwner } from './image-input-compatibility-owner'
 import type {
   RestrictedInferenceRunInput,
@@ -231,12 +236,296 @@ const createTrustedLease = (bytes: Buffer): TrustedLeaseFixture => {
   return { size: bytes.byteLength, read, readRange, copyTo, verifyUnchanged, close }
 }
 
+type VersionedUploadFixture = {
+  attachment: UploadedAttachment
+  lease: TrustedLeaseFixture & {
+    logicalFile: { id: string; projectId: string; sessionId: string; displayName: string }
+    version: {
+      id: string
+      versionNumber: number
+      filename: string
+      contentType: string
+      checksum: string
+      createdAt: Date
+    }
+  }
+}
+
+const createVersionedUpload = (
+  versionId: string,
+  name: string,
+  bytes: Buffer,
+  mimeType: string
+): VersionedUploadFixture => {
+  const identity = { projectId: 'project-1', sessionId: 'session-1', fileId: `file-${versionId}` }
+  const createdAt = new Date('2026-09-02T00:00:00.000Z')
+  const checksum = '1'.repeat(64)
+  const attachment: UploadedAttachment = {
+    id: identity.fileId,
+    versionId,
+    versionNumber: 1,
+    sessionId: identity.sessionId,
+    name,
+    originalName: name,
+    path: createUploadVersionReference(versionId, identity),
+    mimeType,
+    size: bytes.byteLength,
+    checksum,
+    createdAt: createdAt.toISOString()
+  }
+  const lease = {
+    ...createTrustedLease(bytes),
+    logicalFile: {
+      id: identity.fileId,
+      projectId: identity.projectId,
+      sessionId: identity.sessionId,
+      displayName: name
+    },
+    version: {
+      id: versionId,
+      versionNumber: 1,
+      filename: name,
+      contentType: mimeType,
+      checksum,
+      createdAt
+    }
+  }
+  return { attachment, lease }
+}
+
+const setupNativeUploadPrompt = (
+  uploads: VersionedUploadFixture[],
+  inlineImageBudgetBytes?: number
+): {
+  owner: AcpPromptContentOwner
+  prepare: (overrides?: Partial<PrepareAcpPromptContentInput>) => Promise<PreparedAcpPromptContent>
+  openVersion: ReturnType<typeof vi.fn>
+  openLatest: ReturnType<typeof vi.fn>
+  resolveManagedUploadPath: ReturnType<typeof vi.fn>
+} => {
+  const openVersion = vi.fn(async (_identity: unknown, versionId: string) => {
+    const upload = uploads.find(({ attachment }) => attachment.versionId === versionId)
+    if (!upload) throw new Error('The exact upload Version is unavailable.')
+    return upload.lease
+  })
+  const openLatest = vi.fn()
+  const resolveManagedUploadPath = vi.fn()
+  const owner = new AcpPromptContentOwner({
+    uploadRepository: { resolveManagedUploadPath } as never,
+    managedFileVersions: { openLatest, openVersion } as never,
+    fileReferenceResolver: new FileReferenceResolver([]),
+    inlineImageBudgetBytes
+  })
+  const prepare = (
+    overrides: Partial<PrepareAcpPromptContentInput> = {}
+  ): Promise<PreparedAcpPromptContent> =>
+    owner.prepare({
+      appSessionId: 'session-1',
+      projectId: 'project-1',
+      text: 'Compare the files.',
+      historyImages: [],
+      historyUploads: [],
+      currentUploads: uploads.map(({ attachment }) => attachment),
+      references: [],
+      codexSkillInputs: [],
+      skillImportEnabled: false,
+      uploadReferencesOnly: true,
+      nativeCurrentUploadImages: true,
+      ...overrides
+    })
+  return { owner, prepare, openLatest, openVersion, resolveManagedUploadPath }
+}
+
 afterEach(async () => {
   vi.restoreAllMocks()
   await Promise.all(roots.splice(0).map((root) => rm(root, { recursive: true, force: true })))
 })
 
 describe('AcpPromptContentOwner', () => {
+  it('reads current images in upload order from exact Versions while keeping every file reference', async () => {
+    const history = createVersionedUpload('history', 'history.png', imageBytes, 'image/png')
+    const corrupt = createVersionedUpload(
+      'corrupt',
+      'plot.png',
+      Buffer.from('not an image'),
+      'image/png'
+    )
+    const red = createVersionedUpload('red', 'plot.png', imageBytes, 'image/png')
+    const notes = createVersionedUpload(
+      'notes',
+      'notes.txt',
+      Buffer.from('private notes'),
+      'text/plain'
+    )
+    const blue = createVersionedUpload(
+      'blue',
+      'plot.png',
+      historyImageBytes,
+      'application/octet-stream'
+    )
+    const missing = createVersionedUpload('missing', 'plot.png', imageBytes, 'image/png')
+    const oversized = createVersionedUpload('large', 'large.png', imageBytes, 'image/png')
+    oversized.attachment.size = MAX_AUTO_PROCESS_IMAGE_BYTES + 1
+    const uploads = [corrupt, red, notes, missing, oversized, blue]
+    const fixture = setupNativeUploadPrompt([corrupt, red, notes, oversized, blue])
+    const prepared = await fixture.prepare({
+      historyUploads: [history.attachment],
+      currentUploads: uploads.map(({ attachment }) => attachment)
+    })
+    try {
+      expect(fixture.openVersion.mock.calls).toEqual(
+        [corrupt, red, missing, blue].map(({ attachment }) => [
+          { source: 'upload', projectId: 'project-1', fileId: attachment.id },
+          attachment.versionId
+        ])
+      )
+      expect(fixture.openLatest).not.toHaveBeenCalled()
+      expect(fixture.resolveManagedUploadPath).not.toHaveBeenCalled()
+      for (const { lease } of [corrupt, red, blue]) {
+        expect(lease.close).toHaveBeenCalledOnce()
+        expect(lease.copyTo).not.toHaveBeenCalled()
+      }
+      const blocks = contentBlocks(prepared.content)
+      expect(blocks.filter((block) => block.type === 'image')).toEqual([
+        expect.objectContaining({
+          type: 'image',
+          ...(await attachmentMedia.prepareModelImageData(imageBytes))
+        }),
+        expect.objectContaining({
+          type: 'image',
+          ...(await attachmentMedia.prepareModelImageData(historyImageBytes))
+        })
+      ])
+      expect(
+        blocks.some((block) => block.type === 'resource' || block.type === 'resource_link')
+      ).toBe(false)
+      expect(prepared.uploadReferences).toEqual(
+        [history, ...uploads].map(({ attachment }) => attachment)
+      )
+      expect(prepared.turnInputs?.uploads).toEqual(prepared.uploadReferences)
+      expect(prepared.historyImageCount).toBe(0)
+    } finally {
+      prepared.close()
+    }
+  })
+
+  it('reserves pasted image slots and keeps excess uploads as references', async () => {
+    const uploads = Array.from({ length: 4 }, (_, index) =>
+      createVersionedUpload(String(index), `plot-${index}.png`, imageBytes, 'image/png')
+    )
+    const fixture = setupNativeUploadPrompt(uploads)
+    const prepared = await fixture.prepare({
+      currentImages: [
+        {
+          mimeType: 'image/png',
+          data: historyImageBytes.toString('base64'),
+          byteLength: historyImageBytes.byteLength
+        }
+      ]
+    })
+    try {
+      const blocks = contentBlocks(prepared.content)
+      expect(blocks.filter((block) => block.type === 'image')).toEqual([
+        expect.objectContaining(await attachmentMedia.prepareModelImageData(historyImageBytes)),
+        ...Array.from({ length: 3 }, () => expect.objectContaining({ type: 'image' }))
+      ])
+      expect(prepared.uploadReferences).toEqual(uploads.map(({ attachment }) => attachment))
+      expect(fixture.openVersion).toHaveBeenCalledTimes(3)
+    } finally {
+      prepared.close()
+    }
+  })
+
+  it('honors the Session image budget on later prompts and can deliver the same Version after reset', async () => {
+    const upload = createVersionedUpload('plot', 'plot.png', imageBytes, 'image/png')
+    const { data } = await attachmentMedia.prepareModelImageData(imageBytes)
+    const fixture = setupNativeUploadPrompt([upload], data.length)
+    const first = await fixture.prepare()
+    const exhausted = await fixture.prepare()
+    fixture.owner.resetSession('session-1')
+    const restored = await fixture.prepare()
+    try {
+      expect(contentBlocks(first.content)).toContainEqual(
+        expect.objectContaining({ type: 'image', data })
+      )
+      expect(contentBlocks(exhausted.content).every((block) => block.type === 'text')).toBe(true)
+      expect(contentBlocks(restored.content)).toContainEqual(
+        expect.objectContaining({ type: 'image', data })
+      )
+      expect(exhausted.uploadReferences).toEqual([upload.attachment])
+    } finally {
+      first.close()
+      exhausted.close()
+      restored.close()
+    }
+  })
+
+  it('releases image bytes reserved by an abandoned follow-up and charges a submitted retry', async () => {
+    const upload = createVersionedUpload('plot', 'plot.png', imageBytes, 'image/png')
+    const { data } = await attachmentMedia.prepareModelImageData(imageBytes)
+    const fixture = setupNativeUploadPrompt([upload], data.length)
+    const reserve = { reserveNativeUploadImageBudget: new AbortController().signal }
+    const abandoned = await fixture.prepare(reserve)
+    const concurrent = await fixture.prepare()
+    abandoned.close()
+    const retry = await fixture.prepare(reserve)
+    retry.commitImageBudget?.()
+    retry.close()
+    const exhausted = await fixture.prepare()
+    try {
+      expect(contentBlocks(abandoned.content)).toContainEqual(
+        expect.objectContaining({ type: 'image', data })
+      )
+      expect(contentBlocks(concurrent.content).every((block) => block.type === 'text')).toBe(true)
+      expect(contentBlocks(retry.content)).toContainEqual(
+        expect.objectContaining({ type: 'image', data })
+      )
+      expect(contentBlocks(exhausted.content).every((block) => block.type === 'text')).toBe(true)
+    } finally {
+      concurrent.close()
+      exhausted.close()
+    }
+  })
+
+  it('does not open historical reference bytes during prompt preparation', async () => {
+    const openVersion = vi.fn()
+    const openLatest = vi.fn()
+    const owner = new AcpPromptContentOwner({
+      uploadRepository: {} as never,
+      managedFileVersions: { openVersion, openLatest } as never,
+      fileReferenceResolver: new FileReferenceResolver([])
+    })
+    const attachment = {
+      id: 'one',
+      versionId: 'old',
+      sessionId: 's',
+      name: 'same.txt',
+      originalName: 'same.txt',
+      path: 'untrusted',
+      size: 1
+    }
+    const prepared = await owner.prepare({
+      appSessionId: 's',
+      projectId: 'p',
+      text: 'continue',
+      historyImages: [],
+      historyUploads: [attachment],
+      currentUploads: [],
+      references: [],
+      codexSkillInputs: [],
+      skillImportEnabled: false,
+      pinUploadVersions: true
+    })
+    expect(openVersion).not.toHaveBeenCalled()
+    expect(openLatest).not.toHaveBeenCalled()
+    expect(
+      contentBlocks(prepared.content).some(
+        (block) => block.type === 'text' && block.text.includes('same.txt')
+      )
+    ).toBe(false)
+    prepared.close()
+  })
+
   it.each([
     ['current-upload', 'empty'],
     ['history-upload', 'empty'],
@@ -2094,6 +2383,23 @@ it.each(['current failure', 'historical failure', 'image budget', 'evidence budg
     const owner = new AcpPromptContentOwner({
       uploadRepository: {} as UploadRepository,
       managedFileVersions: {
+        openVersion: vi.fn(async () => ({
+          ...lease,
+          logicalFile: {
+            id: 'upload-1',
+            projectId: 'project-1',
+            sessionId: 'session-1',
+            displayName: 'history.png'
+          },
+          version: {
+            id: 'version-1',
+            versionNumber: 1,
+            filename: 'history.png',
+            contentType: 'image/png',
+            checksum: 'a'.repeat(64),
+            createdAt: new Date('2026-09-01T00:00:00.000Z')
+          }
+        })),
         openLatest: vi.fn(async () => ({
           ...lease,
           logicalFile: {

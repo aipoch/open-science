@@ -824,6 +824,8 @@ export type AcpPromptRequest = {
   // message), so a freshly-adopted session after a framework switch keeps conversational continuity.
   historyPreamble?: string
   historyAttachments?: UploadedAttachment[]
+  // Historical versions registered for this turn without replaying them to the provider.
+  historyAttachmentBindings?: UploadedAttachment[]
   historyImages?: AcpReplayMessageImage[]
   // Current-turn visual Evidence. This is transient prompt input, never replay history or durable
   // Session state, so text-only compatibility must fail closed instead of silently omitting it.

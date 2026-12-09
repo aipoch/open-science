@@ -24,6 +24,7 @@ import {
 } from '../harness-acp/config'
 import {
   toPersistedUploadedAttachment,
+  usesUploadReferences,
   type PersistedUploadedAttachment,
   type UploadedAttachment
 } from '../../shared/uploads'
@@ -50,7 +51,10 @@ import {
   type NativeFollowUpTransport,
   type OpenCodeHttpFollowUpPart
 } from './native-follow-up'
-import { appendNotebookInputPrompt } from './prompt-preparation-owner'
+import {
+  appendNotebookInputPrompt,
+  appendUploadReferenceManifest
+} from './prompt-preparation-owner'
 import type { VisionEvidenceSource } from './vision-evidence-repository'
 
 type NativeFollowUpUserMessage = Readonly<{
@@ -82,7 +86,9 @@ type NativeFollowUpPreparedContent = Readonly<{
   prompt: readonly ContentBlock[]
   uploads?: readonly UploadedAttachment[]
   notebookTurnInputs?: NativeFollowUpNotebookTurnInputs
+  uploadReferences?: readonly UploadedAttachment[]
   close?: () => void
+  commitImageBudget?: () => void
 }>
 
 type NativeFollowUpPrepareTurnInputs = (request: {
@@ -91,6 +97,8 @@ type NativeFollowUpPrepareTurnInputs = (request: {
   promptMessageId: string
   uploads: UploadedAttachment[]
   references: FileReference[]
+  appendToTurn?: boolean
+  versionDistinctUploadPaths?: boolean
 }) => Promise<NativeFollowUpPreparedTurnInputs>
 
 type NativeFollowUpPreparedTurnInputs = {
@@ -120,7 +128,10 @@ type NativeFollowUpWorkflowOptions = Readonly<{
   livePrompt?: (appSessionId: string) => NativeFollowUpLivePrompt | undefined
   sessionCwd: (appSessionId: string) => string | undefined
   publishUserMessage: (input: NativeFollowUpUserMessage) => void
-  prepareFollowUp?: (request: AcpSteerFollowUpRequest) => Promise<NativeFollowUpPreparedContent>
+  prepareFollowUp?: (
+    request: AcpSteerFollowUpRequest,
+    signal: AbortSignal
+  ) => Promise<NativeFollowUpPreparedContent>
   prepareTurnInputs?: NativeFollowUpPrepareTurnInputs
   createMessageId?: () => string
   fetchImpl?: typeof fetch
@@ -135,6 +146,7 @@ type NativeFollowUpTurnInputs = Readonly<{
 type NativeFollowUpMediaInput = Readonly<{
   content: string | ContentBlock[]
   turnInputs?: NativeFollowUpTurnInputs
+  uploadReferences?: readonly UploadedAttachment[]
   projectId: string
   sessionId: string
   livePromptMessageId?: string
@@ -144,6 +156,7 @@ type NativeFollowUpMediaInput = Readonly<{
   signal?: AbortSignal
   imageCompatibility?: Pick<ImageInputCompatibilityPort, 'prepare'>
   close?: () => void
+  commitImageBudget?: () => void
 }>
 
 const nativeFollowUpPromptBlocks = (content: string | ContentBlock[]): ContentBlock[] => {
@@ -178,7 +191,9 @@ const finalizeNativeFollowUpPreparedContent = async (
   return {
     prompt: nativeFollowUpPromptBlocks(content),
     uploads: [...(input.turnInputs?.uploads ?? [])],
+    ...(input.uploadReferences ? { uploadReferences: input.uploadReferences } : {}),
     ...(input.close ? { close: input.close } : {}),
+    ...(input.commitImageBudget ? { commitImageBudget: input.commitImageBudget } : {}),
     ...(input.turnInputs && input.livePromptMessageId
       ? {
           notebookTurnInputs: {
@@ -385,9 +400,11 @@ class AcpNativeFollowUpWorkflow {
 
     let prompt: readonly ContentBlock[]
     let preparedUploads: readonly UploadedAttachment[] | undefined
+    let uploadReferences: readonly UploadedAttachment[] | undefined
     let notebookTurnInputs: NativeFollowUpNotebookTurnInputs | undefined
     let preparedTurnInputs: NativeFollowUpPreparedTurnInputs | undefined
     let closePrepared: (() => void) | undefined
+    let commitImageBudget: (() => void) | undefined
     const closePreparedNow = (): void => {
       const close = closePrepared
       closePrepared = undefined
@@ -417,10 +434,12 @@ class AcpNativeFollowUpWorkflow {
       reason: AcpSteerFollowUpRefuseReason
     ): AcpSteerFollowUpResult => {
       preparedTurnInputs = undefined
+      commitImageBudget?.()
       closePreparedNow()
       return refused(reason)
     }
     const unconfirmed = (source: 'model' | 'transport'): AcpSteerFollowUpResult => {
+      commitImageBudget?.()
       closePreparedNow()
       log.info('native follow-up delivery unconfirmed', {
         sessionId: request.sessionId,
@@ -432,7 +451,7 @@ class AcpNativeFollowUpWorkflow {
     try {
       if (this.options.prepareFollowUp) {
         const preparation = await this.prepareForLiveTurn(
-          () => this.options.prepareFollowUp!(request),
+          (signal) => this.options.prepareFollowUp!(request, signal),
           request.sessionId,
           initialLive,
           (late) => late.close?.()
@@ -441,8 +460,10 @@ class AcpNativeFollowUpWorkflow {
         const prepared = preparation.value
         prompt = prepared.prompt
         preparedUploads = prepared.uploads
+        uploadReferences = prepared.uploadReferences
         notebookTurnInputs = prepared.notebookTurnInputs
         closePrepared = prepared.close
+        commitImageBudget = prepared.commitImageBudget
       } else {
         prompt = steeringPromptFromText(text)
       }
@@ -454,7 +475,7 @@ class AcpNativeFollowUpWorkflow {
       })
       return refusePrepared('dispatch-failed')
     }
-    if (prompt.length === 0) {
+    if (prompt.length === 0 && !uploadReferences?.length) {
       log.info('native follow-up refused', {
         sessionId: request.sessionId,
         reason: 'empty-text',
@@ -502,7 +523,10 @@ class AcpNativeFollowUpWorkflow {
               appSessionId: inputs.sessionId,
               promptMessageId: inputs.livePromptMessageId,
               uploads: [...inputs.uploads],
-              references: [...inputs.references]
+              references: [...inputs.references],
+              ...(usesUploadReferences(frameworkId)
+                ? { appendToTurn: true, versionDistinctUploadPaths: true }
+                : {})
             }),
           request.sessionId,
           initialLive,
@@ -510,7 +534,20 @@ class AcpNativeFollowUpWorkflow {
         )
         if (!prepared) return refusePrepared('no-live-turn')
         preparedTurnInputs = prepared.value
-        const preparedPrompt = appendNotebookInputPrompt([...prompt], prepared.value.inputs)
+        const otherInputs = uploadReferences
+          ? prepared.value.inputs.filter(
+              (item) =>
+                item.sourceKind !== 'upload-version' ||
+                !uploadReferences!.some((upload) => upload.versionId === item.inputFileVersionId)
+            )
+          : prepared.value.inputs
+        let preparedPrompt = appendNotebookInputPrompt([...prompt], otherInputs)
+        if (uploadReferences)
+          preparedPrompt = appendUploadReferenceManifest(
+            preparedPrompt,
+            uploadReferences,
+            prepared.value.inputs
+          )
         prompt =
           typeof preparedPrompt === 'string'
             ? steeringPromptFromText(preparedPrompt)
@@ -535,6 +572,12 @@ class AcpNativeFollowUpWorkflow {
 
     if (!isCurrent() || !this.sameLivePrompt(request.sessionId, live))
       return refusePrepared('no-live-turn')
+    if (uploadReferences && !(notebookTurnInputs && this.options.prepareTurnInputs)) {
+      const withManifest = appendUploadReferenceManifest([...prompt], uploadReferences)
+      prompt =
+        typeof withManifest === 'string' ? steeringPromptFromText(withManifest) : withManifest
+    }
+
     // Preparation can await notebook input materialization. Recheck at the last synchronous
     // dispatch point before submitting built-in steering or an advisory to the provider.
     if (
@@ -543,8 +586,8 @@ class AcpNativeFollowUpWorkflow {
         (!publishUserMessage && this.options.hasPendingSideChatInteraction?.(request.sessionId)))
     )
       return refusePrepared('prompt-required')
+    if (live?.signal.aborted) return refusePrepared('no-live-turn')
     const builtInTurn = builtIn ? live : undefined
-    if (builtInTurn?.signal.aborted) return refusePrepared('no-live-turn')
     let builtInMessageId: string | undefined
     const transportSignal = this.transportTimeout(route.transport)
     if (builtInTurn) {
@@ -687,12 +730,16 @@ class AcpNativeFollowUpWorkflow {
         })
         return refusePrepared('empty-text')
       }
+      let sent = false
       const accepted = await this.postOpenCodeSteer(
         openCodeUsageApi,
         providerSessionId,
         parts,
         this.options.sessionCwd(request.sessionId),
-        transportSignal
+        transportSignal,
+        () => {
+          sent = true
+        }
       )
       if (!accepted) {
         log.info('native follow-up refused', {
@@ -701,10 +748,13 @@ class AcpNativeFollowUpWorkflow {
           transport: route.transport,
           providerSessionId
         })
-        return refuseAfterUncertainDispatch('dispatch-failed')
+        return sent
+          ? refuseAfterUncertainDispatch('dispatch-failed')
+          : refusePrepared('dispatch-failed')
       }
     }
 
+    commitImageBudget?.()
     const sameLivePrompt = this.sameLivePrompt(request.sessionId, live)
     if (sameLivePrompt) {
       // The provider has accepted the message. Registration cannot start more file work or
@@ -736,6 +786,11 @@ class AcpNativeFollowUpWorkflow {
         sessionId: request.sessionId,
         messageId,
         text,
+        ...(frameworkId === 'opencode' && uploads.length > 0 && live?.promptMessageId
+          ? {
+              steeringOrigin: { promptMessageId: live.promptMessageId, executionId: live.turnToken }
+            }
+          : {}),
         ...(uploads.length > 0 ? { uploads } : {}),
         ...(parts.length > 0 ? { parts } : {})
       })
@@ -761,7 +816,7 @@ class AcpNativeFollowUpWorkflow {
   // Only work that has not reached the provider may be abandoned on turn cancellation.
   // Keep observing a late result so its temporary resources are released exactly once.
   private prepareForLiveTurn<T>(
-    prepare: () => Promise<T>,
+    prepare: (signal: AbortSignal) => Promise<T>,
     sessionId: string,
     live: NativeFollowUpLivePrompt | undefined,
     closeLate?: (value: T) => void
@@ -770,8 +825,10 @@ class AcpNativeFollowUpWorkflow {
     if (signal?.aborted) return Promise.resolve(undefined)
     return new Promise((resolve, reject) => {
       let cancelled = false
+      const preparation = new AbortController()
       const abort = (): void => {
         cancelled = true
+        preparation.abort()
         signal?.removeEventListener('abort', abort)
         resolve(undefined)
       }
@@ -786,7 +843,7 @@ class AcpNativeFollowUpWorkflow {
       }
       void (async () => {
         try {
-          const value = await prepare()
+          const value = await prepare(preparation.signal)
           if (!cancelled) {
             resolve({ value })
             return
@@ -844,7 +901,8 @@ class AcpNativeFollowUpWorkflow {
     providerSessionId: string,
     parts: readonly OpenCodeHttpFollowUpPart[],
     cwd: string | undefined,
-    signal: AbortSignal
+    signal: AbortSignal,
+    commitImageBudget?: () => void
   ): Promise<boolean> {
     const fetchImpl = this.options.fetchImpl ?? fetch
     try {
@@ -855,13 +913,15 @@ class AcpNativeFollowUpWorkflow {
       )
       if (cwd && api.version !== 2) url.searchParams.set('directory', cwd)
       const body = buildOpenCodeHttpFollowUpBody(parts, api.version)
+      const bodyJson = JSON.stringify(body)
+      commitImageBudget?.()
       const response = await fetchImpl(url, {
         method: 'POST',
         headers: {
           authorization: api.authorization,
           'content-type': 'application/json'
         },
-        body: JSON.stringify(body),
+        body: bodyJson,
         signal
       })
       if (!response.ok) return false

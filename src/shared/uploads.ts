@@ -281,3 +281,22 @@ export { uploadedAttachmentSchema }
 export const getUploadedAttachmentName = (
   attachment: Pick<UploadedAttachment, 'originalName' | 'name'>
 ): string => attachment.originalName || attachment.name
+
+/** Session uploads are delivered as references for these agent frameworks. */
+export const usesUploadReferences = (frameworkId: string | undefined): boolean =>
+  frameworkId === 'opencode' || frameworkId === 'open-science-agent'
+
+export type UploadedFileManifestEntry = Readonly<{
+  name: string
+  imageNumber?: number
+  notebookPath?: string
+}>
+
+export const formatUploadedFilesManifest = (
+  files:
+    | readonly UploadedFileManifestEntry[]
+    | Readonly<{
+        history: readonly UploadedFileManifestEntry[]
+        current: readonly UploadedFileManifestEntry[]
+      }>
+): string => `Attached files (in upload order)\n${JSON.stringify(files)}`

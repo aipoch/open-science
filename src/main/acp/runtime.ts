@@ -1,3 +1,4 @@
+import { usesUploadReferences } from '../../shared/uploads'
 import { assertTaskRunTracingReady } from './task-run-tracing'
 import type { NetworkApprovalRecordStatus } from '../../shared/sandbox-network-approval'
 import { withTaskPromptOwner } from '../../shared/task-continuation'
@@ -544,7 +545,7 @@ class AcpRuntime {
           : undefined
       },
       sessionCwd: (sessionId) => this.sessionRegistry.lookup(sessionId)?.aggregate.snapshot().cwd,
-      prepareFollowUp: (request) => this.prepareNativeFollowUpContent(request),
+      prepareFollowUp: (request, signal) => this.prepareNativeFollowUpContent(request, signal),
       ...(this.options.notebook?.prepareTurnInputs
         ? { prepareTurnInputs: this.options.notebook.prepareTurnInputs }
         : {}),
@@ -1654,7 +1655,8 @@ class AcpRuntime {
   }
 
   private async prepareNativeFollowUpContent(
-    request: AcpSteerFollowUpRequest
+    request: AcpSteerFollowUpRequest,
+    signal: AbortSignal
   ): Promise<NativeFollowUpPreparedContent> {
     const referencedSessions = sanitizeSessionReferences(request.parts)
     this.sessionInteractions.authorizeSessionReferences(
@@ -1694,6 +1696,7 @@ class AcpRuntime {
         : {})
     })
     const supportsImageInput = this.backendGeneration.current.context.supportsImageInput
+    const nativeCurrentUploadImages = usesUploadReferences(this.framework.id) && supportsImageInput
     const imageCompatibility = this.options.imageInputCompatibility
     const prepared = await this.promptContent.prepare({
       appSessionId: request.sessionId,
@@ -1706,6 +1709,10 @@ class AcpRuntime {
       ]
         .filter((segment): segment is string => Boolean(segment))
         .join('\n\n'),
+      uploadReferencesOnly: usesUploadReferences(this.framework.id),
+      ...(nativeCurrentUploadImages && request.attachments?.length
+        ? { nativeCurrentUploadImages, reserveNativeUploadImageBudget: signal }
+        : {}),
       historyImages: [],
       historyUploads: [],
       currentUploads: request.attachments ?? [],
@@ -1717,6 +1724,7 @@ class AcpRuntime {
     })
     return finalizeNativeFollowUpPreparedContent({
       content: prepared.content,
+      ...(prepared.uploadReferences ? { uploadReferences: prepared.uploadReferences } : {}),
       ...(prepared.turnInputs ? { turnInputs: prepared.turnInputs } : {}),
       projectId: this.liveSessionProjectId(request.sessionId) ?? '',
       sessionId: request.sessionId,
@@ -1728,7 +1736,8 @@ class AcpRuntime {
       historyImageCount: prepared.historyImageCount,
       ...(livePrompt?.kind === 'prompt' ? { signal: livePrompt.signal } : {}),
       ...(imageCompatibility ? { imageCompatibility } : {}),
-      close: prepared.close
+      close: prepared.close,
+      ...(prepared.commitImageBudget ? { commitImageBudget: prepared.commitImageBudget } : {})
     })
   }
 

@@ -125,6 +125,7 @@ type WorkspaceConversationControllerOptions = {
   persistenceBlockedSessionIds: readonly string[]
   isPersistenceReady: boolean
   supportsImageInput: boolean | undefined
+  uploadReferencesEnabled?: boolean
   agentConfiguration: SessionAgentConfiguration | undefined
   agentConfigurationReady: boolean
   permissionProfile: PermissionProfileId
@@ -614,10 +615,11 @@ const useWorkspaceConversationController = (
       if (activeSession && session.lifecycle.isBarrierInFlight(activeSession.id)) return
       if (
         current.supportsImageInput !== true &&
-        (composer.view.attachments.some(
-          (attachment) =>
-            imageAttachmentMimeType(attachment.name, attachment.mimeType) !== undefined
-        ) ||
+        ((!current.uploadReferencesEnabled &&
+          composer.view.attachments.some(
+            (attachment) =>
+              imageAttachmentMimeType(attachment.name, attachment.mimeType) !== undefined
+          )) ||
           composer.view.annotations.some(annotationRequiresImageInput))
       ) {
         composer.actions.setError(VISION_MODEL_NOT_CONFIGURED_MESSAGE)

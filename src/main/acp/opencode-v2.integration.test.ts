@@ -5,6 +5,7 @@ import type { AddressInfo } from 'node:net'
 import { tmpdir } from 'node:os'
 import { dirname, join } from 'node:path'
 import { expect, it, vi } from 'vitest'
+import sharp from 'sharp'
 import { opencodeFramework } from '../agent-framework'
 import { AcpAgentConnectionAdapter, type AcpAgentConnectionHooks } from './agent-connection-adapter'
 import { AcpBackendGenerationOwner } from './backend-generation-owner'
@@ -12,7 +13,11 @@ import { AcpConnectionResourceOwner } from './connection-resource-owner'
 import { AcpOpenCodeTurnAdapter } from './opencode-turn-adapter'
 import { AcpProviderPromptExecutor, type ProviderPromptOutcome } from './provider-prompt-executor'
 import { fetchOpenCodeUsageSnapshot } from './opencode-turn-usage'
-import { buildOpenCodeHttpFollowUpBody, parseOpenCodeHttpFollowUp } from './native-follow-up'
+import {
+  buildOpenCodeHttpFollowUpBody,
+  contentBlocksToOpenCodeFollowUpParts,
+  parseOpenCodeHttpFollowUp
+} from './native-follow-up'
 import { ProtocolForwardingBridge } from '../settings/protocol-forwarding-bridge'
 import { TeamTurnReceipts } from '../settings/team-turn-receipts'
 import { TEAM_USAGE_SESSION_HEADER, type TeamTurnBilling } from '../../shared/team'
@@ -209,6 +214,7 @@ it.runIf(executablePath).each([
         baseUrl: `${transport?.baseUrl ?? baseUrl}/v1`,
         apiEndpoints: ['chat-completions'],
         model: 'probe-model',
+        supportsImageInput: true,
         key: transport?.token ?? 'local-only'
       },
       { storageRoot: root, executablePath: executablePath!, nativeVersion: '2.1.4' }
@@ -401,7 +407,18 @@ it.runIf(executablePath).each([
       })
       const pending = prompt(steered.sessionId, 'BLOCK_ORIGINAL')
       await blocked
-      const body = buildOpenCodeHttpFollowUpBody([{ type: 'text', text: 'STEER_ONCE' }], 2)
+      const image = await sharp({
+        create: { width: 4, height: 3, channels: 3, background: '#ff0000' }
+      })
+        .png()
+        .toBuffer()
+      const body = buildOpenCodeHttpFollowUpBody(
+        contentBlocksToOpenCodeFollowUpParts([
+          { type: 'text', text: 'STEER_ONCE' },
+          { type: 'image', mimeType: 'image/png', data: image.toString('base64') }
+        ]),
+        2
+      )
       const response = await fetch(`${api.baseUrl}/api/session/${steered.sessionId}/prompt`, {
         method: 'POST',
         headers: { authorization: api.authorization, 'content-type': 'application/json' },
@@ -419,6 +436,38 @@ it.runIf(executablePath).each([
       })
       expect(steeredRequests).toHaveLength(2)
       expect(JSON.stringify(steeredRequests[1].messages).match(/STEER_ONCE/g)).toHaveLength(1)
+      expect(JSON.stringify(steeredRequests[0].messages)).not.toContain('image_url')
+      const messages = steeredRequests[1].messages as Array<{ role: string; content: unknown }>
+      expect(steeredRequests[1].model).toBe('probe-model')
+      expect((steeredRequests[1].tools as unknown[]).length).toBeGreaterThan(0)
+      const users = messages.filter(({ role }) => role === 'user')
+      expect(users).toHaveLength(2)
+      expect(JSON.stringify(users[0].content)).toContain('BLOCK_ORIGINAL')
+      expect(JSON.stringify(users[0].content)).not.toContain('image_url')
+      expect(JSON.stringify(users[1].content)).toContain('STEER_ONCE')
+      const imageUrls = (items: typeof messages): string[] =>
+        items.flatMap(({ content }) =>
+          Array.isArray(content)
+            ? content.flatMap((part) =>
+                part.type === 'image_url' ? [part.image_url.url as string] : []
+              )
+            : []
+        )
+      const steerImages = imageUrls([users[1]])
+      expect(steerImages).toHaveLength(1)
+      expect(imageUrls(messages)).toEqual(steerImages)
+      const match = /^data:image\/(?:png|jpeg);base64,(.+)$/.exec(steerImages[0])
+      expect(match).not.toBeNull()
+      const pixels = await sharp(Buffer.from(match![1], 'base64'))
+        .removeAlpha()
+        .raw()
+        .toBuffer({ resolveWithObject: true })
+      expect([pixels.info.width, pixels.info.height]).toEqual([4, 3])
+      for (let offset = 0; offset < pixels.data.length; offset += 3) {
+        expect(pixels.data[offset]).toBeGreaterThanOrEqual(250)
+        expect(pixels.data[offset + 1]).toBeLessThanOrEqual(5)
+        expect(pixels.data[offset + 2]).toBeLessThanOrEqual(5)
+      }
       expect(notifications.length).toBeGreaterThan(0)
     } catch (error) {
       throw new Error(

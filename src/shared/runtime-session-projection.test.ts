@@ -10,7 +10,13 @@ import {
   forkEditedConversationMessage,
   resolveActiveConversationMessages
 } from './conversation-graph'
-import type { PersistedChatMessage, PersistedChatSession } from './session-persistence'
+import {
+  sanitizeSession,
+  type PersistedChatMessage,
+  type PersistedChatSession
+} from './session-persistence'
+import { buildSessionHistoryReplay } from './session-history-replay'
+import { parseUploadVersionReference } from './uploads'
 import { createRuntimeAgentMessageId } from './runtime-message-identity'
 import {
   applyRuntimeSessionEvents,
@@ -93,6 +99,49 @@ describe('runtime Session business changes', () => {
     ])
     expect(result.activeRun).toEqual(session.activeRun)
     expect(result.conversationGraph!.branches[0].headMessageId).toBe(steer.messageId)
+  })
+
+  it('persists an attachment-only accepted steering event with its exact version', () => {
+    const { session, scope } = fixture()
+    const upload = {
+      id: 'upload-1',
+      versionId: 'version-1',
+      sessionId: session.id,
+      name: 'next.txt',
+      originalName: 'next.txt',
+      size: 3
+    }
+    const steer = event('message', {
+      id: 'steer-event',
+      timestamp: 2,
+      messageId: 'steer-message',
+      promptMessageId: scope.promptMessageId,
+      role: 'user',
+      text: '',
+      steering: true,
+      uploads: [upload]
+    })
+    const result = applyRuntimeSessionEvents(session, scope, [
+      steer,
+      { ...steer, id: 'retry-event' }
+    ])
+    expect(result.messages.filter((message) => message.id === 'steer-message')).toEqual([
+      expect.objectContaining({ content: '', uploads: [upload] })
+    ])
+    expect(result.conversationGraph!.branches[0].headMessageId).toBe('steer-message')
+    const restored = sanitizeSession(JSON.parse(JSON.stringify(result)))!
+    const replay = buildSessionHistoryReplay(
+      restored.messages,
+      { target: 'opencode' },
+      session.projectId
+    )!
+    expect(replay.historyAttachments).toHaveLength(1)
+    expect(parseUploadVersionReference(replay.historyAttachments[0]!.path)).toEqual({
+      projectId: session.projectId,
+      sessionId: session.id,
+      fileId: upload.id,
+      versionId: upload.versionId
+    })
   })
 
   it('collects accepted original text events with canonical identities across messages and batches', () => {

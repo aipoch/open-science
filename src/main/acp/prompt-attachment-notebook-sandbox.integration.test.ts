@@ -4,15 +4,15 @@ import { spawn } from 'node:child_process'
 import { createHash } from 'node:crypto'
 import { mkdir, mkdtemp, readFile, realpath, rm, writeFile } from 'node:fs/promises'
 import { tmpdir } from 'node:os'
-import { dirname, isAbsolute, join, relative, resolve } from 'node:path'
-import { fileURLToPath } from 'node:url'
+import { dirname, isAbsolute, join, resolve } from 'node:path'
 import { afterEach, describe, expect, it, vi } from 'vitest'
 
 import type { UploadedAttachment } from '../../shared/uploads'
 import type { NotebookRunInputFile } from '../../shared/notebook'
-import { getNotebookInputRoot } from '../notebook/input-staging'
+import { ensureNotebookInputRoot, getNotebookInputRoot } from '../notebook/input-staging'
 import { NotebookInputRegistry } from '../notebook/input-registry'
 import { composeAcpRuntimeBaseOwners } from './runtime-base-composition'
+import { appendUploadReferenceManifest } from './prompt-preparation-owner'
 
 const roots: string[] = []
 
@@ -53,6 +53,7 @@ describe.runIf(process.platform === 'darwin' || process.platform === 'linux')(
       const notebookDataRoot = join(storageRoot, 'notebooks', projectId, sessionId, 'data')
       const notebookInputRoot = getNotebookInputRoot(storageRoot, projectId, sessionId)
       await mkdir(notebookDataRoot, { recursive: true })
+      await ensureNotebookInputRoot(storageRoot, projectId, sessionId)
 
       const bytes = Buffer.from('sample,group\n1,Ctrl\n2,IRI\n')
       const checksum = createHash('sha256').update(bytes).digest('hex')
@@ -125,28 +126,24 @@ describe.runIf(process.platform === 'darwin' || process.platform === 'linux')(
           } as never
         }
       })
+      const promptText = 'Draw a pie chart from the attached CSV.'
       const prepared = await owners.promptContentOwner.prepare({
         appSessionId: sessionId,
         projectId,
-        text: 'Draw a pie chart from the attached CSV.',
+        text: promptText,
         historyImages: [],
         historyUploads: [],
         currentUploads: [attachment],
         references: [],
         codexSkillInputs: [],
         skillImportEnabled: false,
-        fileTextBudget: 1
+        fileTextBudget: 1,
+        uploadReferencesOnly: true
       })
-      const resource = contentBlocks(prepared.content).find(
-        (block): block is Extract<ContentBlock, { type: 'resource_link' }> =>
-          block.type === 'resource_link'
+      expect(contentBlocks(prepared.content).every((block) => block.type !== 'resource_link')).toBe(
+        true
       )
-      expect(resource).toBeDefined()
-      const advertisedPath = fileURLToPath(resource!.uri)
-      const advertisedRelativePath = relative(notebookInputRoot, advertisedPath)
-      expect(isAbsolute(advertisedRelativePath)).toBe(false)
-      expect(advertisedRelativePath).not.toBe('..')
-      expect(advertisedRelativePath).not.toMatch(/^\.\.(?:[/\\]|$)/)
+      expect(JSON.stringify(prepared.content)).not.toContain(bytes.toString('utf8'))
       const registeredInput: NotebookRunInputFile = {
         inputFileVersionId: 'upload-version-1',
         sourceKind: 'upload-version',
@@ -162,12 +159,31 @@ describe.runIf(process.platform === 'darwin' || process.platform === 'linux')(
         association: 'turn-attached'
       }
       const inputLease = await openLatest()
-      const openContent = vi.fn(async () => inputLease)
+      const appendedBytes = Buffer.from('excluded\nS4\n')
+      const appendedInput = {
+        ...registeredInput,
+        inputFileVersionId: 'upload-version-2',
+        sourceFileId: 'upload-file-2',
+        filename: 'exclusions.tsv',
+        sizeBytes: appendedBytes.length,
+        checksum: createHash('sha256').update(appendedBytes).digest('hex')
+      }
+      const appendedLease = {
+        ...inputLease,
+        copyTo: vi.fn(async (path: string) => writeFile(path, appendedBytes, { flag: 'wx' }))
+      }
+      const openContent = vi.fn(async (input: NotebookRunInputFile) =>
+        input.sourceFileId === appendedInput.sourceFileId ? appendedLease : inputLease
+      )
       const stageContent = vi.fn()
       const inputRegistry = new NotebookInputRegistry({
         storageRoot,
         inputAuthority: {
-          resolveVersion: vi.fn(async () => registeredInput),
+          resolveVersion: vi.fn(async (request) =>
+            request.inputFileVersionId === appendedInput.inputFileVersionId
+              ? appendedInput
+              : registeredInput
+          ),
           validateVersion: vi.fn(async () => ({
             state: 'available' as const,
             input: registeredInput
@@ -189,6 +205,20 @@ describe.runIf(process.platform === 'darwin' || process.platform === 'linux')(
           notebookPath: expect.stringMatching(/^inputs[/\\]samples-[a-f0-9]{12}\.csv$/)
         })
       ])
+      const manifest = appendUploadReferenceManifest(
+        contentBlocks(prepared.content),
+        prepared.uploadReferences!,
+        promptInputs
+      )
+      expect(manifest).toEqual([
+        {
+          type: 'text',
+          text: `${promptText}\n\nAttached files (in upload order)\n${JSON.stringify([
+            { name: attachment.originalName, notebookPath: promptInputs[0]!.notebookPath }
+          ])}`
+        }
+      ])
+      expect(JSON.stringify(manifest)).not.toContain(bytes.toString('utf8'))
       expect(isAbsolute(promptInputs[0]!.notebookPath)).toBe(false)
       expect(promptInputs[0]!.notebookPath).not.toContain('..')
       expect(openContent).toHaveBeenCalledWith(registeredInput)
@@ -201,6 +231,30 @@ describe.runIf(process.platform === 'darwin' || process.platform === 'linux')(
       expect(inputLease.verifyUnchanged).toHaveBeenCalledOnce()
       expect(inputLease.close).toHaveBeenCalledOnce()
       expect(stageContent).not.toHaveBeenCalled()
+      const appended = await inputRegistry.prepareTurn({
+        projectId,
+        appSessionId: sessionId,
+        promptMessageId: 'prompt-1',
+        uploads: [
+          {
+            ...attachment,
+            id: 'upload-file-2',
+            versionId: 'upload-version-2',
+            originalName: 'exclusions.tsv',
+            name: 'exclusions.tsv'
+          }
+        ],
+        references: [],
+        appendToTurn: true
+      })
+      appended.commit()
+      expect(appended.inputs).toHaveLength(1)
+      await expect(
+        readFile(join(notebookDataRoot, appended.inputs[0]!.notebookPath), 'utf8')
+      ).resolves.toBe(appendedBytes.toString('utf8'))
+      await expect(
+        readFile(join(notebookDataRoot, promptInputs[0]!.notebookPath), 'utf8')
+      ).resolves.toBe(bytes.toString('utf8'))
       const sandbox = new NotebookNetworkSandbox({
         policy: { allowedDomains: [], deniedDomains: [] },
         resources: {
@@ -215,7 +269,7 @@ describe.runIf(process.platform === 'darwin' || process.platform === 'linux')(
         }
         await sandbox.initialize()
         const wrapped = await sandbox.wrap({
-          command: `/bin/cat ${JSON.stringify(promptInputs[0]!.notebookPath)}`,
+          command: `/bin/cat ${JSON.stringify(promptInputs[0]!.notebookPath)} ${JSON.stringify(appended.inputs[0]!.notebookPath)}`,
           cwd: notebookDataRoot,
           env: { PATH: '/usr/bin:/bin' },
           filesystem: {
@@ -231,10 +285,8 @@ describe.runIf(process.platform === 'darwin' || process.platform === 'linux')(
         await wrapped.cleanup('exit', { processesTerminated: true })
 
         expect(result.code, diagnostic).toBe(0)
-        expect(result.stdout).toBe(bytes.toString('utf8'))
-        await expect(readFile(advertisedPath, 'utf8')).resolves.toBe(bytes.toString('utf8'))
+        expect(result.stdout).toBe(bytes.toString('utf8') + appendedBytes.toString('utf8'))
         prepared.close()
-        await expect(readFile(advertisedPath, 'utf8')).rejects.toMatchObject({ code: 'ENOENT' })
         await expect(
           readFile(join(notebookDataRoot, promptInputs[0]!.notebookPath), 'utf8')
         ).resolves.toBe(bytes.toString('utf8'))

@@ -127,7 +127,10 @@ import { HeadlessTaskApi } from '../web-service/task-api'
 import { createPlanDocumentV1, type ActivePlanProjection } from '../../shared/session-plan/contract'
 import { UploadRepository } from '../uploads/repository'
 import { stageUploadFixtures } from '../uploads/repository.test-utils'
-import { MAX_INLINE_IMAGE_TOTAL_BASE64_BYTES } from '../uploads/attachment-media'
+import {
+  MAX_INLINE_IMAGE_TOTAL_BASE64_BYTES,
+  prepareModelImageData
+} from '../uploads/attachment-media'
 import { ConversationSkillImporter, SkillImportApprovalBroker } from '../skills/conversation-import'
 import type { PermissionGrantRegistry } from '../permission-grants/registry'
 import {
@@ -11064,7 +11067,7 @@ describe('ACP runtime session management', () => {
     await vi.waitFor(() => expect(process.killed).toBe(true))
   })
 
-  it('sends staged uploads as ACP prompt content blocks', async () => {
+  it('sends staged uploads as a reference manifest', async () => {
     const root = await createTemporaryRoot()
     const uploadRepository = new UploadRepository(root)
     const stagedAttachments = await stageUploadFixtures(uploadRepository, {
@@ -11091,7 +11094,11 @@ describe('ACP runtime session management', () => {
     const runtime = new AcpRuntime({
       appVersion: '0.1.0',
       defaultCwd: '/workspace',
-      spawnAgent: () => asAgentProcess(process),
+      resolveBackend: () => ({
+        framework: { ...opencodeFramework, spawn: () => asAgentProcess(process) },
+        executablePath: '/bin/opencode',
+        env: {}
+      }),
       uploads: {
         repository: uploadRepository
       }
@@ -11105,24 +11112,22 @@ describe('ACP runtime session management', () => {
     })
 
     expect(receivedPrompts).toHaveLength(1)
-    expect(receivedPrompts[0][0]).toEqual({
-      type: 'text',
-      text: 'review these attachments'
-    })
-    expect(receivedPrompts[0][1]).toMatchObject({
-      type: 'image',
-      mimeType: 'image/png',
-      data: imageBytes.toString('base64'),
-      uri: expect.stringContaining('/uploads/default-project/remote-session-1/paste.png')
-    })
-    expect(receivedPrompts[0][2]).toMatchObject({
-      type: 'resource',
-      resource: {
-        mimeType: 'text/plain',
-        text: 'hello from upload',
-        uri: expect.stringContaining('/uploads/default-project/remote-session-1/notes.txt')
+    expect(receivedPrompts[0]).toEqual([
+      {
+        type: 'text',
+        text: expect.stringMatching(
+          /review these attachments\n\nAttached files \(in upload order\)\n\[\{"name":"paste\.png"\},\{"name":"notes\.txt"\}\]$/
+        )
       }
-    })
+    ])
+    const manifest = JSON.stringify(receivedPrompts[0])
+    expect(manifest).not.toContain('hello from upload')
+    expect(
+      receivedPrompts[0].some(
+        (block) =>
+          block.type === 'image' || block.type === 'resource' || block.type === 'resource_link'
+      )
+    ).toBe(false)
     await expect(
       readFile(join(root, 'uploads', 'default-project', 'remote-session-1', 'notes.txt'), 'utf8')
     ).resolves.toBe('hello from upload')
@@ -11234,7 +11239,7 @@ describe('ACP runtime session management', () => {
     ])
   })
 
-  it('keeps ordinary ZIPs on provider-safe references and marks only Skill packages eligible', async () => {
+  it('marks only current Skill uploads eligible and lists all archives', async () => {
     const root = await createTemporaryRoot()
     const uploadRepository = new UploadRepository(root)
     const skillArchive = buildStoredSkillArchive('Example Package')
@@ -11252,6 +11257,11 @@ describe('ACP runtime session management', () => {
         },
         {
           name: 'example-package.skill',
+          mimeType: 'application/octet-stream',
+          content: skillArchive.toString('base64')
+        },
+        {
+          name: 'history.skill',
           mimeType: 'application/octet-stream',
           content: skillArchive.toString('base64')
         },
@@ -11282,34 +11292,22 @@ describe('ACP runtime session management', () => {
     await runtime.sendPrompt({
       sessionId: session.sessionId,
       text: 'import this Skill',
-      attachments: stagedAttachments
+      historyAttachments: [stagedAttachments[3]],
+      attachments: stagedAttachments.filter((_, index) => index !== 3)
     })
 
     expect(receivedPrompts).toHaveLength(1)
-    expect(receivedPrompts[0][1]).toMatchObject({
-      type: 'text',
-      text: expect.stringMatching(
-        /<attached_local_archive>[\s\S]*ordinary-data\.zip[\s\S]*"skillImportEligible":false/
-      )
-    })
-    expect(receivedPrompts[0][2]).toMatchObject({
-      type: 'text',
-      text: expect.stringMatching(
-        /<attached_local_archive>[\s\S]*ordinary-data\.bin[\s\S]*"skillImportEligible":false/
-      )
-    })
-    expect(receivedPrompts[0][3]).toMatchObject({
-      type: 'text',
-      text: expect.stringMatching(
-        /<attached_skill_package>[\s\S]*example-package\.skill[\s\S]*"skillImportEligible":true[\s\S]*"skillImportTurnToken":"[0-9a-f-]{36}"/
-      )
-    })
-    expect(receivedPrompts[0][4]).toMatchObject({
-      type: 'text',
-      text: expect.stringMatching(
-        /<attached_local_archive>[\s\S]*renamed-garbage\.skill[\s\S]*"skillImportEligible":false/
-      )
-    })
+    const prompt = JSON.stringify(receivedPrompts[0])
+    expect(prompt).toContain('history.skill')
+    expect(prompt).toContain('ordinary-data.zip')
+    expect(prompt).toContain('ordinary-data.bin')
+    expect(prompt).toContain('renamed-garbage.skill')
+    const eligible = receivedPrompts[0].filter(
+      (block) => block.type === 'text' && block.text.includes('<attached_skill_package>')
+    )
+    expect(eligible).toHaveLength(1)
+    expect(JSON.stringify(eligible)).toContain('example-package.skill')
+    expect(JSON.stringify(eligible)).not.toContain('history.skill')
     expect(onSkillImportAttachmentEligible).toHaveBeenCalledOnce()
     expect(onSkillImportAttachmentEligible).toHaveBeenCalledWith(
       session.sessionId,
@@ -13703,7 +13701,7 @@ describe('ACP runtime session management', () => {
         dataRoot: root,
         projectId: 'project-1',
         mcpEntryPath: '/unused',
-        managedFileVersions: { openLatest } as never
+        managedFileVersions: { openLatest, openVersion } as never
       },
       skillImport: {
         mcpEntryPath: '/app/out/main/index.js',
@@ -23135,6 +23133,236 @@ describe('ACP runtime session management', () => {
     expect(sharedAgent.resumedSessions).toEqual([])
   })
 
+  const checkOpenCodeUploadFollowUp = async (
+    attempt: 'sent' | 'ended during input staging' | 'ended during image read'
+  ): Promise<void> => {
+    const root = await createTemporaryRoot()
+    const repository = new UploadRepository(root)
+    const [initial, followup, imageUpload] = await stageUploadFixtures(repository, {
+      files: [
+        {
+          name: 'first.txt',
+          mimeType: 'text/plain',
+          content: Buffer.from('FIRST_PRIVATE_BODY').toString('base64')
+        },
+        {
+          name: 'next.txt',
+          mimeType: 'text/plain',
+          content: Buffer.from('NEXT_PRIVATE_BODY').toString('base64')
+        },
+        {
+          name: 'plot.png',
+          mimeType: 'image/png',
+          content: imageBytes.toString('base64')
+        }
+      ]
+    })
+    const imageVersionId = `version-${imageUpload.id}`
+    const imagePath = join(root, 'managed-plot.png')
+    await writeFile(imagePath, imageBytes)
+    const preflightReached = createDeferred()
+    const finishPreflight = createDeferred()
+    let imageReads = 0
+    const openVersion = vi.fn(async () => {
+      imageReads += 1
+      if (attempt === 'ended during image read' && imageReads === 2) {
+        preflightReached.resolve()
+        await finishPreflight.promise
+      }
+      return createManagedReadLease({
+        source: 'upload',
+        projectId: 'default-project',
+        sessionId: 's1',
+        fileId: imageUpload.id,
+        path: imagePath,
+        name: 'plot.png',
+        mimeType: 'image/png'
+      })
+    })
+    const process = new FakeAgentProcess()
+    const started = createDeferred()
+    const finish = createDeferred()
+    const receivedPrompts: ContentBlock[][] = []
+    const steering: unknown[] = []
+    const events: AcpRuntimeEvent[] = []
+    const fetchSpy = vi.spyOn(globalThis, 'fetch').mockImplementation(async (url, init) => {
+      expect(String(url)).toContain('/session/s1/message')
+      const body = JSON.parse(String(init?.body)) as { parts: unknown[] }
+      steering.push(body)
+      return new Response(JSON.stringify({ info: { role: 'user' }, parts: body.parts }), {
+        status: 200
+      })
+    })
+    startFakeAgent(process, ['s1'], {
+      onPrompt: async ({ prompt }) => {
+        receivedPrompts.push(prompt)
+        started.resolve()
+        await finish.promise
+      }
+    })
+    const commit = vi.fn()
+    const prepareTurnInputs = vi.fn(async () => {
+      if (attempt === 'ended during input staging') {
+        preflightReached.resolve()
+        await finishPreflight.promise
+      }
+      return {
+        inputs: [
+          {
+            sourceKind: 'upload-version' as const,
+            inputFileVersionId: 'follow-version',
+            filename: 'next.txt',
+            notebookPath: 'inputs/next-exact.txt'
+          },
+          {
+            sourceKind: 'upload-version' as const,
+            inputFileVersionId: imageVersionId,
+            filename: 'plot.png',
+            notebookPath: 'inputs/plot-exact.png'
+          }
+        ],
+        commit,
+        discard: vi.fn()
+      }
+    })
+    const runtime = new AcpRuntime({
+      appVersion: 'test',
+      callbacks: { onEvent: (event) => events.push(event) },
+      defaultCwd: '/workspace',
+      inlineImageBudgetBytes: (await prepareModelImageData(imageBytes)).data.length,
+      resolveBackend: () => ({
+        framework: { ...opencodeFramework, spawn: () => asAgentProcess(process) },
+        executablePath: '/bin/opencode',
+        env: {},
+        supportsImageInput: true,
+        opencodeUsageApi: { baseUrl: 'http://127.0.0.1:4242', authorization: 'Basic test' }
+      }),
+      uploads: { repository },
+      artifacts: {
+        configRoot: root,
+        dataRoot: root,
+        projectId: 'default-project',
+        mcpEntryPath: '/unused',
+        managedFileVersions: { openVersion } as never
+      },
+      notebook: {
+        projectId: 'default-project',
+        mcpEntryPath: '/unused',
+        getRpcConnection: async () => ({ endpoint: 'http://127.0.0.1:4567', token: 'test' }),
+        registerTurnInputs: async () => [],
+        prepareTurnInputs
+      }
+    })
+    const session = await runtime.createSession({ cwd: '/workspace' })
+    const pending = runtime.sendPrompt({
+      sessionId: session.sessionId,
+      text: 'Start',
+      attachments: [initial],
+      provenanceContext: { promptMessageId: 'original-prompt' }
+    })
+    try {
+      await started.promise
+      const versionedImage = { ...imageUpload, versionId: imageVersionId }
+      const request = {
+        sessionId: session.sessionId,
+        text: 'Use this',
+        attachments: [
+          { ...followup, versionId: 'follow-version' },
+          versionedImage,
+          ...(attempt === 'ended during image read' ? [versionedImage] : [])
+        ]
+      }
+      const steeringAttempt = runtime.steerFollowUp(request)
+      if (attempt !== 'sent') {
+        await preflightReached.promise
+        finish.resolve()
+        await pending
+        await expect(steeringAttempt).resolves.toEqual({
+          injected: false,
+          reason: 'no-live-turn'
+        })
+        expect(steering).toEqual([])
+        expect(commit).not.toHaveBeenCalled()
+
+        await runtime.sendPrompt(request)
+        expect(receivedPrompts.at(-1)).toContainEqual(
+          expect.objectContaining({ type: 'image', ...(await prepareModelImageData(imageBytes)) })
+        )
+        expect(openVersion).toHaveBeenCalledTimes(attempt === 'ended during image read' ? 4 : 2)
+        return
+      }
+      expect((await steeringAttempt).injected).toBe(true)
+      expect(events).toContainEqual(
+        expect.objectContaining({
+          kind: 'message',
+          role: 'user',
+          steering: true,
+          promptMessageId: 'original-prompt',
+          promptExecutionId: expect.any(String),
+          uploads: [
+            expect.objectContaining({ name: 'next.txt', versionId: 'follow-version' }),
+            expect.objectContaining({ name: 'plot.png', versionId: imageVersionId })
+          ]
+        })
+      )
+      expect(openVersion).toHaveBeenCalledExactlyOnceWith(
+        { source: 'upload', projectId: 'default-project', fileId: imageUpload.id },
+        imageVersionId
+      )
+      expect(commit).toHaveBeenCalledOnce()
+      expect(prepareTurnInputs).toHaveBeenCalledWith(
+        expect.objectContaining({
+          promptMessageId: 'original-prompt',
+          appendToTurn: true,
+          versionDistinctUploadPaths: true
+        })
+      )
+      expect(steering).toEqual([
+        expect.objectContaining({
+          noReply: true,
+          parts: [
+            expect.objectContaining({
+              type: 'text',
+              text: expect.stringContaining(
+                'Use this\n\nAttached files (in upload order)\n' +
+                  JSON.stringify([
+                    { name: 'next.txt', notebookPath: 'inputs/next-exact.txt' },
+                    { name: 'plot.png', imageNumber: 1, notebookPath: 'inputs/plot-exact.png' }
+                  ])
+              )
+            }),
+            {
+              type: 'file',
+              mime: 'image/png',
+              filename: 'image',
+              url: expect.stringMatching(/^data:image\/png;base64,/)
+            }
+          ]
+        })
+      ])
+      expect(JSON.stringify(steering)).not.toContain('NEXT_PRIVATE_BODY')
+      expect(JSON.stringify(steering)).not.toContain('resource_link')
+      expect(JSON.stringify(steering)).not.toContain(imageVersionId)
+    } finally {
+      finishPreflight.resolve()
+      finish.resolve()
+      await pending
+      fetchSpy.mockRestore()
+    }
+  }
+
+  it('steers a held OpenCode turn with an exact native image and registered upload paths', async () => {
+    await checkOpenCodeUploadFollowUp('sent')
+  })
+
+  it('keeps the native image on retry when the held OpenCode turn ends during input staging', async () => {
+    await checkOpenCodeUploadFollowUp('ended during input staging')
+  })
+
+  it('releases the first image budget before retry while another upload read is blocked', async () => {
+    await checkOpenCodeUploadFollowUp('ended during image read')
+  })
+
   it('refuses native follow-up while a permission request is pending', async () => {
     const process = new FakeAgentProcess()
     const steeringRequests: unknown[] = []
@@ -26207,7 +26435,9 @@ describe('ACP runtime session management', () => {
     })
     expect(fakeAgent.newSessions[0]._meta).toMatchObject({
       systemPrompt: {
-        append: expect.stringContaining('writable session workspace')
+        append: expect.stringContaining(
+          '`notebookPath` relative to the session Notebook working directory.'
+        )
       }
     })
     const createdSessionMeta = JSON.stringify(fakeAgent.newSessions[0]._meta)

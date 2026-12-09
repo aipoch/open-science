@@ -312,6 +312,7 @@ describe('authenticated delegatedWorkCall route', () => {
       'host.llm': 'unavailable',
       'host.mcp': 'unavailable',
       'host.messageReceipt': 'unavailable',
+      'host.readPdfPage': 'unavailable',
       'host.resolveMessage': 'unavailable',
       'host.sessions': 'unavailable',
       'host.sendFrameMessage': 'unavailable',

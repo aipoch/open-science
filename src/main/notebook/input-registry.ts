@@ -1,3 +1,6 @@
+import { lstat, realpath } from 'node:fs/promises'
+import { join, posix, win32 } from 'node:path'
+import { ManagedFileVersionError } from '../managed-file-versions/error'
 import type {
   ArtifactPreviewResult,
   FileReference,
@@ -19,6 +22,7 @@ import { createLogger } from '@aipoch/diagnostics/node'
 
 import {
   materializeNotebookPromptInputFile,
+  notebookPromptInputPath,
   removeNotebookPromptInput,
   type MaterializedNotebookPromptInput
 } from './prompt-input-materialization'
@@ -31,7 +35,10 @@ type RegisterNotebookTurnInputsRequest = {
   promptMessageId: string
   uploads: UploadedAttachment[]
   references: FileReference[]
+  optionalHistoricalUploadVersionIds?: string[]
+  versionDistinctUploadPaths?: boolean
   materializeOnly?: boolean
+  appendToTurn?: boolean
 }
 
 // commit and discard are mutually exclusive and idempotent. discard is best-effort and never
@@ -39,6 +46,7 @@ type RegisterNotebookTurnInputsRequest = {
 type PreparedNotebookTurnInputs = {
   inputs: readonly NotebookPromptInput[]
   commit: () => void
+  retain?: () => void
   discard: () => Promise<void>
 }
 
@@ -86,8 +94,9 @@ type NotebookInputRegistryOptions = {
 }
 
 type RegisteredTurn = {
-  fingerprint: string
+  rootFingerprint?: string
   inputs: NotebookRunInputFile[]
+  historicalCandidates?: NotebookRunInputFile[]
 }
 
 const turnKey = (request: GetNotebookTurnInputsRequest): string =>
@@ -102,6 +111,23 @@ const sessionGateKey = (projectId: string, appSessionId: string): string =>
 type HeldPromptInput = MaterializedNotebookPromptInput & {
   pathKey: string
   input: NotebookRunInputFile
+  fingerprint: string
+}
+
+const pathFingerprint = async (
+  entry: Pick<HeldPromptInput, 'inputsRoot' | 'promptInput'>
+): Promise<string | undefined> => {
+  try {
+    if ((await realpath(entry.inputsRoot)) !== entry.inputsRoot) return undefined
+    const state = await lstat(
+      join(entry.inputsRoot, posix.basename(entry.promptInput.notebookPath))
+    )
+    if (!state.isFile() || state.isSymbolicLink()) return undefined
+    return [state.dev, state.ino, state.size, state.mtimeMs, state.ctimeMs].join(':')
+  } catch (error) {
+    if ((error as NodeJS.ErrnoException).code === 'ENOENT') return undefined
+    throw error
+  }
 }
 
 // Materialization reuses any matching working copy, so a discard must not delete a file between
@@ -110,6 +136,22 @@ type HeldPromptInput = MaterializedNotebookPromptInput & {
 type SessionInputGate = {
   materializing: Set<Promise<unknown>>
   discarding?: Promise<void>
+}
+
+const isMissingHistoricalContent = (error: unknown): boolean => {
+  if (
+    !(error instanceof ManagedFileVersionError) ||
+    (error.code !== 'STORAGE_UNAVAILABLE' && error.code !== 'INTEGRITY_FAILED')
+  )
+    return false
+  let cause: unknown = error.cause
+  const seen = new Set<unknown>()
+  while (cause && typeof cause === 'object' && !seen.has(cause)) {
+    seen.add(cause)
+    if ('code' in cause && cause.code === 'ENOENT') return true
+    cause = 'cause' in cause ? cause.cause : undefined
+  }
+  return false
 }
 
 const versionKey = (input: NotebookRunInputFile): string =>
@@ -124,9 +166,11 @@ class NotebookInputRunLease {
 
   constructor(
     private readonly inputFiles: NotebookRunInputFile[],
+    private readonly historicalCandidates: NotebookRunInputFile[],
     private readonly resolveContent: (input: NotebookRunInputFile) => Promise<string>
   ) {
-    for (const input of inputFiles) this.inputsByVersion.set(versionKey(input), input)
+    for (const input of [...historicalCandidates, ...inputFiles])
+      this.inputsByVersion.set(versionKey(input), input)
   }
 
   // The main-process runtime bridge owns this live array for the duration of the run. Association
@@ -134,6 +178,10 @@ class NotebookInputRunLease {
   getRunInputFiles(): NotebookRunInputFile[] {
     if (this.closed) throw new Error('Notebook input run lease is closed.')
     return this.inputFiles
+  }
+
+  getHistoricalCandidates(): NotebookRunInputFile[] {
+    return this.historicalCandidates
   }
 
   async resolve(request: ResolveNotebookInputRunRequest): Promise<string> {
@@ -160,7 +208,8 @@ class NotebookInputRegistry {
   private readonly turns = new Map<string, RegisteredTurn>()
   private readonly sessionGenerations = new Map<string, symbol>()
   // Working-copy paths published to a committed turn or a materialize-only caller. Never discarded.
-  private readonly retainedPromptPaths = new Set<string>()
+  private readonly retainedInputs = new Map<string, HeldPromptInput>()
+  private readonly legacyUploadPaths = new Map<string, NotebookRunInputFile | null>()
   // Reference counts of working-copy paths held by preparations not yet committed or discarded.
   private readonly pendingPromptPaths = new Map<string, number>()
   private readonly sessionGates = new Map<string, SessionInputGate>()
@@ -169,7 +218,7 @@ class NotebookInputRegistry {
 
   async registerTurn(request: RegisterNotebookTurnInputsRequest): Promise<NotebookPromptInput[]> {
     const prepared = await this.prepareTurn(request)
-    if (request.materializeOnly) this.retainPreparedPaths(request, prepared.inputs)
+    if (request.materializeOnly) prepared.retain?.()
     else prepared.commit()
     return [...prepared.inputs]
   }
@@ -182,18 +231,44 @@ class NotebookInputRegistry {
     const generation = this.sessionGenerations.get(sessionId) ?? Symbol(sessionId)
     this.sessionGenerations.set(sessionId, generation)
     const inputs: NotebookRunInputFile[] = []
+    const reusable = new Map<string, HeldPromptInput>()
     for (const upload of request.uploads) {
       if (!upload.versionId) {
         throw new Error(`Upload input has no immutable Version identity: ${upload.originalName}`)
       }
-      inputs.push(
-        await this.resolveVersion({
-          projectId: request.projectId,
-          sourceKind: 'upload-version',
-          inputFileVersionId: upload.versionId,
-          expectedSourceFileId: upload.id
+      if (request.optionalHistoricalUploadVersionIds?.includes(upload.versionId)) {
+        const retained = [...this.retainedInputs.values()].find((entry) => {
+          const [projectId, appSessionId] = JSON.parse(entry.pathKey) as [string, string, string]
+          return (
+            projectId === request.projectId &&
+            appSessionId === request.appSessionId &&
+            entry.input.sourceKind === 'upload-version' &&
+            entry.input.sourceFileId === upload.id &&
+            entry.input.inputFileVersionId === upload.versionId
+          )
         })
-      )
+        if (retained && (await pathFingerprint(retained)) === retained.fingerprint) {
+          inputs.push(retained.input)
+          reusable.set(versionKey(retained.input), retained)
+          continue
+        }
+      }
+      const versionRequest = {
+        projectId: request.projectId,
+        sourceKind: 'upload-version' as const,
+        inputFileVersionId: upload.versionId,
+        expectedSourceFileId: upload.id
+      }
+      if (request.optionalHistoricalUploadVersionIds?.includes(upload.versionId)) {
+        try {
+          const input = await this.options.inputAuthority.resolveVersion(versionRequest)
+          if (input) inputs.push(input)
+        } catch (error) {
+          if (!isMissingHistoricalContent(error)) throw error
+        }
+      } else {
+        inputs.push(await this.resolveVersion(versionRequest))
+      }
     }
 
     for (const reference of request.references) {
@@ -222,15 +297,35 @@ class NotebookInputRegistry {
     )
     const key = turnKey(request)
     const existing = this.turns.get(key)
-    if (existing && existing.fingerprint !== fingerprint) {
+    if (
+      !request.appendToTurn &&
+      existing?.rootFingerprint !== undefined &&
+      existing.rootFingerprint !== fingerprint
+    ) {
       throw new Error('Notebook turn inputs conflict with an existing immutable registration.')
     }
-    const held = await this.materializeHeld(request, deduplicated)
+    const held = await this.materializeHeld(request, deduplicated, reusable)
     const heldPathKeys = held.map((entry) => entry.pathKey)
     let state: 'pending' | 'committed' | 'discarded' = 'pending'
     let discarded: Promise<void> | undefined
     return {
       inputs: held.map((entry) => entry.promptInput),
+      retain: () => {
+        if (state !== 'pending' || this.sessionGenerations.get(sessionId) !== generation)
+          throw new Error('Notebook input preparation is no longer active.')
+        for (const entry of held) {
+          this.retainedInputs.set(entry.pathKey, entry)
+          this.retainLegacyUploadPaths(request, entry.input)
+        }
+        const current = this.turns.get(key)
+        this.turns.set(key, {
+          ...current,
+          inputs: current?.inputs ?? [],
+          historicalCandidates: deduplicated
+        })
+        this.releasePendingPaths(heldPathKeys)
+        state = 'committed'
+      },
       commit: () => {
         if (state === 'committed') return
         if (state === 'discarded') {
@@ -240,11 +335,38 @@ class NotebookInputRegistry {
           throw new Error('Notebook input Session was cleared before registration committed.')
         }
         const current = this.turns.get(key)
-        if (current && current.fingerprint !== fingerprint) {
+        if (
+          !request.appendToTurn &&
+          current?.rootFingerprint !== undefined &&
+          current.rootFingerprint !== fingerprint
+        ) {
           throw new Error('Notebook turn inputs conflict with an existing immutable registration.')
         }
-        this.turns.set(key, { fingerprint, inputs: deduplicated })
-        for (const pathKey of heldPathKeys) this.retainedPromptPaths.add(pathKey)
+        const committedInputs = request.appendToTurn
+          ? [
+              ...new Map(
+                [...(current?.inputs ?? []), ...deduplicated].map((input) => [
+                  versionKey(input),
+                  input
+                ])
+              ).values()
+            ]
+          : [
+              ...new Map(
+                [...deduplicated, ...(current?.inputs ?? [])].map((input) => [
+                  versionKey(input),
+                  input
+                ])
+              ).values()
+            ]
+        this.turns.set(key, {
+          rootFingerprint: request.appendToTurn ? current?.rootFingerprint : fingerprint,
+          inputs: committedInputs,
+          historicalCandidates: current?.historicalCandidates
+        })
+        for (const entry of held) {
+          this.retainedInputs.set(entry.pathKey, entry)
+        }
         this.releasePendingPaths(heldPathKeys)
         state = 'committed'
       },
@@ -261,6 +383,37 @@ class NotebookInputRegistry {
 
   getTurnInputs(request: GetNotebookTurnInputsRequest): NotebookRunInputFile[] {
     return (this.turns.get(turnKey(request))?.inputs ?? []).map((input) => ({ ...input }))
+  }
+
+  async openRetainedInput(
+    projectId: string,
+    appSessionId: string,
+    notebookPath: string
+  ): Promise<ImmutableInputContentLease & { input: NotebookRunInputFile }> {
+    const lease = await this.findRetainedInput(projectId, appSessionId, notebookPath)
+    if (!lease) throw new Error('Notebook input path is not registered in this Session.')
+    return lease
+  }
+
+  async findRetainedInput(
+    projectId: string,
+    appSessionId: string,
+    notebookPath: string
+  ): Promise<(ImmutableInputContentLease & { input: NotebookRunInputFile }) | undefined> {
+    const path = notebookPath.replaceAll('\\', '/')
+    if (
+      path.includes('\0') ||
+      posix.isAbsolute(path) ||
+      win32.isAbsolute(notebookPath) ||
+      path.split('/').includes('..') ||
+      /^[a-z][a-z\d+.-]*:/iu.test(path)
+    )
+      return undefined
+    const key = promptPathKey(projectId, appSessionId, posix.normalize(path))
+    const input = this.retainedInputs.get(key)?.input ?? this.legacyUploadPaths.get(key)
+    if (!input) return undefined
+    const lease = await this.options.inputAuthority.openContent(input)
+    return Object.assign(lease, { input: { ...input } })
   }
 
   async openTurnContent(
@@ -356,7 +509,10 @@ class NotebookInputRegistry {
         return { ...validation.input, association: 'turn-attached' as const }
       })
     )
-    return new NotebookInputRunLease(inputs, (input) =>
+    const historicalCandidates = (this.turns.get(turnKey(request))?.historicalCandidates ?? []).map(
+      (input) => ({ ...input })
+    )
+    return new NotebookInputRunLease(inputs, historicalCandidates, (input) =>
       this.options.inputAuthority.stageContent(
         input,
         request.appSessionId,
@@ -373,9 +529,32 @@ class NotebookInputRegistry {
       const parsed = JSON.parse(key) as [string, string, string]
       if (parsed[1] === appSessionId) this.turns.delete(key)
     }
-    for (const key of this.retainedPromptPaths) {
+    for (const key of this.retainedInputs.keys()) {
       const parsed = JSON.parse(key) as [string, string, string]
-      if (parsed[1] === appSessionId) this.retainedPromptPaths.delete(key)
+      if (parsed[1] === appSessionId) {
+        this.retainedInputs.delete(key)
+      }
+    }
+    for (const key of this.legacyUploadPaths.keys()) {
+      const [, sessionId] = JSON.parse(key) as [string, string, string]
+      if (sessionId === appSessionId) this.legacyUploadPaths.delete(key)
+    }
+  }
+
+  private retainLegacyUploadPaths(
+    request: Pick<RegisterNotebookTurnInputsRequest, 'projectId' | 'appSessionId'>,
+    input: NotebookRunInputFile
+  ): void {
+    if (input.sourceKind !== 'upload-version') return
+    // Older prompts used the content checksum in the path. Identical bytes can belong to
+    // different Versions, so only restore aliases with a unique Version identity.
+    for (const fullChecksum of [false, true]) {
+      const path = notebookPromptInputPath(input.filename, input.checksum, fullChecksum)
+      const key = promptPathKey(request.projectId, request.appSessionId, path)
+      const previous = this.legacyUploadPaths.get(key)
+      if (previous === undefined) this.legacyUploadPaths.set(key, input)
+      else if (previous && previous.inputFileVersionId !== input.inputFileVersionId)
+        this.legacyUploadPaths.set(key, null)
     }
   }
 
@@ -383,7 +562,8 @@ class NotebookInputRegistry {
   // concurrent discard always observes this preparation's references.
   private async materializeHeld(
     request: RegisterNotebookTurnInputsRequest,
-    inputs: readonly NotebookRunInputFile[]
+    inputs: readonly NotebookRunInputFile[],
+    reusable: ReadonlyMap<string, HeldPromptInput>
   ): Promise<HeldPromptInput[]> {
     const gateKey = sessionGateKey(request.projectId, request.appSessionId)
     const gate = this.sessionGate(gateKey)
@@ -391,11 +571,15 @@ class NotebookInputRegistry {
     const task = (async () => {
       const settled = await Promise.allSettled(
         inputs.map(async (input): Promise<HeldPromptInput> => {
+          const prior = reusable.get(versionKey(input))
+          if (prior && (await pathFingerprint(prior)) === prior.fingerprint)
+            return { ...prior, created: false }
           const materialized = await materializeNotebookPromptInputFile({
             storageRoot: this.options.storageRoot,
             projectId: request.projectId,
             appSessionId: request.appSessionId,
             input,
+            versionDistinctUploadPaths: request.versionDistinctUploadPaths,
             copyContent: async (destination) => {
               const lease = await this.options.inputAuthority.openContent(input)
               try {
@@ -406,8 +590,12 @@ class NotebookInputRegistry {
               }
             }
           })
+          const fingerprint = await pathFingerprint(materialized)
+          if (!fingerprint)
+            throw new Error('Notebook input path became unavailable after materialization.')
           return {
             ...materialized,
+            fingerprint,
             input,
             pathKey: promptPathKey(
               request.projectId,
@@ -440,17 +628,6 @@ class NotebookInputRegistry {
       gate.materializing.delete(task)
       this.dropIdleGate(gateKey, gate)
     }
-  }
-
-  private retainPreparedPaths(
-    request: RegisterNotebookTurnInputsRequest,
-    inputs: readonly NotebookPromptInput[]
-  ): void {
-    const keys = inputs.map((input) =>
-      promptPathKey(request.projectId, request.appSessionId, input.notebookPath)
-    )
-    for (const pathKey of keys) this.retainedPromptPaths.add(pathKey)
-    this.releasePendingPaths(keys)
   }
 
   private releasePendingPaths(pathKeys: readonly string[]): void {
@@ -492,10 +669,7 @@ class NotebookInputRegistry {
       await previous
       while (gate.materializing.size > 0) await Promise.allSettled([...gate.materializing])
       for (const entry of created) {
-        if (
-          this.retainedPromptPaths.has(entry.pathKey) ||
-          this.pendingPromptPaths.has(entry.pathKey)
-        )
+        if (this.retainedInputs.has(entry.pathKey) || this.pendingPromptPaths.has(entry.pathKey))
           continue
         try {
           const removed = await removeNotebookPromptInput({
