@@ -5,15 +5,20 @@ import { createInflateRaw } from 'node:zlib'
 import { parseSkillDocument } from './frontmatter'
 import { isSkillPackageIgnoredPath, SKILL_IMPORT_LIMITS } from './import-limits'
 import {
+  assertOrdinarySkillPaths,
   MAX_SKILL_MANIFEST_ROOT_SEGMENTS,
   selectSkillManifestRoots,
   skillManifestRootPath
 } from './skill-bundle-paths'
+import {
+  EOCD_MAX_SIZE,
+  findEocd,
+  hasOverlappingEntryRanges,
+  isUnsafeSkillArchivePath
+} from './zip-extract'
 
-const EOCD_SIGNATURE = 0x06054b50
 const CENTRAL_SIGNATURE = 0x02014b50
 const LOCAL_SIGNATURE = 0x04034b50
-const EOCD_MIN_SIZE = 22
 const CENTRAL_READ_CHUNK_BYTES = 64 * 1024
 const ENTRY_READ_CHUNK_BYTES = 64 * 1024
 const MAX_SNIFF_FRONTMATTER_BYTES = SKILL_IMPORT_LIMITS.maxFileBytes
@@ -28,7 +33,14 @@ type CentralEntry = {
   name: string
   method: number
   compressedSize: number
+  advertisedSize: number
   localOffset: number
+}
+
+type CentralDirectory = {
+  entries: CentralEntry[]
+  skippedPaths: string[]
+  start: number
 }
 
 type ArchiveScan = {
@@ -50,6 +62,8 @@ type InflateBudget = {
   inflatedBytes: number
   exhausted: boolean
 }
+
+type DecompressionBudget = { remaining: number }
 
 type ScanLimits = {
   maxFiles: number
@@ -131,37 +145,6 @@ const subrangeReader = (
   }
 }
 
-// Match zip-extract's last-signature semantics without loading the whole bounded upload. Windows
-// overlap by the remainder of the fixed EOCD record so a signature split across reads is still found.
-const findEocd = async (reader: ArchiveReader): Promise<number | undefined> => {
-  let end = reader.size
-  while (end >= EOCD_MIN_SIZE) {
-    const start = Math.max(0, end - CENTRAL_READ_CHUNK_BYTES)
-    const chunk = await reader.read(start, end - start)
-    if (!chunk) return undefined
-
-    for (let offset = chunk.length - EOCD_MIN_SIZE; offset >= 0; offset -= 1) {
-      if (chunk.readUInt32LE(offset) === EOCD_SIGNATURE) return start + offset
-    }
-
-    if (start === 0) break
-    end = start + EOCD_MIN_SIZE - 1
-  }
-  return undefined
-}
-
-const isMetadataPath = (path: string): boolean =>
-  path.startsWith('__MACOSX/') ||
-  path.split('/').at(-1)?.startsWith('.') === true ||
-  isSkillPackageIgnoredPath(path)
-
-const isUnsafeArchivePath = (path: string): boolean =>
-  path.length === 0 ||
-  path.includes('\\') ||
-  path.startsWith('/') ||
-  /^[A-Za-z]:/.test(path) ||
-  path.split('/').some((segment) => segment === '..')
-
 const isNestedArchive = (path: string): boolean => /\.(zip|skill)$/i.test(path)
 
 // Sequential, fixed-size buffering keeps a ZIP with thousands of directory/metadata records from
@@ -223,11 +206,13 @@ const centralCursor = (
 const scanArchive = async (
   reader: ArchiveReader,
   limits: ScanLimits
-): Promise<ArchiveScan | undefined> => {
-  const eocd = await findEocd(reader)
-  if (eocd === undefined) return undefined
-  const eocdRecord = await reader.read(eocd, EOCD_MIN_SIZE)
-  if (!eocdRecord) return undefined
+): Promise<CentralDirectory | undefined> => {
+  const tailStart = Math.max(0, reader.size - EOCD_MAX_SIZE)
+  const tail = await reader.read(tailStart, reader.size - tailStart)
+  if (!tail) return undefined
+  const eocdOffset = findEocd(tail)
+  if (eocdOffset < 0) return undefined
+  const eocdRecord = tail.subarray(eocdOffset)
 
   const diskNumber = eocdRecord.readUInt16LE(4)
   const centralDisk = eocdRecord.readUInt16LE(6)
@@ -245,27 +230,22 @@ const scanArchive = async (
     entryCount === 0xffff ||
     centralSize === 0xffffffff ||
     centralOffset === 0xffffffff ||
-    centralEnd > reader.size
+    centralEnd !== tailStart + eocdOffset
   ) {
     return undefined
   }
 
-  const accepted: CentralEntry[] = []
+  const entries: CentralEntry[] = []
   const skippedPaths: string[] = []
-  // The real extractors walk from centralOffset against the complete buffer and do not use the EOCD
-  // central-size field as their cursor boundary. Keep the same boundary here for classification parity.
-  const cursor = centralCursor(reader, centralOffset, reader.size)
+  const cursor = centralCursor(reader, centralOffset, centralEnd)
 
   for (let index = 0; index < entryCount; index += 1) {
-    if (cursor.remaining() < 46) break
     const header = await cursor.read(46)
-    // Match extractZip/extractZipLenient: a malformed trailing central record ends the walk but does
-    // not discard entries that were already decoded successfully.
-    if (!header) return undefined
-    if (header.readUInt32LE(0) !== CENTRAL_SIGNATURE) break
+    if (!header || header.readUInt32LE(0) !== CENTRAL_SIGNATURE) return undefined
 
     const method = header.readUInt16LE(10)
     const compressedSize = header.readUInt32LE(20)
+    const advertisedSize = header.readUInt32LE(24)
     const nameLength = header.readUInt16LE(28)
     const extraLength = header.readUInt16LE(30)
     const commentLength = header.readUInt16LE(32)
@@ -273,26 +253,23 @@ const scanArchive = async (
     const localOffset = header.readUInt32LE(42)
     if (startDisk !== 0) return undefined
 
-    // Buffer#toString clamps an overlong name range, so the importer still handles the current entry
-    // before its now-out-of-range pointer stops the next iteration. Reproduce that behavior without
-    // reading outside the bounded file.
-    const readableNameLength = Math.min(nameLength, cursor.remaining())
-    const nameBytes = await cursor.read(readableNameLength)
-    if (!nameBytes) return undefined
+    const nameBytes = await cursor.read(nameLength)
+    if (!nameBytes || !cursor.skip(extraLength + commentLength)) return undefined
     const name = nameBytes.toString('utf8')
-    const canContinue =
-      readableNameLength === nameLength && cursor.skip(extraLength + commentLength)
 
     // Match zip-extract's silent skips for directories, metadata, unsafe paths, and unsupported
     // methods. The outer lenient walk records real unsafe/method failures so a containing loose root
     // is rejected rather than classified from an incomplete bundle.
-    if (name.endsWith('/') || isMetadataPath(name)) {
-      if (!canContinue) break
+    if (name.endsWith('/')) continue
+    if (isUnsafeSkillArchivePath(name)) {
+      if (!limits.strictCaps && !name.startsWith('__MACOSX/') && !name.startsWith('.')) {
+        skippedPaths.push(name)
+      }
       continue
     }
-    if (isUnsafeArchivePath(name) || (method !== 0 && method !== 8)) {
+    if (isSkillPackageIgnoredPath(name)) continue
+    if (method !== 0 && method !== 8) {
       if (!limits.strictCaps) skippedPaths.push(name)
-      if (!canContinue) break
       continue
     }
 
@@ -300,42 +277,27 @@ const scanArchive = async (
     if (depth > limits.maxDepth) {
       if (limits.strictCaps) return undefined
       skippedPaths.push(name)
-      if (!canContinue) break
       continue
     }
 
-    accepted.push({ name, method, compressedSize, localOffset })
-    if (!canContinue) break
+    entries.push({ name, method, compressedSize, advertisedSize, localOffset })
   }
 
-  return { accepted, skippedPaths, actualSizes: new Map(), dataRanges: new Map() }
+  if (cursor.remaining() !== 0) return undefined
+  return { entries, skippedPaths, start: centralOffset }
 }
-
-type LocalEntryData =
-  | { kind: 'valid'; offset: number; availableSize: number; complete: boolean }
-  | { kind: 'wrong-signature' }
-  | { kind: 'unreadable' }
 
 const locateEntryData = async (
   reader: ArchiveReader,
-  entry: CentralEntry
-): Promise<LocalEntryData> => {
+  entry: CentralEntry,
+  centralStart: number
+): Promise<number | undefined> => {
+  if (entry.localOffset + 30 > centralStart) return undefined
   const header = await reader.read(entry.localOffset, 30)
-  if (!header) return { kind: 'unreadable' }
-  if (header.readUInt32LE(0) !== LOCAL_SIGNATURE) return { kind: 'wrong-signature' }
+  if (!header || header.readUInt32LE(0) !== LOCAL_SIGNATURE) return undefined
 
   const offset = entry.localOffset + 30 + header.readUInt16LE(26) + header.readUInt16LE(28)
-  if (!Number.isSafeInteger(offset) || offset < 0 || offset > reader.size) {
-    return { kind: 'unreadable' }
-  }
-
-  const availableSize = Math.min(entry.compressedSize, reader.size - offset)
-  return {
-    kind: 'valid',
-    offset,
-    availableSize,
-    complete: availableSize === entry.compressedSize
-  }
+  return offset + entry.compressedSize <= centralStart ? offset : undefined
 }
 
 type FrontmatterScanResult = 'continue' | 'invalid' | { end: number }
@@ -607,31 +569,38 @@ const validatedEntrySizeAtOffset = async (
 
 const validateArchiveEntries = async (
   reader: ArchiveReader,
-  scan: ArchiveScan,
+  scan: CentralDirectory,
   limits: ScanLimits,
-  inflateBudget: InflateBudget
+  inflateBudget: InflateBudget,
+  decompressionBudget: DecompressionBudget
 ): Promise<ArchiveScan | undefined> => {
   const accepted: CentralEntry[] = []
   const skippedPaths = [...scan.skippedPaths]
   const actualSizes = new Map<CentralEntry, number>()
   const dataRanges = new Map<CentralEntry, { offset: number; compressedSize: number }>()
+  const occupied: { start: number; end: number }[] = []
+  const localOffsets = new Set<number>()
   let total = 0
 
-  for (const entry of scan.accepted) {
+  for (const entry of scan.entries) {
     if (accepted.length >= limits.maxFiles) {
       if (limits.strictCaps) return undefined
       skippedPaths.push(entry.name)
       continue
     }
 
-    const location = await locateEntryData(reader, entry)
-    if (location.kind === 'wrong-signature') {
-      // Strict extractZip silently skips an in-bounds local header with the wrong signature; the
-      // lenient outer extractor records it so any owning loose root is rejected as incomplete.
-      if (!limits.strictCaps) skippedPaths.push(entry.name)
+    const offset = await locateEntryData(reader, entry, scan.start)
+    if (offset === undefined) {
+      if (limits.strictCaps) return undefined
+      skippedPaths.push(entry.name)
       continue
     }
-    if (location.kind === 'unreadable' || (!location.complete && !limits.strictCaps)) {
+    if (localOffsets.has(entry.localOffset)) return undefined
+    localOffsets.add(entry.localOffset)
+    occupied.push({ start: entry.localOffset, end: offset + entry.compressedSize })
+
+    const remaining = Math.min(limits.maxTotalBytes - total, decompressionBudget.remaining)
+    if (entry.advertisedSize > remaining || (entry.method === 8 && remaining === 0)) {
       if (limits.strictCaps) return undefined
       skippedPaths.push(entry.name)
       continue
@@ -640,9 +609,9 @@ const validateArchiveEntries = async (
     const size = await validatedEntrySizeAtOffset(
       reader,
       entry,
-      location.offset,
-      location.availableSize,
-      limits.maxFileBytes,
+      offset,
+      entry.compressedSize,
+      Math.min(limits.maxFileBytes, remaining),
       inflateBudget
     )
     // Unlike importer preview, sniffing happens automatically. Bound total inflate work across both
@@ -655,14 +624,13 @@ const validateArchiveEntries = async (
     }
 
     total += size
+    decompressionBudget.remaining -= size
     accepted.push(entry)
     actualSizes.set(entry, size)
-    dataRanges.set(entry, {
-      offset: location.offset,
-      compressedSize: location.availableSize
-    })
+    dataRanges.set(entry, { offset, compressedSize: entry.compressedSize })
   }
 
+  if (hasOverlappingEntryRanges(occupied)) return undefined
   return { accepted, skippedPaths, actualSizes, dataRanges }
 }
 
@@ -723,14 +691,13 @@ const inspectManifestRoots = async (
       const root = owningRoot(path, rootSet, true)
       if (root !== undefined) rejectedRoots.add(root)
     }
-    for (const entry of scan.accepted) {
-      const root = owningRoot(entry.name, rootSet, false)
-      if (root === undefined) continue
-      const rootEntries = entriesByRoot.get(root) ?? []
-      rootEntries.push(entry)
-      entriesByRoot.set(root, rootEntries)
-      if (rootEntries.length > SKILL_IMPORT_LIMITS.maxFiles) rejectedRoots.add(root)
-    }
+  }
+  for (const entry of scan.accepted) {
+    const root = owningRoot(entry.name, rootSet, false)
+    if (root === undefined) continue
+    const rootEntries = entriesByRoot.get(root) ?? []
+    rootEntries.push(entry)
+    entriesByRoot.set(root, rootEntries)
   }
 
   const candidateRoots: string[] = []
@@ -739,13 +706,19 @@ const inspectManifestRoots = async (
   for (const root of ownerRoots) {
     if (inflateBudget.exhausted) break
     if (rejectedRoots.has(root) || candidateRoots.length >= maxCandidates) continue
-    if (requireCompleteLooseRoot && !looseRootIsWithinCaps(entriesByRoot.get(root) ?? [], scan)) {
+    const entries = entriesByRoot.get(root) ?? []
+    if (requireCompleteLooseRoot && !looseRootIsWithinCaps(entries, scan)) {
       continue
     }
     candidateRoots.push(root)
 
-    // Full preview uses the first case-insensitive SKILL.md at the selected root, so duplicate-cased
-    // entries cannot let the sniffer pick a different manifest than the importer.
+    const prefixLength = root === '' ? 0 : root.length + 1
+    try {
+      assertOrdinarySkillPaths(entries.map(({ name }) => name.slice(prefixLength)))
+    } catch {
+      named.push(false)
+      continue
+    }
     const manifest = manifestByRoot.get(root)
     const range = manifest ? scan.dataRanges.get(manifest) : undefined
     named.push(
@@ -783,14 +756,21 @@ const inspectNestedArchive = async (
   entry: CentralEntry,
   range: { offset: number; compressedSize: number },
   maxCandidates: number,
-  inflateBudget: InflateBudget
+  inflateBudget: InflateBudget,
+  decompressionBudget: DecompressionBudget
 ): Promise<boolean[]> => {
   const nested = await nestedArchiveReader(parent, entry, range, inflateBudget)
   if (!nested) return []
 
   const scan = await scanArchive(nested, INNER_SCAN_LIMITS)
   if (!scan) return []
-  const validated = await validateArchiveEntries(nested, scan, INNER_SCAN_LIMITS, inflateBudget)
+  const validated = await validateArchiveEntries(
+    nested,
+    scan,
+    INNER_SCAN_LIMITS,
+    inflateBudget,
+    decompressionBudget
+  )
   if (!validated) return []
   return (await inspectManifestRoots(nested, validated, false, maxCandidates, inflateBudget)).named
 }
@@ -807,7 +787,14 @@ const inspectOuterArchive = async (
   }
   const parsed = await scanArchive(reader, OUTER_SCAN_LIMITS)
   if (!parsed) return false
-  const scan = await validateArchiveEntries(reader, parsed, OUTER_SCAN_LIMITS, inflateBudget)
+  const decompressionBudget = { remaining: OUTER_SCAN_LIMITS.maxTotalBytes }
+  const scan = await validateArchiveEntries(
+    reader,
+    parsed,
+    OUTER_SCAN_LIMITS,
+    inflateBudget,
+    decompressionBudget
+  )
   if (!scan) return false
 
   // Complete entry validation and post-validation classification are each independently bounded.
@@ -837,7 +824,8 @@ const inspectOuterArchive = async (
       archive,
       range,
       remainingCandidates,
-      inflateBudget
+      inflateBudget,
+      decompressionBudget
     )
     if (inflateBudget.exhausted) return false
     if (nestedCandidates.some(Boolean)) return true

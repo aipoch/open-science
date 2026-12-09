@@ -29,7 +29,7 @@ import {
 import type { BundledSkill } from './registry'
 import { canonicalSkillDocument } from './skill-document-name'
 import { normalizeImportedSkillName } from './skill-name'
-import { selectSkillManifestRoots } from './skill-bundle-paths'
+import { assertOrdinarySkillPaths, selectSkillManifestRoots } from './skill-bundle-paths'
 import { inspectSkillPackage } from './skill-package-inspection'
 import { extractZip, extractZipLenient } from './zip-extract'
 import type { SkillPackageTransactionOwner } from './skill-package-transaction-owner'
@@ -60,26 +60,7 @@ const githubSourceKey = (url: string): string | undefined => {
 }
 
 const assertOrdinarySkillFiles = (files: readonly FetchedSkillFile[]): void => {
-  const seen = new Set<string>()
-  for (const file of files) {
-    const normalized = file.relativePath.normalize('NFC').toLowerCase()
-    if (seen.has(normalized))
-      throw new Error(`Duplicate file path in skill import: ${file.relativePath}`)
-    seen.add(normalized)
-    if (isAppOwnedSkillRootFile(file.relativePath)) {
-      throw new Error(`Skill import may not include the reserved file ${file.relativePath}.`)
-    }
-  }
-  for (const path of seen) {
-    for (
-      let parent = path.includes('/') ? path.slice(0, path.lastIndexOf('/')) : '';
-      parent;
-      parent = parent.includes('/') ? parent.slice(0, parent.lastIndexOf('/')) : ''
-    ) {
-      if (seen.has(parent))
-        throw new Error('Conflicting file and directory at the same path in skill import.')
-    }
-  }
+  assertOrdinarySkillPaths(files.map(({ relativePath }) => relativePath))
 }
 
 const signatureOf = (files: FetchedSkillFile[]): string => {

@@ -12,11 +12,16 @@ const EOCD_SIGNATURE = 0x06054b50
 const CENTRAL_SIGNATURE = 0x02014b50
 const LOCAL_SIGNATURE = 0x04034b50
 const EOCD_MIN_SIZE = 22
+const EOCD_MAX_SIZE = EOCD_MIN_SIZE + 0xffff
 type EntryRange = { start: number; end: number }
 
-function assertDisjointEntryRanges(ranges: EntryRange[]): void {
+function hasOverlappingEntryRanges(ranges: EntryRange[]): boolean {
   ranges.sort((left, right) => left.start - right.start)
-  if (ranges.some((entry, index) => index > 0 && entry.start < ranges[index - 1].end)) {
+  return ranges.some((entry, index) => index > 0 && entry.start < ranges[index - 1].end)
+}
+
+function assertDisjointEntryRanges(ranges: EntryRange[]): void {
+  if (hasOverlappingEntryRanges(ranges)) {
     throw new InvalidSkillZipError('Overlapping ZIP entry data.')
   }
 }
@@ -66,7 +71,7 @@ export const isUnsafeSkillArchivePath = (path: string): boolean => {
 const findEocd = (buffer: Buffer): number => {
   for (
     let offset = buffer.length - EOCD_MIN_SIZE;
-    offset >= Math.max(0, buffer.length - 65_557);
+    offset >= Math.max(0, buffer.length - EOCD_MAX_SIZE);
     offset -= 1
   ) {
     if (
@@ -324,4 +329,11 @@ const extractZipLenient = (buffer: Buffer, limits: LenientExtractLimits): Lenien
   return { files, skipped }
 }
 
-export { extractZip, extractZipLenient, InvalidSkillZipError }
+export {
+  EOCD_MAX_SIZE,
+  extractZip,
+  extractZipLenient,
+  findEocd,
+  hasOverlappingEntryRanges,
+  InvalidSkillZipError
+}
