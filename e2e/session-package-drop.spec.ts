@@ -360,3 +360,55 @@ test('attaches native files across the conversation and excludes both sidebars',
   }
   await cdp.detach()
 })
+
+test('pastes a native .science package into the composer and imports it', async ({
+  app
+}, testInfo) => {
+  await app.completeOnboarding()
+  const page = await app.configureFakeAgent()
+  await createProjectViaUi(page, 'Paste exchange')
+  const composer = page.getByRole('textbox', { name: 'Ask anything' })
+  await expect(composer).toBeVisible()
+
+  // A real clipboard delivers a native File. Read one from a file input so webUtils can resolve it.
+  const archive = join(
+    __dirname,
+    '../src/main/session-package/fixtures/session-package-v0.31.1-minimal.science'
+  )
+  await page.evaluate(() => {
+    const input = document.createElement('input')
+    input.type = 'file'
+    input.dataset.pasteProbe = 'true'
+    input.style.display = 'none'
+    document.body.append(input)
+  })
+  await page.setInputFiles('input[data-paste-probe="true"]', archive)
+  await page.getByTestId('workspace-file-drop-zone').evaluate((element) => {
+    const file = document.querySelector<HTMLInputElement>('input[data-paste-probe="true"]')
+      ?.files?.[0]
+    if (!file) throw new Error('fixture file not found')
+    const editor = element.querySelector('[contenteditable="true"]')
+    if (!editor) throw new Error('composer editor not found')
+    const event = new Event('paste', { bubbles: true, cancelable: true })
+    Object.defineProperty(event, 'clipboardData', { value: { files: [file] } })
+    editor.dispatchEvent(event)
+  })
+
+  const importing = page.getByRole('dialog', { name: 'Import Session package', exact: true })
+  await expect(importing).toBeVisible({ timeout: 30_000 })
+  await expect(importing.getByText('Legacy research', { exact: true })).toBeVisible()
+  await expect(
+    page.getByRole('button', {
+      name: 'Remove attachment session-package-v0.31.1-minimal.science',
+      exact: true
+    })
+  ).toHaveCount(0)
+  await page.screenshot({ path: testInfo.outputPath('pasted-package-import.png') })
+  await importing.getByRole('button', { name: 'Import', exact: true }).click()
+  await expect(
+    importing.getByRole('status').filter({ hasText: /^Session imported$/ })
+  ).toBeVisible()
+  await importing.getByRole('button', { name: 'Open imported Session', exact: true }).click()
+  await expect(page.getByRole('region', { name: 'Imported research history' })).toBeVisible()
+  await page.screenshot({ path: testInfo.outputPath('pasted-package-imported.png') })
+})

@@ -801,7 +801,10 @@ export const sessionPackageCommandContracts = {
             ])
             .optional(),
           z
-            .object({ nonInteractive: z.literal(true) })
+            .object({
+              nonInteractive: z.literal(true).optional(),
+              stagedUpload: z.literal(true).optional()
+            })
             .strict()
             .optional()
         ])

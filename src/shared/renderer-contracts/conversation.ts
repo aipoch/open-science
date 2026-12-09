@@ -205,7 +205,7 @@ export const sessionsDeleteSessionContracts = {
     (
       request?: SessionPackageImportRequest,
       file?: File | string | import('../use-cases').UseCaseSource,
-      options?: { readonly nonInteractive: true }
+      options?: { readonly nonInteractive?: true; readonly stagedUpload?: true }
     ) => Promise<SessionPackageImportResult>
   >()('sessions', [
     'sessions:import-package',

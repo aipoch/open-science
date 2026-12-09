@@ -228,7 +228,7 @@ type ElectronDataContentApplicationCommandAdapter = InvocationOwner<{
   importSessionPackage: (
     request?: SessionPackage.SessionPackageImportRequest,
     sourcePath?: string | import('../shared/use-cases').UseCaseSource,
-    options?: { readonly nonInteractive: true }
+    options?: { readonly nonInteractive?: true; readonly stagedUpload?: true }
   ) => Promise<SessionPackage.SessionPackageImportResult>
   sessionPackageOperation: (
     request: SessionPackage.PackageOperationRequest

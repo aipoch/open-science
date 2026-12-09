@@ -381,12 +381,16 @@ export function composeCommandDependencies({
           ),
         importSessionPackage: async (invocation) => {
           const source = invocation.args[1]
-          // The CLI supplies a caller-owned file. Only a staged browser upload can be released.
+          const { stagedUpload, ...importOptions } = invocation.args[2] ?? {}
+          // The CLI supplies a caller-owned file. Renderer-staged bytes must resolve under the
+          // managed upload root, and only those can be released after the import.
           const localFile =
             invocation.args[2]?.nonInteractive === true &&
             hasCallerAuthority(invocation.callerContext, 'import-local-package-path')
           const stagedPath =
-            invocation.callerContext.surface === 'web' && typeof source === 'string' && !localFile
+            typeof source === 'string' &&
+            !localFile &&
+            (invocation.callerContext.surface === 'web' || stagedUpload === true)
               ? await uploadRepository.resolveManagedUploadPath(
                   { path: source },
                   { sessionId: PENDING_UPLOAD_SESSION_ID }
@@ -398,7 +402,7 @@ export function composeCommandDependencies({
             invocation.args[0],
             stagedPath ?? source,
             {
-              ...invocation.args[2],
+              ...importOptions,
               ...(stagedPath
                 ? {
                     onReleased: async () => {
