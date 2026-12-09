@@ -644,7 +644,7 @@ it('bounds datetime-local inputs, supports calendar-and-time picker, and rejects
   }
 })
 
-it('preserves valid persisted epoch-0 negative-offset anchors and far-future end times', () => {
+it('preserves valid persisted epoch-0 negative-offset anchors and far-future end times', async () => {
   const epochTask: ScheduleView = {
     id: 'epoch-la',
     revision: 1,
@@ -691,8 +691,40 @@ it('preserves valid persisted epoch-0 negative-offset anchors and far-future end
   render(
     <ScheduleDialog projectId="p" task={farFutureTask} onClose={() => {}} onSaved={() => {}} />
   )
+  fireEvent.click(screen.getByText('Advanced'))
+  expect(screen.getByRole('button', { name: 'Choose date and time' })).toHaveProperty(
+    'disabled',
+    true
+  )
   fireEvent.change(screen.getByRole('textbox', { name: 'Name' }), {
     target: { value: 'Far future renamed' }
   })
   expect(screen.getByRole('button', { name: 'Save' })).toHaveProperty('disabled', false)
+
+  cleanup()
+  const positiveEpochTask: ScheduleView = {
+    id: 'epoch-shanghai',
+    revision: 1,
+    target: { projectId: 'p', sessionId: null, agentFrameId: null, messageBranchId: null },
+    originPromptId: null,
+    pausedAt: null,
+    finishedAt: null,
+    pauseReason: null,
+    nextDueAt: Date.now() + 60_000,
+    draft: {
+      name: 'Epoch Shanghai',
+      rule: { kind: 'interval', anchor: 0, minutes: 30, timeZone: 'Asia/Shanghai' },
+      action: { kind: 'send_session_message', message: 'Check' }
+    }
+  }
+  render(
+    <ScheduleDialog projectId="p" task={positiveEpochTask} onClose={() => {}} onSaved={() => {}} />
+  )
+  fireEvent.click(screen.getByRole('button', { name: 'Choose date and time' }))
+  await screen.findByRole('dialog', { name: 'Choose date and time' })
+  const hours = screen.getByRole('radiogroup', { name: 'Hours' })
+  const hour00 = Array.from(hours.querySelectorAll<HTMLElement>('[role="radio"]')).find(
+    (item) => item.textContent === '00'
+  )!
+  expect(hour00.hasAttribute('disabled')).toBe(true)
 })

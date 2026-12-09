@@ -526,12 +526,16 @@ function ScheduleEditor({
         }
       : { kind: action, message }
   const endCandidates = end ? scheduleLocalInstants(end, zone) : []
-  const endAt =
-    base?.endAt !== undefined &&
-    (endCandidates.includes(Math.floor(base.endAt / 60000) * 60000) ||
-      (end === initialEnd && endCandidates.length === 0))
+  const preservedEndAt =
+    base?.endAt !== undefined && end === initialEnd && endCandidates.length === 0
       ? base.endAt
-      : endCandidates.at(-1)
+      : undefined
+  const endAt =
+    preservedEndAt !== undefined
+      ? preservedEndAt
+      : base?.endAt !== undefined && endCandidates.includes(Math.floor(base.endAt / 60000) * 60000)
+        ? base.endAt
+        : endCandidates.at(-1)
   const parsed = scheduleDraftSchema.safeParse({
     ...(sessionId === null ? { permissionProfile } : {}),
     ...(ending === 'date' && kind !== 'once' ? { endAt: endAt ?? NaN } : {}),
@@ -1199,6 +1203,7 @@ function ScheduleEditor({
                               onValueChange={setStart}
                               zone={zone}
                               defaultDateTime={formatScheduleLocalDateTime(now + 3_600_000, zone)}
+                              pickerDisabled={preservedAt !== undefined}
                               portalContainer={dialogContent}
                             />
                           )}
@@ -1294,6 +1299,7 @@ function ScheduleEditor({
                                   (nextSlot ?? now) + 3_600_000,
                                   zone
                                 )}
+                                pickerDisabled={preservedEndAt !== undefined}
                                 portalContainer={dialogContent}
                               />
                               {fieldError('endAt')}

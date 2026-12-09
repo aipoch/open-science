@@ -37,14 +37,24 @@ function parseTimeParts(value: string): { hour: string; minute: string } {
 function ScheduleTimePickerColumns({
   hour,
   minute,
+  minTime,
   onValueChange
 }: {
   hour: string
   minute: string
+  minTime?: string
   onValueChange: (value: string) => void
 }): React.JSX.Element {
   const { t } = useTranslation()
   const listRefs = useRef<Array<HTMLDivElement | null>>([])
+  const minParts = minTime ? parseTimeParts(minTime) : { hour: '', minute: '' }
+  const minHour = minParts.hour ? Number(minParts.hour) : null
+  const minMinute = minParts.minute ? Number(minParts.minute) : null
+  const currentHour = Number(hour || '00')
+
+  function emitTime(nextTime: string): void {
+    onValueChange(minTime && nextTime < minTime ? minTime : nextTime)
+  }
 
   useLayoutEffect(() => {
     for (const list of listRefs.current) {
@@ -73,22 +83,31 @@ function ScheduleTimePickerColumns({
             orientation="vertical"
             value={column.value}
             onValueChange={(part) =>
-              onValueChange(index === 0 ? `${part}:${minute || '00'}` : `${hour || '00'}:${part}`)
+              emitTime(index === 0 ? `${part}:${minute || '00'}` : `${hour || '00'}:${part}`)
             }
             className="scrollbar-auto-hide min-h-0 max-h-44 flex-1 space-y-1 overflow-y-auto overscroll-contain"
           >
             {Array.from({ length: column.count }, (_, number) => {
               const part = pad2(number)
+              const isDisabled =
+                minHour !== null &&
+                minMinute !== null &&
+                (index === 0
+                  ? number < minHour
+                  : currentHour < minHour || (currentHour === minHour && number < minMinute))
               return (
                 <RadioGroup.Item
                   key={part}
                   value={part}
-                  onFocus={() =>
-                    onValueChange(
-                      index === 0 ? `${part}:${minute || '00'}` : `${hour || '00'}:${part}`
-                    )
-                  }
-                  className="relative flex h-8 w-full shrink-0 items-center justify-center rounded-md text-sm tabular-nums hover:bg-muted focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-inset focus-visible:ring-ring data-[state=checked]:bg-primary/10 data-[state=checked]:font-semibold data-[state=checked]:text-primary"
+                  disabled={isDisabled}
+                  onFocus={() => {
+                    if (!isDisabled) {
+                      emitTime(
+                        index === 0 ? `${part}:${minute || '00'}` : `${hour || '00'}:${part}`
+                      )
+                    }
+                  }}
+                  className="relative flex h-8 w-full shrink-0 items-center justify-center rounded-md text-sm tabular-nums hover:bg-muted focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-inset focus-visible:ring-ring disabled:pointer-events-none disabled:opacity-40 data-[state=checked]:bg-primary/10 data-[state=checked]:font-semibold data-[state=checked]:text-primary"
                 >
                   {part}
                 </RadioGroup.Item>
@@ -212,6 +231,7 @@ export function ScheduleDateTimeInput({
   zone,
   defaultDateTime,
   portalContainer,
+  pickerDisabled,
   className,
   disabled,
   min,
@@ -223,11 +243,14 @@ export function ScheduleDateTimeInput({
   zone: string
   defaultDateTime?: string
   portalContainer?: HTMLElement | null
+  pickerDisabled?: boolean
 }): React.JSX.Element {
   const { t, i18n } = useTranslation()
   const parsed = parseScheduleLocalDateTime(value)
   const zoneMin = formatScheduleLocalDateTime(0, zone) || SCHEDULE_DATETIME_MIN
-  const minParts = parseScheduleLocalDateTime(zoneMin) ?? {
+  const customMin = typeof min === 'string' && parseScheduleLocalDateTime(min) ? min : null
+  const effectiveMin = customMin && customMin > zoneMin ? customMin : zoneMin
+  const minParts = parseScheduleLocalDateTime(effectiveMin) ?? {
     year: 1970,
     month: 1,
     day: 1,
@@ -236,6 +259,7 @@ export function ScheduleDateTimeInput({
   }
   const minMonth: YearMonth = { year: minParts.year, month: minParts.month }
   const minDateKey = `${String(minParts.year).padStart(4, '0')}-${pad2(minParts.month)}-${pad2(minParts.day)}`
+  const minTime = `${pad2(minParts.hour)}:${pad2(minParts.minute)}`
   const [open, setOpen] = useState(false)
   const [todayInstant, setTodayInstant] = useState(() => Date.now())
   const todayParts = parseScheduleLocalDateTime(formatScheduleLocalDateTime(todayInstant, zone))
@@ -278,6 +302,7 @@ export function ScheduleDateTimeInput({
   const canNextMonth = viewMonth.year < 9999 || viewMonth.month < 12
 
   function handleOpenChange(nextOpen: boolean): void {
+    if (nextOpen && pickerDisabled) return
     setOpen(nextOpen)
     if (nextOpen) {
       const currentNow = Date.now()
@@ -293,14 +318,18 @@ export function ScheduleDateTimeInput({
   }
 
   function selectDate(dateKey: string): void {
+    if (pickerDisabled) return
     const timePart = parsed ? `${pad2(parsed.hour)}:${pad2(parsed.minute)}` : defaultTime
-    onValueChange(`${dateKey}T${timePart}`)
+    const candidate = `${dateKey}T${timePart}`
+    onValueChange(candidate < effectiveMin ? effectiveMin : candidate)
   }
 
   function selectTime(nextTime: string): void {
+    if (pickerDisabled) return
     const datePart = selectedDateKey || defaultDateKey
     if (datePart) {
-      onValueChange(`${datePart}T${nextTime}`)
+      const candidate = `${datePart}T${nextTime}`
+      onValueChange(candidate < effectiveMin ? effectiveMin : candidate)
     }
   }
 
@@ -316,7 +345,7 @@ export function ScheduleDateTimeInput({
         {...props}
         type="datetime-local"
         disabled={disabled}
-        min={min ?? zoneMin}
+        min={min ?? effectiveMin}
         max={max ?? SCHEDULE_DATETIME_MAX}
         value={value}
         onChange={(event) => onValueChange(event.target.value)}
@@ -328,7 +357,7 @@ export function ScheduleDateTimeInput({
             type="button"
             size="icon-sm"
             variant="ghost"
-            disabled={disabled}
+            disabled={disabled || pickerDisabled}
             className="mr-1 shrink-0"
             aria-label={t('Choose date and time')}
           >
@@ -418,7 +447,12 @@ export function ScheduleDateTimeInput({
               </div>
             </div>
             <div className="flex min-h-0 w-full shrink-0 flex-col border-t border-border pt-3 min-[440px]:w-36 min-[440px]:border-t-0 min-[440px]:border-l min-[440px]:pt-0 min-[440px]:pl-3">
-              <ScheduleTimePickerColumns hour={hour} minute={minute} onValueChange={selectTime} />
+              <ScheduleTimePickerColumns
+                hour={hour}
+                minute={minute}
+                minTime={selectedDateKey === minDateKey ? minTime : undefined}
+                onValueChange={selectTime}
+              />
             </div>
           </div>
         </PopoverPanel>
