@@ -7053,74 +7053,79 @@ it('exports reference-only connectors attempted inside a failed Notebook REPL ru
   }
 })
 
-it('exports all ordinary attachments at capacity without adding an introduction', async () => {
-  const source = await createProvenanceTestFixture()
-  fixtures.push(source)
-  initDataRoot(source.storageRoot)
-  const identity = { projectId: 'project-1', sessionId: 'session-1' }
-  await source.client.project.create({ data: { id: identity.projectId, name: 'Research' } })
-  await new SessionRepository(source.storageRoot).saveSession({
-    id: identity.sessionId,
-    projectId: identity.projectId,
-    title: 'Attachment capacity',
-    cwd: '',
-    status: 'idle',
-    messages: [],
-    createdAt: 1,
-    updatedAt: 2
-  })
-  const directory = join(
-    source.storageRoot,
-    'uploads',
-    'attachment',
-    identity.projectId,
-    identity.sessionId
-  )
-  const content = 'Attachment data'
-  const checksum = sha256(content)
-  const files = Array.from({ length: PACKAGE_ATTACHMENT_FILE_LIMIT }, (_, i) => {
-    const name = `file-${i}.txt`
-    return {
-      id: `att_${i}`,
-      name,
-      originalName: name,
-      categoryId: null,
-      size: Buffer.byteLength(content),
-      sha256: checksum,
-      mimeType: 'text/plain',
-      addedAt: '2026-01-01T00:00:00Z'
-    }
-  })
-  const index = {
-    ...identity,
-    schemaVersion: 1,
-    revision: 1,
-    categories: [],
-    files
-  } satisfies PackageAttachmentIndex
-  await mkdir(directory, { recursive: true })
-  await Promise.all(files.map(({ name }) => writeFile(join(directory, name), content)))
-  await writeFile(join(directory, 'attachment.json'), JSON.stringify(index))
-
-  const exporter = new SessionPackageService({
-    storageRoot: source.storageRoot,
-    getClient: async () => source.client
-  })
-  const archive = join(source.storageRoot, 'at-capacity.science')
-  const unpacked = join(source.storageRoot, 'at-capacity-unpacked')
-  try {
-    await exporter.exportTo(identity, archive)
-    const manifest = await readPackageArchive(archive, unpacked)
-    expect(manifest.requiredFeatures).toContain('attachment-capacity-v1')
-    const attachments = join(unpacked, 'attachment')
-    expect((await readdir(attachments)).sort()).toEqual(
-      ['attachment.json', ...files.map(({ name }) => name)].sort()
+it.each([50, PACKAGE_ATTACHMENT_FILE_LIMIT])(
+  'exports all %i ordinary attachments without adding an introduction',
+  async (count) => {
+    const source = await createProvenanceTestFixture()
+    fixtures.push(source)
+    initDataRoot(source.storageRoot)
+    const identity = { projectId: 'project-1', sessionId: 'session-1' }
+    await source.client.project.create({ data: { id: identity.projectId, name: 'Research' } })
+    await new SessionRepository(source.storageRoot).saveSession({
+      id: identity.sessionId,
+      projectId: identity.projectId,
+      title: 'Attachment capacity',
+      cwd: '',
+      status: 'idle',
+      messages: [],
+      createdAt: 1,
+      updatedAt: 2
+    })
+    const directory = join(
+      source.storageRoot,
+      'uploads',
+      'attachment',
+      identity.projectId,
+      identity.sessionId
     )
-    expect(JSON.parse(await readFile(join(attachments, 'attachment.json'), 'utf8'))).toEqual(index)
-  } finally {
-    await exporter.close()
+    const content = 'Attachment data'
+    const checksum = sha256(content)
+    const files = Array.from({ length: count }, (_, i) => {
+      const name = `file-${i}.txt`
+      return {
+        id: `att_${i}`,
+        name,
+        originalName: name,
+        categoryId: null,
+        size: Buffer.byteLength(content),
+        sha256: checksum,
+        mimeType: 'text/plain',
+        addedAt: '2026-01-01T00:00:00Z'
+      }
+    })
+    const index = {
+      ...identity,
+      schemaVersion: 1,
+      revision: 1,
+      categories: [],
+      files
+    } satisfies PackageAttachmentIndex
+    await mkdir(directory, { recursive: true })
+    await Promise.all(files.map(({ name }) => writeFile(join(directory, name), content)))
+    await writeFile(join(directory, 'attachment.json'), JSON.stringify(index))
+
+    const exporter = new SessionPackageService({
+      storageRoot: source.storageRoot,
+      getClient: async () => source.client
+    })
+    const archive = join(source.storageRoot, 'at-capacity.science')
+    const unpacked = join(source.storageRoot, 'at-capacity-unpacked')
+    try {
+      await exporter.exportTo(identity, archive)
+      const manifest = await readPackageArchive(archive, unpacked)
+      expect(manifest.requiredFeatures?.includes('attachment-capacity-v1')).toBe(count > 50)
+      const attachments = join(unpacked, 'attachment')
+      expect((await readdir(attachments)).sort()).toEqual(
+        ['attachment.json', ...files.map(({ name }) => name)].sort()
+      )
+      expect(JSON.parse(await readFile(join(attachments, 'attachment.json'), 'utf8'))).toEqual(
+        index
+      )
+    } finally {
+      await exporter.close()
+    }
   }
-})
+)
 
 it('imports the replacement and both ordinary files at the destinations written in the package note', async () => {
   const source = await createProvenanceTestFixture()

@@ -20,6 +20,7 @@ type MediaState = {
   height: number
   time: number
   paused: boolean
+  ended: boolean
   volume: number
   rate: number
   muted: boolean
@@ -31,6 +32,7 @@ const readMedia = (page: Page): Promise<MediaState> =>
     height: video.videoHeight,
     time: video.currentTime,
     paused: video.paused,
+    ended: video.ended,
     volume: video.volume,
     rate: video.playbackRate,
     muted: video.muted,
@@ -156,6 +158,15 @@ test('plays and seeks local video while resizing the same workbench player', asy
   await expect(controls).toHaveAttribute('data-visible', 'true')
 
   for (let pass = 0; pass < 2; pass++) {
+    // Each presentation pass starts with enough media remaining for the control interactions.
+    await showControls(page)
+    await position.press('Home')
+    await expect.poll(async () => (await readMedia(page)).time).toBeLessThan(2)
+    if ((await readMedia(page)).paused) {
+      await page.getByRole('button', { name: 'Play video', exact: true }).click()
+    }
+    await expect.poll(() => readMedia(page)).toMatchObject({ paused: false, ended: false })
+    await showControls(page)
     const prior = await readMedia(page)
     await page.getByRole('button', { name: 'Expand video preview' }).click()
     const expanded = page.getByRole('dialog', { name: `Preview ${landscape}` })
@@ -189,12 +200,24 @@ test('plays and seeks local video while resizing the same workbench player', asy
       .poll(() => readMedia(page))
       .toMatchObject({
         paused: false,
+        ended: false,
         volume: prior.volume,
         rate: prior.rate,
         muted: prior.muted
       })
-    expect((await readMedia(page)).time).toBeGreaterThanOrEqual(prior.time)
+    await expect.poll(async () => (await readMedia(page)).time).toBeGreaterThan(prior.time)
   }
+
+  await showControls(page)
+  await page.getByRole('button', { name: 'Pause video', exact: true }).click()
+  const paused = await readMedia(page)
+  expect(paused.paused).toBe(true)
+  await page.getByRole('button', { name: 'Expand video preview' }).click()
+  const expanded = page.getByRole('dialog', { name: `Preview ${landscape}` })
+  await expanded.getByRole('button', { name: 'Restore video preview' }).click()
+  await expect(expanded).toBeHidden()
+  await expect(video).toHaveAttribute('data-test-media-node', 'original')
+  expect(await readMedia(page)).toEqual(paused)
 
   await page.getByRole('tab', { name: 'Files', exact: true }).click()
   await openVideoFile(page, portrait)

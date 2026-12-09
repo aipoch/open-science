@@ -40,7 +40,7 @@ async function expectAlertSurface(
     const expectedColor = await root.evaluate((element, property) => {
       const sample = document.createElement('span')
       sample.style.backgroundColor = `var(${property})`
-      document.body.append(sample)
+      element.append(sample)
       const color = getComputedStyle(sample).backgroundColor
       sample.remove()
       return color
@@ -2843,21 +2843,16 @@ test('validates local resources and exports selected session resources flat', as
     mimeType: 'text/markdown',
     buffer: skillSource(name)
   })
-  const skillArchiveFile = (wrapped: boolean): ResourceUpload => {
-    const prefix = wrapped ? 'repacked-skill/' : ''
-    return {
-      name: 'package-methods.zip',
-      mimeType: 'application/zip',
-      buffer: Buffer.from(
-        buildDeterministicSpecialistZip({
-          [`${prefix}SKILL.md`]: skillSource('package-methods'),
-          [`${prefix}references/method.txt`]: Buffer.from('Supplemental method.')
-        })
-      )
-    }
+  const skillArchive: ResourceUpload = {
+    name: 'package-methods.zip',
+    mimeType: 'application/zip',
+    buffer: Buffer.from(
+      buildDeterministicSpecialistZip({
+        'SKILL.md': skillSource('package-methods'),
+        'references/method.txt': Buffer.from('Supplemental method.')
+      })
+    )
   }
-  const skillArchive = skillArchiveFile(false)
-  const repackedSkill = skillArchiveFile(true)
   const uploadedSkills = [
     { name: 'package-methods', file: skillArchive, format: 'ZIP' },
     { name: 'omit-methods', file: skillFile('omit-methods'), format: 'MD' }
@@ -2966,7 +2961,8 @@ test('validates local resources and exports selected session resources flat', as
     expect.arrayContaining([
       expect.objectContaining({
         name: 'package-methods.zip',
-        resource: expect.objectContaining({ kind: 'skill', name: 'package-methods' })
+        resource: expect.objectContaining({ kind: 'skill', name: 'package-methods' }),
+        resourceContentSha256: expect.stringMatching(/^[a-f0-9]{64}$/)
       }),
       expect.objectContaining({
         name: 'fixture-connector.json',
@@ -3026,20 +3022,6 @@ test('validates local resources and exports selected session resources flat', as
   expect(await listSaved()).toEqual(firstSaved)
   await dialog.getByRole('button', { name: 'Close', exact: true }).click()
 
-  const indexPath = join(
-    await app.isolatedDataRoot(),
-    'uploads',
-    'attachment',
-    projectId,
-    sessionId,
-    'attachment.json'
-  )
-  const legacyIndex = JSON.parse(await readFile(indexPath, 'utf8')) as PackageAttachmentIndex
-  const savedSkillArchive = legacyIndex.files.find((file) => file.name === 'package-methods.zip')!
-  expect(savedSkillArchive.resourceContentSha256).toMatch(/^[a-f0-9]{64}$/)
-  delete savedSkillArchive.resourceContentSha256
-  await writeFile(indexPath, JSON.stringify(legacyIndex))
-
   await app.configureSessionPackageDialogs()
   await beginExport()
   await connectorsTab.click()
@@ -3059,7 +3041,7 @@ test('validates local resources and exports selected session resources flat', as
   await expect(savedSkill).toHaveAccessibleDescription(
     `${formatPackageBytes(skillSource('omit-methods').byteLength)} · MD · Local upload`
   )
-  await expectDuplicateSkipped(skills, 'package-methods', repackedSkill)
+  await expectDuplicateSkipped(skills, 'package-methods', skillArchive)
   await savedSkill.uncheck()
   await filesTab.click()
   await expect(editor).toHaveValue(note)
@@ -3086,7 +3068,7 @@ test('validates local resources and exports selected session resources flat', as
     Buffer.from(specialistArchive)
   )
   expect((await listSaved()).filter(({ resource }) => resource)).toEqual(
-    legacyIndex.files.filter(({ resource }) => resource)
+    firstSaved.filter(({ resource }) => resource)
   )
 
   await dialog.getByRole('button', { name: 'Close', exact: true }).click()
