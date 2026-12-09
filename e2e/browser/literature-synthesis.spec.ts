@@ -122,7 +122,7 @@ test('two-paper selection, hidden tags, editing, source UI preview and Markdown 
       }
     ])
   await page.screenshot({ path: testInfo.outputPath('synthesis-desktop-editor.png') })
-  await workspace.getByRole('button', { name: 'Close', exact: true }).click()
+  await workspace.getByRole('button', { name: 'Back to synthesis notes', exact: true }).click()
   await page.reload()
   await page.getByRole('button', { name: 'Open synthesis notes' }).click()
   await page.getByRole('button', { name: 'Methods and evidence', exact: true }).click()

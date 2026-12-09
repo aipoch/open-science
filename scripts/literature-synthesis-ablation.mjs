@@ -154,8 +154,8 @@ const variants = [
   {
     name: 'without-current-escape-ref',
     file: workspace,
-    from: 'event.preventDefault()\n            if (blockDrag.current) {\n              clearBlockDrag()\n              return\n            }\n            escapeClose.current?.()',
-    to: 'if (blockDrag.current) {\n              event.preventDefault()\n              clearBlockDrag()\n              return\n            }\n            if (busy || preview) event.preventDefault()',
+    from: 'if (!selectingReferences) escapeClose.current?.()',
+    to: '',
     witness: 'uses the current dirty guard',
     witnessError: 'Unable to find role'
   },
@@ -273,7 +273,6 @@ const names = [
   'waits for the initial list before creating',
   'keeps initial list failures in the notes view',
   'preserves a large collaboration author list within the existing byte budgets',
-  'discards an earlier reference search after canceling',
   'rejects an update that lands while export source enrichment is in flight',
   'canonicalizes and deduplicates aliases when creating excerpts',
   'skips a candidate whose binding disappeared during pagination',

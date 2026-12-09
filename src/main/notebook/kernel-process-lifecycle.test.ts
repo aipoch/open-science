@@ -369,9 +369,7 @@ describe('KernelProcessLifecycleOwner', () => {
       posixBirthToken: 'unrelated-birth'
     })
 
-    const probe = vi
-      .fn<(record: { laneKey: string }) => Promise<'unknown'>>()
-      .mockResolvedValue('unknown')
+    const probe = vi.fn(async () => 'unknown' as const)
     const restarted = new KernelProcessLifecycleOwner({
       storageRoot: root,
       ownerInstanceId: 'owner-b',

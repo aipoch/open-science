@@ -43,6 +43,8 @@ export const synthesisCandidateSchema = z
   .strict()
 export const synthesisSourceMetadataSchema = z
   .object({
+    // Optional for summaries produced before source identity was included.
+    itemId: id.optional(),
     title: z.string().max(20000),
     authors: z.string(),
     // A paper may accumulate distinct tags across all 200 saved excerpt snapshots.
@@ -221,6 +223,7 @@ export function synthesisNoteSourceMetadata(
     const existing = sources.get(key)
     if (!existing) {
       sources.set(key, {
+        itemId: bibliography.itemId,
         title: bibliography.title,
         authors: bibliography.authors,
         tags: [...new Set(tags.map((tag) => tag.name))]

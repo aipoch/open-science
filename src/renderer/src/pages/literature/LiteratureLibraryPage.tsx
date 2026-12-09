@@ -236,8 +236,9 @@ const LiteratureLibraryPage = (): React.JSX.Element => {
   const [relatedDirection, setRelatedDirection] = useState<'references' | 'citations'>('references')
   const [synthesisEntry, setSynthesisEntry] = useState<'list' | 'create'>()
   const [synthesisReferenceSelection] = useState(createLiteratureSelectionStore)
-  const [confirmSynthesisReferences, setConfirmSynthesisReferences] =
-    useState<(ids: string[]) => void>()
+  const [confirmSynthesisReferences, setConfirmSynthesisReferences] = useState<{
+    resolve(ids: string[] | undefined): void
+  }>()
   const selectingSynthesisReferences = Boolean(confirmSynthesisReferences)
   const synthesisPickerInitiator = useRef<HTMLElement | null>(null)
   const synthesisNavigation = useRef<{ requestLeave(action: () => void): void }>(null)
@@ -247,6 +248,7 @@ const LiteratureLibraryPage = (): React.JSX.Element => {
       return
     }
     synthesisNavigation.current?.requestLeave(() => {
+      confirmSynthesisReferences?.resolve(undefined)
       setConfirmSynthesisReferences(undefined)
       setSynthesisEntry(undefined)
       navigate()
@@ -925,12 +927,12 @@ const LiteratureLibraryPage = (): React.JSX.Element => {
     clearSelection()
   }
 
-  const selectSynthesisReferences = (ids: string[], confirm: (ids: string[]) => void): void => {
+  const selectSynthesisReferences = (ids: string[]): Promise<string[] | undefined> => {
     synthesisPickerInitiator.current =
       document.activeElement instanceof HTMLElement ? document.activeElement : null
     selectLibrary()
     synthesisReferenceSelection.replace(ids)
-    setConfirmSynthesisReferences(() => confirm)
+    return new Promise((resolve) => setConfirmSynthesisReferences({ resolve }))
   }
 
   const consumePendingCollectionChange = useLiteratureChanges((event) => {
@@ -1845,7 +1847,6 @@ const LiteratureLibraryPage = (): React.JSX.Element => {
           ) : null}
           {synthesisEntry ? (
             <LiteratureSynthesisWorkspace
-              embedded
               navigationRef={synthesisNavigation}
               selectingReferences={selectingSynthesisReferences}
               onSelectReferences={selectSynthesisReferences}
@@ -2741,6 +2742,7 @@ const LiteratureLibraryPage = (): React.JSX.Element => {
                     <Button
                       variant="ghost"
                       onClick={() => {
+                        confirmSynthesisReferences.resolve(undefined)
                         setConfirmSynthesisReferences(undefined)
                         requestAnimationFrame(() => synthesisPickerInitiator.current?.focus())
                       }}
@@ -2751,7 +2753,7 @@ const LiteratureLibraryPage = (): React.JSX.Element => {
                       disabled={!selectedIds.size || selectedIds.size > 50}
                       onClick={() => {
                         setConfirmSynthesisReferences(undefined)
-                        confirmSynthesisReferences([...selectedIds])
+                        confirmSynthesisReferences.resolve([...selectedIds])
                       }}
                     >
                       {t('Next: Choose excerpts')}

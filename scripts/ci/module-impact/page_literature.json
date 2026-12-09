@@ -188,6 +188,7 @@
     "src/renderer/src/pages/literature/synthesis/LiteratureSynthesisWorkspace.tsx",
     "src/renderer/src/pages/literature/synthesis/SynthesisCandidates.tsx",
     "src/renderer/src/pages/literature/synthesis/synthesis-state.ts",
+    "src/renderer/src/pages/literature/synthesis/use-synthesis-session.ts",
     "src/renderer/src/pages/literature/synthesis/LiteratureSynthesisWorkspace.test.tsx",
     "src/renderer/src/pages/literature/imports/link-imported-project-items.ts",
     "src/renderer/src/pages/literature/detail/LiteratureOverviewMindMap.tsx",

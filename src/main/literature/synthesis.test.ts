@@ -209,7 +209,12 @@ describe('literature synthesis persistence and provenance', () => {
     expect(listed.action).toBe('list')
     if (listed.action !== 'list') throw new Error('Unexpected result')
     expect(listed.notes[0]?.sourceMetadata).toEqual([
-      { title: 'Paper <img src=x>', authors: 'A [B]', tags: ['Methods', 'Evidence'] }
+      {
+        itemId: 'paper',
+        title: 'Paper <img src=x>',
+        authors: 'A [B]',
+        tags: ['Methods', 'Evidence']
+      }
     ])
   })
 

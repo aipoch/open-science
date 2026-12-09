@@ -149,7 +149,7 @@ test('creates, arranges, reopens and exports a cross-paper note with a real PDF 
   await expect(
     workspace.getByRole('textbox', { name: 'Excerpt analysis', exact: true })
   ).toHaveValue('My cross-paper reasoning')
-  await workspace.getByRole('button', { name: 'Close', exact: true }).click()
+  await workspace.getByRole('button', { name: 'Back to synthesis notes', exact: true }).click()
   page = await app.restart()
   await openAllReferences(page)
   await page.getByRole('button', { name: 'Synthesis notes', exact: true }).click()
@@ -332,7 +332,8 @@ async function prepareChineseCandidates(
   })
   const capture = async (name: string): Promise<void> => {
     if (process.env.SYNTHESIS_GALLERY !== '1') return
-    const directory = join(process.cwd(), '.scratch', 'synthesis-zh-tight-review')
+    const directory =
+      process.env.SYNTHESIS_GALLERY_DIR ?? join(process.cwd(), '.scratch', 'synthesis-zh-tight-review')
     await mkdir(directory, { recursive: true })
     const path = join(directory, name + '.png')
     await page.screenshot({ path })
@@ -436,6 +437,7 @@ test('zh-Hans selects excerpts at 375px, writes, returns from the PDF and export
   await confirmCandidates.click()
   await expect(workspace.getByText('请至少选择一条摘录。')).toBeInViewport()
   await expect(titleInput).toHaveAccessibleDescription('请输入笔记标题。')
+  await capture('zh-candidates-validation')
   await workspace.getByRole('button', { name: '选择当前结果', exact: true }).click()
   await confirmCandidates.click()
   await expect(titleInput).toBeFocused()
@@ -703,7 +705,7 @@ test('zh-Hans sidebar switches library views and protects an unsaved synthesis d
 test('zh-Hans appends from an additional reference using the library table', async ({
   app
 }, testInfo) => {
-  const { page, workspace: candidates } = await prepareChineseCandidates(app, testInfo)
+  const { page, workspace: candidates, capture } = await prepareChineseCandidates(app, testInfo)
   await candidates.getByRole('checkbox').last().uncheck()
   await candidates.getByRole('textbox', { name: '笔记标题' }).fill('补充来源的笔记')
   await candidates.getByRole('button', { name: /^创建笔记/ }).click()
@@ -716,12 +718,15 @@ test('zh-Hans appends from an additional reference using the library table', asy
   const second = page.getByRole('checkbox', { name: '选择 中文综合来源二', exact: true })
   await expect(first).toBeChecked()
   await second.check()
+  await capture('zh-append-reference-picker')
   await page.getByRole('button', { name: '下一步：选择摘录', exact: true }).click()
   await expect(candidates.getByRole('checkbox')).toHaveCount(2)
   await candidates.getByRole('checkbox', { name: /中文证据批注 2/ }).check()
+  await capture('zh-append-excerpts')
   await candidates.getByRole('button', { name: '追加摘录 (1)', exact: true }).click()
   await expect(editor.getByText('中文证据批注 1', { exact: true })).toBeVisible()
   await expect(editor.getByText('中文证据批注 2', { exact: true })).toBeVisible()
+  await capture('zh-append-completed')
 })
 
 test('zh-Hans reorders, undoes removal and finds saved notes by author and tag', async ({

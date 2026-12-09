@@ -86,8 +86,13 @@ describe('synthesisNoteSourceMetadata', () => {
     } as unknown as Pick<SynthesisStoredNote, 'blocks'>
 
     expect(synthesisNoteSourceMetadata(note)).toEqual([
-      { title: 'Paper One', authors: 'Author One', tags: ['Methods', 'Evidence'] },
-      { title: 'Paper Two', authors: 'Author Two', tags: [] }
+      {
+        itemId: 'paper-1',
+        title: 'Paper One',
+        authors: 'Author One',
+        tags: ['Methods', 'Evidence']
+      },
+      { itemId: 'paper-2', title: 'Paper Two', authors: 'Author Two', tags: [] }
     ])
   })
 })

@@ -265,6 +265,63 @@ it('searches note summaries by paper title, author and tag metadata', async () =
   fireEvent.change(search, { target: { value: 'missing metadata' } })
   expect(screen.queryByRole('button', { name: note.title })).toBeNull()
 })
+it.each([true, false])(
+  'keeps same-title source rows distinct while filtering (source identity: %s)',
+  async (withIdentity) => {
+    const note = baseNote()
+    const metadata = [
+      {
+        itemId: 'paper-1',
+        title: 'Shared paper title',
+        authors: 'Original author',
+        tags: ['Earlier']
+      },
+      {
+        itemId: 'paper-1',
+        title: 'Shared paper title',
+        authors: 'Updated author',
+        tags: ['Later']
+      },
+      {
+        itemId: 'paper-2',
+        title: 'Shared paper title',
+        authors: 'Updated author',
+        tags: ['Independent']
+      }
+    ].map(({ itemId, ...source }) => (withIdentity ? { itemId, ...source } : source))
+    const error = vi.spyOn(console, 'error').mockImplementation(() => undefined)
+    try {
+      synthesis.mockResolvedValue({
+        action: 'list',
+        notes: [{ ...synthesisNoteSummary(note), sourceMetadata: metadata }]
+      })
+      render(
+        <LiteratureSynthesisWorkspace resolveSelectedItemIds={async () => []} onClose={vi.fn()} />
+      )
+      await screen.findByRole('button', { name: note.title })
+      const search = screen.getByRole('searchbox', { name: 'Search synthesis notes' })
+      const rows = (keyword: string): string[] => {
+        fireEvent.change(search, { target: { value: keyword } })
+        return screen
+          .getAllByText('Reference')
+          .map((label) => label.parentElement!.parentElement!.textContent!)
+      }
+      expect(rows('Shared paper')).toEqual([
+        'ReferenceShared paper titleAuthorsOriginal authorTags: Earlier',
+        'ReferenceShared paper titleAuthorsUpdated authorTags: Later',
+        'ReferenceShared paper titleAuthorsUpdated authorTags: Independent'
+      ])
+      expect(rows('Independent')).toEqual([
+        'ReferenceShared paper titleAuthorsUpdated authorTags: Independent'
+      ])
+      expect(rows('Updated author')).toHaveLength(2)
+      expect(rows('Shared paper')).toHaveLength(3)
+      expect(error.mock.calls.flat().join(' ')).not.toMatch(/same key|unique.*key/i)
+    } finally {
+      error.mockRestore()
+    }
+  }
+)
 it('shows a saved-content match in a note summary only while the search matches', async () => {
   const searchText = `${'Background context. '.repeat(20)}Enzyme interpretation links the observed pathway to the result. ${'Further context. '.repeat(20)}`
   synthesis.mockResolvedValue({
@@ -396,7 +453,7 @@ it('keeps the latest failed-save draft, retries it, and sends immutable excerpt 
   )
   expect(screen.getByText('Quote annotation-1')).not.toBeNull()
 })
-it('guards dirty close, preserves editing after cancellation, and disables export until saved', async () => {
+it('guards returning to the list, preserves editing after cancellation, and disables export until saved', async () => {
   const close = vi.fn()
   render(<LiteratureSynthesisWorkspace resolveSelectedItemIds={async () => []} onClose={close} />)
   await openEditor()
@@ -408,7 +465,7 @@ it('guards dirty close, preserves editing after cancellation, and disables expor
     screen.getByRole('menuitem', { name: 'Export Markdown' }).getAttribute('aria-disabled')
   ).toBe('true')
   fireEvent.keyDown(screen.getByRole('menu'), { key: 'Escape' })
-  fireEvent.click(screen.getByRole('button', { name: 'Close' }))
+  fireEvent.click(screen.getByRole('button', { name: 'Back to synthesis notes' }))
   await screen.findByText('Discard unsaved changes?')
   fireEvent.click(screen.getByRole('button', { name: 'Keep editing' }))
   expect(close).not.toHaveBeenCalled()
@@ -416,9 +473,10 @@ it('guards dirty close, preserves editing after cancellation, and disables expor
     (screen.getByRole('textbox', { name: /^(Overall|Excerpt) analysis$/ }) as HTMLTextAreaElement)
       .value
   ).toBe('Unsaved')
-  fireEvent.click(screen.getByRole('button', { name: 'Close' }))
+  fireEvent.click(screen.getByRole('button', { name: 'Back to synthesis notes' }))
   fireEvent.click(await screen.findByRole('button', { name: 'Discard changes' }))
-  expect(close).toHaveBeenCalledOnce()
+  await screen.findByRole('searchbox', { name: 'Search synthesis notes' })
+  expect(close).not.toHaveBeenCalled()
 })
 it('rejects an older export retry after the user edits the current draft', async () => {
   let exports = 0
@@ -472,7 +530,13 @@ it('checks current source availability before preview and never opens an unavail
   expect(synthesis.mock.calls.filter(([request]) => request.action === 'read')).toHaveLength(1)
 })
 it('opens the library picker from New note and loads the confirmed references', async () => {
-  const onSelectReferences = vi.fn<(ids: string[], confirm: (ids: string[]) => void) => void>()
+  let confirm!: (ids: string[] | undefined) => void
+  const onSelectReferences = vi.fn<(ids: string[]) => Promise<string[] | undefined>>(
+    () =>
+      new Promise((resolve) => {
+        confirm = resolve
+      })
+  )
   render(
     <LiteratureSynthesisWorkspace
       onSelectReferences={onSelectReferences}
@@ -483,7 +547,7 @@ it('opens the library picker from New note and loads the confirmed references', 
   const start = await screen.findByRole('button', { name: 'New note' })
   await vi.waitFor(() => expect(start.hasAttribute('disabled')).toBe(false))
   fireEvent.click(start)
-  const [ids, confirm] = onSelectReferences.mock.calls[0]
+  const [ids] = onSelectReferences.mock.calls[0]
   expect(ids).toEqual([])
   act(() => confirm(['paper-1']))
   await screen.findByText('Quote annotation-1')
@@ -501,7 +565,7 @@ it('rejects more than 50 selected papers without truncating or requesting candid
 })
 it.each([
   { exit: 'Escape', draft: 'both' },
-  { exit: 'Close', draft: 'title' },
+  { exit: 'Cancel', draft: 'title' },
   { exit: 'Cancel', draft: 'selection' }
 ])(
   'guards candidate $exit with a $draft draft and restores it and focus after keeping editing',
@@ -544,7 +608,7 @@ it.each([
     } else expect(close).toHaveBeenCalledOnce()
   }
 )
-it.each(['Escape', 'Close', 'Cancel'])(
+it.each(['Escape', 'Cancel'])(
   'lets candidate $exit proceed when only filters changed',
   async (exit) => {
     const close = vi.fn()
@@ -1890,7 +1954,13 @@ it('submits an alias and new excerpt at 199 blocks so the durable canonical coun
   expect(screen.getByRole('button', { name: 'Save' })).not.toBeNull()
 })
 it('keeps the title and surviving excerpts when updating the selected references', async () => {
-  const onSelectReferences = vi.fn<(ids: string[], confirm: (ids: string[]) => void) => void>()
+  let confirm!: (ids: string[] | undefined) => void
+  const onSelectReferences = vi.fn<(ids: string[]) => Promise<string[] | undefined>>(
+    () =>
+      new Promise((resolve) => {
+        confirm = resolve
+      })
+  )
   synthesis.mockImplementation(async (request) => {
     if (request.action === 'list') return { action: 'list', notes: [] }
     if (request.action === 'candidates')
@@ -1913,8 +1983,14 @@ it('keeps the title and surviving excerpts when updating the selected references
   const title = screen.getByRole('textbox', { name: 'Note title' }) as HTMLInputElement
   fireEvent.change(title, { target: { value: 'Shared source' } })
   fireEvent.click(screen.getByRole('button', { name: 'Change selected references' }))
-  const [ids, confirm] = onSelectReferences.mock.calls[0]
+  const [ids] = onSelectReferences.mock.calls[0]
   expect(ids).toEqual(['paper-1', 'paper-2'])
+  await act(async () => confirm(undefined))
+  expect(title.value).toBe('Shared source')
+  expect(
+    screen.getAllByRole<HTMLInputElement>('checkbox').map((checkbox) => checkbox.checked)
+  ).toEqual([true, true])
+  fireEvent.click(screen.getByRole('button', { name: 'Change selected references' }))
   act(() => confirm(['paper-2', 'paper-3']))
   await screen.findByText('Quote annotation-paper-3')
   expect(title.value).toBe('Shared source')

@@ -241,42 +241,51 @@ export function Fixture(): React.JSX.Element {
   const [entry, setEntry] = useState<'create' | 'list'>()
   return (
     <LiteratureRendererProvider host={host}>
-      <main className="min-h-dvh space-y-5 bg-background p-6 text-foreground">
-        <h1 className="text-lg font-semibold">Synthesis notes UI fixture</h1>
-        <p className="text-sm text-muted-foreground">
-          Production editor with fixture storage and preview.
-        </p>
-        {papers.map((paper) => (
-          <label key={paper.id} className="flex items-center gap-3">
-            <input
-              type="checkbox"
-              checked={selected.includes(paper.id)}
-              onChange={(event) =>
-                setSelected((current) =>
-                  event.target.checked
-                    ? [...current, paper.id]
-                    : current.filter((id) => id !== paper.id)
-                )
-              }
-            />
-            {paper.title}
-          </label>
-        ))}
-        <div className="flex flex-wrap gap-3">
-          <Button disabled={!selected.length} onClick={() => setEntry('create')}>
-            Create from selected papers
-          </Button>
-          <Button variant="outline" onClick={() => setEntry('list')}>
-            Open synthesis notes
-          </Button>
-        </div>
+      <main
+        className={
+          entry
+            ? 'flex h-dvh min-h-0 flex-col bg-background text-foreground'
+            : 'min-h-dvh space-y-5 bg-background p-6 text-foreground'
+        }
+      >
         {entry ? (
           <LiteratureSynthesisWorkspace
             createFromSelection={entry === 'create'}
             resolveSelectedItemIds={async () => selected}
             onClose={() => setEntry(undefined)}
           />
-        ) : null}
+        ) : (
+          <>
+            <h1 className="text-lg font-semibold">Synthesis notes UI fixture</h1>
+            <p className="text-sm text-muted-foreground">
+              Production editor with fixture storage and preview.
+            </p>
+            {papers.map((paper) => (
+              <label key={paper.id} className="flex items-center gap-3">
+                <input
+                  type="checkbox"
+                  checked={selected.includes(paper.id)}
+                  onChange={(event) =>
+                    setSelected((current) =>
+                      event.target.checked
+                        ? [...current, paper.id]
+                        : current.filter((id) => id !== paper.id)
+                    )
+                  }
+                />
+                {paper.title}
+              </label>
+            ))}
+            <div className="flex flex-wrap gap-3">
+              <Button disabled={!selected.length} onClick={() => setEntry('create')}>
+                Create from selected papers
+              </Button>
+              <Button variant="outline" onClick={() => setEntry('list')}>
+                Open synthesis notes
+              </Button>
+            </div>
+          </>
+        )}
       </main>
     </LiteratureRendererProvider>
   )
