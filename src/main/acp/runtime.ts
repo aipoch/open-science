@@ -1696,8 +1696,7 @@ class AcpRuntime {
         : {})
     })
     const supportsImageInput = this.backendGeneration.current.context.supportsImageInput
-    const nativeCurrentUploadImages =
-      usesUploadReferences(this.framework.id) && supportsImageInput
+    const nativeCurrentUploadImages = usesUploadReferences(this.framework.id) && supportsImageInput
     const imageCompatibility = this.options.imageInputCompatibility
     const prepared = await this.promptContent.prepare({
       appSessionId: request.sessionId,
