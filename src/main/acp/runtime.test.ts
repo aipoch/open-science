@@ -26441,9 +26441,7 @@ describe('ACP runtime session management', () => {
     })
     expect(fakeAgent.newSessions[0]._meta).toMatchObject({
       systemPrompt: {
-        append: expect.stringContaining(
-          '`notebookPath` relative to the session Notebook working directory.'
-        )
+        append: expect.stringContaining('`notebookPath` is Notebook-relative.')
       }
     })
     const createdSessionMeta = JSON.stringify(fakeAgent.newSessions[0]._meta)
