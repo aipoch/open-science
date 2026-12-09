@@ -10,6 +10,7 @@ import {
   parseResearchVideoScreenplay,
   RESEARCH_VIDEO_ANIMATION_PROMPT,
   RESEARCH_VIDEO_SCREENPLAY_PROMPT,
+  applyExplanationStyle,
   type ResearchVideoScreenplay
 } from './screenplay.js'
 import {
@@ -443,6 +444,7 @@ export async function authorResearchFilmSource(options: {
     const parse = (
       raw: string
     ): {
+      version?: number
       scenes: {
         id?: string
         panels: VideoSpec['scenes'][number]['panels']
@@ -459,6 +461,15 @@ export async function authorResearchFilmSource(options: {
         ? revised.scenes.find((item) => item.id === scene.id)
         : revised.scenes[i]
       if (!replacement) throw new Error('Return the affected scene with its original id.')
+      // Style 01 keeps the accepted v1 panel types and order, regardless of the author's profile.
+      if (
+        original.version === 1 &&
+        (scene.panels.length !== replacement.panels.length ||
+          scene.panels.some((p, index) => p.type !== replacement.panels[index]?.type))
+      )
+        throw new Error(
+          'Keep the original panel types and order during a layout repair. Reflow the card or shorten its labels while preserving its evidence.'
+        )
       scene.panels = replacement.panels
       for (const field of ['layout', 'highlight'] as const) scene[field] = replacement[field]
       for (const issue of layoutIssues)
@@ -485,9 +496,12 @@ export async function authorResearchFilmSource(options: {
               lines: [{ caption: 'Made with Open-Science.' }],
               panels: [{ type: 'end_card' }]
             })
-        } else if (lastScene.role !== 'outro' || lastScene.panels.at(-1)?.type !== 'end_card')
-          throw new Error('Finish with an outro scene whose final panel is an end_card.')
-        if (author.reviewScript) checkFilmScript(parsed)
+        } else {
+          if (lastScene.role !== 'outro' || lastScene.panels.at(-1)?.type !== 'end_card')
+            throw new Error('Finish with an outro scene whose final panel is an end_card.')
+          applyExplanationStyle(parsed)
+          checkFilmScript(parsed)
+        }
         researchVideoAnimationPlan(parsed)
         const libs = parsed.libs
         if (
@@ -721,12 +735,19 @@ export async function generateResearchFilm(
       )
       const renderFailures = visualIssues.filter((issue) => issue.renderFailure).length
       const textDefects = visualIssues.filter((issue) => issue.textLayout).length
+      const blocking = visualIssues.find((issue) => issue.cardOverflow || issue.opaqueOutline)
       const better =
+        !blocking &&
         ranked &&
         (!best ||
           renderFailures < best.renderFailures ||
           (renderFailures === best.renderFailures && textDefects < best.textDefects))
       if (ranked && visualRepairs >= 3) {
+        if (blocking && !best)
+          throw new Error(
+            (blocking.cardOverflow ? 'Text still extends outside a film card. ' : '') +
+              blocking.message
+          )
         if (better || !best) return candidate
         return await restoreBest(best.result)
       }

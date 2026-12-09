@@ -31,9 +31,10 @@ it('checks canvas content independently of its panel and requires a visible end 
     box: visible,
     signature,
     diag: {
+      opaqueOutline: false,
       errors: [] as string[],
       textHits: [] as { key: string; t: number }[],
-      outside: [],
+      outside: [] as { what: string; by: number; t: number }[],
       cardSpill: []
     }
   }
@@ -96,6 +97,24 @@ it('checks canvas content independently of its panel and requires a visible end 
       message: expect.stringContaining('Cannot read drawing coordinates')
     })
   ])
+  // Ordinary drawing warnings must not crowd a clipped label out of the report.
+  animation.diag.errors.push(...Array.from({ length: 70 }, (_, i) => 'Drawing error ' + i))
+  animation.diag.outside.push({ what: 'text "Total"', by: 9, t: 1.5 })
+  expect(inspect().issues[0]).toMatchObject({
+    script: 'anims/result.js',
+    cardOverflow: true,
+    textLayout: true,
+    message: expect.stringContaining('text "Total"')
+  })
+  animation.diag.opaqueOutline = true
+  expect(inspect().issues.slice(0, 2)).toContainEqual({
+    scene: 'result',
+    script: 'anims/result.js',
+    renderFailure: true,
+    opaqueOutline: true,
+    textLayout: false,
+    message: expect.stringContaining('stroke-only')
+  })
 })
 
 it.each([

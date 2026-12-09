@@ -9,6 +9,8 @@ export const filmVisualIssueSchema = z
     app: z.literal(true).optional(),
     textLayout: z.boolean().optional(),
     renderFailure: z.literal(true).optional(),
+    cardOverflow: z.literal(true).optional(),
+    opaqueOutline: z.literal(true).optional(),
     script: z
       .string()
       .regex(/^anims\/[\w-]+\.js$/)

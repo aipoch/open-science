@@ -58,6 +58,7 @@ describe('research video source boundaries', () => {
     }
     const result = await buildResearchVideoPlayer(options)
     const html = await readFile(result.playerPath, 'utf8')
+    expect(html).toContain('"strokeOnlyOutlines":false')
     const player = new JSDOM(html, {
       runScripts: 'dangerously',
       url: 'https://film.invalid/?render',
@@ -97,10 +98,12 @@ describe('research video source boundaries', () => {
       buildResearchVideoPlayer({ ...appOptions, provenance: { sessionAppSha256: 'a'.repeat(64) } })
     ).rejects.toThrow('approved session app changed')
     const provenance = {
+      kind: 'session-source-snapshot',
       sessionAppSha256: createHash('sha256').update(appBytes).digest('hex'),
       scriptScore: 0
     }
     const live = await buildResearchVideoPlayer({ ...appOptions, provenance })
+    expect(await readFile(live.playerPath, 'utf8')).toContain('"strokeOnlyOutlines":true')
     const liveSources = unzipSync(await readFile(live.sourcePath))
     expect(Buffer.from(liveSources['libs/app.js'])).toEqual(appBytes)
     expect(JSON.parse(Buffer.from(liveSources['manifest.json']).toString()).provenance).toEqual(

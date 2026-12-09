@@ -723,9 +723,17 @@ it('resumes an interrupted scene after restart using the validated screenplay an
           id: 'hook',
           role: 'hook',
           msg: 1,
-          lines: [{ caption: 'Is this trend certain?' }],
+          lines: [
+            { caption: 'Is this trend certain?' },
+            { caption: 'An Open-Science agent checks the trend.' }
+          ],
           panels: [
-            { type: 'title', text: 'Is this trend certain?' },
+            {
+              type: 'title',
+              text: 'Is this **trend**|certain?',
+              context: { label: 'Session', text: 'The observed trend was uncertain.' },
+              note: 'Checked in Open-Science'
+            },
             {
               type: 'animation',
               script: 'anims/hook.js',
@@ -736,11 +744,24 @@ it('resumes an interrupted scene after restart using the validated screenplay an
           ]
         },
         {
+          id: 'result',
+          role: 'result',
+          msg: 1,
+          lines: [{ caption: 'The observed trend was uncertain.' }],
+          panels: [{ type: 'animation', script: 'anims/hook.js', use: ['anims/rain.js'] }]
+        },
+        {
           id: 'outro',
           role: 'outro',
           msg: 1,
-          lines: [{ caption: 'Made with Open-Science.' }],
-          panels: [{ type: 'end_card' }]
+          lines: [
+            { caption: 'The result remains uncertain.' },
+            { caption: 'AIPOCH Open-Science — the AI research workbench for reproducible science.' }
+          ],
+          panels: [
+            { type: 'report', rows: [{ state: 'open', title: 'Uncertain trend' }] },
+            { type: 'end_card', at: '1' }
+          ]
         }
       ]
     })
