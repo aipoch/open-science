@@ -57,7 +57,7 @@
 
 _9. Dezember 2026_
 
-- **Offline diktieren**: Neben „Jetzt senden" sitzt ein Mikrofon. Die Sprach-Engine und ihr Modell werden einmal heruntergeladen, danach wird Ihre Aufnahme auf Ihrem eigenen Rechner erkannt — die Wörter bleiben in der Unterhaltung, in der Sie begonnen haben.
+- **Offline diktieren**: Auf macOS und Windows sitzt neben „Jetzt senden" ein Mikrofon. Die Sprach-Engine und ihr Modell werden einmal heruntergeladen, danach wird Ihre Aufnahme auf Ihrem eigenen Rechner erkannt — die Wörter bleiben in der Unterhaltung, in der Sie begonnen haben.
 - **PubMed durchsuchen und importieren**: Durchsuchen Sie PubMed aus der Literaturbibliothek, prüfen Sie die Treffer und importieren Sie die gewünschten Papiere in eine Sammlung.
 - **Recherche im Browser**: Die lokale Weboberfläche bietet nun Fähigkeiten, Spezialisten, die Team-Anmeldung, Übergaben und Downloads — also die Abläufe, die zuvor den Desktop erforderten.
 - **Dateien werden per Verweis übertragen**: Ein Anhang wird nicht bei jeder Interaktion erneut gesendet, und das Modell liest genau die Version, die Sie angehängt haben.

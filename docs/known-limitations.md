@@ -203,7 +203,7 @@ this review. Release-specific changes belong in the [release notes](../release-n
 ## Team skills are extensions from your team
 
 - **Scope / status:** The team skill marketplace, installing and updating team skills, and sharing a
-  local skill with the team, reviewed against the **v1.4.2** sources on **2026-12-04**; documented
+  local skill with the team, reviewed against the **v1.4.2** sources on **2026-12-09**; documented
   boundary.
 - **Trigger and impact:** A team skill is a package your team published, and it is downloaded from
   that team's storage when you install it. Installing it places the files the publisher packaged
@@ -220,7 +220,7 @@ this review. Release-specific changes belong in the [release notes](../release-n
 ## A new independent scheduled task starts with full access
 
 - **Scope / status:** The permission default for newly created independent scheduled tasks,
-  reviewed against the **v1.4.2** sources on **2026-12-04**; documented boundary.
+  reviewed against the **v1.4.2** sources on **2026-12-09**; documented boundary.
 - **Trigger and impact:** An independent scheduled task runs without an interactive approval prompt,
   so a task created now starts with **Full access** instead of **Existing permissions only** and can
   complete an operation that would otherwise be declined. The run acts with the project's identity
@@ -268,15 +268,17 @@ this review. Release-specific changes belong in the [release notes](../release-n
 
 ## Dictation downloads a speech engine and a model
 
-- **Scope / status:** Offline dictation in the composer, the speech engine and language model it
-  downloads on demand, and the recorded audio, reviewed against the **v1.4.3** sources on
-  **2026-12-09**; documented boundary.
-- **Trigger and impact:** The first dictation downloads a speech engine and a language model, from
-  the project CDN first and the upstream source as a fallback, and both are checked against the same
-  size and digest. The download carries no session content, and the recording is transcribed on the
-  machine rather than sent to a service. The downloaded engine and model are local files under the
-  app's own storage, so they remain after dictation has been used. A denied microphone or a
-  disconnected device stops the recording, and granting access afterwards does not resume it.
+- **Scope / status:** Offline dictation in the composer on macOS and Windows, the speech engine and
+  language model it downloads on demand, and the recorded audio, reviewed against the **v1.4.3**
+  sources on **2026-12-09**; documented boundary.
+- **Trigger and impact:** The first dictation downloads a speech engine and a language model, and
+  both are checked against the same size and digest. The engine is downloaded from the project CDN;
+  the language model comes from the project CDN first and falls back to its upstream source. The
+  download carries no session content, and the recording is transcribed on the machine rather than
+  sent to a service. The downloaded engine and model are local files under the app's own storage, so
+  they remain after dictation has been used. A denied microphone or a disconnected device stops the
+  recording, and granting access afterwards does not resume it. A speech engine is published for
+  macOS and Windows only, so the Linux desktop build shows no microphone control.
 - **Precautions:** Review the download sources before the first use, keep the microphone permission
   for the app under your own control, and check that a dictation stays on the machine before
   recording anything sensitive.

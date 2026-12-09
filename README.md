@@ -55,7 +55,7 @@
 
 _December 9, 2026_
 
-- **Dictate offline**: A microphone sits next to **Send**. The speech engine and its model are downloaded once, and your recording is then recognized on your own machine — the words stay with the conversation you started in.
+- **Dictate offline**: On macOS and Windows, a microphone sits next to **Send**. The speech engine and its model are downloaded once, and your recording is then recognized on your own machine — the words stay with the conversation you started in.
 - **Search PubMed and import**: Search PubMed from the literature library, review the results, and import the papers you want into a collection.
 - **Research in the browser**: The local web app now offers skills, specialists, Team sign-in, handoffs, and downloads — the workflows that previously needed the desktop app.
 - **Files travel by reference**: An attachment is no longer sent again with every turn, and the model reads the exact version you attached.

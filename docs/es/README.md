@@ -57,7 +57,7 @@
 
 _9 de diciembre de 2026_
 
-- **Dictado sin conexión**: junto a «Enviar ahora» hay un micrófono. El motor de voz y su modelo se descargan una vez y la grabación se reconoce en su propio equipo: las palabras se quedan en la conversación en la que empezó.
+- **Dictado sin conexión**: En macOS y Windows, junto a «Enviar ahora» hay un micrófono. El motor de voz y su modelo se descargan una vez y la grabación se reconoce en su propio equipo: las palabras se quedan en la conversación en la que empezó.
 - **Buscar en PubMed e importar**: Busque PubMed desde la biblioteca de literatura, revise los resultados e importe los artículos que quiera en una colección.
 - **Investigar en el navegador**: La aplicación web local ofrece ahora habilidades, especialistas, el inicio de sesión de Team, traspasos y descargas: los flujos que antes exigían el escritorio.
 - **Los archivos se transmiten por referencia**: Un adjunto ya no se envía de nuevo en cada turno, y el modelo lee exactamente la versión que adjuntó.

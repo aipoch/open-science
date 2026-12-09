@@ -57,7 +57,7 @@
 
 _9 décembre 2026_
 
-- **Dicter hors ligne** : un microphone se trouve à côté de « Envoyer maintenant ». Le moteur vocal et son modèle sont téléchargés une fois, puis votre enregistrement est reconnu sur votre propre machine — les mots restent dans la conversation où vous avez commencé.
+- **Dicter hors ligne** : sur macOS et Windows, un microphone se trouve à côté de « Envoyer maintenant ». Le moteur vocal et son modèle sont téléchargés une fois, puis votre enregistrement est reconnu sur votre propre machine — les mots restent dans la conversation où vous avez commencé.
 - **Rechercher dans PubMed et importer** : requérez PubMed depuis la bibliothèque de littérature, examinez les résultats et importez les articles de votre choix dans une collection.
 - **Faire de la recherche dans le navigateur** : l'application web locale propose désormais les compétences, les spécialistes, la connexion à Team, les transferts et les téléchargements — les parcours qui exigeaient auparavant l'application de bureau.
 - **Les fichiers circulent par référence** : une pièce jointe n'est plus renvoyée à chaque tour, et le modèle lit exactement la version que vous avez jointe.

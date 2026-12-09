@@ -158,10 +158,12 @@ submit forms, and cannot open windows or navigate the application. The viewer's 
 the application and admits only local nested documents, such as the scene frames a 3D film player
 uses.
 
-Dictation downloads a speech engine and its language model on demand, from the project CDN first
-and the upstream source as a fallback, and both are checked against the same size and digest. Those
-downloads carry no session content, and the recording is transcribed on the machine rather than
-sent to a service. The downloaded files stay in the app's own storage.
+Dictation downloads a speech engine and its language model on demand, and both are checked against
+the same size and digest. The engine comes from the project CDN; the language model comes from the
+project CDN first and falls back to its upstream source. Those downloads carry no session content,
+and the recording is transcribed on the machine rather than sent to a service. The downloaded files
+stay in the app's own storage. Dictation is available on macOS and Windows; the Linux desktop
+build has no speech engine, so the microphone control is not shown there.
 
 An exported session, and a session uploaded as a team case, can include the web research it
 collected — the searches it ran, the sources it linked, the excerpts its providers returned, and
