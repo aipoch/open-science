@@ -11791,6 +11791,7 @@ describe('LiteratureLibraryPage', () => {
   it('returns to Add without reloading the library after cancelling a read-only database search', async () => {
     render(<LiteratureLibraryPage />)
     fireEvent.click(screen.getByRole('button', { name: 'All references' }))
+    await screen.findByText('No references yet')
     const add = screen.getByRole('button', { name: 'Add' })
     await openMenu(add)
     fireEvent.click(screen.getByRole('menuitem', { name: 'Search databases and import' }))
