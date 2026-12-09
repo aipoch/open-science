@@ -5,7 +5,11 @@ import { join } from 'node:path'
 import type { PrismaClient } from '@prisma/client'
 import { afterEach, describe, expect, it, vi } from 'vitest'
 
-import { disconnectProjectDbClient, getProjectDbClient } from '../projects/prisma-client'
+import {
+  configureProjectDbClient,
+  disconnectProjectDbClient,
+  getProjectDbClient
+} from '../projects/prisma-client'
 import { registerDatabaseFixture } from './migrated-database.test-support'
 import {
   MIN_INCREMENTAL_VACUUM_FREE_BYTES,
@@ -63,18 +67,18 @@ describe('application database storage maintenance', () => {
     })
   }
 
-  it('opens a fresh production database in incremental auto_vacuum mode with the default journal', async () => {
+  it('opens a fresh production database in incremental auto_vacuum mode with WAL journaling', async () => {
     root = await mkdtemp(join(tmpdir(), 'open-science-storage-maintenance-fresh-'))
     const onStorageMaintenance = vi.fn<(report: DatabaseStorageMaintenanceReport) => void>()
 
     const opened = await getProjectDbClient(root, { onStorageMaintenance })
 
     expect(await readPragma(opened, 'auto_vacuum')).toBe(2)
-    // Prisma leaves SQLite on its rollback journal; this change does not alter the journal mode.
-    expect(String(await readPragma(opened, 'journal_mode')).toLowerCase()).toBe('delete')
+    expect(String(await readPragma(opened, 'journal_mode')).toLowerCase()).toBe('wal')
     expect(onStorageMaintenance).toHaveBeenCalledWith(
       expect.objectContaining({ conversion: expect.objectContaining({ status: 'converted' }) })
     )
+    expect((await stat(join(root, 'open-science.db-wal'))).size).toBe(0)
     expect(await readPragma(opened, 'integrity_check')).toBe('ok')
 
     // The next startup has nothing to convert.
@@ -84,6 +88,7 @@ describe('application database storage maintenance', () => {
       expect.objectContaining({ conversion: { status: 'not-needed' } })
     )
     expect(await readPragma(reopened, 'auto_vacuum')).toBe(2)
+    expect(String(await readPragma(reopened, 'journal_mode')).toLowerCase()).toBe('wal')
   })
 
   it('converts an existing non-incremental database when the volume has room', async () => {
@@ -208,5 +213,37 @@ describe('application database storage maintenance', () => {
       freePagesBefore: smallFreelist,
       reclaimedPages: 0
     })
+  })
+
+  it('converts and reclaims freed pages on disk in WAL mode while truncating the WAL', async () => {
+    const { client: walClient, databasePath } = await createLegacyModeDatabase()
+    await configureProjectDbClient(walClient)
+
+    const report = await maintainApplicationDatabaseStorage(walClient, {
+      databasePath,
+      readAvailableBytes: plentyOfSpace
+    })
+    expect(report.conversion.status).toBe('converted')
+    expect(await readPragma(walClient, 'auto_vacuum')).toBe(2)
+    expect(String(await readPragma(walClient, 'journal_mode')).toLowerCase()).toBe('wal')
+    expect((await stat(`${databasePath}-wal`)).size).toBe(0)
+
+    await insertProjects(walClient, 160, 64 * 1024)
+    await walClient.$queryRawUnsafe('PRAGMA wal_checkpoint(TRUNCATE)')
+    const grownBytes = (await stat(databasePath)).size
+
+    await walClient.project.deleteMany({ where: { name: 'Bulk' } })
+    const pageSize = Number(await readPragma(walClient, 'page_size'))
+    const freePages = Number(await readPragma(walClient, 'freelist_count'))
+    expect(freePages * pageSize).toBeGreaterThanOrEqual(MIN_INCREMENTAL_VACUUM_FREE_BYTES)
+
+    const result = await reclaimApplicationDatabaseFreePages(walClient)
+
+    expect(result.freePagesBefore).toBe(freePages)
+    expect(result.reclaimedPages).toBe(freePages)
+    expect(Number(await readPragma(walClient, 'freelist_count'))).toBe(0)
+    expect((await stat(databasePath)).size).toBeLessThanOrEqual(grownBytes - freePages * pageSize)
+    expect((await stat(`${databasePath}-wal`)).size).toBe(0)
+    expect(await readPragma(walClient, 'integrity_check')).toBe('ok')
   })
 })

@@ -431,7 +431,8 @@
         "src/main/harness-acp/tool-receipts.ts",
         "src/main/harness-acp/storage-cleanup.ts",
         "src/main/web/invocation-store.ts",
-        "src/main/web-service/http-server.ts"
+        "src/main/web-service/http-server.ts",
+        "src/main/projects/prisma-client.ts"
       ],
       "capabilities": ["windows_sensitive"]
     },

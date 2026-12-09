@@ -1,8 +1,8 @@
 {
-  "ownerPaths": ["src/main/projects/prisma-client.ts"],
+  "ownerPaths": ["src/main/projects/prisma-client.ts", "src/main/projects/prisma-client.test.ts"],
   "interfacePaths": ["src/main/projects/prisma-client.ts"],
   "testFiles": {
-    "owner": [],
+    "owner": ["src/main/projects/prisma-client.test.ts"],
     "contract": [
       "src/main/application-command-composition.test.ts",
       "src/main/application-command-wiring.test.ts",

@@ -3,13 +3,16 @@ import { join } from 'node:path'
 
 import { PrismaClient } from '@prisma/client'
 
+import { migrationSqlExecutor } from '../database/migration-sql-executor.js'
 import type { SchemaMigrationOptions } from '../database/migration-service.js'
 import type { ApplicationDatabaseOpenOptions } from '../database/storage-maintenance.js'
 
 const PROJECT_DB_FILE = 'open-science.db'
-// SQLite PRAGMAs used by migrations are connection-scoped. Keeping a single connection also avoids
-// unnecessary SQLITE_BUSY contention for the local application database.
+// SQLite PRAGMAs used by migrations and runtime tuning are connection-scoped. Keeping a single
+// connection also avoids unnecessary SQLITE_BUSY contention for the local application database.
 const PROJECT_DB_CONNECTION_LIMIT = 1
+const PROJECT_DB_CACHE_SIZE_KIB = -65_536
+const PROJECT_DB_MMAP_SIZE_BYTES = 268_435_456
 const projectDatabasePath = (configRoot: string): string =>
   join(configRoot, PROJECT_DB_FILE).replace(/\\/g, '/')
 
@@ -24,6 +27,34 @@ const createProjectDbClient = (configRoot: string): PrismaClient => {
       db: { url: `file:${dbPath}?connection_limit=${PROJECT_DB_CONNECTION_LIMIT}` }
     }
   })
+}
+
+type ProjectDbConfigurationOptions = {
+  platform?: NodeJS.Platform
+}
+
+// Enables WAL journaling and connection-scoped cache/sync tuning on the single application
+// database connection. mmap_size stays disabled on Windows so active file mappings cannot block
+// incremental_vacuum/VACUUM file truncation, conflict with external/antivirus file locks, or turn
+// external I/O faults into uncatchable structured exceptions.
+const configureProjectDbClient = async (
+  client: PrismaClient,
+  options: ProjectDbConfigurationOptions = {}
+): Promise<void> => {
+  const platform = options.platform ?? process.platform
+  const [journalRow] = await migrationSqlExecutor.query<Array<{ journal_mode?: string }>>(
+    client,
+    'PRAGMA journal_mode = WAL'
+  )
+  if (journalRow?.journal_mode?.toLowerCase() === 'wal') {
+    await migrationSqlExecutor.query(client, 'PRAGMA synchronous = NORMAL')
+  }
+  await migrationSqlExecutor.query(client, `PRAGMA cache_size = ${PROJECT_DB_CACHE_SIZE_KIB}`)
+  await migrationSqlExecutor.query(client, 'PRAGMA temp_store = MEMORY')
+  await migrationSqlExecutor.query(
+    client,
+    `PRAGMA mmap_size = ${platform === 'win32' ? 0 : PROJECT_DB_MMAP_SIZE_BYTES}`
+  )
 }
 
 let clientPromise: Promise<PrismaClient> | undefined
@@ -49,6 +80,7 @@ const getProjectDbClient = (
         migrationService = await loadMigrationService()
         await mkdir(configRoot, { recursive: true })
         client = createProjectDbClient(configRoot)
+        await configureProjectDbClient(client)
         await migrationService.migrateApplicationDatabase(client, {
           verificationMode: 'fast',
           ...migrationOptions,
@@ -110,8 +142,12 @@ const migrateApplicationDatabase = (
   )
 
 export {
+  PROJECT_DB_CACHE_SIZE_KIB,
+  PROJECT_DB_MMAP_SIZE_BYTES,
+  configureProjectDbClient,
   createProjectDbClient,
   disconnectProjectDbClient,
   getProjectDbClient,
   migrateApplicationDatabase
 }
+export type { ProjectDbConfigurationOptions }
