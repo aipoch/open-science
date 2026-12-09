@@ -1398,6 +1398,7 @@ describe('PermissionApprovalControls interactions', () => {
       providerToolName: 'Open-Science',
       rawInput: {
         notebookFolderAccess: {
+          source: 'command-diagnostic',
           requestedPath: '/Users/test/.config/helixlife/user-access-token.txt',
           targetFolder: '/Users/test/.config/helixlife',
           missingFolder: true,
@@ -1418,6 +1419,9 @@ describe('PermissionApprovalControls interactions', () => {
       root.render(<PermissionApprovalControls requests={[folderRequest]} onRespond={onRespond} />)
     })
 
+    expect(container.textContent).toContain('Reported path')
+    expect(container.textContent).toContain('This path has not been verified by the sandbox.')
+    expect(onRespond).not.toHaveBeenCalled()
     expect(container.textContent).toContain('Folder access required')
     expect(container.textContent).toContain('/Users/test/.config/helixlife')
     expect(container.textContent).toContain('/Users/test/.config/helixlife/user-access-token.txt')

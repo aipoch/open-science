@@ -9238,6 +9238,8 @@
     "Allow read-only": "允許唯讀",
     "Choose folder access mode": "選擇資料夾存取模式",
     "Allow access to sensitive folder?": "允許存取敏感資料夾？",
-    "This folder ({{path}}) may contain credentials, keys, or private configuration. Only grant access if you trust this tool to read or modify it.": "此資料夾（{{path}}）可能包含憑證、金鑰或私密設定。僅在您信任此工具進行讀取或修改時才授予權限。"
+    "This folder ({{path}}) may contain credentials, keys, or private configuration. Only grant access if you trust this tool to read or modify it.": "此資料夾（{{path}}）可能包含憑證、金鑰或私密設定。僅在您信任此工具進行讀取或修改時才授予權限。",
+    "Reported path": "回報的路徑",
+    "The command reported an access error for this path. This path has not been verified by the sandbox. Check the folder and access mode before approving.": "命令回報此路徑的存取錯誤。沙箱尚未驗證此路徑。請確認資料夾與存取模式後再授權。"
   }
 }

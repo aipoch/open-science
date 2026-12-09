@@ -9417,6 +9417,8 @@
     "Allow read-only": "Lesezugriff erlauben",
     "Choose folder access mode": "Ordnerzugriffsmodus wählen",
     "Allow access to sensitive folder?": "Zugriff auf sensiblen Ordner erlauben?",
-    "This folder ({{path}}) may contain credentials, keys, or private configuration. Only grant access if you trust this tool to read or modify it.": "Dieser Ordner ({{path}}) kann Anmeldedaten, Schlüssel oder private Konfigurationen enthalten. Gewähren Sie den Zugriff nur, wenn Sie diesem Tool beim Lesen oder Ändern vertrauen."
+    "This folder ({{path}}) may contain credentials, keys, or private configuration. Only grant access if you trust this tool to read or modify it.": "Dieser Ordner ({{path}}) kann Anmeldedaten, Schlüssel oder private Konfigurationen enthalten. Gewähren Sie den Zugriff nur, wenn Sie diesem Tool beim Lesen oder Ändern vertrauen.",
+    "Reported path": "Gemeldeter Pfad",
+    "The command reported an access error for this path. This path has not been verified by the sandbox. Check the folder and access mode before approving.": "Der Befehl hat einen Zugriffsfehler für diesen Pfad gemeldet. Die Sandbox hat diesen Pfad nicht überprüft. Prüfen Sie den Ordner und den Zugriffsmodus, bevor Sie zustimmen."
   }
 }

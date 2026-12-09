@@ -9236,6 +9236,8 @@
     "Allow read-only": "읽기 전용 허용",
     "Choose folder access mode": "폴더 액세스 모드 선택",
     "Allow access to sensitive folder?": "민감한 폴더에 대한 액세스를 허용하시겠습니까?",
-    "This folder ({{path}}) may contain credentials, keys, or private configuration. Only grant access if you trust this tool to read or modify it.": "이 폴더({{path}})에는 자격 증명, 키 또는 비공개 구성이 포함되어 있을 수 있습니다. 이 도구가 폴더를 읽거나 수정하도록 신뢰하는 경우에만 액세스 권한을 부여하세요."
+    "This folder ({{path}}) may contain credentials, keys, or private configuration. Only grant access if you trust this tool to read or modify it.": "이 폴더({{path}})에는 자격 증명, 키 또는 비공개 구성이 포함되어 있을 수 있습니다. 이 도구가 폴더를 읽거나 수정하도록 신뢰하는 경우에만 액세스 권한을 부여하세요.",
+    "Reported path": "보고된 경로",
+    "The command reported an access error for this path. This path has not been verified by the sandbox. Check the folder and access mode before approving.": "명령이 이 경로에 대한 접근 오류를 보고했습니다. 샌드박스에서 이 경로를 확인하지 않았습니다. 승인하기 전에 폴더와 접근 모드를 확인하세요."
   }
 }

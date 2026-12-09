@@ -9238,6 +9238,8 @@
     "Allow read-only": "允许只读",
     "Choose folder access mode": "选择文件夹访问模式",
     "Allow access to sensitive folder?": "允许访问敏感文件夹？",
-    "This folder ({{path}}) may contain credentials, keys, or private configuration. Only grant access if you trust this tool to read or modify it.": "此文件夹（{{path}}）可能包含凭据、密钥或隐私配置。仅在您信任此工具对其进行读取或修改时才授予权限。"
+    "This folder ({{path}}) may contain credentials, keys, or private configuration. Only grant access if you trust this tool to read or modify it.": "此文件夹（{{path}}）可能包含凭据、密钥或隐私配置。仅在您信任此工具对其进行读取或修改时才授予权限。",
+    "Reported path": "报告的路径",
+    "The command reported an access error for this path. This path has not been verified by the sandbox. Check the folder and access mode before approving.": "命令报告了此路径的访问错误。沙箱尚未验证此路径。请核对文件夹和访问模式后再授权。"
   }
 }

@@ -129,6 +129,18 @@ describe('persistent platform shell cells', () => {
         })
         return { result, outcome }
       }
+      choice = 'deny'
+      const cli = await execute(
+        `node -e 'require("node:fs").writeFileSync(${JSON.stringify(file)}, "changed")'`,
+        'cli-write'
+      )
+      expect(cli.result.exitCode).not.toBe(0)
+      expect(cli.outcome).toMatchObject({ status: 'denied' })
+      expect(permission.mock.calls.at(-1)?.[0].rawInput).toMatchObject({
+        notebookFolderAccess: { source: 'command-diagnostic', targetFolder: external }
+      })
+      expect(await readFile(file, 'utf8')).toBe('hello\n')
+      choice = 'allow-ro'
       const read = await execute(`cat '${file}'`, 'read')
       expect(read.result).toMatchObject({ exitCode: 1, executionStarted: false })
       expect(read.outcome).toMatchObject({ status: 'granted', access: 'ro' })

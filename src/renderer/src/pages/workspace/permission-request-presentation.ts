@@ -440,7 +440,9 @@ const describePermissionRequest = (request: AcpPermissionRequest): PermissionPre
       actionTitle: 'Folder access required',
       categoryLabel: 'Folder access',
       description:
-        'Shell needs access to a folder outside this workspace. Approval does not replay the command; the agent must retry explicitly.',
+        folderApproval.source === 'command-diagnostic'
+          ? 'The command reported an access error for this path. This path has not been verified by the sandbox. Check the folder and access mode before approving.'
+          : 'Shell needs access to a folder outside this workspace. Approval does not replay the command; the agent must retry explicitly.',
       hideToolIdentity: true,
       notebookRuntime: 'bash'
     }

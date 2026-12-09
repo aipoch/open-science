@@ -9604,6 +9604,8 @@
     "Allow read-only": "Permitir solo lectura",
     "Choose folder access mode": "Elegir modo de acceso a la carpeta",
     "Allow access to sensitive folder?": "¿Permitir el acceso a una carpeta confidencial?",
-    "This folder ({{path}}) may contain credentials, keys, or private configuration. Only grant access if you trust this tool to read or modify it.": "Esta carpeta ({{path}}) puede contener credenciales, claves o configuración privada. Concede acceso solo si confías en que esta herramienta la lea o modifique."
+    "This folder ({{path}}) may contain credentials, keys, or private configuration. Only grant access if you trust this tool to read or modify it.": "Esta carpeta ({{path}}) puede contener credenciales, claves o configuración privada. Concede acceso solo si confías en que esta herramienta la lea o modifique.",
+    "Reported path": "Ruta indicada",
+    "The command reported an access error for this path. This path has not been verified by the sandbox. Check the folder and access mode before approving.": "El comando indicó un error de acceso para esta ruta. El entorno aislado no ha verificado esta ruta. Comprueba la carpeta y el modo de acceso antes de aprobar."
   }
 }

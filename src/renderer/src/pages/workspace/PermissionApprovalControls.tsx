@@ -500,7 +500,9 @@ const NotebookFolderAccessApprovalDetail = ({
         <dd className="break-all font-mono text-foreground">{approval.targetFolder}</dd>
         {approval.requestedPath !== approval.targetFolder ? (
           <>
-            <dt>{t('Blocked path')}</dt>
+            <dt>
+              {approval.source === 'command-diagnostic' ? t('Reported path') : t('Blocked path')}
+            </dt>
             <dd className="break-all font-mono text-foreground">{approval.requestedPath}</dd>
           </>
         ) : null}
@@ -511,6 +513,13 @@ const NotebookFolderAccessApprovalDetail = ({
           </>
         ) : null}
       </dl>
+      {approval.source === 'command-diagnostic' ? (
+        <p>
+          {t(
+            'The command reported an access error for this path. This path has not been verified by the sandbox. Check the folder and access mode before approving.'
+          )}
+        </p>
+      ) : null}
       {approval.missingFolder ? (
         <div className="flex items-start gap-2 rounded-md bg-status-warning-surface/60 p-3 text-status-warning-foreground dark:bg-status-warning-dark-surface/60 dark:text-status-warning-dark-foreground">
           <Info className="mt-0.5 size-4 shrink-0" aria-hidden="true" />

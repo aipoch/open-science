@@ -9764,6 +9764,8 @@
     "Allow read-only": "Разрешить только чтение",
     "Choose folder access mode": "Выбрать режим доступа к папке",
     "Allow access to sensitive folder?": "Разрешить доступ к конфиденциальной папке?",
-    "This folder ({{path}}) may contain credentials, keys, or private configuration. Only grant access if you trust this tool to read or modify it.": "Эта папка ({{path}}) может содержать учётные данные, ключи или личные настройки. Предоставляйте доступ, только если доверяете этому инструменту чтение или изменение её содержимого."
+    "This folder ({{path}}) may contain credentials, keys, or private configuration. Only grant access if you trust this tool to read or modify it.": "Эта папка ({{path}}) может содержать учётные данные, ключи или личные настройки. Предоставляйте доступ, только если доверяете этому инструменту чтение или изменение её содержимого.",
+    "Reported path": "Указанный путь",
+    "The command reported an access error for this path. This path has not been verified by the sandbox. Check the folder and access mode before approving.": "Команда сообщила об ошибке доступа к этому пути. Песочница не проверяла этот путь. Перед подтверждением проверьте папку и режим доступа."
   }
 }

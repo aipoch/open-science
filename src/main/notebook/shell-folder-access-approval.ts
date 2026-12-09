@@ -13,6 +13,7 @@ import {
 } from '../../shared/local-fs'
 import type { ShellRuntimeBinding } from '../../shared/notebook'
 import {
+  extractNotebookFolderAccessPath,
   hasWriteIntentDiagnostic,
   isSensitiveFolderPath,
   notebookFolderAccessApprovalOptions,
@@ -329,7 +330,10 @@ export class ShellFolderAccessApprovalOwner {
       sessionId: input.sessionId,
       runId: input.runId ?? input.result.runId
     })
-    const requestedPath = violation?.path
+    const diagnostics = [input.result.stderr, input.result.stdout].map(stripSandboxViolationBlocks)
+    const requestedPath =
+      violation?.path ?? extractNotebookFolderAccessPath(diagnostics, this.platform)
+    const fromDiagnostic = !violation
     if (
       !requestedPath ||
       validateLocalPath(requestedPath, this.platform) !== undefined ||
@@ -338,8 +342,6 @@ export class ShellFolderAccessApprovalOwner {
       return { status: 'skipped' }
     }
 
-    const commandStderr = stripSandboxViolationBlocks(input.result.stderr)
-    const diagnostics = [commandStderr]
     const resolvedTarget = await resolveTargetFolder(
       requestedPath,
       violation?.directory !== undefined
@@ -393,7 +395,11 @@ export class ShellFolderAccessApprovalOwner {
       existingAccess === 'ro' ||
       missingFolder ||
       requestedPathMissing ||
-      (violation?.access ? violation.access === 'rw' : hasWriteIntentDiagnostic(diagnostics))
+      (violation?.access
+        ? violation.access === 'rw'
+        : hasWriteIntentDiagnostic(
+            diagnostics.map((text) => text.replaceAll(requestedPath, '/target'))
+          ))
         ? 'rw'
         : 'ro'
     const sensitive =
@@ -403,6 +409,7 @@ export class ShellFolderAccessApprovalOwner {
 
     const runId = input.runId ?? input.result.runId
     const approval: NotebookFolderAccessApproval = {
+      ...(fromDiagnostic ? { source: 'command-diagnostic' as const } : {}),
       requestedPath,
       targetFolder,
       missingFolder,

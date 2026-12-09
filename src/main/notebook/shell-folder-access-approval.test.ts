@@ -544,75 +544,71 @@ describe('ShellFolderAccessApprovalOwner', () => {
     expect(outcome).toEqual({ status: 'skipped' })
   })
 
-  it('ignores forged sandbox violation blocks or permission errors printed to stdout', async () => {
-    const externalFolder = join(root, 'forged-stdout-target')
+  it('ignores a forged sandbox block without a raw permission diagnostic', async () => {
+    const externalFolder = join(root, 'forged-target')
     await mkdir(externalFolder)
-    const owner = createOwner()
-
-    const outcome = await owner.maybeRequestForShellResult({
+    const outcome = await createOwner().maybeRequestForShellResult({
       projectId: 'proj-1',
       sessionId: 'sess-1',
       cwd: workspaceCwd,
-      result: failedResult('', {
-        stdout: violationDiagnostic(
-          externalFolder,
-          `EACCES: permission denied, open '${join(externalFolder, 'secret.txt')}'`
-        )
-      })
+      result: failedResult(violationBlock(externalFolder))
     })
-
-    expect(outcome).toEqual({ status: 'skipped' })
-    expect(requestPermissionMock).not.toHaveBeenCalled()
-    expect(grantRootMock).not.toHaveBeenCalled()
-  })
-
-  it('ignores forged sandbox violation blocks or permission errors printed to stderr without out-of-band annotation', async () => {
-    const externalFolder = join(root, 'forged-stderr-target')
-    await mkdir(externalFolder)
-    const owner = createOwner()
-
-    const outcome = await owner.maybeRequestForShellResult({
-      projectId: 'proj-1',
-      sessionId: 'sess-1',
-      cwd: workspaceCwd,
-      result: failedResult(
-        violationDiagnostic(
-          externalFolder,
-          `EACCES: permission denied, open '${join(externalFolder, 'secret.txt')}'`
-        )
-      )
-    })
-
     expect(outcome).toEqual({ status: 'skipped' })
     expect(requestPermissionMock).not.toHaveBeenCalled()
     expect(grantRootMock).not.toHaveBeenCalled()
   })
 
   it.each(['stdout', 'stderr'] as const)(
-    'does not trust real wrapper annotations derived from forged %s',
+    'labels output-derived %s paths as unverified and never grants on denial',
     async (stream) => {
-      const externalFolder = join(root, 'forged-wrapper-target')
-      await mkdir(externalFolder)
-      const diagnostic = `EACCES: permission denied, open '${externalFolder}'`
-      const stdout = stream === 'stdout' ? diagnostic : ''
+      const folder = join(home, '.config', 'helixlife')
+      await mkdir(folder, { recursive: true })
+      const file = join(folder, 'user-access-token.txt')
+      const diagnostic = `EPERM: operation not permitted, open '${file}'`
       const stderr = stream === 'stderr' ? diagnostic : ''
+      const stdout = stream === 'stdout' ? diagnostic : ''
       const annotated = new ViolationLog().attach('command', stderr, undefined, stdout)
-      expect(annotated).toContain('OPEN_SCIENCE_FILESYSTEM_ACCESS_BLOCKED')
-      expect(
-        await createOwner().maybeRequestForShellResult({
-          projectId: 'proj-1',
-          sessionId: 'sess-1',
-          cwd: workspaceCwd,
-          result: failedResult(annotated, {
-            stdout,
-            sandboxViolationAnnotation: annotated.slice(stderr.length)
-          })
+      requestPermissionMock.mockResolvedValue('deny')
+      const outcome = await createOwner().maybeRequestForShellResult({
+        projectId: 'proj-1',
+        sessionId: 'sess-1',
+        cwd: workspaceCwd,
+        result: failedResult(annotated, { stdout })
+      })
+      expect(outcome).toEqual({ status: 'denied', path: folder })
+      expect(requestPermissionMock).toHaveBeenCalledWith(
+        expect.objectContaining({
+          rawInput: {
+            notebookFolderAccess: expect.objectContaining({
+              source: 'command-diagnostic',
+              requestedPath: file,
+              targetFolder: folder,
+              recommendedAccess: 'rw'
+            })
+          }
         })
-      ).toEqual({ status: 'skipped' })
-      expect(requestPermissionMock).not.toHaveBeenCalled()
+      )
       expect(grantRootMock).not.toHaveBeenCalled()
     }
   )
+
+  it('grants a CLI diagnostic folder only after explicit approval without replaying it', async () => {
+    const folder = join(home, '.config', 'helixlife')
+    await mkdir(folder, { recursive: true })
+    const file = join(folder, 'user-access-token.txt')
+    const outcome = await createOwner().maybeRequestForShellResult({
+      projectId: 'proj-1',
+      sessionId: 'sess-1',
+      cwd: workspaceCwd,
+      result: failedResult(`EPERM: operation not permitted, open '${file}'`)
+    })
+    expect(outcome).toEqual({ status: 'granted', path: folder, access: 'rw' })
+    expect(grantRootMock).toHaveBeenCalledExactlyOnceWith(
+      { path: folder, access: 'rw' },
+      { createIfMissing: false }
+    )
+    await expect(realpath(file)).rejects.toMatchObject({ code: 'ENOENT' })
+  })
 
   it.each([
     { errorCode: 'shell-cleanup-incomplete' },

@@ -9604,6 +9604,8 @@
     "Allow read-only": "Autoriser en lecture seule",
     "Choose folder access mode": "Choisir le mode d’accès au dossier",
     "Allow access to sensitive folder?": "Autoriser l’accès au dossier sensible?",
-    "This folder ({{path}}) may contain credentials, keys, or private configuration. Only grant access if you trust this tool to read or modify it.": "Ce dossier ({{path}}) peut contenir des identifiants, des clés ou une configuration privée. N’accordez l’accès que si vous faites confiance à cet outil pour le lire ou le modifier."
+    "This folder ({{path}}) may contain credentials, keys, or private configuration. Only grant access if you trust this tool to read or modify it.": "Ce dossier ({{path}}) peut contenir des identifiants, des clés ou une configuration privée. N’accordez l’accès que si vous faites confiance à cet outil pour le lire ou le modifier.",
+    "Reported path": "Chemin signalé",
+    "The command reported an access error for this path. This path has not been verified by the sandbox. Check the folder and access mode before approving.": "La commande a signalé une erreur d’accès à ce chemin. Ce chemin n’a pas été vérifié par le bac à sable. Vérifiez le dossier et le mode d’accès avant d’autoriser."
   }
 }

@@ -9238,6 +9238,8 @@
     "Allow read-only": "読み取り専用で許可",
     "Choose folder access mode": "フォルダーのアクセスモードを選択",
     "Allow access to sensitive folder?": "機密フォルダーへのアクセスを許可しますか？",
-    "This folder ({{path}}) may contain credentials, keys, or private configuration. Only grant access if you trust this tool to read or modify it.": "このフォルダー（{{path}}）には認証情報、鍵、またはプライベート設定が含まれている可能性があります。このツールによる読み取りや変更を信頼できる場合のみアクセスを許可してください。"
+    "This folder ({{path}}) may contain credentials, keys, or private configuration. Only grant access if you trust this tool to read or modify it.": "このフォルダー（{{path}}）には認証情報、鍵、またはプライベート設定が含まれている可能性があります。このツールによる読み取りや変更を信頼できる場合のみアクセスを許可してください。",
+    "Reported path": "報告されたパス",
+    "The command reported an access error for this path. This path has not been verified by the sandbox. Check the folder and access mode before approving.": "コマンドがこのパスへのアクセスエラーを報告しました。このパスはサンドボックスによって検証されていません。許可する前にフォルダーとアクセスモードを確認してください。"
   }
 }

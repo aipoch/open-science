@@ -8,6 +8,7 @@ import {
 } from './local-fs'
 
 export type NotebookFolderAccessApproval = Readonly<{
+  source?: 'command-diagnostic'
   requestedPath: string
   targetFolder: string
   missingFolder: boolean
@@ -52,6 +53,7 @@ export const parseNotebookFolderAccessApproval = (
       ? record.existingAccess
       : undefined
   return {
+    ...(record.source === 'command-diagnostic' ? { source: 'command-diagnostic' as const } : {}),
     requestedPath: record.requestedPath,
     targetFolder: record.targetFolder,
     missingFolder: record.missingFolder,
