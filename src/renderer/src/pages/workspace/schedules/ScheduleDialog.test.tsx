@@ -2,6 +2,7 @@ import { ApplicationCommandError } from '../../../../../shared/application-comma
 // @vitest-environment jsdom
 import { cleanup, fireEvent, render, screen, waitFor } from '@testing-library/react'
 import { afterEach, expect, it, vi } from 'vitest'
+import { formatScheduleLocalDateTime } from '../../../../../shared/schedule-time'
 import type { ScheduleEditRequest, ScheduleView } from '../../../../../shared/session-schedules'
 import { ScheduleDialog } from './ScheduleDialog'
 let mockSessions: Array<{
@@ -561,4 +562,169 @@ it('pauses an active task and renders finished tasks as read-only', async () => 
     if (original) Object.defineProperty(window, 'api', original)
     else Reflect.deleteProperty(window, 'api')
   }
+})
+
+it('bounds datetime-local inputs, supports calendar-and-time picker, and rejects abnormal values', async () => {
+  vi.useFakeTimers({ shouldAdvanceTime: true })
+  vi.setSystemTime(new Date('2026-12-09T06:00:00Z'))
+  try {
+    render(<ScheduleDialog projectId="p" task={null} onClose={() => {}} onSaved={() => {}} />)
+    fireEvent.change(screen.getByRole('textbox', { name: 'Instructions' }), {
+      target: { value: 'Check progress' }
+    })
+
+    // End time in Advanced
+    fireEvent.click(screen.getByText('Advanced'))
+    const endCondition = screen.getByRole('combobox', { name: 'End condition' })
+    fireEvent.click(endCondition)
+    fireEvent.click(screen.getByRole('option', { name: 'End time' }))
+    await waitFor(() => expect(endCondition.getAttribute('aria-expanded')).toBe('false'))
+    const expectedMin = formatScheduleLocalDateTime(
+      0,
+      Intl.DateTimeFormat().resolvedOptions().timeZone
+    )
+    const endInput = screen.getByLabelText('End time', {
+      selector: 'input'
+    }) as HTMLInputElement
+    expect(endInput.min).toBe(expectedMin)
+    expect(endInput.max).toBe('9999-12-31T23:59')
+
+    // Abnormal 6-digit year value shows error on blur and disables Create
+    fireEvent.change(endInput, { target: { value: '202612-12-01T09:00' } })
+    fireEvent.blur(endInput)
+    expect(screen.getByText('Choose a valid date and time.')).toBeTruthy()
+    expect(screen.getByRole('button', { name: 'Create' })).toHaveProperty('disabled', true)
+
+    // Open Choose date and time popover inside dialog, navigate month, pick day & time
+    const editor = screen.getByRole('dialog', { name: 'Schedule a task' })
+    fireEvent.click(screen.getByRole('button', { name: 'Choose date and time' }))
+    const picker = await screen.findByRole('dialog', { name: 'Choose date and time' })
+    expect(editor.contains(picker)).toBe(true)
+
+    fireEvent.click(screen.getByRole('button', { name: 'Next month' }))
+    fireEvent.click(screen.getByRole('button', { name: '2027-01-15' }))
+    const hours = screen.getByRole('radiogroup', { name: 'Hours' })
+    const hour14 = Array.from(hours.querySelectorAll<HTMLElement>('[role="radio"]')).find(
+      (item) => item.textContent === '14'
+    )!
+    fireEvent.click(hour14)
+    expect(endInput.value).toMatch(/^2027-01-15T14:/)
+    expect(screen.queryByText('Choose a valid date and time.')).toBeNull()
+
+    // Wheel scrolling inside time column is not prevented
+    hours.style.overflowY = 'auto'
+    Object.defineProperties(hours, {
+      scrollHeight: { configurable: true, value: 800 },
+      clientHeight: { configurable: true, value: 176 },
+      scrollTop: { configurable: true, writable: true, value: 100 }
+    })
+    const hourOption = hours.querySelector('[role="radio"]')!
+    const insideWheel = new WheelEvent('wheel', { bubbles: true, cancelable: true, deltaY: 120 })
+    hourOption.dispatchEvent(insideWheel)
+    expect(insideWheel.defaultPrevented).toBe(false)
+
+    // Switch Repeat to Fixed interval and clear Minutes (no NaN warning, shows validation error)
+    const repeat = screen.getByRole('combobox', { name: 'Repeat' })
+    fireEvent.click(repeat)
+    fireEvent.click(screen.getByRole('option', { name: 'Fixed interval' }))
+    const startInput = screen.getByLabelText('Start time', {
+      selector: 'input'
+    }) as HTMLInputElement
+    expect(startInput.min).toBe(expectedMin)
+    expect(startInput.max).toBe('9999-12-31T23:59')
+
+    const minutesInput = screen.getByLabelText('Minutes', { selector: 'input' }) as HTMLInputElement
+    fireEvent.change(minutesInput, { target: { value: '' } })
+    fireEvent.blur(minutesInput)
+    expect(minutesInput.value).toBe('')
+    expect(screen.getByText('Enter whole minutes between 1 and 525600.')).toBeTruthy()
+    expect(screen.getByRole('button', { name: 'Create' })).toHaveProperty('disabled', true)
+  } finally {
+    vi.useRealTimers()
+  }
+})
+
+it('preserves valid persisted epoch-0 negative-offset anchors and far-future end times', async () => {
+  const epochTask: ScheduleView = {
+    id: 'epoch-la',
+    revision: 1,
+    target: { projectId: 'p', sessionId: null, agentFrameId: null, messageBranchId: null },
+    originPromptId: null,
+    pausedAt: null,
+    finishedAt: null,
+    pauseReason: null,
+    nextDueAt: Date.now() + 60_000,
+    draft: {
+      name: 'Epoch anchor',
+      rule: { kind: 'interval', anchor: 0, minutes: 30, timeZone: 'America/Los_Angeles' },
+      action: { kind: 'send_session_message', message: 'Check' }
+    }
+  }
+  render(<ScheduleDialog projectId="p" task={epochTask} onClose={() => {}} onSaved={() => {}} />)
+  const startInput = screen.getByLabelText('Start time', {
+    selector: 'input'
+  }) as HTMLInputElement
+  expect(startInput.min).toBe('1969-12-31T16:00')
+  expect(startInput.value).toBe('1969-12-31T16:00')
+  fireEvent.change(screen.getByRole('textbox', { name: 'Name' }), {
+    target: { value: 'Epoch anchor renamed' }
+  })
+  expect(screen.getByRole('button', { name: 'Save' })).toHaveProperty('disabled', false)
+
+  cleanup()
+  const farFutureTask: ScheduleView = {
+    id: 'far-future',
+    revision: 1,
+    target: { projectId: 'p', sessionId: null, agentFrameId: null, messageBranchId: null },
+    originPromptId: null,
+    pausedAt: null,
+    finishedAt: null,
+    pauseReason: null,
+    nextDueAt: Date.now() + 60_000,
+    draft: {
+      name: 'Far future',
+      endAt: Date.UTC(12000, 0, 1, 0, 0),
+      rule: { kind: 'daily', time: '09:00', timeZone: 'UTC' },
+      action: { kind: 'send_session_message', message: 'Check' }
+    }
+  }
+  render(
+    <ScheduleDialog projectId="p" task={farFutureTask} onClose={() => {}} onSaved={() => {}} />
+  )
+  fireEvent.click(screen.getByText('Advanced'))
+  expect(screen.getByRole('button', { name: 'Choose date and time' })).toHaveProperty(
+    'disabled',
+    true
+  )
+  fireEvent.change(screen.getByRole('textbox', { name: 'Name' }), {
+    target: { value: 'Far future renamed' }
+  })
+  expect(screen.getByRole('button', { name: 'Save' })).toHaveProperty('disabled', false)
+
+  cleanup()
+  const positiveEpochTask: ScheduleView = {
+    id: 'epoch-shanghai',
+    revision: 1,
+    target: { projectId: 'p', sessionId: null, agentFrameId: null, messageBranchId: null },
+    originPromptId: null,
+    pausedAt: null,
+    finishedAt: null,
+    pauseReason: null,
+    nextDueAt: Date.now() + 60_000,
+    draft: {
+      name: 'Epoch Shanghai',
+      rule: { kind: 'interval', anchor: 0, minutes: 30, timeZone: 'Asia/Shanghai' },
+      action: { kind: 'send_session_message', message: 'Check' }
+    }
+  }
+  render(
+    <ScheduleDialog projectId="p" task={positiveEpochTask} onClose={() => {}} onSaved={() => {}} />
+  )
+  fireEvent.click(screen.getByRole('button', { name: 'Choose date and time' }))
+  await screen.findByRole('dialog', { name: 'Choose date and time' })
+  const hours = screen.getByRole('radiogroup', { name: 'Hours' })
+  const hour00 = Array.from(hours.querySelectorAll<HTMLElement>('[role="radio"]')).find(
+    (item) => item.textContent === '00'
+  )!
+  expect(hour00.hasAttribute('disabled')).toBe(true)
 })
