@@ -218,8 +218,8 @@ export function synthesisNoteSourceMetadata(
   for (const block of note.blocks) {
     if (block.type !== 'excerpt') continue
     const { bibliography, tags } = block.snapshot
-    // Preserve older bibliography values when the same paper changes between snapshots.
-    const key = JSON.stringify([bibliography.itemId, bibliography.title, bibliography.authors])
+    // Summarize each paper once, retaining its first bibliography and all snapshot tags.
+    const key = bibliography.itemId
     const existing = sources.get(key)
     if (!existing) {
       sources.set(key, {

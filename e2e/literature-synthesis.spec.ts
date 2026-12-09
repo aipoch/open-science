@@ -333,7 +333,8 @@ async function prepareChineseCandidates(
   const capture = async (name: string): Promise<void> => {
     if (process.env.SYNTHESIS_GALLERY !== '1') return
     const directory =
-      process.env.SYNTHESIS_GALLERY_DIR ?? join(process.cwd(), '.scratch', 'synthesis-zh-tight-review')
+      process.env.SYNTHESIS_GALLERY_DIR ??
+      join(process.cwd(), '.scratch', 'synthesis-zh-tight-review')
     await mkdir(directory, { recursive: true })
     const path = join(directory, name + '.png')
     await page.screenshot({ path })

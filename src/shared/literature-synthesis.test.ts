@@ -97,8 +97,21 @@ describe('synthesisNoteSourceMetadata', () => {
   })
 })
 
+it('keeps different papers with identical bibliography separate', () => {
+  const blocks = ['paper-1', 'paper-2'].map((itemId) => ({
+    type: 'excerpt',
+    id: itemId,
+    snapshot: { bibliography: { itemId, title: 'Same title', authors: 'Same author' }, tags: [] }
+  }))
+  expect(
+    synthesisNoteSourceMetadata({ blocks } as unknown as Pick<SynthesisStoredNote, 'blocks'>).map(
+      (source) => source.itemId
+    )
+  ).toEqual(['paper-1', 'paper-2'])
+})
+
 describe('synthesisNoteSummary', () => {
-  it('omits blocks and mutation receipts while keeping all snapshot metadata searchable', () => {
+  it('omits blocks and mutation receipts while retaining the first bibliography and merging tags across snapshots', () => {
     const note = {
       id: 'note',
       title: 'Note',
@@ -128,12 +141,13 @@ describe('synthesisNoteSummary', () => {
     expect(summary).not.toHaveProperty('blocks')
     expect(summary).not.toHaveProperty('creationRequest')
     expect(summary.searchText).toBe('Repeated quote')
-    expect(summary.sourceMetadata).toHaveLength(2)
-    expect(summary.sourceMetadata?.[0].tags).toHaveLength(48)
-    expect(summary.sourceMetadata?.[0].tags.at(-1)).toBe('Tag 47')
-    expect(summary.sourceMetadata?.[1]).toMatchObject({
-      title: 'Renamed paper',
-      authors: 'New author'
+    expect(summary.sourceMetadata).toHaveLength(1)
+    expect(summary.sourceMetadata?.[0].tags).toHaveLength(72)
+    expect(summary.sourceMetadata?.[0].tags.at(-1)).toBe('Tag 71')
+    expect(summary.sourceMetadata?.[0]).toMatchObject({
+      itemId: 'paper',
+      title: 'Original paper',
+      authors: 'Original author'
     })
   })
 })

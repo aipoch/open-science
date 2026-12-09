@@ -1313,6 +1313,50 @@ it('focuses existing overall analysis rather than an earlier excerpt analysis wi
   await vi.waitFor(() => expect(document.activeElement).toBe(overall))
   expect((screen.getByRole('button', { name: 'Save' }) as HTMLButtonElement).disabled).toBe(true)
 })
+it.each([true, false])(
+  'bounds automatically derived append sources to 50 in note order (library picker: %s)',
+  async (withPicker) => {
+    const paperIds = Array.from({ length: 55 }, (_, index) => 'paper-' + index)
+    const note: SynthesisNote = {
+      ...baseNote(),
+      blocks: [...paperIds.slice(0, 3), paperIds[0], ...paperIds.slice(3)].map((itemId, index) => ({
+        type: 'excerpt',
+        id: 'block-' + index,
+        sourceStatus: 'current',
+        snapshot: candidate(itemId, 'annotation-' + index)
+      }))
+    }
+    synthesis.mockImplementation(async (request) => {
+      if (request.action === 'list') return { action: 'list', notes: [synthesisNoteSummary(note)] }
+      if (request.action === 'read') return { action: 'read', note }
+      if (request.action === 'candidates')
+        return {
+          action: 'candidates',
+          candidates: request.itemIds.map((itemId) => candidate(itemId, 'candidate-' + itemId))
+        }
+      throw new Error('Unexpected test request')
+    })
+    const picker = vi.fn<(ids: string[]) => Promise<string[] | undefined>>()
+    render(
+      <LiteratureSynthesisWorkspace
+        resolveSelectedItemIds={async () => []}
+        onSelectReferences={withPicker ? picker : undefined}
+        onClose={vi.fn()}
+      />
+    )
+    await openEditor()
+    fireEvent.click(screen.getByRole('button', { name: 'Append excerpts' }))
+    await screen.findByRole('dialog', { name: 'Choose excerpts.' })
+    expect(synthesis).toHaveBeenCalledWith({
+      action: 'candidates',
+      itemIds: paperIds.slice(0, 50),
+      cursor: undefined,
+      limit: 100
+    })
+    expect(picker).not.toHaveBeenCalled()
+    expect(note.blocks).toHaveLength(56)
+  }
+)
 it('appends the selected paper even when the note already cites 50 other papers', async () => {
   const note: SynthesisNote = {
     ...baseNote(),

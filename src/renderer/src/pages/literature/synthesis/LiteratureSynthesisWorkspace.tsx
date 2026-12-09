@@ -352,14 +352,17 @@ export function LiteratureSynthesisWorkspace({
     void operation(
       async () => {
         const currentNote = noteRef.current
-        const sources = currentNote?.blocks.flatMap((block) =>
-          block.type === 'excerpt' ? [block.snapshot.itemId] : []
-        )
+        const sources = [
+          ...new Set(
+            currentNote?.blocks.flatMap((block) =>
+              block.type === 'excerpt' ? [block.snapshot.itemId] : []
+            )
+          )
+        ].slice(0, 50)
         const selected =
-          chosenIds ??
-          (append && onSelectReferences ? (sources ?? []) : await resolveSelectedItemIds())
+          chosenIds ?? (append && onSelectReferences ? sources : await resolveSelectedItemIds())
         const ids = [...new Set(selected)]
-        if (append && !onSelectReferences && !ids.length) ids.push(...new Set(sources))
+        if (append && !onSelectReferences && !ids.length) ids.push(...sources)
         if ((!ids.length || (append && ids.length > 50)) && onSelectReferences) {
           void selectReferences(ids, (next) => beginCandidates(append, next))
           return
