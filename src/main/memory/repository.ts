@@ -28,7 +28,7 @@ import {
   type UpdateMemoryCategoryRequest,
   type UpdateMemoryEntryRequest
 } from '../../shared/memory'
-import { migrationSqlExecutor } from '../database/migration-sql-executor'
+import { migrationSqlExecutor, withSecureDelete } from '../database/migration-sql-executor'
 
 type MemoryClientProvider = () => Promise<PrismaClient>
 type MemorySearchCandidate = PrismaMemoryEntry & {
@@ -132,26 +132,26 @@ class MemoryRepository {
   constructor(private readonly getClient: MemoryClientProvider) {}
 
   private async mutate(
-    operation: (client: Prisma.TransactionClient) => Promise<void>
+    operation: (client: Prisma.TransactionClient) => Promise<void>,
+    options: { secureDelete?: boolean } = {}
   ): Promise<void> {
     const client = await this.getClient()
-    await client.$transaction(async (transaction) => {
-      await this.enableSecureDelete(transaction)
+    const execute = async (transaction: Prisma.TransactionClient): Promise<void> => {
       await operation(transaction)
       await transaction.memorySettings.update({
         where: { id: MEMORY_SETTINGS_ID },
         data: { revision: { increment: 1 } }
       })
-    })
-  }
-
-  private async enableSecureDelete(client: PrismaClient | Prisma.TransactionClient): Promise<void> {
-    await migrationSqlExecutor.query(client, 'PRAGMA secure_delete = ON')
+    }
+    if (options.secureDelete) {
+      await withSecureDelete(client, execute)
+      return
+    }
+    await client.$transaction(execute)
   }
 
   async snapshot(): Promise<MemorySnapshot> {
     const client = await this.getClient()
-    await this.enableSecureDelete(client)
     const [settings, categories, entries] = await Promise.all([
       client.memorySettings.findUniqueOrThrow({ where: { id: MEMORY_SETTINGS_ID } }),
       client.memoryCategory.findMany({
@@ -202,7 +202,6 @@ class MemoryRepository {
 
   async isEnabled(): Promise<boolean> {
     const client = await this.getClient()
-    await this.enableSecureDelete(client)
     return (await client.memorySettings.findUniqueOrThrow({ where: { id: MEMORY_SETTINGS_ID } }))
       .enabled
   }
@@ -240,48 +239,54 @@ class MemoryRepository {
 
   updateCategory(request: UpdateMemoryCategoryRequest): Promise<void> {
     const { name, nameKey, guidance } = validateMemoryCategory(request)
-    return this.mutate(async (client) => {
-      const current = await client.memoryCategory.findUnique({ where: { id: request.id } })
-      if (!current) throw new Error('Memory category not found.')
-      if (current.systemKey) throw new Error('The About you category cannot be edited.')
-      try {
-        const result = await client.memoryCategory.updateMany({
-          where: { id: request.id, revision: request.expectedRevision, systemKey: null },
-          data: {
-            name,
-            nameKey,
-            guidance,
-            autoRecall: request.autoRecall,
-            revision: { increment: 1 }
-          }
-        })
-        if (result.count === 0) throw new Error('Memory category changed. Refresh and try again.')
-      } catch (error) {
-        duplicateCategoryNameError(error)
-      }
-    })
+    return this.mutate(
+      async (client) => {
+        const current = await client.memoryCategory.findUnique({ where: { id: request.id } })
+        if (!current) throw new Error('Memory category not found.')
+        if (current.systemKey) throw new Error('The About you category cannot be edited.')
+        try {
+          const result = await client.memoryCategory.updateMany({
+            where: { id: request.id, revision: request.expectedRevision, systemKey: null },
+            data: {
+              name,
+              nameKey,
+              guidance,
+              autoRecall: request.autoRecall,
+              revision: { increment: 1 }
+            }
+          })
+          if (result.count === 0) throw new Error('Memory category changed. Refresh and try again.')
+        } catch (error) {
+          duplicateCategoryNameError(error)
+        }
+      },
+      { secureDelete: true }
+    )
   }
 
   deleteCategory(request: DeleteMemoryCategoryRequest): Promise<void> {
-    return this.mutate(async (client) => {
-      const current = await client.memoryCategory.findUnique({
-        where: { id: request.id },
-        select: { systemKey: true, entries: { select: { id: true } } }
-      })
-      if (!current) throw new Error('Memory category not found.')
-      if (current.systemKey) throw new Error('The About you category cannot be deleted.')
-      const expected = new Set(request.expectedEntryIds)
-      if (
-        current.entries.length !== expected.size ||
-        current.entries.some(({ id }) => !expected.has(id))
-      ) {
-        throw new Error('Memory category changed. Refresh and try again.')
-      }
-      const result = await client.memoryCategory.deleteMany({
-        where: { id: request.id, revision: request.expectedRevision, systemKey: null }
-      })
-      if (result.count === 0) throw new Error('Memory category changed. Refresh and try again.')
-    })
+    return this.mutate(
+      async (client) => {
+        const current = await client.memoryCategory.findUnique({
+          where: { id: request.id },
+          select: { systemKey: true, entries: { select: { id: true } } }
+        })
+        if (!current) throw new Error('Memory category not found.')
+        if (current.systemKey) throw new Error('The About you category cannot be deleted.')
+        const expected = new Set(request.expectedEntryIds)
+        if (
+          current.entries.length !== expected.size ||
+          current.entries.some(({ id }) => !expected.has(id))
+        ) {
+          throw new Error('Memory category changed. Refresh and try again.')
+        }
+        const result = await client.memoryCategory.deleteMany({
+          where: { id: request.id, revision: request.expectedRevision, systemKey: null }
+        })
+        if (result.count === 0) throw new Error('Memory category changed. Refresh and try again.')
+      },
+      { secureDelete: true }
+    )
   }
 
   createEntry(request: CreateMemoryEntryRequest): Promise<void> {
@@ -320,7 +325,6 @@ class MemoryRepository {
     const { content, contentKey } = validateMemoryContent(contentInput)
     const client = await this.getClient()
     return client.$transaction(async (transaction) => {
-      await this.enableSecureDelete(transaction)
       const settings = await transaction.memorySettings.findUniqueOrThrow({
         where: { id: MEMORY_SETTINGS_ID }
       })
@@ -382,34 +386,42 @@ class MemoryRepository {
 
   updateEntry(request: UpdateMemoryEntryRequest): Promise<void> {
     const { content, contentKey } = validateMemoryContent(request.content)
-    return this.mutate(async (client) => {
-      const result = await client.memoryEntry.updateMany({
-        where: { id: request.id, revision: request.expectedRevision },
-        data: { content, contentKey, revision: { increment: 1 } }
-      })
-      if (result.count === 0) throw new Error('Memory note changed or no longer exists.')
-    })
+    return this.mutate(
+      async (client) => {
+        const result = await client.memoryEntry.updateMany({
+          where: { id: request.id, revision: request.expectedRevision },
+          data: { content, contentKey, revision: { increment: 1 } }
+        })
+        if (result.count === 0) throw new Error('Memory note changed or no longer exists.')
+      },
+      { secureDelete: true }
+    )
   }
 
   deleteEntry(request: DeleteMemoryEntryRequest): Promise<void> {
-    return this.mutate(async (client) => {
-      const result = await client.memoryEntry.deleteMany({
-        where: { id: request.id, revision: request.expectedRevision }
-      })
-      if (result.count === 0) throw new Error('Memory note changed or no longer exists.')
-    })
+    return this.mutate(
+      async (client) => {
+        const result = await client.memoryEntry.deleteMany({
+          where: { id: request.id, revision: request.expectedRevision }
+        })
+        if (result.count === 0) throw new Error('Memory note changed or no longer exists.')
+      },
+      { secureDelete: true }
+    )
   }
 
   clearAll(): Promise<void> {
-    return this.mutate(async (client) => {
-      await client.memoryEntry.deleteMany()
-      await client.memoryCategory.deleteMany({ where: { systemKey: null } })
-    })
+    return this.mutate(
+      async (client) => {
+        await client.memoryEntry.deleteMany()
+        await client.memoryCategory.deleteMany({ where: { systemKey: null } })
+      },
+      { secureDelete: true }
+    )
   }
 
   async recentAutoRecallCandidates(projectId: string): Promise<MemorySearchCandidate[]> {
     const client = await this.getClient()
-    await this.enableSecureDelete(client)
     return client.memoryEntry.findMany({
       where: {
         AND: [
@@ -436,7 +448,6 @@ class MemoryRepository {
   }): Promise<MemorySearchCandidate[]> {
     if (input.categoryIds?.length === 0 || input.terms.length === 0) return []
     const client = await this.getClient()
-    await this.enableSecureDelete(client)
     const indexedTerms = input.terms.filter((term) => Array.from(term).length >= 3)
     const shortTerms = input.terms.filter((term) => Array.from(term).length < 3)
     const findSubstringCandidates = (
