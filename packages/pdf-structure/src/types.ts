@@ -32,6 +32,11 @@ export type PdfStructureEngine = {
   }): {
     result: Promise<unknown>
     thumbnails: ReadonlyMap<string, Uint8Array>
+    /**
+     * OS pid of the spawned supervisor, or null when no process was created. Hosts record it in
+     * their staging ownership receipt for crash recovery. Omitted when an engine cannot report it.
+     */
+    pid?: number | null
     /** Joins conversion before cleanup. Retry rejection before releasing files or model leases. */
     stop(): Promise<void>
   }

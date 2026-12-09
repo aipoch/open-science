@@ -1,8 +1,11 @@
+import { TEAM_PROVIDER_TYPE } from '../../../../shared/team'
+import { isLocalProviderPresetId, type LocalProviderPresetId } from '@aipoch/providers'
 import { codeBuddySiteForId } from '../../../../shared/codebuddy-subscription'
-import { CirclePlus, FlaskConical, Server, Sparkles } from 'lucide-react'
+import { CirclePlus, Handshake, Server, Sparkles } from 'lucide-react'
 
 import {
   AipochMono,
+  AnthropicMono,
   ClaudeColor,
   CodexMono,
   NvidiaColor,
@@ -12,8 +15,16 @@ import {
 } from './provider-brand-icons'
 
 import { cn } from '@/lib/utils'
-import anthropicLogo from '@/assets/provider-icons/anthropic.svg'
 import apodexLogo from '@/assets/provider-icons/apodex.svg'
+import awsLogo from '@/assets/provider-icons/aws.svg'
+import azureLogo from '@/assets/provider-icons/azure.svg'
+import cloudflareLogo from '@/assets/provider-icons/cloudflare.svg'
+import llamaCppLogo from '@/assets/provider-icons/llamacpp.svg'
+import lmStudioLogo from '@/assets/provider-icons/lmstudio.svg'
+import magpieLogo from '@/assets/provider-icons/magpie.png'
+import ollamaLogo from '@/assets/provider-icons/ollama.svg'
+import vectrustLogo from '@/assets/provider-icons/vectrust.png'
+import vllmLogo from '@/assets/provider-icons/vllm.svg'
 import claudeLogo from '@/assets/provider-icons/claude.svg'
 // CodeBuddy is a third-party product mark used only to identify its compatible ACP runtime.
 // Keep it separate from Open-Science branding and avoid implying affiliation or endorsement.
@@ -79,7 +90,6 @@ export const TypeSafeIcon = ({ className }: { className?: string }): React.JSX.E
 // Custom uses a plus-in-circle.
 const VENDOR_LOGO: Partial<Record<OfficialVendorId, string>> = {
   openai: openaiLogo,
-  anthropic: anthropicLogo,
   xai: grokLogo,
   apodex: apodexLogo,
   deepseek: deepseekLogo,
@@ -97,18 +107,35 @@ const VENDOR_LOGO: Partial<Record<OfficialVendorId, string>> = {
   requesty: requestyLogo,
   xiaomimimo: xiaomimimoLogo,
   sensenova: sensenovaLogo,
-  volcengine: volcengineLogo
+  volcengine: volcengineLogo,
+  'cloudflare-ai-gateway': cloudflareLogo,
+  'aws-bedrock': awsLogo,
+  'microsoft-foundry': azureLogo,
+  vectrust: vectrustLogo
 }
 
-// Renders the icon for a provider-kind key ('custom' or `official:<vendorId>`).
+const LOCAL_LOGO: Record<LocalProviderPresetId, string> = {
+  llamacpp: llamaCppLogo,
+  lmstudio: lmStudioLogo,
+  magpie: magpieLogo,
+  ollama: ollamaLogo,
+  vllm: vllmLogo
+}
+
 export const ProviderKindIcon = ({
   kindKey,
+  monochromeOnDark = false,
   className
 }: {
   kindKey: string
+  monochromeOnDark?: boolean
   className?: string
 }): React.JSX.Element => {
-  const iconClass = cn('size-5 shrink-0', darkLogoBacking, className)
+  const iconClass = cn(
+    'size-5 shrink-0',
+    monochromeOnDark ? 'brightness-0 invert-92' : darkLogoBacking,
+    className
+  )
 
   if (kindKey === 'custom') {
     return <CirclePlus className={cn('text-muted-foreground', iconClass)} aria-hidden="true" />
@@ -130,13 +157,14 @@ export const ProviderKindIcon = ({
     return <img src={grokLogo} alt="" className={iconClass} />
   }
 
-  // Local model servers have no bundled brand marks; a neutral server glyph avoids guessing one.
-  if (kindKey.startsWith('local:')) {
-    return <Server className={cn('text-muted-foreground', iconClass)} aria-hidden="true" />
+  if (kindKey === 'official:anthropic') {
+    return (
+      <AnthropicMono size={20} className={cn('text-foreground', iconClass)} aria-hidden="true" />
+    )
   }
 
-  if (kindKey === 'lab') {
-    return <FlaskConical className={cn('text-muted-foreground', iconClass)} aria-hidden="true" />
+  if (kindKey === TEAM_PROVIDER_TYPE) {
+    return <Handshake className={cn('text-muted-foreground', iconClass)} aria-hidden="true" />
   }
 
   if (
@@ -165,11 +193,19 @@ export const ProviderKindIcon = ({
     return <TencentCloudColor size={20} className={iconClass} aria-hidden="true" />
   }
 
-  const vendorId = kindKey.slice('official:'.length) as OfficialVendorId
-  const logo = VENDOR_LOGO[vendorId]
+  const localId = kindKey.startsWith('local:') ? kindKey.slice('local:'.length) : undefined
+  const logo = isLocalProviderPresetId(localId)
+    ? LOCAL_LOGO[localId]
+    : kindKey.startsWith('official:')
+      ? VENDOR_LOGO[kindKey.slice('official:'.length) as OfficialVendorId]
+      : undefined
 
   if (logo) {
-    return <img src={logo} alt="" className={iconClass} />
+    return <img src={logo} alt="" className={cn('object-contain', iconClass)} />
+  }
+
+  if (localId !== undefined) {
+    return <Server className={cn('text-muted-foreground', iconClass)} aria-hidden="true" />
   }
 
   // No official asset bundled for this vendor yet (e.g. GLM/Z.AI): neutral placeholder, not a guess.

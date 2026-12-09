@@ -90,6 +90,7 @@ const inferMimeType = (
 }
 
 type ManagedPreviewResourcesOptions = {
+  isSceneVideoFile?: (file: LocalPreviewFile) => Promise<boolean>
   resolvePath: (
     source: 'literature' | 'local',
     request: Extract<AcquireManagedPreviewRequest, { source: 'literature' | 'local' }>
@@ -140,7 +141,10 @@ type AcquireManagedPreviewOptions = {
   maxBytes: number
 }
 
+export type LocalPreviewFile = { projectId: string; sessionId: string; path: string }
+
 type ResourceEntry = ManagedPreviewResource & {
+  localFile?: LocalPreviewFile
   ownerId: number
   filePath: string
   trustedLease?: ManagedPreviewTrustedLease
@@ -157,14 +161,16 @@ type ResourceEntry = ManagedPreviewResource & {
 
 type PreviewProtocolFileHandle = RangeReader & { close: () => Promise<void> }
 
-type PreviewProtocolResource =
-  | Pick<ResourceEntry, 'filePath' | 'mimeType'>
-  | {
-      fileHandle: PreviewProtocolFileHandle
-      mimeType: string
-      size: number
-      verifyUnchanged: () => Promise<void>
-    }
+type PreviewProtocolResource = Pick<ManagedPreviewResource, 'sceneFilmPlayer'> &
+  (
+    | Pick<ResourceEntry, 'filePath' | 'mimeType'>
+    | {
+        fileHandle: PreviewProtocolFileHandle
+        mimeType: string
+        size: number
+        verifyUnchanged: () => Promise<void>
+      }
+  )
 
 type RangeReader = {
   read: (
@@ -424,11 +430,20 @@ class ManagedPreviewResources {
         }
       }
 
+      const localFile =
+        request.source === 'local' && request.projectId && request.sessionId
+          ? { projectId: request.projectId, sessionId: request.sessionId, path: filePath }
+          : undefined
+      const sceneFilmPlayer =
+        localFile &&
+        mimeType === 'text/html; charset=utf-8' &&
+        (await this.options.isSceneVideoFile?.(localFile))
       const sourceChecksum = trustedLease?.version?.checksum ?? trustedLease?.checksum
       const id = this.createId()
       const resource: ManagedPreviewResource = {
         id,
         url: `${PREVIEW_SCHEME}://${id}/${encodeURIComponent(basename(filePath))}`,
+        ...(sceneFilmPlayer && { sceneFilmPlayer: true as const }),
         size: imagePreview?.data.byteLength ?? fileSnapshot.size,
         mimeType,
         version: fileSnapshot.version,
@@ -443,6 +458,7 @@ class ManagedPreviewResources {
       this.resources.set(id, {
         ...resource,
         ownerId,
+        localFile,
         filePath,
         releasePath,
         ...(trustedLease ? { trustedLease } : {}),
@@ -517,6 +533,10 @@ class ManagedPreviewResources {
       releasePath()
       throw error
     }
+  }
+
+  getLocalFile(ownerId: number, resourceId: string): LocalPreviewFile | undefined {
+    return this.getOwnedResource(ownerId, resourceId).localFile
   }
 
   async readRange(
@@ -722,6 +742,7 @@ class ManagedPreviewResources {
       }
 
       return {
+        ...(resource.sceneFilmPlayer && { sceneFilmPlayer: true as const }),
         fileHandle: pinnedHandle,
         mimeType: resource.mimeType,
         size: resource.size,

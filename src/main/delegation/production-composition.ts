@@ -1,4 +1,5 @@
 import { join } from 'node:path'
+import { createLogger, diagnosticErrorFields } from '@aipoch/diagnostics/node'
 import { DelegatedProcessOwnership } from './process-ownership'
 
 import type {
@@ -39,6 +40,7 @@ import type {
   DelegateMessageAcceptanceEvidence
 } from './execution-port'
 import { DelegateExecutionCleanupError } from './execution-port'
+import type { TaskDelegateInteractions } from './durable-delegated-work-contract'
 import type { DelegatedWorkRecordCommands, SessionKey } from './session-records'
 
 import {
@@ -48,6 +50,8 @@ import {
 } from './delegation-settlement-wake-owner'
 import { createProductionFrameWorkspace, type ResolvedImmutableInput } from './frame-workspace'
 import { createSessionDelegatedWorkRecords } from './session-record-adapter'
+
+const log = createLogger('delegation:composition')
 
 type CertifiedSessionFramework = Readonly<{
   frameworkId: AgentFrameworkId
@@ -64,6 +68,8 @@ type ProductionDelegatedWorkOptions = Readonly<{
   }>
   resolveInput(identity: string, session: SessionKey): Promise<ResolvedImmutableInput>
   frameworks: Readonly<{
+    shutdown?(): Promise<void>
+    shutdownScope?(scope: { projectId: string; sessionId?: string }): Promise<void>
     forSession(
       session: PersistedChatSession,
       ownership?: DelegatedProcessOwnership
@@ -96,6 +102,7 @@ type RootDelegatedWorkEvent =
   | Readonly<{ kind: 'unavailable-reason-cleared'; sessionId: string }>
 
 type RootDelegatedWorkControl = Readonly<{
+  taskInteractions?: TaskDelegateInteractions
   pendingPermissions(): readonly AcpPermissionRequest[]
   unavailableReasons?(): Readonly<Record<string, DelegatedWorkUnavailableReason>>
   clearUnavailableReason?(sessionId: string): void
@@ -301,6 +308,8 @@ const createProductionDelegatedWorkComposition = (
     if (!session.agentFrameworkId) {
       throw new Error('Delegated Work requires a durable Session framework identity.')
     }
+    // Pooled framework processes have Session receipts independent of any child Attempt.
+    await ownership.recover(key)
     const framework = await options.frameworks.forSession(session, ownership)
     if (framework.frameworkId !== session.agentFrameworkId) {
       throw new Error('Delegated Work framework composition does not match the durable Session.')
@@ -589,7 +598,57 @@ const createProductionDelegatedWorkComposition = (
     }
   }
 
+  const stopForGlobalGate = async (): Promise<void> => {
+    try {
+      await stopScopedWork(true, console)
+    } finally {
+      try {
+        await options.frameworks.shutdown?.()
+      } catch (error) {
+        log.warn('Shared delegate runtime shutdown failed.', diagnosticErrorFields(error))
+      }
+    }
+  }
+
   const root: RootDelegatedWorkControl = Object.freeze({
+    taskInteractions: {
+      async permissions(key) {
+        const scoped = await works.get(keyOf(key))
+        if (!scoped) return []
+        return (await scoped.work.rootPermissionRequests(key)).flatMap((request) =>
+          request.taskBranchId
+            ? [{ request: projectPermission(key, request), branchId: request.taskBranchId }]
+            : []
+        )
+      },
+      async respondPermission(key, input, decision) {
+        const pending = permissions.get(input.requestId)
+        if (
+          !pending ||
+          keyOf(pending.key) !== keyOf(key) ||
+          pending.request.frameId !== input.frameId ||
+          pending.request.attemptId !== input.attemptId ||
+          pending.request.taskBranchId !== input.branchId
+        )
+          return false
+        const scoped = await works.get(keyOf(key))
+        if (!scoped) return false
+        await scoped.work.respondToPermission(
+          key,
+          {
+            frameId: input.frameId,
+            attemptId: input.attemptId,
+            requestId: pending.request.requestId,
+            optionId: input.optionId
+          },
+          decision
+        )
+        return true
+      },
+      async answerQuestion(key, input) {
+        await (await workFor(key)).work.confirmQuestion(key, input)
+      }
+    } satisfies TaskDelegateInteractions,
     pendingPermissions: () =>
       Object.freeze(
         [...permissions.values()].map(({ key, request }) => projectPermission(key, request))
@@ -747,11 +806,11 @@ const createProductionDelegatedWorkComposition = (
     },
     async shutdownForQuit() {
       settlementWake?.shutdown()
-      await stopScopedWork(true, console) // Suppress cleanup-pending at quit gate
+      await stopForGlobalGate()
     },
     async shutdownForUpdateGate() {
       settlementWake?.invalidateAll() // Invalidate current work without latching to stopped
-      await stopScopedWork(true, console) // Suppress cleanup-pending at update gate
+      await stopForGlobalGate()
     },
     async deleteSession(sessionId) {
       settlementWake?.invalidateSession(sessionId)
@@ -766,7 +825,7 @@ const createProductionDelegatedWorkComposition = (
         }
       }
       const workDeletion = await Promise.allSettled(
-        scoped.map(({ key, work }) => work.deleteSession(key))
+        scoped.map(({ key, work }) => work.stopSession(key))
       )
       const workFailures = workDeletion.flatMap((result) =>
         result.status === 'rejected' ? [result.reason] : []
@@ -777,25 +836,28 @@ const createProductionDelegatedWorkComposition = (
       // Cover dormant workspaces only after every live owner has stopped successfully.
       // Retain failed owners so a retry cannot forget an unconfirmed process teardown.
       const workspaceDeletion = await Promise.allSettled(
-        [...keys.values()].map((key) => workspace.deleteSession(key))
+        [...keys.values()].map(async (key) => {
+          await options.frameworks.shutdownScope?.(key)
+          await workspace.deleteSession(key)
+        })
       )
-      for (const { key } of scoped) works.delete(keyOf(key))
-      for (const [requestId, pending] of permissions) {
-        if (pending.key.sessionId === sessionId) permissions.delete(requestId)
-      }
-      unavailableReasons.delete(sessionId)
-      const failures = [...workDeletion, ...workspaceDeletion].flatMap((result) =>
+      const failures = workspaceDeletion.flatMap((result) =>
         result.status === 'rejected' ? [result.reason] : []
       )
       if (failures.length > 0) {
         throw new AggregateError(failures, `Delegated Session cleanup failed: ${sessionId}`)
       }
+      for (const { key } of scoped) works.delete(keyOf(key))
+      for (const [requestId, pending] of permissions) {
+        if (pending.key.sessionId === sessionId) permissions.delete(requestId)
+      }
+      unavailableReasons.delete(sessionId)
     },
     async deleteProject(projectId) {
       await settlementWake?.invalidateProject(projectId)
       const scoped = await worksForProject(projectId)
       const workDeletion = await Promise.allSettled(
-        scoped.map(({ key, work }) => work.deleteSession(key))
+        scoped.map(({ key, work }) => work.stopSession(key))
       )
       const workFailures = workDeletion.flatMap((result) =>
         result.status === 'rejected' ? [result.reason] : []
@@ -806,10 +868,13 @@ const createProductionDelegatedWorkComposition = (
       // The stable Project directory is authoritative for dormant workspaces. Removing it directly
       // covers Sessions that have no in-memory work after restart as well as every cached Session
       // settled above.
-      const workspaceDeletion = await Promise.allSettled([workspace.deleteProject(projectId)])
-      for (const [index, result] of workDeletion.entries()) {
-        if (result.status === 'rejected') continue
-        const { key } = scoped[index]
+      try {
+        await options.frameworks.shutdownScope?.({ projectId })
+        await workspace.deleteProject(projectId)
+      } catch (error) {
+        throw new AggregateError([error], `Delegated Project cleanup failed: ${projectId}`)
+      }
+      for (const { key } of scoped) {
         works.delete(keyOf(key))
         for (const [requestId, pending] of permissions) {
           if (pending.key.projectId === key.projectId && pending.key.sessionId === key.sessionId) {
@@ -817,12 +882,6 @@ const createProductionDelegatedWorkComposition = (
           }
         }
         unavailableReasons.delete(key.sessionId)
-      }
-      const failures = [...workDeletion, ...workspaceDeletion].flatMap((result) =>
-        result.status === 'rejected' ? [result.reason] : []
-      )
-      if (failures.length > 0) {
-        throw new AggregateError(failures, `Delegated Project cleanup failed: ${projectId}`)
       }
     }
   })

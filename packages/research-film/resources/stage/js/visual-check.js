@@ -4,11 +4,19 @@ window.__checkFilm = () => {
   const captions = window.__checkCaptions()
   const textIssues = captions.filter((issue) => issue.textLayout).slice(0, 32)
   const notes = captions.filter((issue) => !issue.textLayout).slice(0, 32)
+  const blockingIssues = []
   const renderFailures = []
   const frames = []
   const seen = new Set()
   function report(scene, message, script, flags = {}) {
-    const issues = flags.renderFailure ? renderFailures : flags.textLayout ? textIssues : notes
+    const issues =
+      flags.cardOverflow || flags.opaqueOutline
+        ? blockingIssues
+        : flags.renderFailure
+          ? renderFailures
+          : flags.textLayout
+            ? textIssues
+            : notes
     const key = JSON.stringify([scene, script, message, flags])
     if (seen.has(key) || issues.length >= 64) return
     seen.add(key)
@@ -66,9 +74,15 @@ window.__checkFilm = () => {
         const [x, y, w, h] = box.rect
         if (x < 24 || y < 24 || x + w > W - 24 || y + h > H - 24)
           report(scene.id, box.id + ' extends outside the safe area.')
+        for (const text of box.cardSpills || [])
+          report(scene.id, box.id + ' has text outside its card: "' + text + '".', undefined, {
+            textLayout: true,
+            cardOverflow: true
+          })
         for (const text of box.overflow)
           report(scene.id, box.id + ' clips the text "' + text + '".', undefined, {
-            textLayout: true
+            textLayout: true,
+            cardOverflow: true
           })
         for (const [j, other] of boxes.entries()) {
           if (i === j || (other.id.startsWith('panel:') && j < i)) continue
@@ -89,6 +103,13 @@ window.__checkFilm = () => {
     }
     for (const a of animations) {
       const script = a.id.slice(scene.id.length + 1)
+      if (a.diag.opaqueOutline)
+        report(
+          scene.id,
+          'A stroke-only shape paints over its interior. Use fill: null for the border or specify the intended fill colour.',
+          script,
+          { renderFailure: true, opaqueOutline: true }
+        )
       // The kit also records a timing warning for CSS that uses the wall clock.
       const errors = a.diag.errors.filter(
         (error) =>
@@ -113,13 +134,15 @@ window.__checkFilm = () => {
           script,
           { textLayout: true }
         )
-      for (const hit of a.diag.outside)
+      for (const hit of a.diag.outside) {
+        const clippedLabel = hit.what.startsWith('text "') || hit.what === '<text>'
         report(
           scene.id,
           hit.what + ' is ' + hit.by + ' px outside the canvas at ' + hit.t + 's into the scene.',
           script,
-          { textLayout: hit.what.startsWith('text "') || hit.what === '<text>' }
+          clippedLabel ? { textLayout: true, cardOverflow: true } : { textLayout: false }
         )
+      }
       for (const hit of a.diag.cardSpill)
         report(
           scene.id,
@@ -131,7 +154,7 @@ window.__checkFilm = () => {
             hit.t +
             's. Resize the card or use k.readoutCard.',
           script,
-          { textLayout: true }
+          { textLayout: true, cardOverflow: true }
         )
       if (!ink.has(a) && !errors.length)
         report(scene.id, 'The animation draws nothing while its panel is visible.', script, {
@@ -166,7 +189,7 @@ window.__checkFilm = () => {
       'The final branded end card is missing or has not fully appeared before the fade. Give it its own closing hold.'
     )
   // Preserve repairable failures when the report reaches its transport limit.
-  const issues = [...renderFailures, ...textIssues, ...notes]
+  const issues = [...blockingIssues, ...renderFailures, ...textIssues, ...notes]
   if (window.__filmAppError || window.__filmAppUsed === false)
     issues.unshift({
       scene: scenes[0].id,

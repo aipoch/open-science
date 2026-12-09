@@ -20,7 +20,7 @@ export const researchFilmScopeKey = (request: ResearchVideoPresentationRequest):
         request.projectId,
         request.sessionId,
         request.branchId ?? null,
-        ...(request.mode === 'operation-replay' ? [request.mode] : [])
+        ...(request.mode && request.mode !== 'research-explanation' ? [request.mode] : [])
       ])
     )
     .digest('hex')
@@ -223,7 +223,11 @@ export async function deleteStoredResearchFilms(
       'artifacts',
       request.projectId,
       request.sessionId,
-      request.mode === 'operation-replay' ? '.operation-replay-films' : '.research-films',
+      request.mode === 'operation-replay'
+        ? '.operation-replay-films'
+        : request.mode === 'scene-video'
+          ? '.scene-video-films'
+          : '.research-films',
       importedId
     ]) {
       current = join(current, segment)
@@ -299,5 +303,36 @@ export async function deleteStoredResearchFilms(
     await rmdir(base).catch((error: NodeJS.ErrnoException) => {
       if (error.code !== 'ENOTEMPTY' && error.code !== 'ENOENT') throw error
     })
+  }
+}
+
+export type FilmFileAccess = {
+  capture<T>(work: () => Promise<T>): Promise<T>
+  retire(work: () => Promise<boolean>): Promise<boolean>
+}
+
+/** A captured export keeps its source files until the export finishes. */
+export function createFilmFileAccess(): FilmFileAccess {
+  let readers = 0
+  let retirement: Promise<boolean> | undefined
+  return {
+    async capture<T>(work: () => Promise<T>): Promise<T> {
+      readers++
+      try {
+        await retirement?.catch(() => false)
+        return await work()
+      } finally {
+        readers--
+      }
+    },
+    async retire(work: () => Promise<boolean>): Promise<boolean> {
+      if (readers || retirement) return false
+      retirement = Promise.resolve().then(work)
+      try {
+        return await retirement
+      } finally {
+        retirement = undefined
+      }
+    }
   }
 }

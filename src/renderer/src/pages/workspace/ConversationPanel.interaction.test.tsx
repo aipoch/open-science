@@ -4,7 +4,14 @@ import {
   useWorkspaceElicitationFailures
 } from '@/lib/acp/useWorkspaceElicitation'
 import { applyWorkspaceRuntimeEvent } from '@/lib/acp/workspace-events'
+import type { ElicitationResponse } from '../../../../shared/elicitation'
 import {
+  EXPLICIT_MODEL_PROVIDER_UNAVAILABLE_MESSAGE,
+  NO_ACTIVE_PROVIDER_MESSAGE
+} from '../../../../shared/failure/messages'
+import { getResumeFailureMessage } from '@/lib/acp/workspace-runtime-prompt-preparation-owner'
+import {
+  confirmWorkspaceSendRollback,
   reportWorkspaceOperationError,
   clearWorkspaceOperationError,
   useWorkspaceOperationErrors
@@ -48,7 +55,13 @@ import { createWorkspaceConversationTimeline } from './workspace-conversation-ti
 import { useConversationSubmissions } from './use-conversation-submissions'
 import { FOCUS_COMPOSER_EVENT } from './composer-focus-events'
 import { subscribeAnnotationReveal } from './annotations/annotation-reveal'
-import { docFromText, emptyDoc, type ComposerDoc } from './composer/composer-doc'
+import {
+  docFromTemplate,
+  docFromText,
+  emptyDoc,
+  plainTextFromTemplate,
+  type ComposerDoc
+} from './composer/composer-doc'
 
 import {
   createInitialGrantedFoldersState,
@@ -745,14 +758,14 @@ const createPanelDefaults = (): PanelProps => ({
     actions: {
       submit: {
         draft: vi.fn(),
-        restoredPlan: vi.fn().mockResolvedValue(undefined),
-        notebookContinuation: vi.fn()
+        restoredPlan: vi.fn().mockResolvedValue(undefined)
       },
       revise: vi.fn(),
       branch: vi.fn(),
       sideChat: { start: vi.fn() },
       reportSessionSizeLimit: vi.fn(),
       resume: vi.fn().mockResolvedValue(undefined),
+      recoverCodexSession: vi.fn().mockResolvedValue(undefined),
       cancel: vi.fn(),
       delete: vi.fn()
     },
@@ -1734,40 +1747,148 @@ describe('ConversationPanel research starters', () => {
     expect(getComposerEditor().classList.contains('min-h-20')).toBe(false)
   })
 
-  it('prepares and appends prompts while preserving structured draft content', () => {
+  it('replaces existing draft and previous quick task prompts with templated variable slots', () => {
     const changeDoc = vi.fn()
     const submit = vi.fn()
-    const starter = (): HTMLButtonElement =>
+    const literatureTemplate =
+      'Search for the 5 most relevant representative biomedical papers from the past [[5 years]] on [[research topic]]. List the title, year, study subject, main findings, and DOI or source link, and briefly explain why each paper is worth reading; if fewer than 5 are found, state so honestly.'
+    const readingTemplate =
+      'Read [[paper title or pasted content]] in depth, outline its research question, study design, and main findings, and explain the evidence using key figures and tables. Point out the main limitations and implications for future research, and cite the corresponding locations in the original text.'
+    const findButton = (label: string): HTMLButtonElement =>
       Array.from(container.querySelectorAll('button')).find(
-        (button) => button.textContent === 'Analyze data'
+        (button) => button.textContent === label
       )!
+
     renderPanel({
       composer: { actions: { changeDoc } },
       conversation: { actions: { submit: { draft: submit } } }
     })
     const form = container.querySelector('[data-testid="ordinary-composer-form"]')
-    act(() => starter().click())
-    expect(changeDoc).toHaveBeenCalledWith(
-      docFromText('Analyze my data and explain the main findings.')
-    )
-    const doc = {
+    act(() => findButton('Find literature').click())
+    expect(changeDoc).toHaveBeenCalledWith(docFromTemplate(literatureTemplate))
+
+    // Existing text or a previous quick task prompt is replaced cleanly rather than stacked.
+    const existingDoc = {
       nodes: [
         { type: 'text' as const, text: 'Existing draft' },
         { type: 'skill' as const, id: 's1', name: 'Skill' }
       ]
     }
-    renderPanel({ composer: { view: { doc }, actions: { changeDoc } } })
+    renderPanel({ composer: { view: { doc: existingDoc }, actions: { changeDoc } } })
     expect(container.querySelector('[data-testid="ordinary-composer-form"]')).toBe(form)
-    act(() => starter().click())
-    expect(changeDoc).toHaveBeenLastCalledWith({
-      nodes: [
-        ...doc.nodes,
-        { type: 'text', text: '\n\nAnalyze my data and explain the main findings.' }
-      ]
-    })
+    act(() => findButton('Deep paper reading').click())
+    expect(changeDoc).toHaveBeenLastCalledWith(docFromTemplate(readingTemplate))
     expect(submit).not.toHaveBeenCalled()
+
+    // Rendering the templated doc shows inline editable slot pills and supports Tab navigation.
+    renderPanel({
+      composer: { view: { doc: docFromTemplate(literatureTemplate) }, actions: { changeDoc } }
+    })
+    const editor = getComposerEditor()
+    const slots = editor.querySelectorAll<HTMLElement>('[data-composer-node-type="slot"]')
+    expect(slots).toHaveLength(2)
+    expect(slots[0].getAttribute('data-slot-placeholder')).toBe('5 years')
+    expect(slots[1].getAttribute('data-slot-placeholder')).toBe('research topic')
+
+    act(() => {
+      editor.dispatchEvent(new KeyboardEvent('keydown', { key: 'Tab', bubbles: true }))
+    })
+    expect(window.getSelection()?.anchorNode).toBe(slots[0])
+    act(() => {
+      editor.dispatchEvent(new KeyboardEvent('keydown', { key: 'Tab', bubbles: true }))
+    })
+    expect(window.getSelection()?.anchorNode).toBe(slots[1])
+    act(() => {
+      editor.dispatchEvent(
+        new KeyboardEvent('keydown', { key: 'Tab', shiftKey: true, bubbles: true })
+      )
+    })
+    expect(window.getSelection()?.anchorNode).toBe(slots[0])
+
     renderPanel({ view: { canEditDraft: false } })
-    expect(starter().disabled).toBe(true)
+    expect(findButton('Find literature').disabled).toBe(true)
+  })
+
+  it('previews quick task prompts in muted text on hover, restores original draft on mouseout, and replaces on click', () => {
+    const changeDoc = vi.fn()
+    const literatureTemplate =
+      'Search for the 5 most relevant representative biomedical papers from the past [[5 years]] on [[research topic]]. List the title, year, study subject, main findings, and DOI or source link, and briefly explain why each paper is worth reading; if fewer than 5 are found, state so honestly.'
+    const readingTemplate =
+      'Read [[paper title or pasted content]] in depth, outline its research question, study design, and main findings, and explain the evidence using key figures and tables. Point out the main limitations and implications for future research, and cite the corresponding locations in the original text.'
+
+    renderPanel({
+      composer: { view: { doc: docFromText('Existing draft') }, actions: { changeDoc } }
+    })
+
+    const rail = container.querySelector('[data-testid="research-scenario-rail"]')!
+    const buttons = Array.from(rail.querySelectorAll('button'))
+    expect(buttons.map((button) => button.textContent)).toEqual([
+      'Find literature',
+      'Deep paper reading',
+      'Statistical analysis',
+      'Scientific plotting',
+      'Academic translation',
+      'Paper polishing',
+      'Compare papers',
+      'Method Q&A',
+      'Public datasets',
+      'Debug code',
+      'Reviewer response',
+      'Draft a report'
+    ])
+
+    const editor = getComposerEditor()
+    const preview = (): HTMLElement | null =>
+      container.querySelector('[data-testid="composer-prompt-preview"]')
+    expect(preview()?.getAttribute('data-visible')).toBe('false')
+    expect(preview()?.className).toContain('opacity-0')
+    expect(preview()?.className).toContain('absolute')
+    expect(preview()?.className).toContain('transition-opacity')
+    expect(preview()?.querySelector('span')?.className).toContain('line-clamp-2')
+    expect(editor.classList.contains('opacity-0')).toBe(false)
+    expect(editor.textContent).toBe('Existing draft')
+
+    // Hovering previews clean plain text (without [[...]] markers) while fading out the original draft.
+    act(() => {
+      buttons[0].dispatchEvent(new MouseEvent('mouseover', { bubbles: true }))
+    })
+    expect(preview()?.getAttribute('data-visible')).toBe('true')
+    expect(preview()?.textContent).toBe(plainTextFromTemplate(literatureTemplate))
+    expect(preview()?.textContent).not.toContain('[[')
+    expect(preview()?.className).toContain('text-muted-foreground')
+    expect(preview()?.className).toContain('opacity-100')
+    expect(editor.classList.contains('opacity-0')).toBe(true)
+    expect(changeDoc).not.toHaveBeenCalled()
+
+    // Moving out fades out the preview and shows the original draft again.
+    act(() => {
+      buttons[0].dispatchEvent(new MouseEvent('mouseout', { bubbles: true }))
+    })
+    expect(preview()?.getAttribute('data-visible')).toBe('false')
+    expect(preview()?.className).toContain('opacity-0')
+    expect(editor.classList.contains('opacity-0')).toBe(false)
+    expect(editor.textContent).toBe('Existing draft')
+
+    // Hovering another option then clicking replaces the draft and clears the light preview.
+    act(() => {
+      buttons[1].dispatchEvent(new MouseEvent('mouseover', { bubbles: true }))
+    })
+    expect(preview()?.getAttribute('data-visible')).toBe('true')
+    expect(preview()?.textContent).toBe(plainTextFromTemplate(readingTemplate))
+    act(() => {
+      buttons[1].click()
+    })
+    expect(preview()?.getAttribute('data-visible')).toBe('false')
+    expect(preview()?.className).toContain('opacity-0')
+    expect(editor.classList.contains('opacity-0')).toBe(false)
+    expect(changeDoc).toHaveBeenCalledWith(docFromTemplate(readingTemplate))
+
+    // Disabled state ignores hover previews.
+    renderPanel({ view: { canEditDraft: false }, composer: { actions: { changeDoc } } })
+    act(() => {
+      buttons[0].dispatchEvent(new MouseEvent('mouseover', { bubbles: true }))
+    })
+    expect(preview()?.getAttribute('data-visible')).toBe('false')
   })
 
   it('keeps one editor form through first send and returns to the start only for a new conversation', () => {
@@ -2270,8 +2391,7 @@ describe('ConversationPanel composer intake', () => {
     })
 
     const suggestion = container.querySelector('[data-testid="automatic-reading-suggestion"]')
-    expect(suggestion?.textContent).toContain('Reading')
-    expect(suggestion?.querySelector('svg.lucide-book-open[aria-hidden="true"]')).not.toBeNull()
+    expect(suggestion?.closest('[data-testid="pdf-context-bar"]')?.textContent).toContain('Reading')
     expect(suggestion?.textContent).toContain('1 PDF will be linked when sent')
     expect(suggestion?.textContent).toContain('paper.pdf')
     expect(suggestion?.querySelector('[role="status"]')?.textContent).toBe('Link on send')
@@ -2307,7 +2427,7 @@ describe('ConversationPanel composer intake', () => {
     expect(suggestion.textContent).not.toContain('will be linked when sent')
   })
 
-  it('shows automatic Reading follow-ups alongside linked PDF context', () => {
+  it('groups linked PDFs and automatic follow-ups in a single Reading row', () => {
     const dismissAutomaticReading = vi.fn()
     renderPanel({
       view: {
@@ -2348,8 +2468,12 @@ describe('ConversationPanel composer intake', () => {
       }
     })
 
-    expect(container.querySelector('[data-testid="pdf-context-bar"]')).not.toBeNull()
-    const suggestion = container.querySelector('[data-testid="automatic-reading-suggestion"]')
+    const header = container.querySelector('[data-testid="composer-context-header"]')!
+    expect(header.children).toHaveLength(1)
+    const row = header.querySelector('[data-testid="pdf-context-bar"]')!
+    expect(row.querySelector('[aria-label="Open PDF context first.pdf"]')).not.toBeNull()
+    const suggestion = row.querySelector('[data-testid="automatic-reading-suggestion"]')
+    expect(suggestion?.textContent).toContain('second.pdf')
     expect(suggestion?.textContent).toContain('1 PDF will be linked when sent')
     act(() =>
       suggestion?.querySelector<HTMLButtonElement>('[aria-label="Keep as attachments"]')?.click()
@@ -3943,6 +4067,148 @@ describe('ConversationPanel composer intake', () => {
     expect(container.textContent).not.toContain('Waiting for a response')
   })
 
+  it.each([NO_ACTIVE_PROVIDER_MESSAGE, EXPLICIT_MODEL_PROVIDER_UNAVAILABLE_MESSAGE])(
+    'shows the current question recovery even when older questions still appear to be waiting (%s)',
+    async (providerError) => {
+      const prompts = ['old-wait', 'old-error', 'current']
+      let stored: PersistedChatSession = materializeSessionConversationGraph({
+        id: 'saved-ask-user-recovery',
+        projectId: 'project-a',
+        title: 'Saved Ask User recovery',
+        cwd: '/workspace',
+        status: 'waiting-for-user',
+        runtimeTranscriptOwner: 'main',
+        messages: [
+          ...prompts.map((key, index) => ({
+            id: key,
+            role: 'user' as const,
+            content: 'Choose an option.',
+            status: 'complete' as const,
+            eventIds: [],
+            createdAt: index * 3 + 1,
+            updatedAt: index * 3 + 1
+          })),
+          {
+            id: 'steering',
+            role: 'user',
+            responseToMessageId: 'current',
+            content: 'Focus on the latest results.',
+            status: 'complete',
+            eventIds: [],
+            createdAt: 10,
+            updatedAt: 10
+          }
+        ],
+        activities: prompts.map((key, index) => ({
+          id: key + '-question',
+          kind: 'tool' as const,
+          title: 'Choose an option',
+          status: 'completed' as const,
+          eventIds: [],
+          promptMessageId: key,
+          sortIndex: index * 3 + 2,
+          createdAt: index * 3 + 2,
+          updatedAt: index * 3 + 3,
+          elicitation: {
+            message: 'Choose an option.',
+            fields: [],
+            state: 'declined' as const,
+            respondedAt: index * 3 + 3,
+            continuationPending: true as const,
+            continuationRecovery:
+              key === 'old-wait'
+                ? undefined
+                : {
+                    error:
+                      key === 'old-error'
+                        ? 'Previous question failed'
+                        : `Error invoking remote method 'acp:resume-session': ApplicationCommandError: ${providerError}`
+                  },
+            durable: {
+              kind: 'agent-user-choice' as const,
+              requestId: key + '-request',
+              promptMessageId: key
+            }
+          }
+        })),
+        createdAt: 1,
+        updatedAt: 10
+      })
+      const owner = new AcpDurableContinuationContextOwner({
+        loadSessionForContinuation: async () => structuredClone(stored),
+        mutateRuntimeSession: async (_scope, mutate) => {
+          stored = mutate(structuredClone(stored))
+          return structuredClone(stored)
+        }
+      })
+      const respond = vi.fn(async ({ action, request, requestId }: ElicitationResponse) => {
+        if (!request) throw new Error('Missing question request')
+        await owner.prepareElicitation({
+          projectId: stored.projectId,
+          sessionId: stored.id,
+          toolCallId: request.toolCallId,
+          requestId,
+          action
+        })
+      })
+      const activeSession = hydrateSession(stored)
+      expect(pendingWorkspaceElicitations(activeSession).map(({ requestId }) => requestId)).toEqual(
+        ['current-request']
+      )
+
+      renderPanel({
+        view: { activeSession },
+        elicitation: { requests: pendingWorkspaceElicitations(activeSession), respond },
+        agentControls: {
+          modelUnavailable: true,
+          modelConfiguration: {
+            providerId: 'removed',
+            model: 'old-model',
+            reasoningEffort: 'default'
+          }
+        }
+      })
+
+      expect(
+        container.querySelector('[data-testid="elicitation-continuation-progress"]')
+      ).toBeNull()
+      const recovery = container.querySelector('[data-testid="elicitation-recovery"]')
+      expect(recovery?.textContent).toContain('Session model unavailable')
+      expect(recovery?.textContent).toContain('Your response was saved.')
+      expect(recovery?.textContent).toContain(
+        'Select “End this wait”, then choose an available model in the message composer.'
+      )
+      expect(recovery?.textContent).toContain(providerError)
+      expect(recovery?.textContent).not.toContain('Previous question failed')
+      expect(recovery?.querySelector('[data-testid="mock-model-picker"]')).toBeNull()
+      expect(recovery?.textContent).not.toContain('Retry continuation')
+
+      await act(async () =>
+        [...(recovery?.querySelectorAll('button') ?? [])]
+          .find((button) => button.textContent === 'End this wait')!
+          .click()
+      )
+
+      expect(respond).toHaveBeenCalledWith(
+        expect.objectContaining({ requestId: 'current-request', action: 'cancel' })
+      )
+      expect(stored.status).toBe('idle')
+      expect(stored.activities?.[0].elicitation?.continuationPending).toBe(true)
+      expect(stored.activities?.[1].elicitation?.continuationRecovery?.error).toBe(
+        'Previous question failed'
+      )
+
+      // Even when a legacy status says "waiting", recorded older questions do not block the composer.
+      const settled = hydrateSession({ ...stored, status: 'waiting-for-user' })
+      renderPanel({ view: { activeSession: settled }, elicitation: { requests: [], respond } })
+      expect(pendingWorkspaceElicitations(settled)).toEqual([])
+      expect(container.querySelector('[data-testid="blocking-composer-overlay"]')).toBeNull()
+      const composer = container.querySelector('[data-testid="ordinary-composer-form"]')
+      expect(composer?.hasAttribute('inert')).toBe(false)
+      expect(composer?.querySelector('[data-testid="mock-model-picker"]')).not.toBeNull()
+    }
+  )
+
   it('retains the saved-question recovery exit after navigating away during a failed recovery write', async () => {
     const session: ChatSession = {
       id: 'saved-question-session',
@@ -5346,10 +5612,9 @@ describe('ConversationPanel composer intake', () => {
       })
 
       expect(container.querySelector('[data-testid="blocked-composer-side-chat"]')).toBeNull()
-      expect(
-        container.querySelector('[data-testid="blocking-composer-overlay"]')?.textContent
-      ).not.toContain('New side chat')
-      expectComposerCoveredByBlockingOverlay()
+      expect(container.querySelector('[data-testid="blocking-composer-overlay"]')).toBeNull()
+      expect(getComposerForm().classList.contains('invisible')).toBe(false)
+      expect(getComposerForm().hasAttribute('inert')).toBe(true)
       expect(onStartSideChat).not.toHaveBeenCalled()
     }
   )
@@ -5388,10 +5653,9 @@ describe('ConversationPanel composer intake', () => {
     })
 
     expect(container.querySelector('[data-testid="blocked-composer-side-chat"]')).toBeNull()
-    expect(
-      container.querySelector('[data-testid="blocking-composer-overlay"]')?.textContent
-    ).not.toContain('New side chat')
-    expectComposerCoveredByBlockingOverlay()
+    expect(container.querySelector('[data-testid="blocking-composer-overlay"]')).toBeNull()
+    expect(getComposerForm().classList.contains('invisible')).toBe(false)
+    expect(getComposerForm().hasAttribute('inert')).toBe(true)
     expect(onStartSideChat).not.toHaveBeenCalled()
   })
 
@@ -7101,6 +7365,55 @@ describe('ConversationPanel interrupted Session recovery', () => {
     }
   )
 
+  it('offers Resume again after identifying an unrecoverable cold Notebook turn', async () => {
+    const prompt = planOriginMessages()[0]
+    const onResumeSession = vi.fn()
+    renderPanel({
+      view: {
+        activeSession: {
+          id: 'session-cold-notebook-resume',
+          projectId: 'project-a',
+          title: 'Cold Notebook Resume',
+          cwd: '/workspace',
+          status: 'error',
+          resumeRecovery: {
+            kind: 'resume-required',
+            promptMessageId: prompt.id,
+            cause: 'notebook-authority-lost'
+          },
+          messages: [
+            {
+              ...prompt,
+              turnOutcome: {
+                kind: 'interrupted',
+                cause: 'notebook-authority-lost',
+                settledAt: 4,
+                recovery: 'resume'
+              }
+            }
+          ],
+          createdAt: 1,
+          updatedAt: 4
+        }
+      },
+      conversation: {
+        actions: { resume: onResumeSession }
+      }
+    })
+
+    const banner = container.querySelector('[data-slot="session-recovery-notice"]')
+    expect(banner?.textContent).toContain(
+      'Previous Notebook run ended after restart. Continue to start a new run.'
+    )
+    expect(
+      container.querySelector('[data-notice-action="notebook-authority-lost-confirm"]')
+    ).toBeNull()
+    const resume = container.querySelector<HTMLButtonElement>('[data-notice-action="resume"]')
+    expect(resume?.disabled).toBe(false)
+    await act(async () => resume?.click())
+    expect(onResumeSession).toHaveBeenCalledOnce()
+  })
+
   it('shows message-area progress while the Session resume is in flight', async () => {
     let resolveResume: (() => void) | undefined
     const onResumeSession = vi.fn(
@@ -8592,10 +8905,10 @@ describe('ConversationPanel fix loop lock', () => {
       ).toBe(true)
 
       const controls = container.querySelector('[data-testid="mock-agent-controls"]')
-      const chooseButton = [...(notice?.querySelectorAll<HTMLButtonElement>('button') ?? [])].find(
-        (button) => button.textContent === 'Choose Specialist'
-      )
-      expect(chooseButton?.closest('[data-testid="specialist-unavailable-notice"]')).toBe(notice)
+      const chooseButton = notice
+        ?.closest('[role="dialog"]')
+        ?.querySelector<HTMLButtonElement>('[data-slot="popover-panel-footer"] button')
+      expect(chooseButton?.textContent).toBe('Choose Specialist')
       expect(controls?.getAttribute('data-open-request')).toBe('0')
       act(() => {
         chooseButton?.click()
@@ -8782,9 +9095,9 @@ describe('ConversationPanel fix loop lock', () => {
     const send = (): void =>
       act(() => container.querySelector<HTMLButtonElement>('[aria-label="Send message"]')!.click())
     send()
-    const choose = [...notice()!.querySelectorAll<HTMLButtonElement>('button')].find(
-      (button) => button.textContent === 'Choose Specialist'
-    )!
+    const choose = notice()!
+      .closest('[role="dialog"]')!
+      .querySelector<HTMLButtonElement>('[data-slot="popover-panel-footer"] button')!
     act(() => choose.focus())
     await act(async () => vi.advanceTimersByTimeAsync(7000))
     expect(notice()).not.toBeNull()
@@ -8937,6 +9250,34 @@ describe('ConversationPanel fix loop lock', () => {
         .querySelector('[data-testid="composer-specialist-picker-trigger"]')
         ?.getAttribute('aria-label')
     ).toContain('Specialist A')
+  })
+
+  it('offers Stop while a follow-up message is preparing for dispatch', () => {
+    const cancel = vi.fn()
+    const view = { activeSession: idleSession, sendPreparing: true, canEditDraft: false }
+    // Other operations, such as a memory change, also hold the preparation lock.
+    renderPanel({ view })
+    expect(container.querySelector('[aria-label="Cancel run"]')).toBeNull()
+
+    renderPanel({
+      view,
+      conversation: {
+        optimisticMessage: {
+          id: 'optimistic-follow-up',
+          role: 'user',
+          content: 'Find related papers',
+          status: 'complete',
+          eventIds: [],
+          createdAt: 0,
+          updatedAt: 0
+        },
+        actions: { cancel }
+      }
+    })
+    const stop = container.querySelector<HTMLButtonElement>('[aria-label="Cancel run"]')
+    expect(stop).not.toBeNull()
+    act(() => stop!.click())
+    expect(cancel).toHaveBeenCalledOnce()
   })
 
   it('cancel button is visible when session is running and calls onCancelRun', () => {
@@ -10158,7 +10499,7 @@ describe('ConversationPanel unified failure notices', () => {
     expect(action('report')).toBeNull()
   })
 
-  it('routes a Lab model configuration failure to the Lab settings panel', () => {
+  it('routes a Team model configuration failure to the Team settings panel', () => {
     const openSettingsToPanel = vi.fn()
     useSettingsStore.setState({
       openSettingsToPanel,
@@ -10166,8 +10507,8 @@ describe('ConversationPanel unified failure notices', () => {
         {
           id: 'builtin-lab',
           type: 'lab',
-          name: 'Lab',
-          models: ['lab:research-default'],
+          name: 'team',
+          models: ['team:research-default'],
           supportsImageInput: false,
           hasKey: false,
           needsKey: false,
@@ -10189,18 +10530,30 @@ describe('ConversationPanel unified failure notices', () => {
       agentControls: {
         modelConfiguration: {
           providerId: 'builtin-lab',
-          model: 'lab:research-default',
+          model: 'team:research-default',
           reasoningEffort: 'default'
         }
       }
     })
     act(() => action('open-provider-settings')?.click())
-    expect(openSettingsToPanel).toHaveBeenCalledWith('lab')
+    expect(openSettingsToPanel).toHaveBeenCalledWith('team')
   })
 
-  it('retries a service failure through the existing revision command and preserves the current draft', async () => {
+  it('retries a failed prompt through the recovery owner and preserves the draft and attachments', async () => {
     const revise = vi.fn().mockResolvedValue({ ok: true, disposition: 'sent' })
     const resume = vi.fn()
+    const retry = vi.fn().mockResolvedValue(undefined)
+    const changeDoc = vi.fn(),
+      removeAttachment = vi.fn()
+    const attachment = {
+      id: 'retained-file',
+      sessionId: 'session-err',
+      originalName: 'cohort.csv',
+      name: 'cohort.csv',
+      path: '/cohort.csv',
+      size: 23,
+      mimeType: 'text/csv'
+    }
     const prompt = {
       ...planOriginMessages()[0],
       content: 'Retry this prompt',
@@ -10212,13 +10565,175 @@ describe('ConversationPanel unified failure notices', () => {
     }
     renderPanel({
       view: { activeSession: { ...errorSession, messages: [prompt] } },
-      composer: { view: { doc: docFromText('Keep unsent draft') } },
-      conversation: { availability: { revise: true }, actions: { revise, resume } }
+      composer: {
+        view: { doc: docFromText('Keep unsent draft'), attachments: [attachment] },
+        actions: { changeDoc, removeAttachment }
+      },
+      conversation: {
+        availability: { revise: false, resume: true },
+        actions: { revise, resume, retry }
+      }
     })
     await act(async () => action('retry')?.click())
-    expect(revise).toHaveBeenCalledWith(prompt.id, docFromText(prompt.content), [])
+    expect(retry).toHaveBeenCalledExactlyOnceWith(prompt.id)
+    expect(revise).not.toHaveBeenCalled()
+    expect(changeDoc).not.toHaveBeenCalled()
+    expect(removeAttachment).not.toHaveBeenCalled()
+    expect(container.textContent).toContain('cohort.csv')
     expect(resume).not.toHaveBeenCalled()
     expect(getComposerEditor().textContent).toBe('Keep unsent draft')
+  })
+
+  it('keeps authentication-gated drafts editable while blocking mouse and keyboard sends', () => {
+    const submit = vi.fn(),
+      changeDoc = vi.fn()
+    renderPanel({
+      view: {
+        activeSession: { ...errorSession, status: 'idle', error: undefined },
+        authenticationRecovery: { required: true, openSettings: vi.fn() },
+        canEditDraft: true
+      },
+      composer: {
+        view: { doc: docFromText('Keep editing during sign-in') },
+        actions: { changeDoc }
+      },
+      conversation: { availability: { submit: true }, actions: { submit: { draft: submit } } }
+    })
+    const form = getComposerForm()
+    expect(form.hasAttribute('inert')).toBe(false)
+    expect(form.getAttribute('aria-hidden')).not.toBe('true')
+    expect(form.classList.contains('invisible')).toBe(false)
+    const editor = getComposerEditor()
+    expect(editor.getAttribute('contenteditable')).toBe('true')
+    expect(editor.textContent).toBe('Keep editing during sign-in')
+    const send = container.querySelector<HTMLButtonElement>('[aria-label="Send message"]')!
+    expect(send.disabled).toBe(true)
+    act(() => {
+      send.click()
+      editor.dispatchEvent(new KeyboardEvent('keydown', { key: 'Enter', bubbles: true }))
+    })
+    expect(submit).not.toHaveBeenCalled()
+    expect(changeDoc).not.toHaveBeenCalled()
+  })
+
+  it('does not offer prompt Retry when the recovery command capability is missing', () => {
+    const revise = vi.fn()
+    renderPanel({
+      view: {
+        activeSession: {
+          ...errorSession,
+          messages: [
+            {
+              ...planOriginMessages()[0],
+              turnOutcome: {
+                kind: 'failed',
+                settledAt: 2,
+                failure: { category: 'service', diagnostics: {} }
+              }
+            }
+          ]
+        }
+      },
+      conversation: { actions: { revise, retry: undefined } }
+    })
+    expect(action('retry')).toBeNull()
+    expect(revise).not.toHaveBeenCalled()
+  })
+
+  it('keeps failed recovery available after rejection without editing or accepting the unsent draft', async () => {
+    const retry = vi.fn().mockRejectedValue(new Error('Recovery attempt failed'))
+    const revise = vi.fn(),
+      changeDoc = vi.fn()
+    const prompt = {
+      ...planOriginMessages()[0],
+      turnOutcome: {
+        kind: 'failed' as const,
+        settledAt: 2,
+        failure: { category: 'service' as const, diagnostics: {} }
+      }
+    }
+    renderPanel({
+      view: { activeSession: { ...errorSession, messages: [prompt] } },
+      composer: { view: { doc: docFromText('Still not delivered') }, actions: { changeDoc } },
+      conversation: { actions: { retry, revise } }
+    })
+    await act(async () => action('retry')?.click())
+    expect(retry).toHaveBeenCalledExactlyOnceWith(prompt.id)
+    expect(action('retry')?.disabled).toBe(false)
+    expect(slot()?.textContent).toContain('The action could not be completed.')
+    expect(getComposerEditor().textContent).toBe('Still not delivered')
+    expect(changeDoc).not.toHaveBeenCalled()
+    expect(revise).not.toHaveBeenCalled()
+  })
+
+  it('keeps an older failed publication in the transcript and retries only saving', async () => {
+    const request = vi.fn(),
+      retry = vi.fn(),
+      revise = vi.fn()
+    const olderPrompt = {
+      ...planOriginMessages()[0],
+      id: 'save-results',
+      turnOutcome: {
+        kind: 'failed' as const,
+        settledAt: 2,
+        error: 'EACCES while saving completed results',
+        failure: {
+          category: 'environment' as const,
+          reason: 'environment/filesystem' as const,
+          diagnostics: { raw: 'EACCES while saving completed results' }
+        },
+        recovery: 'retry-artifact-publication' as const
+      }
+    }
+    const laterPrompt = {
+      ...planOriginMessages()[0],
+      id: 'new-instruction',
+      content: 'Explain the findings',
+      createdAt: 3,
+      turnOutcome: { kind: 'completed' as const, settledAt: 4 }
+    }
+    const activeSession = {
+      ...errorSession,
+      status: 'idle' as const,
+      error: undefined,
+      messages: [olderPrompt, laterPrompt]
+    }
+    const original = structuredClone(activeSession)
+    renderPanel({
+      view: { activeSession },
+      conversation: { actions: { retry, revise } },
+      workflows: { artifactFinalization: { request } }
+    })
+    const historical = container.querySelector<HTMLDetailsElement>(
+      '[data-slot="historical-turn-outcome"][data-prompt-message-id="save-results"]'
+    )
+    expect(historical?.open).toBe(false)
+    const notices = [...container.querySelectorAll('[data-testid="composer-notice-slot"]')]
+    expect(notices).toEqual([historical?.querySelector('[data-testid="composer-notice-slot"]')])
+    act(() => historical?.querySelector('summary')?.click())
+    expect(historical?.open).toBe(true)
+    await act(async () =>
+      historical?.querySelector<HTMLButtonElement>('[data-notice-action="retry"]')?.click()
+    )
+    expect(request).toHaveBeenCalledExactlyOnceWith(activeSession.id, 'save-results')
+    expect(retry).not.toHaveBeenCalled()
+    expect(revise).not.toHaveBeenCalled()
+    expect(activeSession).toEqual(original)
+  })
+
+  it('routes a legacy failure with a recorded prompt through the synthesized recovery target', async () => {
+    const resume = vi.fn().mockResolvedValue(undefined),
+      retry = vi.fn(),
+      revise = vi.fn()
+    renderPanel({
+      view: { activeSession: { ...errorSession, messages: planOriginMessages() } },
+      conversation: { availability: { resume: true }, actions: { resume, retry, revise } }
+    })
+    expect(action('retry')?.disabled).toBe(false)
+    await act(async () => action('retry')?.click())
+    expect(retry).toHaveBeenCalledExactlyOnceWith('plan-origin')
+    expect(resume).not.toHaveBeenCalled()
+    expect(revise).not.toHaveBeenCalled()
   })
 
   it('deduplicates the same composer and operation error', () => {
@@ -10274,7 +10789,9 @@ describe('ConversationPanel unified failure notices', () => {
       diagnostics: {
         protocol: 'chat-completions' as const,
         phase: 'stream',
-        requestId: 'cut-stream'
+        requestId: 'cut-stream',
+        provider: 'Example Provider',
+        model: 'example-model'
       }
     }
     renderPanel({
@@ -10302,6 +10819,9 @@ describe('ConversationPanel unified failure notices', () => {
     })
     expect(slot()?.textContent).toContain('The model response was interrupted')
     expect(slot()?.textContent).toContain('This turn was interrupted. Resume to continue.')
+    const summary = slot()?.querySelector('details > summary')
+    expect(summary?.textContent).toContain('provider: Example Provider')
+    expect(summary?.textContent).toContain('model: example-model')
     expect(slot()?.querySelector('pre')?.textContent).toContain('cut-stream')
     expect(slot()?.querySelector('[aria-label="Dismiss error"]')).toBeNull()
     expect(action('retry')).toBeNull()
@@ -10309,6 +10829,183 @@ describe('ConversationPanel unified failure notices', () => {
     expect(resume).toHaveBeenCalledOnce()
     expect(revise).not.toHaveBeenCalled()
   })
+
+  it('checks the exact send receipt without resending and only offers send after its rollback', async () => {
+    const activeSession = { ...errorSession, status: 'idle' as const, error: undefined }
+    const check = {
+      id: 'prepare-one',
+      projectId: activeSession.projectId,
+      sessionId: 'durable-id',
+      promptMessageId: 'question',
+      previousAdmissionIds: new Set(['earlier-run'])
+    }
+    const message = 'Lost write receipt'
+    const send = vi.fn()
+    const loadOne = vi.fn().mockResolvedValue({
+      id: check.sessionId,
+      projectId: check.projectId,
+      runtimeSessionAdmissions: [
+        { executionId: 'earlier-run', promptMessageId: check.promptMessageId }
+      ]
+    })
+    window.api.sessions = { ...window.api.sessions, loadOne }
+    act(() =>
+      reportWorkspaceOperationError(activeSession.id, message, {
+        sendCheck: check,
+        rawError: { code: 'payload-write-unconfirmed', message }
+      })
+    )
+    renderPanel({
+      view: { activeSession, actionError: message },
+      composer: { view: { doc: docFromText('My question') } },
+      conversation: {
+        actions: { submit: { draft: routeDraftSubmit({ send }) } },
+        availability: { submit: true }
+      }
+    })
+    expect(slot()).toBeNull()
+    await act(async () => {})
+    expect(slot()?.dataset.noticeLevel).toBe('warning')
+    expect(loadOne).toHaveBeenCalledExactlyOnceWith({
+      projectId: check.projectId,
+      sessionId: check.sessionId
+    })
+    expect(slot()?.querySelector('details summary')?.textContent).not.toContain('payload-')
+    expect(action('send-again')).toBeNull()
+    await act(async () => action('check-send')!.click())
+    expect(loadOne).toHaveBeenCalledTimes(2)
+    expect(send).not.toHaveBeenCalled()
+    act(() => confirmWorkspaceSendRollback('different-preparation'))
+    expect(action('send-again')).toBeNull()
+    act(() => confirmWorkspaceSendRollback(check.id))
+    expect(action('check-send')).toBeNull()
+    expect(action('send-again')?.disabled).toBe(false)
+    await act(async () => action('send-again')!.click())
+    expect(send).toHaveBeenCalledOnce()
+    act(() => clearWorkspaceOperationError(activeSession.id))
+  })
+
+  it.each([false, true])(
+    'silently confirms delivery and opens only a pending placeholder (pending=%s)',
+    async (pending) => {
+      const openSession = vi.fn()
+      const activeSession = {
+        ...errorSession,
+        status: 'idle' as const,
+        error: undefined,
+        isPending: pending
+      }
+      const message = 'Lost write receipt'
+      const check = {
+        id: 'prepare-two',
+        projectId: activeSession.projectId,
+        sessionId: pending ? 'confirmed-session' : activeSession.id,
+        promptMessageId: 'question-two',
+        previousAdmissionIds: new Set<string>()
+      }
+      const loadOne = vi
+        .fn()
+        .mockResolvedValueOnce(undefined)
+        .mockResolvedValueOnce({
+          id: check.sessionId,
+          projectId: check.projectId,
+          runtimeSessionAdmissions: [
+            { executionId: 'new-run', promptMessageId: check.promptMessageId }
+          ]
+        })
+      window.api.sessions = { ...window.api.sessions, loadOne }
+      act(() =>
+        reportWorkspaceOperationError(activeSession.id, message, {
+          sendCheck: check,
+          rawError: { code: 'desktop-runtime-disconnected', message }
+        })
+      )
+      renderPanel({ view: { activeSession, actionError: message }, sessionTools: { openSession } })
+      await act(async () => {})
+      expect(action('check-send')).not.toBeNull()
+      await act(async () => action('check-send')!.click())
+      expect(slot()).toBeNull()
+      expect(container.textContent).not.toContain('Message received')
+      if (pending) expect(openSession).toHaveBeenCalledExactlyOnceWith(check.sessionId)
+      else expect(openSession).not.toHaveBeenCalled()
+      act(() => clearWorkspaceOperationError(activeSession.id))
+    }
+  )
+
+  it('directs resume failures for a missing saved provider to the conversation model picker', () => {
+    const activeSession = { ...errorSession, status: 'idle' as const, error: undefined }
+    const raw = new Error(
+      `Error invoking remote method 'acp:resume-session': ApplicationCommandError: ${EXPLICIT_MODEL_PROVIDER_UNAVAILABLE_MESSAGE}`
+    )
+    const message = getResumeFailureMessage(raw)
+    expect(message).toBe(EXPLICIT_MODEL_PROVIDER_UNAVAILABLE_MESSAGE)
+
+    act(() =>
+      reportWorkspaceOperationError(activeSession.id, message, {
+        operation: 'resume',
+        rawError: raw
+      })
+    )
+    renderPanel({ view: { activeSession, actionError: message } })
+
+    expect(slot()?.querySelector('h2')?.textContent).toBe('Session model unavailable')
+    expect(slot()?.textContent).toContain(
+      "Choose an available model in this conversation's model picker, then try again."
+    )
+    expect(action('open-provider-settings')).toBeNull()
+    expect(action('retry')).toBeNull()
+    expect(slot()?.querySelector('pre')?.textContent).toContain(raw.message)
+    act(() => clearWorkspaceOperationError(activeSession.id))
+  })
+
+  it.each([
+    {
+      transport: 'auto',
+      actionId: 'restore-codex-transport',
+      mode: 'restore-transport',
+      title: 'This conversation uses a different connection mode'
+    },
+    {
+      transport: undefined,
+      actionId: 'continue-with-current-setup',
+      mode: 'continue-with-current-setup',
+      title: 'This conversation uses a different setup'
+    }
+  ] as const)(
+    'offers the matching recovery and keeps the draft ($mode)',
+    async ({ transport, actionId, mode, title }) => {
+      const activeSession = { ...errorSession, status: 'idle' as const, error: undefined }
+      const recoverCodexSession = vi.fn(async () => undefined)
+      const rawError = {
+        code: 'CODEX_SESSION_PROVIDER_MISMATCH',
+        message: 'Internal error for open-science-chatgpt-https',
+        parameters: {
+          savedProvider: 'openai',
+          currentProvider: transport ? 'open-science-chatgpt-https' : 'imported',
+          ...(transport ? { recoverableTransport: transport } : {})
+        }
+      }
+      act(() => reportWorkspaceOperationError(activeSession.id, title, { rawError }))
+      renderPanel({
+        view: { activeSession, actionError: title },
+        composer: { view: { doc: docFromText('Keep the draft') } },
+        conversation: { actions: { recoverCodexSession } }
+      })
+
+      expect(slot()?.querySelector('h2')?.textContent).toBe(title)
+      expect(slot()?.querySelector('h2')?.textContent).not.toContain('provider')
+      expect(slot()?.querySelector('summary')?.textContent).toBe('Details')
+      expect(slot()?.querySelector('details pre')?.textContent).toContain(
+        'CODEX_SESSION_PROVIDER_MISMATCH'
+      )
+      if (!transport) expect(slot()?.textContent).toContain('will send your chat history')
+      expect(action(actionId)).not.toBeNull()
+      await act(async () => action(actionId)?.click())
+      expect(recoverCodexSession).toHaveBeenCalledWith(mode)
+      expect(getComposerEditor().textContent).toBe('Keep the draft')
+      act(() => clearWorkspaceOperationError(activeSession.id))
+    }
+  )
 
   it.each([false, true])(
     'keeps full operation diagnostics, copy retry and optional export (%s)',
@@ -10599,6 +11296,7 @@ it.each(['question', 'delegated question', 'plan', 'permission', 'delegated perm
   'does not reactivate an imported historical %s',
   async (kind) => {
     window.api.researchVideo = {
+      start: vi.fn(),
       status: vi.fn().mockResolvedValue({})
     } as unknown as typeof window.api.researchVideo
     const activeSession: ChatSession = {
@@ -10671,6 +11369,7 @@ it.each(['question', 'delegated question', 'plan', 'permission', 'delegated perm
     expect(importedHistory?.textContent).not.toContain('Imported on')
     expect(importedHistory?.textContent).toContain('View replay')
     expect(importedHistory?.textContent).toContain('Generate research film')
+    expect(window.api.researchVideo.start).not.toHaveBeenCalled()
     expect(getConversationHeader().textContent).not.toContain('Generate research film')
     expect(getConversationHeader().querySelector('[aria-label="Play research film"]')).toBeNull()
     expect(importedHistory?.textContent).toContain('Fork to continue')

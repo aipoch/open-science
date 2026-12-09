@@ -1,4 +1,7 @@
-import { listAllSessionArtifacts } from '../../renderer/src/pages/workspace/session-artifact-download-data'
+import {
+  listAllSessionArtifacts,
+  SessionArtifactIndexIncompleteError
+} from '../../renderer/src/pages/workspace/session-artifact-download-data'
 import { listAllProjectFiles } from '../../renderer/src/pages/workspace/project-artifact-download-data'
 import { createHash } from 'node:crypto'
 import { mkdir, mkdtemp, rm, symlink, writeFile } from 'node:fs/promises'
@@ -281,6 +284,39 @@ describe('ManagedFileIndexRepository', () => {
       }
     }
   )
+
+  it('offers repair for mixed failures but not for unsupported legacy IDs alone', async () => {
+    const path = join(storageRoot, 'artifacts', PROJECT_ID, SESSION_ID, 'plot.png')
+    await writeManagedFile(path, 'image')
+    const artifact = {
+      id: `${SESSION_ID}:message-1:plot.png`,
+      name: 'plot.png',
+      kind: 'managed-file' as const,
+      path
+    }
+    const session = createSession({ artifacts: [artifact] })
+    await repository.syncSession(session)
+    expect(await repository.getOverview(PROJECT_ID)).toMatchObject({
+      isIndexComplete: false,
+      onlyUnsupportedLegacyArtifacts: true
+    })
+    expect(
+      (await repository.getOverview({ projectId: PROJECT_ID, sessionId: 'other' })).isIndexComplete
+    ).toBe(true)
+
+    await repository.syncSession(
+      createSession({
+        artifacts: [
+          artifact,
+          { ...artifact, id: 'missing', path: join(storageRoot, 'artifacts', 'missing.png') }
+        ]
+      }),
+      { force: true }
+    )
+    const mixed = await repository.getOverview(PROJECT_ID)
+    expect(mixed.isIndexComplete).toBe(false)
+    expect(mixed.onlyUnsupportedLegacyArtifacts).toBeUndefined()
+  })
 
   it('adopts a path-only legacy Artifact into an immutable v1 before indexing it', async () => {
     const artifactPath = join(
@@ -3332,6 +3368,103 @@ describe('ManagedFileIndexRepository', () => {
       isIndexComplete: true
     })
   })
+
+  it('exports a healthy Session when another Session has a dangling Artifact reference', async () => {
+    const artifactPath = join(storageRoot, 'artifacts', PROJECT_ID, SESSION_ID, 'result.txt')
+    const siblingArtifactPath = join(
+      storageRoot,
+      'artifacts',
+      PROJECT_ID,
+      'broken-session',
+      'partial.txt'
+    )
+    const healthy = createSession({
+      artifacts: [
+        { id: 'artifact-result', kind: 'managed-file', path: artifactPath, name: 'result.txt' }
+      ]
+    })
+    const broken = createSession({
+      id: 'broken-session',
+      artifacts: [
+        {
+          id: 'dangling-artifact',
+          kind: 'managed-file',
+          path: join(storageRoot, 'artifacts', PROJECT_ID, 'broken-session', 'missing.txt'),
+          name: 'missing.txt',
+          artifactId: 'missing-lineage',
+          versionId: 'missing-version'
+        },
+        {
+          id: 'artifact-partial',
+          kind: 'managed-file',
+          path: siblingArtifactPath,
+          name: 'partial.txt'
+        }
+      ]
+    })
+    await writeManagedFile(artifactPath, 'result')
+    await writeManagedFile(siblingArtifactPath, 'partial')
+    await repository.syncSession(healthy)
+    await repository.syncSession(broken)
+
+    const request = { projectId: PROJECT_ID, sessionId: healthy.id }
+    await expect(repository.getOverview(request)).resolves.toEqual({
+      totalCount: 1,
+      uploadCount: 0,
+      artifactCount: 1,
+      artifactGroupCount: 1,
+      isIndexComplete: true
+    })
+    await expect(repository.getOverview({ projectId: PROJECT_ID })).resolves.toMatchObject({
+      totalCount: 2,
+      isIndexComplete: false
+    })
+    await expect(repository.readExportFiles({ projectId: PROJECT_ID })).rejects.toThrow(
+      'Some Project Files could not be indexed yet.'
+    )
+    await expect(
+      repository.readExportFiles({ projectId: PROJECT_ID, sessionId: broken.id })
+    ).rejects.toThrow('could not be indexed yet')
+    const snapshot = await repository.readExportFiles(request)
+    expect(snapshot).toMatchObject([
+      {
+        name: 'result.txt',
+        sessionId: healthy.id,
+        source: 'artifact',
+        sourceVersionId: expect.any(String)
+      }
+    ])
+    const loaders = {
+      projectId: PROJECT_ID,
+      getOverview: repository.getOverview.bind(repository),
+      readExportFiles: repository.readExportFiles.bind(repository),
+      repairIndex: async () => {
+        await repository.syncSession(broken, { force: true })
+      }
+    }
+    await expect(listAllSessionArtifacts({ ...loaders, sessionId: healthy.id })).resolves.toEqual(
+      snapshot
+    )
+    await expect(
+      listAllSessionArtifacts({ ...loaders, sessionId: broken.id })
+    ).rejects.toBeInstanceOf(SessionArtifactIndexIncompleteError)
+    await expect(listAllProjectFiles(loaders)).rejects.toThrow(
+      'Some Project Files could not be indexed yet.'
+    )
+  })
+
+  it.each([PROJECT_ID, undefined])(
+    'keeps Session exports blocked during reconciliation failure for scope %s',
+    async (projectId) => {
+      const request = { projectId: PROJECT_ID, sessionId: SESSION_ID }
+      repository.markReconciliationIncomplete(projectId)
+
+      await expect(repository.getOverview(request)).resolves.toMatchObject({
+        isIndexComplete: false
+      })
+      await expect(repository.readExportFiles(request)).rejects.toThrow('could not be indexed yet')
+    }
+  )
 
   it('reports incomplete until a missing file can be indexed', async () => {
     const missingPath = join(

@@ -23,13 +23,50 @@ export const literatureOverviewSectionsSchema = z
   })
   .strict()
 
+const overviewQuoteSchema = z.string().trim().min(12).max(240)
+
+export const literatureOverviewMindMapEvidenceSchema = z.discriminatedUnion('kind', [
+  z.object({ kind: z.literal('abstract'), quote: overviewQuoteSchema }).strict(),
+  z
+    .object({
+      kind: z.literal('passage'),
+      quote: overviewQuoteSchema,
+      pageStart: z.number().int().min(1),
+      pageEnd: z.number().int().min(1)
+    })
+    .strict()
+    .refine((evidence) => evidence.pageEnd >= evidence.pageStart)
+])
+
+export const literatureOverviewMindMapNodeSchema = z
+  .object({
+    label: z.string().trim().min(1).max(48),
+    detail: z.string().trim().min(1).max(360),
+    evidence: literatureOverviewMindMapEvidenceSchema
+  })
+  .strict()
+
+export const literatureOverviewMindMapSchema = z
+  .object({
+    question: z.array(literatureOverviewMindMapNodeSchema).max(2),
+    population: z.array(literatureOverviewMindMapNodeSchema).max(2),
+    methods: z.array(literatureOverviewMindMapNodeSchema).max(2),
+    results: z.array(literatureOverviewMindMapNodeSchema).max(2),
+    limitations: z.array(literatureOverviewMindMapNodeSchema).max(2)
+  })
+  .strict()
+
+export type LiteratureOverviewMindMap = z.infer<typeof literatureOverviewMindMapSchema>
+export type LiteratureOverviewMindMapNode = z.infer<typeof literatureOverviewMindMapNodeSchema>
+
 export const literatureOverviewReadySchema = z
   .object({
     sourceKey: sourceKeySchema,
     coverage: z.enum(['abstract', 'full-text', 'passages']),
     attachmentVersionId: z.string().optional(),
     model: z.string().min(1),
-    sections: literatureOverviewSectionsSchema
+    sections: literatureOverviewSectionsSchema,
+    mindMap: literatureOverviewMindMapSchema.optional()
   })
   .strict()
 

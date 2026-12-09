@@ -24,6 +24,7 @@ import { Button } from '@/components/ui/button'
 import { ScrollArea } from '@/components/ui/scroll-area'
 import { useRelativeTimeFormat } from '@/hooks/useDateTimeFormat'
 import { useNavigationStore } from '@/stores/navigation-store'
+import type { ComputeResourceTarget } from '@/stores/preview-workbench-contract'
 import { useSessionStore } from '@/stores/session-store'
 import { backgroundActivityStatusLabel } from './background-activity-presentation'
 import { NotebookResourcePanel } from './NotebookResourcePanel'
@@ -193,7 +194,15 @@ function jobTargetLabel(job: JobSummary, t: ReturnType<typeof useTranslation>['t
   return name === backend ? name : `${backend} · ${name}`
 }
 
-const ProjectComputeInbox = ({ isActive = true }: { isActive?: boolean }): React.JSX.Element => {
+const ProjectComputeInbox = ({
+  isActive = true,
+  resourceRequest,
+  onResourceRequestHandled
+}: {
+  isActive?: boolean
+  resourceRequest?: ComputeResourceTarget
+  onResourceRequestHandled?: (request: ComputeResourceTarget) => void
+}): React.JSX.Element => {
   const { t } = useTranslation()
   const formatRelativeTime = useRelativeTimeFormat()
   const isRemote = document.documentElement.getAttribute(WEB_CALLER_LOCATION_ATTRIBUTE) === 'remote'
@@ -240,7 +249,7 @@ const ProjectComputeInbox = ({ isActive = true }: { isActive?: boolean }): React
   }, [isActive])
 
   useEffect(() => {
-    if (!projectId) return
+    if (!projectId || !isRemote) return
     const visible = (): boolean => notebookVisible.current && document.visibilityState !== 'hidden'
     const activity = createNotebookRefresh(
       projectId,
@@ -279,10 +288,10 @@ const ProjectComputeInbox = ({ isActive = true }: { isActive?: boolean }): React
       resources.dispose()
       stop()
     }
-  }, [projectId])
+  }, [projectId, isRemote])
 
   useEffect(() => {
-    if (!projectId || !isActive) return
+    if (!projectId || !isActive || !isRemote) return
     let timer: ReturnType<typeof setTimeout> | undefined
     const schedule = (): void => {
       clearTimeout(timer)
@@ -298,7 +307,7 @@ const ProjectComputeInbox = ({ isActive = true }: { isActive?: boolean }): React
       clearTimeout(timer)
       document.removeEventListener('visibilitychange', schedule)
     }
-  }, [projectId, isActive])
+  }, [projectId, isActive, isRemote])
 
   useEffect(() => {
     if (!projectId) return
@@ -388,8 +397,14 @@ const ProjectComputeInbox = ({ isActive = true }: { isActive?: boolean }): React
       </header>
 
       <ScrollArea className="min-h-0 flex-1">
-        <div className="space-y-6 px-6 py-6">
-          {projectId ? (
+        <div
+          className={
+            isRemote
+              ? 'space-y-6 px-6 py-6'
+              : 'space-y-4 px-4 py-5 @lg/compute:space-y-6 @lg/compute:px-6 @lg/compute:py-6'
+          }
+        >
+          {isRemote && projectId ? (
             <NotebookResourcePanel
               key={projectId}
               isActive={isActive}
@@ -556,6 +571,8 @@ const ProjectComputeInbox = ({ isActive = true }: { isActive?: boolean }): React
               isActive={isActive}
               projectId={projectId ?? undefined}
               sessionTitles={sessionTitles}
+              resourceRequest={resourceRequest}
+              onResourceRequestHandled={onResourceRequestHandled}
               openSession={(targetProjectId, sessionId) =>
                 openSession(targetProjectId, sessionId, 'user')
               }

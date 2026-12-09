@@ -80,7 +80,7 @@ export function ImageEditParameters({
     return (
       <ProviderKindIcon
         kindKey={vendor ? `official:${vendor}` : 'custom'}
-        className="size-4 shrink-0"
+        className="size-3.5 shrink-0"
       />
     )
   }
@@ -126,7 +126,7 @@ export function ImageEditParameters({
           <Button
             type="button"
             variant="ghost"
-            size="sm"
+            size="xs"
             disabled={disabled}
             className="min-w-0 max-w-64 shrink gap-1.5 text-text-100"
             aria-label={t('Image model')}

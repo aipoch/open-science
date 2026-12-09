@@ -3,9 +3,9 @@ import { pathToFileURL } from 'node:url'
 import { resolve } from './paths'
 
 const { refineTable, reconcileResolvedSpanDiagnostics, recoverCenteredGroupedHeaderSpans } =
-  await import(pathToFileURL(resolve('resources/literature-pdf-table-refine.mjs')).href)
+  await import(pathToFileURL(resolve('resources/table/refine.mjs')).href)
 const { resolveTableCellMerges } = await import(
-  pathToFileURL(resolve('resources/literature-pdf-table-cell-merges.mjs')).href
+  pathToFileURL(resolve('resources/table/cell-merges.mjs')).href
 )
 const token = (text: string, rect: number[]): object => ({
   text,
@@ -474,7 +474,7 @@ it.each([false, true])(
   'reconciles a ruled header/body boundary in either source order: %s',
   async (reverse) => {
     const { reconcileUnresolvedTableSpans } = await import(
-      pathToFileURL(resolve('resources/literature-pdf-table-cell-merges.mjs')).href
+      pathToFileURL(resolve('resources/table/cell-merges.mjs')).href
     )
     const header = { text: 'Treatment', rect: [0, 0, 30, 10] },
       value = { text: '4.13', rect: [0, 20, 30, 30] }

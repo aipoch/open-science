@@ -133,6 +133,7 @@
         "build/node-runtime.json",
         "build/macos-service-launcher.c",
         "build/mac-open-after-update.m",
+        "build/mac-sparkle/**",
         "build/mac-quit-handoff.cjs",
         "build/mac-update-network.c"
       ],
@@ -233,6 +234,7 @@
         "src/main/**/*path*.ts",
         "src/main/**/*acl*.ts",
         "src/main/research-video/export-electron.ts",
+        "src/main/dictation/decoder.ts",
         "packages/research-film/src/ffmpeg.ts",
         "src/main/window-shortcuts.ts",
         "src/main/acp/agent-process.ts",
@@ -276,11 +278,17 @@
         "src/main/ipc.ts",
         "src/main/legacy-service-termination.ts",
         "src/main/lifecycle-shutdown.ts",
+        "src/main/second-instance-router.ts",
         "src/main/session-package/materialize.ts",
+        "src/main/bounded-file-io.ts",
+        "src/main/managed-file-versions/version-file-operator.ts",
         "src/main/literature/pdf-structure/engine.ts",
         "src/main/local-rpc-transport.ts",
         "packages/notebook-code-risk/src/index.ts",
         "src/main/notebook/runtime-service.ts",
+        "src/main/web-service/task-notebook-readiness.ts",
+        "src/main/web-service/task-api.ts",
+        "src/main/web-service/project-file-upload.ts",
         "src/main/notebook/memory-policy.ts",
         "src/main/notebook/memory-policy-platform.ts",
         "src/main/notebook/resource-memory.ts",
@@ -414,6 +422,7 @@
         "src/main/system-boot-identity.ts",
         "src/main/update/installation-artifact.ts",
         "src/main/update/installation-executor.ts",
+        "src/main/update/post-update-reclamation.ts",
         "src/main/update/installation-occupancy.ts",
         "src/main/update/installation-protection.ts",
         "src/main/update/installation-reboot-recovery.ts",
@@ -421,7 +430,8 @@
         "src/main/agent-framework/harness.ts",
         "src/main/harness-acp/tool-receipts.ts",
         "src/main/harness-acp/storage-cleanup.ts",
-        "src/main/web/invocation-store.ts"
+        "src/main/web/invocation-store.ts",
+        "src/main/web-service/http-server.ts"
       ],
       "capabilities": ["windows_sensitive"]
     },
@@ -490,6 +500,7 @@
       "runner": "playwright",
       "paths": [
         "e2e/brand-storage.spec.ts",
+        "e2e/onboarding-silk.spec.ts",
         "e2e/electron-foundation.spec.ts",
         "e2e/settings-persistence.spec.ts",
         "e2e/windows-window-system.spec.ts",
@@ -500,7 +511,8 @@
         "e2e/session-fork.spec.ts",
         "e2e/session-diagnostics.spec.ts",
         "e2e/specialist-marketplace-redirect.spec.ts",
-        "e2e/fixtures/localized-settings.ts"
+        "e2e/fixtures/localized-settings.ts",
+        "e2e/fixtures/web-model.ts"
       ],
       "capabilities": ["desktop_e2e_source", "e2e_functional"]
     },
@@ -514,6 +526,8 @@
         "e2e/message-tool-collapse-scroll.spec.ts",
         "e2e/workspace-project-switcher.spec.ts",
         "e2e/workspace-conversation.spec.ts",
+        "e2e/composed-analysis.spec.ts",
+        "e2e/conversation-pdf-preview.spec.ts",
         "e2e/workspace-files.spec.ts",
         "e2e/markdown-publication-policy.spec.ts",
         "e2e/session-data-file-links.spec.ts",
@@ -530,6 +544,10 @@
         "e2e/opencode-first-turn-stop.spec.ts",
         "e2e/opencode-classification-close.spec.ts",
         "e2e/session-storage-recovery.spec.ts",
+        "e2e/session-checkpoint-lock-diagnostics.spec.ts",
+        "e2e/session-send-diagnostics.spec.ts",
+        "e2e/session-send-preview.spec.ts",
+        "e2e/session-send-storage-timeout.spec.ts",
         "e2e/desktop-composer-draft-restart.spec.ts",
         "e2e/prompt-optimization.spec.ts",
         "e2e/desktop-runtime-lifetime.spec.ts",
@@ -558,6 +576,7 @@
         "e2e/session-plan-recovery.spec.ts",
         "e2e/auto-review-stop-resume.spec.ts",
         "e2e/provider-connection-validation.spec.ts",
+        "e2e/custom-provider-http.spec.ts",
         "e2e/model-catalog-refresh.spec.ts",
         "e2e/global-search.spec.ts",
         "e2e/search-file-navigation.spec.ts",
@@ -606,6 +625,9 @@
         "e2e/network-destination-approval.spec.ts",
         "e2e/notebook-network-entry.spec.ts",
         "e2e/notebook-network-modes.spec.ts",
+        "e2e/notebook-run-list.spec.ts",
+        "e2e/notebook-panel-performance.spec.ts",
+        "e2e/fixtures/notebook-history.ts",
         "e2e/pi-harness.spec.ts",
         "e2e/builtin-harness.spec.ts",
         "e2e/default-agent-conversation.spec.ts",
@@ -682,6 +704,7 @@
       "paths": [
         "e2e/certification/helpers.ts",
         "e2e/fixtures/brand-storage-data.ts",
+        "e2e/fixtures/capability-host.ts",
         "e2e/fixtures/conversation.ts",
         "e2e/fixtures/electron-app.ts",
         "e2e/fixtures/local-service-cleanup.ts",
@@ -694,12 +717,15 @@
         "e2e/fixtures/mock-node-credentials.cjs",
         "e2e/fixtures/mock-node-secret.sh",
         "e2e/fixtures/native-quit-dialog.ts",
+        "e2e/fixtures/notebook-protection.ts",
         "e2e/fixtures/node-runtime-child-preload.cjs",
         "e2e/fixtures/node-runtime-preload.cjs",
         "e2e/fixtures/use-case-download-preload.cjs",
         "e2e/fixtures/project.ts",
         "e2e/fixtures/renderer-failure-gate.ts",
         "e2e/fixtures/research-analysis.mjs",
+        "e2e/fixtures/upload-manifest.mjs",
+        "e2e/fixtures/upload-manifest.d.mts",
         "e2e/fixtures/kernel-fence.mjs",
         "e2e/fixtures/kernel-fence.d.mts",
         "e2e/fixtures/sanitized-performance.png",
@@ -718,8 +744,7 @@
         "e2e/startup-performance.spec.ts",
         "e2e/builtin-web-fetch.spec.ts",
         "e2e/builtin-web-evidence-lifecycle.spec.ts",
-        "e2e/builtin-web-package.spec.ts",
-        "e2e/fixtures/web-model.ts"
+        "e2e/builtin-web-package.spec.ts"
       ],
       "capabilities": ["desktop_e2e_source"]
     },
@@ -755,6 +780,8 @@
       "role": "overlay",
       "paths": [
         "e2e/workspace-conversation.spec.ts",
+        "e2e/composed-analysis.spec.ts",
+        "e2e/custom-provider-http.spec.ts",
         "e2e/workspace-files.spec.ts",
         "e2e/markdown-publication-policy.spec.ts",
         "e2e/fixtures/pptx.ts"
@@ -854,6 +881,7 @@
         "e2e/fixtures/kernel-fence.mjs",
         "e2e/fixtures/macos-acceptance.mjs",
         "e2e/fixtures/research-analysis.mjs",
+        "e2e/fixtures/upload-manifest.mjs",
         "e2e/fixtures/session-outcome-fault.ts"
       ],
       "tests": ["scripts/fake-agent-session-write-fault.test.ts"],

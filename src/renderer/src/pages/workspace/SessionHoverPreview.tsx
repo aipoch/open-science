@@ -12,7 +12,7 @@ import {
 } from 'react'
 import { useTranslation } from 'react-i18next'
 
-import { Popover, PopoverAnchor, PopoverContent } from '@/components/ui/popover'
+import { Popover, PopoverAnchor, PopoverPanel } from '@/components/ui/popover'
 import { Input } from '@/components/ui/input'
 import { cn } from '@/lib/utils'
 import {
@@ -543,7 +543,8 @@ const SessionHoverPreview = ({
       >
         {children}
       </PopoverAnchor>
-      <PopoverContent
+      <PopoverPanel
+        layout="custom"
         ref={contentRef}
         side="right"
         align="start"
@@ -591,16 +592,17 @@ const SessionHoverPreview = ({
           }
           restoreFocusRef.current = contentRef.current?.contains(document.activeElement) ?? false
         }}
-        className="hover-bubble max-h-[var(--radix-popover-content-available-height)] w-80 max-w-[calc(100vw-1rem)] overflow-y-auto overscroll-contain border-0 bg-transparent p-0 text-inherit shadow-none motion-reduce:animate-none"
+        className="hover-bubble max-h-[var(--radix-popover-content-available-height)] w-80 max-w-[calc(100vw-1rem)] overflow-y-auto overscroll-contain p-0 motion-reduce:animate-none"
       >
         <SessionHoverPreviewCard
+          className="w-full max-w-none rounded-none border-0 bg-transparent shadow-none"
           session={session}
           descriptionLoading={open && descriptionLoading}
           canRename={canRename}
           onRenameTitle={onRenameTitle}
           onEditingChange={handleEditingChange}
         />
-      </PopoverContent>
+      </PopoverPanel>
     </Popover>
   )
 }

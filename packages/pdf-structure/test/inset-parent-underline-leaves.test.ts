@@ -2,7 +2,7 @@ import { expect, it } from 'vitest'
 import { resolve } from './paths'
 import { pathToFileURL } from 'node:url'
 const { recoverRuledHeaderBands } = await import(
-  pathToFileURL(resolve('resources/literature-pdf-source-records.mjs')).href
+  pathToFileURL(resolve('resources/table/source-records.mjs')).href
 )
 const fixture = (): {
   tokens: { text: string; rect: number[]; baseline: number; height: number; horizontal: boolean }[]

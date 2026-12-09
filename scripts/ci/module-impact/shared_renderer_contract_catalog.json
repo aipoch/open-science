@@ -34,7 +34,7 @@
     "src/shared/renderer-surface-inventory.test.ts",
     "src/shared/renderer-surface-matrix.test.ts",
     "src/shared/web-rpc-contract.test.ts",
-    "src/shared/renderer-contracts/settings-lab.ts"
+    "src/shared/renderer-contracts/settings-team.ts"
   ],
   "interfacePaths": [
     "src/shared/renderer-contract-catalog.ts",
@@ -66,7 +66,7 @@
     "src/shared/renderer-contracts/update.ts",
     "src/shared/renderer-contracts/window.ts",
     "src/shared/renderer-contracts/session-replay.ts",
-    "src/shared/renderer-contracts/settings-lab.ts"
+    "src/shared/renderer-contracts/settings-team.ts"
   ],
   "consumerModules": [
     "host_command_runtime",

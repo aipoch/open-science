@@ -1,3 +1,4 @@
+import { useLocalizedProviders } from '@/lib/provider-display-name'
 import { ImageModelSelector } from './ImageModelSettings'
 import { useImageModelSettings } from './use-image-model-settings'
 import type { TFunction } from 'i18next'
@@ -106,7 +107,7 @@ const resolveFixedSummary = (
         kind: 'fixed',
         model: entry.label,
         providerName: entry.providerName,
-        providerKind: providerKindKey(entry.providerType, entry.vendorId),
+        providerKind: providerKindKey(entry.providerType, entry.vendorId, entry.localPresetId),
         effortLabel
       }
     : {
@@ -117,7 +118,11 @@ const resolveFixedSummary = (
         ...(provider
           ? {
               providerName: provider.name,
-              providerKind: providerKindKey(provider.type, provider.vendorId)
+              providerKind: providerKindKey(
+                provider.type,
+                provider.vendorId,
+                provider.localPresetId
+              )
             }
           : {}),
         effortLabel
@@ -144,6 +149,8 @@ const resolveInheritedEffortLabel = (
         return t('XHigh')
       case 'max':
         return t('Max')
+      default:
+        return t('Unavailable')
     }
   }
   const profile = resolveProviderReasoningEffortProfile(provider, model)
@@ -308,7 +315,7 @@ const ScenarioModelList = ({
     (model) => model.id === images.snapshot?.imageModel?.modelId
   )
   const { t } = useTranslation()
-  const providers = useSettingsStore((state) => state.providers)
+  const providers = useLocalizedProviders()
   const activeProviderId = useSettingsStore((state) => state.activeProviderId)
   const activeModel = useSettingsStore((state) => state.activeModel)
   const claudeSubscriptionProviderId = useSettingsStore(

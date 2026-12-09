@@ -8,7 +8,7 @@ import { MessageChannel, Worker, type WorkerOptions } from 'node:worker_threads'
 import { afterEach, expect, it } from 'vitest'
 
 const extract = await readFile(
-    new URL('../resources/literature-pdf-extract.mjs', import.meta.url),
+    new URL('../resources/runtime/extract.mjs', import.meta.url),
     'utf8'
   ),
   runner = await readFile(new URL('../resources/onnx-process.mjs', import.meta.url), 'utf8'),
@@ -17,7 +17,7 @@ const extract = await readFile(
     .replace('export const', 'const')
     .replaceAll(
       'import.meta.url',
-      JSON.stringify(new URL('../resources/literature-pdf-extract.mjs', import.meta.url).href)
+      JSON.stringify(new URL('../resources/runtime/extract.mjs', import.meta.url).href)
     )
 const directories: string[] = [],
   workers: Worker[] = []
@@ -129,7 +129,7 @@ it.each([
     if (mode === 'delayed-error') expect(events).toEqual(['exit:0', 'sink-callback'])
   }
   expect(observed.worker!.threadId).toBe(-1)
-  expect(observed.entry!.pathname.endsWith('/literature-pdf-onnx.mjs')).toBe(true)
+  expect(observed.entry!.pathname.endsWith('/runtime/onnx.mjs')).toBe(true)
   expect(observed.options).toEqual({
     argv: args,
     execArgv: [],
@@ -175,9 +175,9 @@ it('terminates a hanging stage when its owning extraction Worker is aborted', as
 
 it('finishes ONNX before importing geometry and retains its original same-thread cleanup', () => {
   expect(extract.indexOf('\nawait runOnnxWorker(')).toBeLessThan(
-    extract.indexOf("const structurePhase = await run('./literature-pdf-structure.mjs'")
+    extract.indexOf("const structurePhase = await run('./structure.mjs'")
   )
   expect(extract).toContain('structurePhase.nativeFigureRenderContexts.clear()')
   expect(extract).toContain('const runOnnxWorker = () => requestOnnxProcess(parentPort)')
-  expect(extract).not.toContain("await run('./literature-pdf-onnx.mjs'")
+  expect(extract).not.toContain("await run('./onnx.mjs'")
 })

@@ -25,6 +25,7 @@
   },
   "scripts": {
     "build": "tsc -p tsconfig.json",
+    "typecheck": "tsc -p tsconfig.json --noEmit && tsc -p tsconfig.resources.json",
     "test": "vitest run --config vitest.config.ts",
     "prepack": "npm run build",
     "test:pack": "node test/packed-consumer.mjs"

@@ -1,6 +1,4 @@
 import { ApplicationStartup } from './ApplicationStartup'
-import { drainWorkspaceRuntimeEventsForPersistence } from '@/lib/acp/useWorkspaceAgentRuntime'
-import { flushSessionPersistence } from '@/lib/session-persistence/session-persistence'
 import { useNavigationStore } from '@/stores/navigation-store'
 import { usePreviewWorkbenchStore } from '@/stores/preview-workbench-store'
 import { WEB_EVENT_SURFACE_ATTRIBUTE } from '../../../shared/web-event-connection'
@@ -16,7 +14,7 @@ import {
 } from './SessionPackageOperation'
 import { sessionExportLocked, usePackageOperationStore } from '@/stores/package-operation-store'
 import { useSettingsStore } from '@/stores/settings-store'
-import { useOrgCaseStore } from '@/stores/org-cases-store'
+import { useTeamCaseStore } from '@/stores/team-cases-store'
 import type { PackageOperationSnapshot } from '../../../shared/session-package'
 
 vi.mock('@/lib/acp/useWorkspaceAgentRuntime', () => ({
@@ -203,11 +201,11 @@ beforeEach(() => {
     excludedStorageKeys: null,
     selectionPreset: 'full',
     threshold: '256',
-    orgCaseDraft: null,
-    retryOrgCaseUpload: false
+    teamCaseDraft: null,
+    retryTeamCaseUpload: false
   })
-  useSettingsStore.setState({ lab: undefined })
-  useOrgCaseStore.getState().reset()
+  useSettingsStore.setState({ team: undefined, isLoaded: true, onboardingCompletedAt: 1 })
+  useTeamCaseStore.getState().reset()
 })
 
 it('releases measured layout when the dialog changes to a fork', async () => {
@@ -684,8 +682,8 @@ afterEach(() => {
   vi.unstubAllGlobals()
   document.documentElement.removeAttribute(WEB_EVENT_SURFACE_ATTRIBUTE)
   document.documentElement.removeAttribute(WEB_CALLER_LOCATION_ATTRIBUTE)
-  useSettingsStore.setState({ lab: undefined })
-  useOrgCaseStore.getState().reset()
+  useSettingsStore.setState({ team: undefined })
+  useTeamCaseStore.getState().reset()
 })
 
 it('starts with a simple export summary and reveals optional controls on request', async () => {
@@ -1487,23 +1485,14 @@ it('does not navigate when restoring a completed import snapshot', async () => {
 })
 
 it.each([false, true])(
-  'navigates once after confirmation even with another receipt (%s)',
+  'navigates once after automatic import even with another receipt (%s)',
   async (receiving) => {
     const operation: PackageOperationSnapshot = {
       id: 'confirmed-import',
       kind: 'import',
-      state: 'awaiting-selection',
-      progress: { phase: 'confirming' },
-      importTarget: { projectId: 'target' },
-      importPreview: {
-        title: 'Source',
-        projectName: 'Source',
-        branchCount: 1,
-        messageCount: 1,
-        fileCount: 0,
-        totalBytes: 1,
-        omissions: []
-      }
+      state: 'running',
+      progress: { phase: 'importing' },
+      importTarget: { projectId: 'target' }
     }
     const navigate = vi.spyOn(useNavigationStore.getState(), 'openSession').mockReturnValue(true)
     navigate.mockClear()
@@ -1518,7 +1507,6 @@ it.each([false, true])(
     })
     usePackageOperationStore.setState({ operation, open: true })
     await act(async () => root.render(<SessionPackageOperation />))
-    await act(async () => button('Import').click())
     const completed: PackageOperationSnapshot = {
       ...operation,
       state: 'succeeded',
@@ -1548,23 +1536,14 @@ it.each([false, true])(
 )
 
 it.each(['before-completion', 'during-project-refresh'])(
-  'does not reclaim navigation %s after import confirmation',
+  'does not reclaim navigation %s during automatic import',
   async (when) => {
     const operation: PackageOperationSnapshot = {
       id: 'background-confirmed-import',
       kind: 'import',
-      state: 'awaiting-selection',
-      progress: { phase: 'confirming' },
-      importTarget: { projectId: 'target' },
-      importPreview: {
-        title: 'Source',
-        projectName: 'Source',
-        branchCount: 1,
-        messageCount: 1,
-        fileCount: 0,
-        totalBytes: 1,
-        omissions: []
-      }
+      state: 'running',
+      progress: { phase: 'importing' },
+      importTarget: { projectId: 'target' }
     }
     const navigate = vi.spyOn(useNavigationStore.getState(), 'openSession').mockReturnValue(true)
     navigate.mockClear()
@@ -1581,7 +1560,6 @@ it.each(['before-completion', 'during-project-refresh'])(
     })
     usePackageOperationStore.setState({ operation, open: true })
     await act(async () => root.render(<SessionPackageOperation />))
-    await act(async () => button('Import').click())
     const leave = (): void =>
       useNavigationStore.setState((state) => ({
         explicitNavigationRevision: state.explicitNavigationRevision + 1
@@ -1898,11 +1876,15 @@ it('never labels required Literature PDF evidence as Essential export', async ()
   )
 })
 
-const sensitiveFailure: PackageOperationSnapshot = {
+const sensitiveReview: PackageOperationSnapshot = {
   ...snapshot,
-  state: 'failed',
-  progress: { phase: 'validating' },
-  error: 'Sensitive content detected',
+  state: 'awaiting-selection',
+  progress: { phase: 'confirming' },
+  sensitiveExportReview: {
+    expiresAt: 2_000_000_000_000,
+    destination: '/tmp/review.science',
+    fileDigest: { sizeBytes: 7, checksum: 'c'.repeat(64) }
+  },
   sensitiveContent: [
     {
       location: 'session.json',
@@ -1917,11 +1899,36 @@ const sensitiveFailure: PackageOperationSnapshot = {
   ]
 }
 
+it.each([
+  { label: 'detected', evidence: sensitiveReview.sensitiveContent, warned: true },
+  { label: 'empty', evidence: [], warned: false },
+  { label: 'absent', evidence: undefined, warned: false }
+])('shows a saved package warning only for findings ($label)', async ({ evidence, warned }) => {
+  const operation: PackageOperationSnapshot = {
+    ...sensitiveReview,
+    state: 'succeeded',
+    progress: { phase: 'compressing' },
+    result: { filePath: '/tmp/saved.science' },
+    sensitiveExportReview: undefined,
+    sensitiveContent: evidence
+  }
+  vi.stubGlobal('api', {
+    sessions: { packageOperation: async () => operation, onPackageOperation: () => () => undefined }
+  })
+  usePackageOperationStore.setState({ operation, open: true })
+  await act(async () => root.render(<SessionPackageOperation />))
+  const text = document.body.textContent ?? ''
+  expect(text.includes('Package saved. Review sensitive content before sharing.')).toBe(warned)
+  expect(text.includes('Sensitive-content evidence')).toBe(warned)
+  if (!warned) expect(text).toContain('Session package exported')
+  expect(text).not.toContain('Export anyway')
+})
+
 it('requires fresh acknowledgement, sends the bound action once, and resets after failure', async () => {
   let reject!: (error: Error) => void
   const packageOperation = vi.fn((request: { action: string }) =>
     request.action === 'snapshot'
-      ? Promise.resolve(sensitiveFailure)
+      ? Promise.resolve(sensitiveReview)
       : new Promise((_, rejectPromise) => {
           reject = rejectPromise
         })
@@ -1929,7 +1936,7 @@ it('requires fresh acknowledgement, sends the bound action once, and resets afte
   vi.stubGlobal('api', {
     sessions: { packageOperation, onPackageOperation: () => () => undefined }
   })
-  usePackageOperationStore.setState({ operation: sensitiveFailure, open: true })
+  usePackageOperationStore.setState({ operation: sensitiveReview, open: true })
   await act(async () => root.render(<SessionPackageOperation />))
   const checkbox = document.querySelector<HTMLInputElement>('input[type="checkbox"]')!
   expect(checkbox).not.toBeNull()
@@ -1946,9 +1953,8 @@ it('requires fresh acknowledgement, sends the bound action once, and resets afte
     packageOperation.mock.calls.filter(
       ([request]) => request.action === 'export-with-sensitive-content'
     )
-  ).toEqual([[{ action: 'export-with-sensitive-content', operationId: sensitiveFailure.id }]])
-  expect(drainWorkspaceRuntimeEventsForPersistence).toHaveBeenCalledWith('s')
-  expect(flushSessionPersistence).toHaveBeenCalled()
+  ).toEqual([[{ action: 'export-with-sensitive-content', operationId: sensitiveReview.id }]])
+  expect(document.body.textContent).toContain('/tmp/review.science')
   expect(button('Export anyway').disabled).toBe(true)
   expect(checkbox.disabled).toBe(true)
   await act(async () => reject(new Error('Export failed again')))
@@ -1960,16 +1966,16 @@ it('requires fresh acknowledgement, sends the bound action once, and resets afte
   expect(document.querySelector<HTMLInputElement>('input[type="checkbox"]')!.checked).toBe(false)
   await act(async () => document.querySelector<HTMLInputElement>('input[type="checkbox"]')!.click())
   await act(async () =>
-    usePackageOperationStore.getState().receive({ ...sensitiveFailure, id: 'replacement' })
+    usePackageOperationStore.getState().receive({ ...sensitiveReview, id: 'replacement' })
   )
   expect(button('Export anyway').disabled).toBe(true)
 })
 
 it.each([
-  { ...sensitiveFailure, kind: 'fork' as const },
-  { ...sensitiveFailure, kind: 'import' as const },
-  { ...sensitiveFailure, sensitiveContent: undefined },
-  { ...sensitiveFailure, cleanupPending: true }
+  { ...sensitiveReview, kind: 'fork' as const },
+  { ...sensitiveReview, kind: 'import' as const },
+  { ...sensitiveReview, state: 'failed' as const, sensitiveExportReview: undefined },
+  { ...sensitiveReview, cleanupPending: true }
 ])('hides sensitive export acknowledgement for ineligible operation %#', async (operation) => {
   vi.stubGlobal('api', {
     sessions: { packageOperation: async () => operation, onPackageOperation: () => () => undefined }
@@ -1980,6 +1986,22 @@ it.each([
   expect(
     [...document.querySelectorAll('button')].some((item) => item.textContent === 'Export anyway')
   ).toBe(false)
+})
+
+it('shows the Desktop handoff without an approval control in the local Web UI', async () => {
+  document.documentElement.setAttribute(WEB_EVENT_SURFACE_ATTRIBUTE, 'true')
+  document.documentElement.setAttribute(WEB_CALLER_LOCATION_ATTRIBUTE, 'local')
+  vi.stubGlobal('api', {
+    sessions: {
+      packageOperation: async () => sensitiveReview,
+      onPackageOperation: () => () => undefined
+    }
+  })
+  usePackageOperationStore.getState().receive(sensitiveReview)
+  await act(async () => root.render(<SessionPackageOperation />))
+  expect(document.body.textContent).toContain('Open Open-Science Desktop to review this export.')
+  expect(document.querySelector('input[type="checkbox"]')).toBeNull()
+  expect(document.body.textContent).not.toContain('Export anyway')
 })
 
 it.each(['import', 'fork'] as const)(
@@ -2118,6 +2140,38 @@ it('opens newly launched receipt progress even after the previous package dialog
     ]
   })
   expect(usePackageOperationStore.getState().open).toBe(true)
+})
+
+it('keeps an incoming import pending until onboarding finishes, then shows the destination picker', async () => {
+  const incoming: PackageOperationSnapshot = {
+    id: 'first-launch-import',
+    kind: 'import',
+    state: 'running',
+    progress: { phase: 'validating' },
+    importFilename: 'research.science'
+  }
+  let notify!: (value: PackageOperationSnapshot) => void
+  vi.stubGlobal('api', {
+    packagePresentation: {
+      getState: async () => incoming,
+      onStateChanged: (listener: typeof notify) => {
+        notify = listener
+        return () => undefined
+      }
+    }
+  })
+  useSettingsStore.setState({ isLoaded: false, onboardingCompletedAt: undefined })
+  await act(async () => root.render(<ApplicationStartup>{null}</ApplicationStartup>))
+  expect(document.querySelector('[role="dialog"]')).toBeNull()
+  await act(async () => {
+    useSettingsStore.setState({ isLoaded: true })
+    notify({ ...incoming, state: 'awaiting-selection', progress: { phase: 'selecting' } })
+  })
+  expect(document.querySelector('[role="dialog"]')).toBeNull()
+  await act(async () => useSettingsStore.setState({ onboardingCompletedAt: 42 }))
+  const dialog = document.querySelector('[role="dialog"]')
+  expect(dialog?.textContent).toContain('research.science')
+  expect(dialog?.textContent).toContain('Destination project')
 })
 
 it('shows native preparation before backend readiness and keeps one dialog through fast receipt', async () => {
@@ -2620,7 +2674,7 @@ it('shows weighted overall import progress through checking, publication and suc
   await act(async () => root.render(<SessionPackageOperation />))
   const bar = (): Element | null => document.querySelector('[role="progressbar"]')
   expect(bar()?.getAttribute('aria-valuenow')).toBe('21')
-  expect(document.body.textContent).toContain('Preparing package preview…')
+  expect(document.body.textContent).toContain('Validating package…')
   expect(document.body.textContent).not.toContain('Stage 3 of 9')
   expect(bar()?.getAttribute('aria-label')).toBe('Overall import progress (estimated)')
   act(() =>
@@ -2931,9 +2985,9 @@ it('shows terminal Web omissions after large selection summaries have been relea
   expect(document.body.textContent).toContain('/exports/research.science')
 })
 
-it('hides Export and upload when Lab is not authenticated', async () => {
+it('hides Export and upload when Team is not authenticated', async () => {
   vi.stubGlobal('api', { sessions: { packageOperation: vi.fn(async () => undefined) } })
-  useSettingsStore.setState({ lab: { state: 'signedOut', serverUrl: 'https://lab.example.com' } })
+  useSettingsStore.setState({ team: { state: 'signedOut', serverUrl: 'https://lab.example.com' } })
   usePackageOperationStore.getState().receive({
     ...snapshot,
     sessionTitle: 'My Research Session'
@@ -2965,7 +3019,7 @@ it('expands editable case name and description, uploads when confirmed, displays
     }
   })
   useSettingsStore.setState({
-    lab: {
+    team: {
       state: 'authenticated',
       serverUrl: 'https://lab.example.com',
       accountName: 'Alice',
@@ -3048,7 +3102,7 @@ it('expands editable case name and description, uploads when confirmed, displays
 
   expect(document.body.textContent).toContain('Session package uploaded')
   expect(document.body.textContent).toContain('Curated Org Case')
-  expect(document.querySelector('[data-testid="uploaded-org-case-code"]')?.textContent).toBe(
+  expect(document.querySelector('[data-testid="uploaded-team-case-code"]')?.textContent).toBe(
     '7Q2M9X4B'
   )
   expect(
@@ -3077,7 +3131,7 @@ it('preserves edited org-case draft across Try again on upload failure and clear
     }
   })
   useSettingsStore.setState({
-    lab: {
+    team: {
       state: 'authenticated',
       serverUrl: 'https://lab.example.com',
       accountName: 'Alice',

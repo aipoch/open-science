@@ -1,3 +1,4 @@
+import { netFetchStandard } from './network-fetch-electron'
 import { isRuntimeProcessAlive } from './runtime-stop-confirmation'
 import { readServiceLifetime } from './local-service-lifetime'
 import { assertDesktopRuntimeRestartAllowed } from './desktop-runtime-recovery'
@@ -78,7 +79,12 @@ import {
   inspectInstallationAvailability,
   installationRootForEntry
 } from './update/installation-protection'
-import { applyPreparedWindowsUpdate } from './update/windows-desktop-version'
+import {
+  applyPreparedWindowsUpdate,
+  claimWindowsDesktopVersion,
+  launchRequestedWindowsUpdate,
+  readWindowsInstallerRetry
+} from './update/windows-desktop-version'
 import { openSystemProcessManager } from './system-process-manager'
 import {
   discardPreparedMacInstallation,
@@ -103,6 +109,7 @@ import { applyLinuxAppImageOnQuit, forwardLinuxAppImageLaunch } from './update/l
 import { loadLinuxBackgroundDownloads } from './update/linux-background-download'
 import { profileDownloadPreference } from './update/download-preference'
 import { currentApplicationShutdownTrigger } from './application-shutdown-trigger'
+import { planUpdateQuitRelaunch } from './second-instance-router'
 import { configureRuntimeMetadata } from './runtime-metadata'
 import { configureIpcHandlerRegistry, ipcMainHandle } from './ipc-handler-registry'
 import { configureCredentialStore, getCredentialStore } from './settings/credential-store-mode'
@@ -125,6 +132,7 @@ import { installDesktopRuntimeElectronAdapter } from './desktop-runtime-electron
 import { createDesktopNativeHandler } from './desktop-native-electron'
 import { createElectronSessionDiagnosticsFallback } from './session-diagnostics/electron-fallback'
 import { parseWebModeOptions } from './web-service/options'
+import { installCliLauncher, uninstallCliLauncher } from './cli-install/launcher'
 import { createDesktopPreviewProxy } from './desktop-preview-proxy'
 import { desktopQuitImpactChanged, type DesktopShutdownWork } from './desktop-runtime-lifecycle'
 import { PackageFileOpenRelay, packagePathsFromArgv } from './session-package/file-open'
@@ -163,7 +171,19 @@ const bootstrapLog = createLogger('desktop-bootstrap')
 const webServiceLog = createLogger('web-service')
 // macOS can deliver a launch URL before ready or any asynchronous backend initialization.
 const browserImports = new BrowserImportLaunchRelay()
+let quittingImageLaunch:
+  { requested: boolean; args: Set<string>; relaunch: (args: string[]) => void } | undefined
 app.on('open-url', (event, url) => {
+  if (
+    process.platform === 'darwin' &&
+    quittingImageLaunch &&
+    (parseBrowserImportUrl(url) || /^open-science:\/\/open\/?$/.test(url))
+  ) {
+    event.preventDefault()
+    quittingImageLaunch.requested = true
+    quittingImageLaunch.args.add(url)
+    return
+  }
   browserImports.receiveOpenUrl(event, url)
 })
 let startupDiagnostics: DiagnosticOperation | undefined
@@ -275,7 +295,16 @@ async function startDesktop(): Promise<void> {
   })
   app.on('open-file', (event, path) => {
     event.preventDefault()
-    packageFiles.receive(path)
+    if (
+      quittingImageLaunch &&
+      packagePathsFromArgv([process.execPath, path], process.cwd()).length
+    ) {
+      quittingImageLaunch.requested = true
+      quittingImageLaunch.args.add(path)
+    } else packageFiles.receive(path)
+  })
+  app.on('activate', () => {
+    if (process.platform === 'darwin' && quittingImageLaunch) quittingImageLaunch.requested = true
   })
   for (const path of packagePathsFromArgv(process.argv, process.cwd())) packageFiles.receive(path)
   browserImports.receiveArgv(process.argv)
@@ -405,15 +434,7 @@ async function startDesktop(): Promise<void> {
     !preservedStartupOptions &&
     (await applyPreparedWindowsUpdate({
       current: app.getVersion(),
-      enabled: async () => Boolean((await loadWindowsDownloadPreference(profilePath))?.enabled),
-      checkOccupancy: (signal) =>
-        inspectInstallationAvailability(
-          {
-            installationRoot: installationRootForEntry(initialBackendPaths.entry),
-            allowedProcessIds: allowedInstallationProcessIds
-          },
-          signal
-        )
+      enabled: async () => Boolean((await loadWindowsDownloadPreference(profilePath))?.enabled)
     }))
   ) {
     app.exit(0)
@@ -457,7 +478,6 @@ async function startDesktop(): Promise<void> {
   app.on('before-quit', holdStartupQuit)
   let showMainWindow: (() => BrowserWindow) | undefined = undefined
   let secondInstancePending = false
-  let quittingImageLaunch: { requested: boolean; args: Set<string> } | undefined
   app.on('second-instance', (_event, argv, cwd) => {
     if (quittingImageLaunch) {
       quittingImageLaunch.requested = true
@@ -666,8 +686,11 @@ async function startDesktop(): Promise<void> {
     openConnectMobileWindow
   } = await import('./windows')
   const { applyInterfaceScaleShortcut, installWindowShortcuts } = await import('./window-shortcuts')
-  const { registerWindowZoomIpcHandler, registerWindowCloseIpcHandler } =
-    await import('./window-ipc')
+  const {
+    registerWindowZoomIpcHandler,
+    registerWindowCloseIpcHandler,
+    registerMicrophoneIpcHandlers
+  } = await import('./window-ipc')
   const { registerWindowsTitleBarIpc } = await import('./windows-titlebar')
   const { registerWindowFindIpcHandlers } = await import('./window-find-ipc')
   const { createAppIconController, buildAppIconPreviews } = await import('./app-icon')
@@ -712,6 +735,7 @@ async function startDesktop(): Promise<void> {
   if (menu) Menu.setApplicationMenu(menu)
   electronApp.setAppUserModelId(APP_USER_MODEL_ID)
   installWindowShortcuts(app, undefined, isMainWindow)
+  registerMicrophoneIpcHandlers()
   registerWindowZoomIpcHandler()
   registerWindowsTitleBarIpc({ isMainWindow })
   registerWindowCloseIpcHandler()
@@ -866,6 +890,7 @@ async function startDesktop(): Promise<void> {
     'sessions:list',
     'sessions:load-all',
     'sessions:load-one',
+    'sessions:load-history-page',
     'sessions:list-runtime-terminal-failures',
     'projects:list',
     'projects:list-deletion-cleanup',
@@ -1709,16 +1734,7 @@ async function startDesktop(): Promise<void> {
     client: () => client!,
     currentVersion: app.getVersion(),
     allowedProcessIds: allowedInstallationProcessIds,
-    ...(process.platform === 'win32'
-      ? {
-          ownedRuntimeProcessIds: async (runtime, signal): Promise<number[]> => {
-            const pids = await runtime.invokeHost('desktop:update-owned-processes', [], signal)
-            if (!Array.isArray(pids) || pids.some((pid) => !Number.isSafeInteger(pid) || pid <= 0))
-              throw new Error('The service returned invalid process ownership evidence.')
-            return pids as number[]
-          }
-        }
-      : {}),
+    installerHandlesOccupancy: process.platform === 'win32',
     preparedDebGate: () => preparedMacInstallation?.debGate,
     verifyInstallerReady: async () => {
       const gate = preparedMacInstallation?.debGate
@@ -1918,7 +1934,22 @@ async function startDesktop(): Promise<void> {
         : linuxDownloads?.then((policy) => policy?.preference)
   const macBundle = dirname(dirname(dirname(process.execPath)))
   const macCache = join(app.getPath('home'), 'Library', 'Caches')
+  const macSparkle =
+    desktopStable && process.platform === 'darwin' && !usesSupervisedInstall('darwin', 'update.zip')
+      ? (await import('./update/mac-sparkle')).loadMacSparkle(
+          process.resourcesPath,
+          macCache,
+          allowedInstallationProcessIds,
+          netFetchStandard,
+          app.getVersion()
+        )
+      : undefined
   const update = createUpdateStrategy(process.platform, {
+    macSparkle,
+    retryInstaller:
+      desktopStable && process.platform === 'win32'
+        ? await readWindowsInstallerRetry(app.getVersion())
+        : undefined,
     downloadPreference: backgroundDownloads,
     translate,
     getStartupOptions: () => client!.runtimeInfo().startupOptions,
@@ -1935,7 +1966,19 @@ async function startDesktop(): Promise<void> {
     },
     ...(['darwin', 'linux', 'win32'].includes(process.platform)
       ? {
-          executeInstall: async (status, options) => {
+          executeInstall: async (status, options, windowsOperationId) => {
+            if (process.platform === 'win32') {
+              if (
+                desktopStable &&
+                (windowsOperationId || status.retryInstallation) &&
+                (await launchRequestedWindowsUpdate(status, windowsOperationId))
+              ) {
+                setImmediate(() => app.quit())
+                return
+              }
+              if (status.retryInstallation) throw new Error('Cannot hand off the cached installer.')
+              await claimWindowsDesktopVersion(status)
+            }
             const operationId = status.recovery?.operationId
             if (isLegacyInstall(status)) return 'legacy' as const
             if (!preparedMacInstallation || !operationId)
@@ -1976,7 +2019,7 @@ async function startDesktop(): Promise<void> {
           canDownload: async (bytes) => {
             if (linuxDownloads) return (await linuxDownloads)?.canDownload(bytes) ?? false
             return process.platform === 'darwin'
-              ? canDownloadMacUpdate(macBundle, macCache, bytes)
+              ? canDownloadMacUpdate(macBundle, macCache, macSparkle?.artifact?.zipSize ?? bytes)
               : process.env.LOCALAPPDATA
                 ? canDownloadWindowsUpdate(bytes, process.env.LOCALAPPDATA)
                 : false
@@ -2078,10 +2121,26 @@ async function startDesktop(): Promise<void> {
     hasActiveReviewerWork: () => work?.reviewerActive ?? false,
     getActiveSettingsInstallId: () => work?.settingsInstallId,
     holdPendingLaunchOnQuit: () => {
-      if (process.platform !== 'linux' || !process.env.APPIMAGE || quittingImageLaunch) return
-      const offer = update.getStatus()
-      if (offer.automaticDownloads && offer.state === 'ready' && !offer.recovery)
-        quittingImageLaunch = { requested: false, args: new Set() }
+      if (quittingImageLaunch || (process.platform === 'win32' && !desktopStable)) return
+      const appImage = process.env.APPIMAGE
+      const relaunch = planUpdateQuitRelaunch(update.getStatus(), {
+        platform: process.platform,
+        sparkle: macSparkle,
+        relaunch: (args) => app.relaunch({ args: [...credentialArgs, ...args] }),
+        forwardAppImage: appImage
+          ? (args) =>
+              forwardLinuxAppImageLaunch(
+                appImage,
+                [
+                  ...credentialArgs,
+                  ...(process.argv.includes('--no-sandbox') ? ['--no-sandbox'] : [])
+                ],
+                args,
+                installedLinuxImage
+              )
+          : undefined
+      })
+      if (relaunch) quittingImageLaunch = { requested: false, args: new Set(), relaunch }
     },
     resumePendingLaunchAfterCancelledQuit: () => {
       const deferred = quittingImageLaunch
@@ -2192,16 +2251,16 @@ async function startDesktop(): Promise<void> {
       relay?.uninstall()
     },
     forwardPendingLaunchOnExit: () => {
-      if (quittingImageLaunch?.requested && process.env.APPIMAGE) {
-        forwardLinuxAppImageLaunch(
-          process.env.APPIMAGE,
-          [...credentialArgs, ...(process.argv.includes('--no-sandbox') ? ['--no-sandbox'] : [])],
-          [...quittingImageLaunch.args],
-          installedLinuxImage
-        )
-      }
+      if (!quittingImageLaunch?.requested) return
+      if (
+        process.platform === 'win32' &&
+        (plannedRelaunch || updateCommitted || currentApplicationShutdownTrigger() !== 'quit')
+      )
+        return
+      quittingImageLaunch.relaunch([...quittingImageLaunch.args])
     },
     beforeExit: async (cleanOrdinaryQuit) => {
+      if (macSparkle && update.getStatus().state === 'downloading') await update.cancel()
       const { completeMacInstallationHandoff } = await import('./mac-installation')
       completeMacInstallationHandoff()
       if (
@@ -2234,14 +2293,19 @@ async function startDesktop(): Promise<void> {
         !updateCommitted &&
         !work?.preserveService
       ) {
-        const stage = await planMacUpdateOnQuit(update, nativeUpdater, macBundle, macCache, () =>
-          inspectInstallationAvailability(
-            {
+        const patch = macSparkle?.isReady(update.getStatus().latest)
+        const stage = await planMacUpdateOnQuit(
+          update,
+          nativeUpdater,
+          macBundle,
+          macCache,
+          () =>
+            inspectInstallationAvailability({
               installationRoot: installationRootForEntry(backendPaths.entry),
-              allowedProcessIds: allowedInstallationProcessIds
-            },
-            AbortSignal.timeout(10_000)
-          )
+              allowedProcessIds: allowedInstallationProcessIds,
+              requireIdle: true
+            }),
+          macSparkle
         )
         if (stage) {
           const targetVersion = update.getStatus().latest
@@ -2250,7 +2314,10 @@ async function startDesktop(): Promise<void> {
             timeoutMs: MAC_NATIVE_PREPARATION_TIMEOUT_MS + MAC_HANDOFF_ACK_TIMEOUT_MS,
             run: async () => {
               await stage()
-              if (!(await macQuitHandoff('watch', app.getVersion(), [macCache, targetVersion])))
+              if (
+                !patch &&
+                !(await macQuitHandoff('watch', app.getVersion(), [macCache, targetVersion]))
+              )
                 bootstrapLog.warn('macOS update handoff observer unavailable')
             }
           }
@@ -2327,7 +2394,54 @@ async function startDesktop(): Promise<void> {
   cleanupStartupClient = undefined
   diagnostics.operation.complete()
 }
-void startDesktop().catch(async (error: unknown) => {
+
+const CLI_INSTALL_MODE = '--install-cli'
+const CLI_UNINSTALL_MODE = '--uninstall-cli'
+
+const runCliInstallerMode = async (
+  mode: typeof CLI_INSTALL_MODE | typeof CLI_UNINSTALL_MODE
+): Promise<void> => {
+  const configRoot = resolveBootstrapConfigRoot(app.getPath('home'), app.isPackaged)
+  const profilePath = resolveElectronProfile({
+    appData: app.getPath('appData'),
+    configRoot,
+    packaged: app.isPackaged
+  })
+  app.setPath('userData', profilePath)
+  app.setPath('sessionData', profilePath)
+  await app.whenReady()
+  const backendPaths = desktopBackendPaths({
+    applicationPath: app.getAppPath(),
+    resourcesPath: process.resourcesPath,
+    packaged: app.isPackaged
+  })
+  const environment = {
+    platform: process.platform,
+    appExecPath: process.execPath,
+    nodeExecPath: backendPaths.command,
+    cliEntryPath: app.isPackaged
+      ? join(process.resourcesPath, 'backend', 'cli.mjs')
+      : join(app.getAppPath(), 'cli', 'index.mjs'),
+    appImagePath: process.env.APPIMAGE,
+    packaged: app.isPackaged,
+    homeDir: app.getPath('home'),
+    userDataDir: profilePath,
+    pathVar: process.env.PATH ?? ''
+  }
+  const status =
+    mode === CLI_INSTALL_MODE
+      ? await installCliLauncher(environment)
+      : await uninstallCliLauncher(environment)
+  process.stdout.write(`${JSON.stringify(status)}\n`)
+  app.exit(0)
+}
+
+const installerMode = process.argv.find((arg) =>
+  [CLI_INSTALL_MODE, CLI_UNINSTALL_MODE].includes(arg)
+) as typeof CLI_INSTALL_MODE | typeof CLI_UNINSTALL_MODE | undefined
+
+const startup = installerMode ? runCliInstallerMode(installerMode) : startDesktop()
+void startup.catch(async (error: unknown) => {
   browserImports.failPending()
   const failureFields = {
     ...diagnosticErrorFields(error),
@@ -2349,6 +2463,11 @@ void startDesktop().catch(async (error: unknown) => {
         ? error.message
         : String(error)
   // Failed identity preflight must not yield to Chromium's profile/key initialization.
+  if (installerMode) {
+    process.stderr.write(`${message}\n`)
+    app.exit(1)
+    return
+  }
   if (!app.isReady()) {
     // This path must not await: preserve the diagnostic before the immediate process exit.
     writeFatalLogSync('desktop-bootstrap', 'desktop startup failed', failureFields)

@@ -3,12 +3,10 @@ import { resolve } from './paths'
 import { pathToFileURL } from 'node:url'
 
 const { refineTable } = await import(
-  pathToFileURL(
-    resolve(process.env.PDF_SURVEY_REFINE_MODULE ?? 'resources/literature-pdf-table-refine.mjs')
-  ).href
+  pathToFileURL(resolve(process.env.PDF_SURVEY_REFINE_MODULE ?? 'resources/table/refine.mjs')).href
 )
 const { recoverRuledSurveyRecordGrid } = await import(
-  pathToFileURL(resolve('resources/literature-pdf-survey-record-grid.mjs')).href
+  pathToFileURL(resolve('resources/table/grids/survey-record-grid.mjs')).href
 )
 
 const fixture = (five = false): ReturnType<typeof JSON.parse> => {

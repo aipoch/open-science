@@ -2,9 +2,7 @@ import { expect, it } from 'vitest'
 import { resolve } from './paths'
 import { pathToFileURL } from 'node:url'
 import { readPdfFixture } from './read-fixture'
-const { refineTable } = await import(
-  pathToFileURL(resolve('resources/literature-pdf-table-refine.mjs')).href
-)
+const { refineTable } = await import(pathToFileURL(resolve('resources/table/refine.mjs')).href)
 const fixture = (): ReturnType<typeof readPdfFixture> =>
   readPdfFixture(resolve('test/fixtures/source-grids/repeated-qualified-sample-heading.jsonl'))
 it('keeps repeated qualifiers and sample sizes with their centered cohort labels inside a native table frame', () => {

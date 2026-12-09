@@ -1,12 +1,12 @@
 import { mediaCapabilities, nativeMedia, requestBody, type InputCapabilities } from './media'
 import { ChatCompletionsError, dataEvents } from './chat-completions'
 import {
-  normalizeProviderError,
-  type SummarizeProviderError,
-  normalizeUpstreamError,
+  classifyStandardProviderError,
+  isProviderResponseTimeout,
   responseErrorDiagnostics,
+  type ProviderErrorOptions,
   type UpstreamErrorDiagnostics
-} from './errors/normalize-upstream-error'
+} from './errors/adapter-error'
 import { frozen, json } from './session-state'
 import type {
   AgentModel,
@@ -17,14 +17,15 @@ import type {
   ToolCall
 } from './session-types'
 
-export type MessagesModelOptions = {
+export type MessagesModelOptions = ProviderErrorOptions & {
   endpoint: string
   model: string
   id?: string
   apiKey(signal: AbortSignal): string | Promise<string>
   fetch?: typeof globalThis.fetch
-  summarizeProviderError?: SummarizeProviderError
   anthropicVersion?: string
+  /** Provider-approved prompt caching on this route. Mutually exclusive with parameters.cache_control. */
+  promptCachePlacement?: 'top-level' | 'last-eligible-block'
   parameters?: Readonly<Record<string, Json>>
   maxResponseBytes?: number
   /** Serialized request limit; defaults to 32 MiB. Not a media-token budget. */
@@ -71,7 +72,7 @@ function messagesOf(
   request: ModelRequest,
   adapterId: string,
   capabilities: AgentModel['capabilities']
-): unknown[] {
+): { role: string; content: unknown[] }[] {
   const calls = new Map<string, string>()
   const result: { role: string; content: unknown[] }[] = []
   for (const message of request.messages) {
@@ -109,6 +110,30 @@ function messagesOf(
   }
   return result
 }
+// Only touch outer wire blocks. Opaque replay blocks can still belong to a frozen checkpoint.
+function markLastCacheableBlock(messages: ReturnType<typeof messagesOf>): void {
+  for (let m = messages.length - 1; m >= 0; m--) {
+    const content = messages[m].content
+    for (let i = content.length - 1; i >= 0; i--) {
+      const block = content[i]
+      if (!block || typeof block !== 'object' || !('type' in block)) continue
+      if (
+        (block.type === 'text' &&
+          'text' in block &&
+          typeof block.text === 'string' &&
+          block.text.length > 0) ||
+        block.type === 'tool_result' ||
+        block.type === 'tool_use' ||
+        block.type === 'image' ||
+        block.type === 'document'
+      ) {
+        content[i] = { ...block, cache_control: { type: 'ephemeral' } }
+        return
+      }
+    }
+  }
+}
+
 export function createMessagesModel(input: MessagesModelOptions): AgentModel {
   const endpoint = new URL(input.endpoint)
   if (
@@ -128,10 +153,14 @@ export function createMessagesModel(input: MessagesModelOptions): AgentModel {
   const id = input.id ?? `messages:${endpoint.href}:${input.model}`,
     transport = input.fetch ?? globalThis.fetch,
     parameters = frozen(input.parameters ?? {})
+  const placement = input.promptCachePlacement
+  if (placement !== undefined && 'cache_control' in parameters)
+    throw new Error('Conflicting Messages cache controls')
   json(parameters)
   for (const key of ['model', 'tools', 'tool_choice', 'stream', 'messages', 'system', 'max_tokens'])
     if (key in parameters) throw new Error('Reserved messages parameter')
   const limit = input.maxResponseBytes ?? 16 * 1024 * 1024
+  const classifyProviderError = input.classifyProviderError ?? classifyStandardProviderError
   if (!Number.isSafeInteger(limit) || limit < 1) throw new Error('Invalid response limit')
   const requestLimit = input.maxRequestBytes ?? 32 * 1024 * 1024
   if (!Number.isSafeInteger(requestLimit) || requestLimit < 1)
@@ -143,9 +172,11 @@ export function createMessagesModel(input: MessagesModelOptions): AgentModel {
     async *stream(request, signal) {
       signal.throwIfAborted()
       const messages = messagesOf(request, id, capabilities)
+      if (placement === 'last-eligible-block') markLastCacheableBlock(messages)
       const body = requestBody(
         {
           ...parameters,
+          ...(placement === 'top-level' && { cache_control: { type: 'ephemeral' } }),
           model: input.model,
           system: request.instructions,
           messages,
@@ -180,17 +211,20 @@ export function createMessagesModel(input: MessagesModelOptions): AgentModel {
           },
           body
         })
-      } catch {
+      } catch (error) {
         signal.throwIfAborted()
-        throw new MessagesError('network')
+        throw new MessagesError(
+          'network',
+          undefined,
+          isProviderResponseTimeout(error) ? { reason: 'request_timeout' } : {}
+        )
       }
       if (
         !response.ok ||
         !response.headers.get('content-type')?.toLowerCase().includes('text/event-stream')
       ) {
-        const diagnostics = await normalizeUpstreamError(
-          response,
-          signal,
+        const diagnostics = await classifyProviderError(
+          { kind: 'http', response, signal },
           input.summarizeProviderError
         )
         throw new MessagesError(response.ok ? 'protocol' : 'http', response.status, {
@@ -310,15 +344,18 @@ export function createMessagesModel(input: MessagesModelOptions): AgentModel {
           }
           if (type === 'message_delta') {
             const delta = object(event.delta)
+            if (delta.stop_reason === 'refusal') {
+              phase = 'provider'
+              throw new MessagesError('protocol', response.status, { reason: 'content_filtered' })
+            }
             if (typeof delta.stop_reason === 'string') stop = delta.stop_reason
             if (event.usage) updateUsage(event.usage)
             continue
           }
           if (type === 'message_stop') break
           if (type === 'error') {
-            const diagnostics = normalizeProviderError(
-              event,
-              undefined,
+            const diagnostics = await classifyProviderError(
+              { kind: 'event', error: event },
               input.summarizeProviderError
             )
             throw new MessagesError('protocol', response.status, diagnostics)
@@ -355,6 +392,7 @@ export function createMessagesModel(input: MessagesModelOptions): AgentModel {
         if (error instanceof ChatCompletionsError)
           throw new MessagesError(error.code, error.status, {
             ...responseErrorDiagnostics(response),
+            reason: error.diagnostics?.reason,
             phase: error.diagnostics?.phase ?? phase
           })
         throw new MessagesError('protocol', undefined, {

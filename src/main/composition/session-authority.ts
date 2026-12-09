@@ -186,13 +186,18 @@ export async function composeSessionAuthority({
   const notebookInputRegistry = new NotebookInputRegistry({
     storageRoot: resolveDataRoot(),
     inputAuthority: immutableInputAuthority,
-    resolveArtifactVersionIdentity: async (projectId, versionId) => {
+    resolveVersionIdentity: async (projectId, versionId) => {
       const [artifact] = await projectFilesRepository.readHostArtifactCatalog({
         projectId,
         versionId,
         finalizedArtifactsOnly: true
       })
-      return artifact?.source === 'artifact' ? { sourceFileId: artifact.sourceFileId } : undefined
+      return artifact
+        ? {
+            sourceFileId: artifact.sourceFileId,
+            sourceKind: artifact.source === 'upload' ? 'upload-version' : 'artifact-version'
+          }
+        : undefined
     }
   })
   const isComputeJobOwnerLive = async ({

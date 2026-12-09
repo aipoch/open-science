@@ -50,7 +50,7 @@ const model = z.object({
     ])
     .optional()
 })
-const snapshot = z.object({ fetchedAt: count, models: z.array(model).min(1).max(2000) })
+const snapshot = z.object({ fetchedAt: count, models: z.array(model).max(2000) })
 const status = z.object({
   attemptedAt: count,
   ok: z.boolean(),
@@ -73,8 +73,13 @@ const status = z.object({
     ])
     .optional()
 })
-export const decodeModelCatalog = (value: unknown): CatalogSnapshot | undefined =>
-  snapshot.safeParse(value).data
+export const decodeModelCatalog = (
+  value: unknown,
+  allowEmpty = false
+): CatalogSnapshot | undefined => {
+  const catalog = snapshot.safeParse(value).data
+  return catalog && (allowEmpty || catalog.models.length > 0) ? catalog : undefined
+}
 export const decodeModelCatalogStatus = (value: unknown): CatalogStatus | undefined =>
   status.safeParse(value).data
 export const decodeCatalogParameters = (value: unknown): Record<string, string> | undefined =>

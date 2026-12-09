@@ -90,7 +90,10 @@
     "src/main/literature/synthesis-sources.test.ts",
     "src/main/literature/synthesis-sharing.test.ts",
     "scripts/literature-synthesis-ablation.mjs",
-    "scripts/literature-synthesis-ablation.test.ts"
+    "scripts/literature-synthesis-ablation.test.ts",
+    "src/main/literature/pdf-structure/staging.ts",
+    "src/main/literature/source-search.ts",
+    "src/main/literature/source-search.test.ts"
   ],
   "interfacePaths": [
     "src/main/literature/command-owner.ts",
@@ -124,7 +127,8 @@
     "src/main/literature/overview-batch.ts",
     "src/main/literature/synthesis.ts",
     "src/main/literature/synthesis-sources.ts",
-    "src/main/literature/synthesis-store.ts"
+    "src/main/literature/synthesis-store.ts",
+    "src/main/literature/source-search.ts"
   ],
   "consumerModules": [],
   "testFiles": {
@@ -172,7 +176,8 @@
       "src/main/literature/synthesis.test.ts",
       "src/main/literature/synthesis-sources.test.ts",
       "src/main/literature/synthesis-sharing.test.ts",
-      "scripts/literature-synthesis-ablation.test.ts"
+      "scripts/literature-synthesis-ablation.test.ts",
+      "src/main/literature/source-search.test.ts"
     ],
     "contract": [
       "src/main/acp/auto-operation-inventory.test.ts",
@@ -488,7 +493,11 @@
       "src/renderer/web/bootstrap.test.ts"
     ]
   },
-  "capabilityOverlays": ["e2e_regressions", "e2e_delegation", "windows_sensitive"],
+  "capabilityOverlays": [
+    "e2e_regressions",
+    "e2e_delegation",
+    "windows_sensitive"
+  ],
   "fallbackCapability": "main_runtime",
   "fullTestReason": "Supplementary attachment downloads add a command owner and transfer lifecycle beyond the reviewed literature host boundary; require full CI validation until the expanded sources and runtime contracts are reviewed."
 }

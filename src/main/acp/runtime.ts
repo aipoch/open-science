@@ -1,5 +1,7 @@
+import { usesUploadReferences } from '../../shared/uploads'
 import { assertTaskRunTracingReady } from './task-run-tracing'
 import type { NetworkApprovalRecordStatus } from '../../shared/sandbox-network-approval'
+import { withTaskPromptOwner } from '../../shared/task-continuation'
 import {
   registerResourceObservation,
   recordResourceEvent,
@@ -88,6 +90,7 @@ import type {
 import type { AcpConnectionTransitionOwner } from './connection-transition-owner'
 import type { AcpContextCompactionWorkflow } from './context-compaction-workflow'
 import type { AcpElicitationOwner } from './elicitation-owner'
+import type { TaskQuestionOwnerResponse } from './question-continuation-workflow'
 import type { AcpGenerationActivityOwner } from './generation-activity-owner'
 import type { AcpHandoffContinuityOwner } from './handoff-continuity-owner'
 import { buildLiteratureReferencePrompt } from './literature-reference-prompt'
@@ -106,6 +109,7 @@ import type { AcpPromptContentOwner } from './prompt-content-owner'
 import type { AcpPromptTurnWorkflow } from './prompt-turn-workflow'
 import type { AcpProviderPromptExecutor } from './provider-prompt-executor'
 import type { AcpProviderSessionCreator } from './provider-session-creator'
+import type { DelegateSessionContext } from './delegate-session-context'
 import type {
   AcpProviderSessionResumer,
   AcpSessionWriterTransfer
@@ -349,22 +353,69 @@ class AcpRuntime {
     this.permissionWaitOwner = session.permissionWaitOwner
     const continuations = composeAcpRuntimeContinuations(options, base, session, {
       schedule: (sessionId) => this.schedulePendingAppContinuation(sessionId),
-      sendPermission: (request, permission, onProviderDispatched) =>
-        this.sendDurableAppContinuation(request, {
-          permissionContinuation: permission,
-          onProviderDispatched
-        })
+      sendPermission: (request, permission, onProviderDispatched) => {
+        if (!permission.taskResponse) {
+          return this.sendDurableAppContinuation(request, {
+            permissionContinuation: permission,
+            onProviderDispatched
+          })
+        }
+        if (!options.trackTaskContinuation)
+          throw new Error('Task continuation tracking is unavailable.')
+        return options.trackTaskContinuation(
+          {
+            kind: 'permission',
+            projectId: permission.projectId,
+            sessionId: permission.sessionId,
+            attemptId: permission.requestId,
+            originalPromptMessageId: permission.promptMessageId,
+            promptMessageId: permission.promptMessageId
+          },
+          (onTrackedDispatch, taskRunId) =>
+            this.sendDurableAppContinuation(withTaskPromptOwner(request, taskRunId), {
+              permissionContinuation: permission,
+              promptAttemptId: permission.requestId,
+              onProviderDispatched: () => {
+                onTrackedDispatch()
+                onProviderDispatched()
+              }
+            })
+        )
+      }
     })
     this.permissionContinuations = continuations.permissions
     this.questionContinuations = continuations.questions
     const planContinuations = composeAcpRuntimePlanContinuations(options, session, {
       scheduleContinuation: (sessionId) => this.schedulePendingAppContinuation(sessionId),
-      send: (request, delivery, onProviderDispatched) =>
-        this.sendDurableAppContinuation(request, {
-          promptAttemptId: delivery?.commandId,
-          planDelivery: delivery,
-          onProviderDispatched
-        }),
+      send: (request, delivery, onProviderDispatched) => {
+        const send = (
+          onTrackedDispatch?: () => void,
+          taskRunId?: string
+        ): Promise<PromptResponse> =>
+          this.sendDurableAppContinuation(withTaskPromptOwner(request, taskRunId), {
+            promptAttemptId: delivery?.commandId,
+            planDelivery: delivery,
+            onProviderDispatched: () => {
+              onTrackedDispatch?.()
+              onProviderDispatched()
+            }
+          })
+        const promptMessageId = request.provenanceContext?.promptMessageId
+        if (!delivery?.externalOriginPromptId || !promptMessageId || !options.trackTaskContinuation)
+          return send()
+        return options.trackTaskContinuation(
+          {
+            kind: 'plan',
+            projectId: delivery.projectId,
+            sessionId: request.sessionId,
+            attemptId: delivery.commandId,
+            promptMessageId,
+            originalPromptMessageId: delivery.externalOriginPromptId,
+            originalRunId: delivery.externalOriginRunId
+          },
+          send
+        )
+      },
       projection: (projectId, sessionId) =>
         this.sessionPlanWorkflow.projection(projectId, sessionId)
     })
@@ -466,7 +517,10 @@ class AcpRuntime {
         )
         return artifactPublicationContinuationText(files, tool)
       },
-      onPromptEnded: (sessionId, turnToken) => this.nativeFollowUp.releaseTurn(sessionId, turnToken)
+      onPromptEnded: (sessionId, turnToken) =>
+        this.nativeFollowUp.releaseTurn(sessionId, turnToken),
+      acceptBuiltInSteeringReceipt: (sessionId, notification) =>
+        this.nativeFollowUp.acceptBuiltInReceipt(sessionId, notification)
     })
     this.contextCompactionWorkflow = prompt.contextCompactionWorkflow
     this.promptTurnWorkflow = prompt.promptTurnWorkflow
@@ -491,11 +545,11 @@ class AcpRuntime {
           : undefined
       },
       sessionCwd: (sessionId) => this.sessionRegistry.lookup(sessionId)?.aggregate.snapshot().cwd,
-      prepareFollowUp: (request) => this.prepareNativeFollowUpContent(request),
+      prepareFollowUp: (request, signal) => this.prepareNativeFollowUpContent(request, signal),
       ...(this.options.notebook?.prepareTurnInputs
         ? { prepareTurnInputs: this.options.notebook.prepareTurnInputs }
         : {}),
-      publishUserMessage: ({ sessionId, messageId, text, uploads, parts }) => {
+      publishUserMessage: ({ sessionId, messageId, text, steeringOrigin, uploads, parts }) => {
         // Native injection clarifies the currently running dispatch. It never mints another
         // Notebook grant, including when its original intent has already been refused.
         const intent = base.sessionCapabilities.notebookExecutionIntentFor(sessionId)
@@ -512,6 +566,13 @@ class AcpRuntime {
           messageId,
           role: 'user',
           text,
+          ...(steeringOrigin
+            ? {
+                steering: true as const,
+                promptMessageId: steeringOrigin.promptMessageId,
+                promptExecutionId: steeringOrigin.executionId
+              }
+            : {}),
           ...(uploads && uploads.length > 0 ? { uploads: [...uploads] } : {}),
           ...(parts && parts.length > 0 ? { parts: [...parts] } : {})
         })
@@ -664,6 +725,12 @@ class AcpRuntime {
     return this.publication.getState()
   }
 
+  pendingNotebookReviews(
+    sessionId: string
+  ): ReturnType<AcpPermissionContext['pendingNotebookReviews']> {
+    return this.permissionContext.pendingNotebookReviews(sessionId)
+  }
+
   captureBackend(): AcpBackendGenerationView {
     return this.backend
   }
@@ -718,8 +785,11 @@ class AcpRuntime {
     return this.sessionPlanWorkflow.discardUnavailable(input)
   }
 
-  async respondSessionPlan(input: PlanResponseCommand): Promise<PlanResponseResult> {
-    const result = await this.sessionPlanWorkflow.respond(input)
+  async respondSessionPlan(
+    input: PlanResponseCommand,
+    isAuthorizationCurrent?: () => boolean
+  ): Promise<PlanResponseResult> {
+    const result = await this.sessionPlanWorkflow.respond(input, isAuthorizationCurrent)
     if (result.deliveryCommandId) this.planContinuations.schedule(input.projectId, input.sessionId)
     const response = { ...result }
     Reflect.deleteProperty(response, 'deliveryCommandId')
@@ -928,9 +998,12 @@ class AcpRuntime {
   // Creates a protocol session, injects artifact tooling, and uses the returned id as the app session id.
   async createSession(
     request: AcpCreateSessionRequest = {},
-    beforePublish?: () => void
+    beforePublish?: () => void,
+    delegate?: DelegateSessionContext
   ): Promise<AcpCreateSessionResponse> {
-    return this.withOperationLease(() => this.providerSessionCreator.create(request, beforePublish))
+    return this.withOperationLease(() =>
+      this.providerSessionCreator.create(request, beforePublish, delegate)
+    )
   }
 
   async assertAttachedTracingReady(sessionId: string): Promise<void> {
@@ -1156,6 +1229,10 @@ class AcpRuntime {
   // A session keeps its original framework while a different active backend is prepared elsewhere.
   getSessionFramework(sessionId: string): AgentFrameworkId | undefined {
     return this.sessionRegistry.lookup(sessionId)?.aggregate.snapshot().frameworkId
+  }
+
+  clearFreshMainContext(sessionId: string): void {
+    this.sessionRegistry.lookup(sessionId)?.aggregate.clearFreshMainContext()
   }
 
   // Invokes the framework's own context compaction command on the attached agent session. The
@@ -1551,6 +1628,15 @@ class AcpRuntime {
   }
 
   // Side-band follow-up into the live prompt. Does not open a second prompt interaction.
+  captureBuiltInSteeringTurn(sessionId: string): (() => boolean) | undefined {
+    if (this.framework.id !== 'open-science-agent') return undefined
+    const live = this.sessionInteractions.current(sessionId)
+    return () =>
+      live?.kind === 'prompt' &&
+      !live.signal.aborted &&
+      this.sessionInteractions.current(sessionId) === live
+  }
+
   async steerFollowUp(
     request: AcpSteerFollowUpRequest,
     isCurrent: () => boolean = () => true
@@ -1569,7 +1655,8 @@ class AcpRuntime {
   }
 
   private async prepareNativeFollowUpContent(
-    request: AcpSteerFollowUpRequest
+    request: AcpSteerFollowUpRequest,
+    signal: AbortSignal
   ): Promise<NativeFollowUpPreparedContent> {
     const referencedSessions = sanitizeSessionReferences(request.parts)
     this.sessionInteractions.authorizeSessionReferences(
@@ -1609,6 +1696,7 @@ class AcpRuntime {
         : {})
     })
     const supportsImageInput = this.backendGeneration.current.context.supportsImageInput
+    const nativeCurrentUploadImages = usesUploadReferences(this.framework.id) && supportsImageInput
     const imageCompatibility = this.options.imageInputCompatibility
     const prepared = await this.promptContent.prepare({
       appSessionId: request.sessionId,
@@ -1621,6 +1709,10 @@ class AcpRuntime {
       ]
         .filter((segment): segment is string => Boolean(segment))
         .join('\n\n'),
+      uploadReferencesOnly: usesUploadReferences(this.framework.id),
+      ...(nativeCurrentUploadImages && request.attachments?.length
+        ? { nativeCurrentUploadImages, reserveNativeUploadImageBudget: signal }
+        : {}),
       historyImages: [],
       historyUploads: [],
       currentUploads: request.attachments ?? [],
@@ -1632,6 +1724,7 @@ class AcpRuntime {
     })
     return finalizeNativeFollowUpPreparedContent({
       content: prepared.content,
+      ...(prepared.uploadReferences ? { uploadReferences: prepared.uploadReferences } : {}),
       ...(prepared.turnInputs ? { turnInputs: prepared.turnInputs } : {}),
       projectId: this.liveSessionProjectId(request.sessionId) ?? '',
       sessionId: request.sessionId,
@@ -1643,7 +1736,8 @@ class AcpRuntime {
       historyImageCount: prepared.historyImageCount,
       ...(livePrompt?.kind === 'prompt' ? { signal: livePrompt.signal } : {}),
       ...(imageCompatibility ? { imageCompatibility } : {}),
-      close: prepared.close
+      close: prepared.close,
+      ...(prepared.commitImageBudget ? { commitImageBudget: prepared.commitImageBudget } : {})
     })
   }
 
@@ -1981,6 +2075,86 @@ class AcpRuntime {
     }
   }
 
+  getTaskPermissions(
+    sessionId: string,
+    promptMessageId: string
+  ): ReturnType<AcpPermissionContext['getTaskPermissions']> {
+    const scope = this.sessionInteractions.current(sessionId)
+    if (
+      scope?.kind !== 'prompt' ||
+      scope.promptMessageId !== promptMessageId ||
+      this.sessionInteractions.isCancellationAccepted(scope)
+    )
+      return []
+    const messageBranchId = scope.provenanceContext?.messageBranchId
+    return this.permissionContext.getTaskPermissions(
+      sessionId,
+      promptMessageId,
+      messageBranchId
+        ? { projectId: this.sessionEnvironment.projectId(sessionId), messageBranchId }
+        : undefined
+    )
+  }
+
+  respondTaskPermission(
+    sessionId: string,
+    promptMessageId: string,
+    requestId: string,
+    optionId: string,
+    decision: import('./permission-broker').TaskPermissionDecision
+  ): Promise<boolean> {
+    const scope = this.sessionInteractions.current(sessionId)
+    if (
+      scope?.kind !== 'prompt' ||
+      scope.promptMessageId !== promptMessageId ||
+      this.sessionInteractions.isCancellationAccepted(scope)
+    )
+      return Promise.resolve(false)
+    const messageBranchId = scope.provenanceContext?.messageBranchId
+    return this.permissionContext.respondTaskPermission(
+      sessionId,
+      promptMessageId,
+      requestId,
+      optionId,
+      {
+        ...decision,
+        assertCurrent: () => {
+          if (
+            this.sessionInteractions.current(sessionId) !== scope ||
+            scope.provenanceContext?.messageBranchId !== messageBranchId ||
+            this.sessionInteractions.isCancellationAccepted(scope)
+          )
+            throw new Error('The original prompt is no longer awaiting a decision.')
+          decision.assertCurrent()
+        }
+      },
+      messageBranchId
+        ? { projectId: this.sessionEnvironment.projectId(sessionId), messageBranchId }
+        : undefined
+    )
+  }
+
+  async restoreTaskPermission(
+    {
+      projectId,
+      sessionId,
+      requestId,
+      optionId
+    }: { projectId: string; sessionId: string; requestId: string; optionId: string },
+    decision: import('./permission-continuation-workflow').TaskRestoredPermissionDecision
+  ): Promise<boolean> {
+    if (
+      this.sessionInteractions.current(sessionId) ||
+      this.permissionContext.getPendingRequests().some((request) => request.sessionId === sessionId)
+    )
+      return false
+    await this.permissionContinuations.respond(
+      { requestId, optionId, restored: { projectId, sessionId } },
+      decision
+    )
+    return true
+  }
+
   // Resolves or cancels one pending permission request from the renderer.
   async respondToPermission(response: AcpPermissionResponse): Promise<AcpStateSnapshot> {
     const permissionRequest = this.permissionContext
@@ -2076,6 +2250,22 @@ class AcpRuntime {
     continuePrepared = false
   ): Promise<AcpStateSnapshot> {
     return this.questionContinuations.respond(response, continuePrepared)
+  }
+
+  listTaskQuestions(sessionId: string): ReturnType<AcpElicitationOwner['listTaskQuestions']> {
+    return this.elicitationOwner.listTaskQuestions(sessionId)
+  }
+
+  respondToTaskQuestion(input: TaskQuestionOwnerResponse): Promise<void> {
+    return this.questionContinuations.respondToTask(
+      input,
+      (request, promptAttemptId, onProviderDispatched) =>
+        this.sendDurableAppContinuation(request, {
+          promptAttemptId,
+          onProviderDispatched
+        }),
+      this.options.trackTaskContinuation
+    )
   }
 
   requestUserInput(input: AgentUserChoiceRequest): Promise<AgentUserChoiceResult> {
@@ -2373,7 +2563,7 @@ class AcpRuntime {
       return
     }
     try {
-      this.options.callbacks?.onCodexWebSocketFallback?.()
+      this.options.callbacks?.onCodexWebSocketFallback?.(this.backend.codexConnection)
     } catch (error) {
       safeLogError('Codex WebSocket fallback observation failed', errorLogFields(error))
     }

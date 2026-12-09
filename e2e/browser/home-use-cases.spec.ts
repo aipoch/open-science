@@ -3,7 +3,14 @@ import { expect, test, type Locator, type Page } from '@playwright/test'
 async function openUseCases(page: Page, surface: 'panel' | 'full'): Promise<void> {
   await page.getByRole('button', { name: 'Resource center', exact: true }).click()
   if (surface === 'panel') {
-    await page.getByRole('combobox', { name: 'Resource type' }).click()
+    const panel = page.getByRole('tabpanel', { name: 'Resource center', exact: true })
+    const selector = panel.getByRole('combobox', { name: 'Resource type' })
+    // The loading header exposes the same selector and unmounts with its open menu.
+    await expect(selector).toBeVisible()
+    await expect(
+      panel.getByRole('status').filter({ hasText: /^Loading(?: Skills)?…$/ })
+    ).toHaveCount(0)
+    await selector.press('ArrowDown')
     await page.getByRole('option', { name: 'Use Cases', exact: true }).click()
   } else {
     await page
@@ -418,7 +425,13 @@ test('downloads inside the detail dialog and keeps cancellation and progress on 
   await expect(dialog.getByRole('progressbar')).toHaveCount(0)
   await dialog.getByRole('button', { name: 'Close', exact: true }).click()
   await expect(card.getByRole('progressbar')).toHaveAttribute('aria-valuenow', '35')
+  const otherCase = page.getByRole('article').nth(1).getByRole('button').first()
+  await otherCase.click()
+  await expect(dialog.getByRole('button', { name: 'Importing another case' })).toBeDisabled()
+  await dialog.getByRole('button', { name: 'Close', exact: true }).click()
   await card.getByRole('button', { name: 'Cancel', exact: true }).click()
+  await otherCase.click()
+  await expect(dialog.getByRole('button', { name: 'Import', exact: true })).toBeEnabled()
 })
 
 test('continues the existing import from the card at project selection and confirmation', async ({
@@ -583,7 +596,7 @@ test('keeps the download accessible from project navigation and cancels through 
 test('home navigation has two capsule targets beside the shared scrolling content', async ({
   page
 }, info) => {
-  await page.setViewportSize({ width: 1760, height: 900 })
+  await page.setViewportSize({ width: 1760, height: 440 })
   await page.goto('/home-use-cases.html?long&updates')
   const gallery = page.getByRole('region', { name: 'Use Cases' })
   const jump = page
@@ -642,8 +655,9 @@ test('home navigation has two capsule targets beside the shared scrolling conten
   const headerBefore = await header.boundingBox()
   const updatesBefore = await updates.boundingBox()
   const projectsBefore = await page.getByRole('region', { name: 'Projects' }).boundingBox()
-  await page.mouse.move(500, 650)
-  await page.mouse.wheel(0, 300)
+  // Wheel over the outer viewport, clear of the independently scrolling project list.
+  await page.mouse.move(scrollBounds.x + 1, scrollBounds.y + scrollBounds.height / 2)
+  await page.mouse.wheel(0, projectBounds.y - scrollBounds.y + 16)
   await expect.poll(() => scroller.evaluate((element) => element.scrollTop)).toBeGreaterThan(100)
   expect(await header.boundingBox()).toEqual(headerBefore)
   const projectHeading = page
@@ -706,7 +720,7 @@ test('home navigation has two capsule targets beside the shared scrolling conten
 })
 
 test('home navigation gallery target is keyboard operable', async ({ page }) => {
-  await page.setViewportSize({ width: 1760, height: 900 })
+  await page.setViewportSize({ width: 1760, height: 440 })
   await page.goto('/home-use-cases.html?long&updates')
   const gallery = page.getByRole('region', { name: 'Use Cases', exact: true })
   const jump = page

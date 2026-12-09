@@ -109,6 +109,7 @@ export function usePromptOptimization(options: Options): OptimizationState {
     const input = original.nodes
       .map((node) => {
         if (node.type === 'text') return node.text
+        if (node.type === 'slot') return node.value || node.placeholder
         const token = `\`${prefix}${references.length}\``
         references.push({ token, node })
         return token
@@ -232,7 +233,11 @@ export function usePromptOptimization(options: Options): OptimizationState {
     canOptimize: Boolean(
       options.projectId &&
       options.modelConfiguration &&
-      options.doc.nodes.some((node) => node.type === 'text' && node.text.trim()) &&
+      options.doc.nodes.some(
+        (node) =>
+          (node.type === 'text' && node.text.trim()) ||
+          (node.type === 'slot' && (node.value || node.placeholder).trim())
+      ) &&
       textLength <= PROMPT_OPTIMIZATION_INPUT_LIMIT
     )
   }

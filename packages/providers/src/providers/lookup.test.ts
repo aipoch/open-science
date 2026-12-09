@@ -1,3 +1,4 @@
+import { resolvePromptCachePlacement } from './prompt-cache'
 import { describe, expect, it } from 'vitest'
 
 import { getProviderModels, resolveProviderImageBaseUrl } from './definitions'
@@ -23,6 +24,37 @@ import {
 import { type OfficialVendorId } from './types'
 
 describe('provider registry', () => {
+  it.each([
+    ['anthropic', 'messages', 'claude', 'top-level'],
+    ['anthropic', 'responses', 'claude', undefined],
+    ['openrouter', 'messages', 'anthropic/claude-sonnet', 'top-level'],
+    ['openrouter', 'messages', 'openai/gpt', undefined],
+    ['openrouter', 'messages', 'openrouter/auto', undefined],
+    ['openrouter', 'messages', 'openrouter/free', undefined],
+    ['openrouter', 'messages', '~anthropic/claude-sonnet-latest', undefined],
+    ['openrouter', 'chat-completions', 'anthropic/claude-sonnet', undefined],
+    ['microsoft-foundry', 'messages', 'research-prod', 'top-level'],
+    ['microsoft-foundry', 'chat-completions', 'research-prod', undefined],
+    [
+      'aws-bedrock',
+      'messages',
+      'us.anthropic.claude-haiku-4-5-20251001-v1:0',
+      'last-eligible-block'
+    ],
+    ['aws-bedrock', 'messages', 'us.anthropic.claude-sonnet-4-6', undefined],
+    ['aws-bedrock', 'messages', 'us.anthropic.claude-sonnet-4-5-20250929-v1:0', undefined],
+    ['aws-bedrock', 'messages', 'eu.anthropic.claude-haiku-4-5-20251001-v1:0', undefined],
+    ['aws-bedrock', 'messages', 'custom-deployment', undefined],
+    ['aws-bedrock', 'chat-completions', 'us.anthropic.claude-haiku-4-5-20251001-v1:0', undefined],
+    ['deepseek', 'messages', 'claude', undefined],
+    [undefined, 'messages', 'claude', undefined]
+  ] as const)(
+    'resolves prompt cache placement for %s %s %s',
+    (vendor, protocol, model, expected) => {
+      expect(resolvePromptCachePlacement(vendor, protocol, model)).toBe(expected)
+    }
+  )
+
   it('excludes context suffix aliases from every bundled official catalog', () => {
     for (const vendor of OFFICIAL_VENDORS) {
       for (const model of vendor.models) {
@@ -101,14 +133,19 @@ describe('provider registry', () => {
     }
   )
 
-  it('defines exactly one of baseUrl or regions per vendor, with a non-empty catalog', () => {
+  it('defines a static endpoint and catalog unless the connection supplies both', () => {
     for (const vendor of OFFICIAL_VENDORS) {
       const hasBaseUrl = Boolean(vendor.baseUrl)
       const hasRegions = (vendor.regions?.length ?? 0) > 0
 
+      expect(vendor.reasoningEffort).toBeDefined()
+      if (vendor.requiresConnectionConfiguration) {
+        expect(hasBaseUrl || hasRegions).toBe(false)
+        expect(vendor.models).toHaveLength(0)
+        continue
+      }
       expect(hasBaseUrl).not.toBe(hasRegions) // exactly one is set
       expect(vendor.models.length).toBeGreaterThan(0)
-      expect(vendor.reasoningEffort).toBeDefined()
       for (const region of vendor.regions ?? []) {
         if (!region.modelIds) continue
         expect(region.modelIds.length).toBeGreaterThan(0)
@@ -536,7 +573,7 @@ describe('provider registry', () => {
     expect(resolveVendorChatCompletionsBaseUrl('minimax', 'nope')).toBe('https://api.minimax.io/v1')
   })
 
-  it.each(['MiniMax-M3.1-Flash', 'MiniMax-M3.1-Flash-Preview'])(
+  it.each(['MiniMax-M4', 'MiniMax-M3.1-Flash', 'MiniMax-M3.1-Flash-Preview'])(
     'offers %s in both MiniMax regions',
     (model) => {
       for (const region of ['global', 'china']) {
@@ -786,7 +823,9 @@ describe('provider registry', () => {
   it('routes Requesty through both APIs after OpenRouter with a curated catalog', () => {
     const openRouterIndex = OFFICIAL_VENDORS.findIndex((vendor) => vendor.id === 'openrouter')
 
-    expect(OFFICIAL_VENDORS[openRouterIndex + 1]?.id).toBe('requesty')
+    expect(
+      OFFICIAL_VENDORS.slice(openRouterIndex + 1, openRouterIndex + 3).map(({ id }) => id)
+    ).toEqual(['vectrust', 'requesty'])
     expect(resolveVendorApiEndpoints('requesty')).toEqual(['messages', 'chat-completions'])
     expect(resolveVendorBaseUrl('requesty')).toBe('https://router.requesty.ai')
     expect(resolveVendorChatCompletionsBaseUrl('requesty')).toBe('https://router.requesty.ai/v1')
@@ -1196,6 +1235,18 @@ describe('provider registry', () => {
     expect(resolveVendorBaseUrl('kimi')).toBe('https://api.moonshot.cn/anthropic')
     expect(resolveVendorChatCompletionsBaseUrl('kimi')).toBe('https://api.moonshot.cn/v1')
     expect(resolveVendorModelsUrl('kimi')).toBe('https://api.moonshot.cn/v1/models')
+  })
+
+  it.each(['stepfun', 'stepplan'] as const)('exposes Step 5 capabilities on %s', (vendor) => {
+    expect(getOfficialVendor(vendor)?.models.find(({ id }) => id === 'step-5')).toMatchObject({
+      contextWindow: 1_000_000,
+      maxOutputTokens: 65_536
+    })
+    expect(getVendorModelReasoningCapability(vendor, 'step-5')).toEqual({
+      supported: true,
+      values: ['low', 'medium', 'high', 'xhigh', 'max']
+    })
+    expect(isVendorModelMultimodal(vendor, 'step-5')).toBe(true)
   })
 
   it('routes StepFun through all three APIs, per region, with a live model list', () => {
@@ -1723,7 +1774,7 @@ describe('image provider capability', () => {
     expect(resolveProviderImageBaseUrl('minimax', region)).toBe(expected)
     expect(
       getProviderModels('minimax', 'image-generation', region).map((model) => model.modelId)
-    ).toEqual(['MiniMax-H3-Image'])
+    ).toEqual(['MiniMax-H3-Image', 'MiniMax-H3-Image-Highspeed'])
     expect(
       getProviderModels('minimax', 'text-generation', region).map((model) => model.modelId)
     ).not.toContain('MiniMax-H3-Image')

@@ -16,7 +16,7 @@ import type { LocalePreferenceSnapshot } from '../shared/locale'
 import type { MemoryChangedEvent } from '../shared/memory'
 import type { NotebookAvailableEvent, NotebookChangedEvent } from '../shared/notebook'
 import type { NotificationInboxChanged } from '../shared/notifications'
-import type { OrgCaseDownloadSnapshot } from '../shared/org-cases'
+import type { TeamCaseDownloadSnapshot } from '../shared/team-cases'
 import type {
   PdfAnnotationsChangedEvent,
   PdfNativeAnnotationImportProgress
@@ -60,7 +60,7 @@ export type ApplicationEventMap = {
   'research-video:activity-changed': readonly ResearchVideoActiveSession[]
   'sessions:package-operation-changed': PackageOperationSnapshot
   'sessions:catalog-changed': undefined
-  'sessions:org-case-download-changed': OrgCaseDownloadSnapshot | null
+  'sessions:org-case-download-changed': TeamCaseDownloadSnapshot | null
   'acp:state': AcpStateUpdate
   'acp:event': readonly AcpRuntimeEvent[]
   'acp:agent-runtime-update': AcpAgentRuntimeUpdate
@@ -69,6 +69,7 @@ export type ApplicationEventMap = {
   'side-chat:relay-delivered': SideChatRelayDeliveredEvent
   'notebook:available': NotebookAvailableEvent
   'notebook:changed': NotebookChangedEvent
+  'notebook:execution-refused': import('../shared/execution-recovery').NotebookExecutionRefusal
   'notebook:memory-rejected': import('../shared/notebook-memory').NotebookMemoryRejectedEvent
   'notebook:memory-policy-changed': import('../shared/notebook-memory').NotebookMemoryPolicyChangedEvent
   'notebook-env:progress': ProvisionProgress

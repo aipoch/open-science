@@ -3,9 +3,7 @@ import { readFileSync } from 'node:fs'
 import { resolve } from './paths'
 import { pathToFileURL } from 'node:url'
 
-const { refineTable } = await import(
-  pathToFileURL(resolve('resources/literature-pdf-table-refine.mjs')).href
-)
+const { refineTable } = await import(pathToFileURL(resolve('resources/table/refine.mjs')).href)
 const examples = readFileSync(resolve('test/fixtures/native-literal-record-faces.jsonl'), 'utf8')
   .trim()
   .split('\n')
@@ -66,6 +64,18 @@ for (const [kind, [rows, columns]] of Object.entries(sizes)) {
     expect(run(input).grid).toEqual(expected)
   })
 }
+
+it('keeps wrapped reference fields when all four printed headings change', () => {
+  const input = fixture('wrapped-reference')
+  const original = run(input)
+  const names = ['Group', 'Layers', 'Values', 'Sources']
+  original.grid[0].forEach((name: string, column: number) => {
+    input.items.find((item: { text: string }) => item.text === name).text = names[column]
+  })
+  const renamed = run(input)
+  expect(renamed.grid).toEqual([names, ...original.grid.slice(1)])
+  expect(renamed.unassigned).toEqual([])
+})
 
 it('keeps every E/F pair separate while sharing only printed pair fields', () => {
   const result = run(fixture('paired-scalar-lanes'))

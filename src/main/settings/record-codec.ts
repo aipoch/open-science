@@ -1,3 +1,6 @@
+import { TEAM_PROVIDER_TYPE } from '../../shared/team'
+import { decodeProviderModels } from '../../shared/configured-provider-model'
+import { decodeLocalProviderModels } from '../../shared/local-provider-preset'
 import { codeBuddySiteForId } from '../../shared/codebuddy-subscription'
 import { z } from 'zod'
 import {
@@ -26,9 +29,17 @@ import type { PackageMirror } from '../../shared/mirror'
 import {
   type ModelProtocol,
   type ModelReasoningEffort,
-  isOfficialVendorId
+  configuredProviderConnectionKind,
+  isLocalProviderPresetId,
+  isOfficialVendorId,
+  normalizeLocalModelReasoningOverrides,
+  resolveLocalModelCatalogOptions,
+  recoverConfiguredProviderModels,
+  resolveConfiguredProviderConnection,
+  selectConfiguredModelId,
+  supportsConfiguredProviderModelList
 } from '@aipoch/providers'
-import type { LabModelCapabilities } from '../../shared/lab'
+import type { TeamModelCapabilities } from '../../shared/team'
 import {
   isCustomReasoningEffortTransport,
   isReasoningEffortPresetSetting
@@ -70,7 +81,7 @@ const PROVIDER_TYPES = new Set<ProviderType>([
   'codex-isolated',
   'codebuddy-subscription',
   'xai-subscription',
-  'lab'
+  TEAM_PROVIDER_TYPE
 ])
 
 const VALIDATION_CATEGORIES = new Set<ValidationCategory>([
@@ -222,9 +233,31 @@ export const sanitizeProvider = (value: unknown): StoredProvider | undefined => 
   )
     provider.configRevision = value.configRevision
   const baseUrl = asString(value.baseUrl)
-  const labServerUrl = asString(value.labServerUrl)
-  const labCatalogToken = asString(value.labCatalogToken)
+  const teamServerUrl = asString(value.teamServerUrl)
+  const teamCatalogToken = asString(value.teamCatalogToken)
   const model = asString(value.model)
+  if (type === 'official' && vendorId && configuredProviderConnectionKind(vendorId)) {
+    const connection = resolveConfiguredProviderConnection(vendorId, value)
+    if (!connection) return undefined
+
+    const manualModels = supportsConfiguredProviderModelList(vendorId)
+      ? decodeProviderModels(value.manualModels)
+      : undefined
+    const modelId = model?.trim()
+    const recovered = recoverConfiguredProviderModels(
+      vendorId,
+      connection,
+      modelId && characterCount(modelId) <= PROVIDER_RESOURCE_LIMITS.modelIdCharacters
+        ? modelId
+        : undefined,
+      manualModels
+    )
+    if (!recovered || characterCount(recovered.model) > PROVIDER_RESOURCE_LIMITS.modelIdCharacters)
+      return undefined
+    if (connection.cloudflare) provider.cloudflare = connection.cloudflare
+    if (connection.manualConnection) provider.manualConnection = connection.manualConnection
+    Object.assign(provider, recovered)
+  }
   const positiveWholeNumber = (candidate: unknown): number | undefined => {
     const number = asNumber(candidate)
     return isPositiveWholeTokenLimit(number) ? number : undefined
@@ -301,7 +334,7 @@ export const sanitizeProvider = (value: unknown): StoredProvider | undefined => 
     if (entries.length > 0) modelReasoningEfforts = Object.fromEntries(entries)
   }
 
-  // Per-model protocol declarations for app-managed heterogeneous catalogs (Lab). Only known
+  // Per-model protocol declarations for app-managed heterogeneous catalogs (Team). Only known
   // protocol ids and bounded keys/values are retained.
   let modelProtocols: Record<string, ModelProtocol[]> | undefined
   if (isRecord(value.modelProtocols)) {
@@ -320,7 +353,7 @@ export const sanitizeProvider = (value: unknown): StoredProvider | undefined => 
             .filter((entry): entry is ModelProtocol => entry !== undefined)
         )
       ]
-      if (protocols.length > 0) entries.push([modelId, protocols])
+      if (protocols.length > 0 || type === TEAM_PROVIDER_TYPE) entries.push([modelId, protocols])
       if (entries.length >= PROVIDER_RESOURCE_LIMITS.fetchedModels) break
     }
     if (entries.length > 0) modelProtocols = Object.fromEntries(entries)
@@ -343,10 +376,10 @@ export const sanitizeProvider = (value: unknown): StoredProvider | undefined => 
   }
 
   // Raw per-model capability documents are stored alongside the model catalog and narrowed by
-  // readLabModelCapabilities at consumption time. Key/value bounds prevent wildly malformed files.
-  let modelCapabilities: Record<string, LabModelCapabilities> | undefined
+  // readTeamModelCapabilities at consumption time. Key/value bounds prevent wildly malformed files.
+  let modelCapabilities: Record<string, TeamModelCapabilities> | undefined
   if (isRecord(value.modelCapabilities)) {
-    const entries: Array<[string, LabModelCapabilities]> = []
+    const entries: Array<[string, TeamModelCapabilities]> = []
     for (const [modelId, rawCapabilities] of Object.entries(value.modelCapabilities)) {
       if (
         !modelId ||
@@ -378,20 +411,54 @@ export const sanitizeProvider = (value: unknown): StoredProvider | undefined => 
   if (baseUrl && characterCount(baseUrl) <= PROVIDER_RESOURCE_LIMITS.baseUrlCharacters)
     provider.baseUrl = baseUrl
   if (
-    labServerUrl &&
-    characterCount(labServerUrl) <= PROVIDER_RESOURCE_LIMITS.baseUrlCharacters &&
-    type === 'lab'
+    teamServerUrl &&
+    characterCount(teamServerUrl) <= PROVIDER_RESOURCE_LIMITS.baseUrlCharacters &&
+    type === TEAM_PROVIDER_TYPE
   )
-    provider.labServerUrl = labServerUrl
-  if (labCatalogToken && labCatalogToken.length <= 128 && type === 'lab')
-    provider.labCatalogToken = labCatalogToken
-  if (model && characterCount(model) <= PROVIDER_RESOURCE_LIMITS.modelIdCharacters)
+    provider.teamServerUrl = teamServerUrl
+  if (teamCatalogToken && teamCatalogToken.length <= 128 && type === TEAM_PROVIDER_TYPE)
+    provider.teamCatalogToken = teamCatalogToken
+  if (
+    !provider.model &&
+    model &&
+    characterCount(model) <= PROVIDER_RESOURCE_LIMITS.modelIdCharacters
+  )
     provider.model = model
+  const localPresetId =
+    type === 'custom' && isLocalProviderPresetId(value.localPresetId)
+      ? value.localPresetId
+      : undefined
+  const modelCatalog = decodeModelCatalog(
+    value.modelCatalog,
+    resolveLocalModelCatalogOptions(localPresetId)?.allowEmpty
+  )
   if (type === 'custom') {
-    if (contextWindow !== undefined) provider.contextWindow = contextWindow
+    if (localPresetId) {
+      provider.localPresetId = localPresetId
+      // Preserve an explicit empty list when sync confirms no models, avoiding fallback to a stale default.
+      const models = decodeLocalProviderModels(value.localModels, modelCatalog?.models.length === 0)
+      if (models) {
+        provider.localModels = normalizeLocalModelReasoningOverrides(
+          provider.localPresetId,
+          models,
+          modelCatalog !== undefined
+        )
+        provider.model = selectConfiguredModelId(
+          provider.model,
+          models.map(({ id }) => id)
+        )
+      }
+    }
     if (maxInputTokens !== undefined) provider.maxInputTokens = maxInputTokens
     if (maxOutputTokens !== undefined) provider.maxOutputTokens = maxOutputTokens
   }
+  if (
+    contextWindow !== undefined &&
+    !provider.manualModels &&
+    (type === 'custom' ||
+      ((provider.cloudflare || provider.manualConnection) && provider.model === model?.trim()))
+  )
+    provider.contextWindow = contextWindow
   if (supportsImageInput !== undefined) provider.supportsImageInput = supportsImageInput
   if (reasoningEffortPreset !== undefined && type === 'custom') {
     provider.reasoningEffortPreset = reasoningEffortPreset
@@ -399,7 +466,8 @@ export const sanitizeProvider = (value: unknown): StoredProvider | undefined => 
   if (reasoningEffortTransport !== undefined && type === 'custom') {
     provider.reasoningEffortTransport = reasoningEffortTransport
   }
-  if (apiEndpoints.length > 0) provider.apiEndpoints = apiEndpoints
+  if (apiEndpoints.length > 0 || (type === TEAM_PROVIDER_TYPE && Array.isArray(value.apiEndpoints)))
+    provider.apiEndpoints = apiEndpoints
   if (modelProtocols) provider.modelProtocols = modelProtocols
   if (modelCapabilities) provider.modelCapabilities = modelCapabilities
   if (modelReasoningEfforts) provider.modelReasoningEfforts = modelReasoningEfforts
@@ -407,7 +475,6 @@ export const sanitizeProvider = (value: unknown): StoredProvider | undefined => 
   if (vendorId) provider.vendorId = vendorId
   if (region) provider.region = region
   if (fetchedModels && fetchedModels.length > 0) provider.fetchedModels = fetchedModels
-  const modelCatalog = decodeModelCatalog(value.modelCatalog)
   const modelCatalogStatus = decodeModelCatalogStatus(value.modelCatalogStatus)
   const catalogParameters = decodeCatalogParameters(value.catalogParameters)
   // Keep absent catalog fields absent so repeated saves do not appear to change the provider.

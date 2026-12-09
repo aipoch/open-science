@@ -40,6 +40,8 @@ export type PreviewFileItem = PreviewItemBase & {
   type: 'file'
   source?: PreviewFileSource
   fromNotebookDataLink?: boolean
+  // Available when the Film owner opened a saved presentation.
+  researchFilmDuration?: number
   path: string
   format: PreviewFileFormat
   name: string
@@ -53,6 +55,8 @@ export type PreviewFileItem = PreviewItemBase & {
   originSession?: ProjectFileOriginSession
 }
 
+export type ComputeResourceTarget = Readonly<{ projectId: string; sessionId: string }>
+
 // Tool previews share the workbench chrome with files, but keep their own render path.
 export type PreviewToolItem = PreviewItemBase & {
   type: 'tool'
@@ -61,6 +65,8 @@ export type PreviewToolItem = PreviewItemBase & {
   libraryScopeRequest?: { section?: 'inbox'; collectionId?: string; collectionName?: string }
   // Runtime-only reveal request; a fresh object also reopens the same Skill after Back.
   skillDetailRequest?: { skillId: string }
+  // Runtime-only navigation, consumed after the local monitor locates the session or shows the list.
+  computeResourceRequest?: ComputeResourceTarget
   toolKind?:
     | 'notebook'
     | 'files'
@@ -73,6 +79,8 @@ export type PreviewToolItem = PreviewItemBase & {
     | 'subagents'
     | 'side-chat'
     | 'replay'
+    // A stable per-Session Artifacts tab: browses and previews one Session's generated files.
+    | 'session-artifacts'
   // A replay tab retains its source when the left-hand discussion selects another Session.
   replaySourceProjectId?: string
   replaySourceSessionId?: string

@@ -4,19 +4,19 @@ import { readFileSync } from 'node:fs'
 import { resolve } from './paths'
 import { pathToFileURL } from 'node:url'
 const { refineTable, seedNativeClosedRecordTable } = await import(
-  pathToFileURL(resolve('resources/literature-pdf-table-refine.mjs')).href
+  pathToFileURL(resolve('resources/table/refine.mjs')).href
 )
 const { recoverNativeThreeColumnParameterRows } = await import(
-  pathToFileURL(resolve('resources/literature-pdf-native-bounded-text-record-grid.mjs')).href
+  pathToFileURL(resolve('resources/table/grids/native-bounded-text-record-grid.mjs')).href
 )
 const { recoverNativeCompleteNumericRows } = await import(
-  pathToFileURL(resolve('resources/literature-pdf-native-bounded-text-record-grid.mjs')).href
+  pathToFileURL(resolve('resources/table/grids/native-bounded-text-record-grid.mjs')).href
 )
 const { recoverNativeSixColumnMicrobenchmarkRows } = await import(
-  pathToFileURL(resolve('resources/literature-pdf-table-refine.mjs')).href
+  pathToFileURL(resolve('resources/table/refine.mjs')).href
 )
 const { recoverNativeInlineGroupLabels } = await import(
-  pathToFileURL(resolve('resources/literature-pdf-table-refine.mjs')).href
+  pathToFileURL(resolve('resources/table/refine.mjs')).href
 )
 
 it('recovers unassigned rows in a complete three-column parameter table', () => {

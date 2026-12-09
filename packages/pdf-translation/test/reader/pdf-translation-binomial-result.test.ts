@@ -1,5 +1,6 @@
 import { expect, it } from 'vitest'
-import { groupPdfTranslationPages, type PdfLayoutTextItem } from '../../src/reader/layout.js'
+import { groupPdfTranslationPages } from '../../src/reader/layout/layout.js'
+import { type PdfLayoutTextItem } from '../../src/reader/layout/types.js'
 
 it.each([56, 57])('preserves a verified native binomial result, result=%s', (result) => {
   const row = (

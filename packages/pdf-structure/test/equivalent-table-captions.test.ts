@@ -4,7 +4,7 @@ import { resolve } from './paths'
 import fixture from './fixtures/segmented-native-table-titles.json'
 
 const { recoverEquivalentTableCaptionPlans: recover } = await import(
-  pathToFileURL(resolve('resources/literature-pdf-equivalent-table-captions.mjs')).href
+  pathToFileURL(resolve('resources/caption/equivalent-table-captions.mjs')).href
 )
 function input(): ReturnType<typeof JSON.parse> {
   const f = structuredClone(fixture)

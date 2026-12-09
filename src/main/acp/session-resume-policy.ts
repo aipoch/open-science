@@ -1,5 +1,11 @@
+import {
+  ApplicationCommandError,
+  CODEX_SESSION_PROVIDER_MISMATCH,
+  isCodexModelProviderId,
+  type CodexSessionProviderMismatchParameters
+} from '../../shared/application-command-contract'
 import type { AgentFrameworkId } from '../../shared/settings'
-import type { AgentModelRoute } from '../agent-framework'
+import type { AgentModelRoute, ResolvedAgentBackend } from '../agent-framework'
 
 type AcpSessionResumePolicyInput = Readonly<{
   appSessionId: string
@@ -18,6 +24,7 @@ type AcpSessionResumeFailureContext = Readonly<{
   currentFrameworkId: AgentFrameworkId
   currentModelRoute?: AgentModelRoute
   providerSessionIdPersisted: boolean
+  effectiveCodexProviderId?: string
 }>
 
 type AcpSessionResumeAdoptionReason =
@@ -77,6 +84,11 @@ type AcpSessionResumeFailureClassification =
       disposition: 'authoritative'
       reason: AcpSessionResumeAuthoritativeFailureReason
     }>
+  | Readonly<{
+      disposition: 'authoritative'
+      reason: 'codex-provider-mismatch'
+      providers: CodexSessionProviderMismatchParameters
+    }>
 
 type SafePropertyRead = Readonly<{ readable: true; value: unknown }> | Readonly<{ readable: false }>
 
@@ -92,13 +104,91 @@ const readProperty = (value: unknown, property: string): SafePropertyRead => {
   }
 }
 
+const codexProviderMismatch = (
+  code: unknown,
+  message: unknown,
+  data: unknown,
+  effectiveProviderId = 'current-configured-provider'
+): CodexSessionProviderMismatchParameters | undefined => {
+  const read = (field: string): unknown => {
+    const result = readProperty(data, field)
+    return result.readable ? result.value : undefined
+  }
+  const mismatch = (
+    saved: unknown,
+    current: unknown
+  ): CodexSessionProviderMismatchParameters | undefined => {
+    if (
+      typeof saved !== 'string' ||
+      saved.length < 1 ||
+      saved.length > 128 ||
+      typeof current !== 'string' ||
+      current.length < 1 ||
+      current.length > 128 ||
+      saved === current
+    )
+      return undefined
+
+    const savedProvider = isCodexModelProviderId(saved) ? saved : 'saved-custom-provider'
+    const currentProvider = isCodexModelProviderId(current) ? current : 'current-custom-provider'
+    return {
+      savedProvider,
+      currentProvider:
+        savedProvider === currentProvider ? 'redacted-current-provider' : currentProvider
+    }
+  }
+  if (code === -32600 && read('type') === 'modelProviderMismatch') {
+    return mismatch(read('modelProvider'), read('currentModelProvider'))
+  }
+  if (code === -32600 && read('type') === 'modelProviderNotConfigured') {
+    return mismatch(read('modelProvider'), effectiveProviderId)
+  }
+
+  const detail =
+    code === -32603 && message === 'Internal error'
+      ? read('details')
+      : code === -32600
+        ? message
+        : undefined
+  if (typeof detail !== 'string' || detail.length > 1024) return undefined
+  const text = detail.trim()
+  const match =
+    /^This chat uses (.{1,128}?), but your current provider is (.{1,128}?)\.(?: Switch to \1 to continue\.)?$/.exec(
+      text
+    ) ??
+    /^(?:failed to load configuration: )?Cannot change this thread's model provider from `([^`]+)` to `([^`]+)` on resume\.$/.exec(
+      text
+    )
+  if (match) return mismatch(match[1], match[2])
+  const unconfigured =
+    /^This chat uses model provider “(.{1,128}?)”, which is no longer configured\. Restore this provider’s configuration to continue\.$/.exec(
+      text
+    )
+  return unconfigured ? mismatch(unconfigured[1], effectiveProviderId) : undefined
+}
+
+export class CodexSessionProviderMismatchError extends ApplicationCommandError {
+  constructor(
+    parameters: CodexSessionProviderMismatchParameters,
+    readonly diagnostic: ResolvedAgentBackend['codexConnection'],
+    cause: unknown
+  ) {
+    super(
+      CODEX_SESSION_PROVIDER_MISMATCH,
+      `Codex could not resume this conversation. Saved provider: ${parameters.savedProvider}. Current provider: ${parameters.currentProvider}.`,
+      parameters,
+      { cause }
+    )
+  }
+}
+
 const UNRESUMABLE_ERROR_KINDS = new Set([
   'session_not_found',
   'conversation_not_found',
   'session_missing',
   'conversation_missing',
-  'session_resume_failed',
-  'conversation_restore_failed'
+  'session_invalid',
+  'conversation_invalid'
 ])
 
 const isUnresumableErrorKind = (value: unknown): boolean =>
@@ -111,39 +201,23 @@ const isUnresumableErrorKind = (value: unknown): boolean =>
       .replace(/^_|_$/g, '')
   )
 
-// Legacy agents may expose only English diagnostics. This fallback stays narrow because a false
-// positive silently drops provider context, while a false negative preserves the original error.
+const missingCodexRollout =
+  /^no rollout found for thread id [0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i
+
+// Legacy agents may expose only English diagnostics. Only complete missing-session messages
+// establish context loss because a false positive silently drops provider context.
 const describesUnresumableSession = (details: unknown): boolean => {
   if (typeof details !== 'string') return false
-  if (
-    /\b(?:auth|authentication|authorization|credential|provider|mcp|model|tool|server)\b/i.test(
-      details
-    )
-  ) {
-    return false
-  }
-
-  const describesMissingSession =
-    /\b(?:session|conversation)(?:\s+(?:id|identifier))?\s+(?:(?:was|is)\s+)?(?:not found|missing|unknown)\b/i.test(
-      details
+  const diagnostic = details.trim()
+  return (
+    /^(?:the\s+)?(?:(?:saved|previous)\s+)?(?:session|conversation)(?:\s+(?:id|identifier))?\s+(?:(?:was|is)\s+)?(?:not found|missing|unknown|does not exist)\.?$/i.test(
+      diagnostic
     ) ||
-    /\b(?:session|conversation)(?:\s+(?:id|identifier))?\s+does not exist\b/i.test(details) ||
-    /\b(?:no|missing|unknown)\s+(?:saved\s+|previous\s+)?(?:session|conversation)\b/i.test(
-      details
+    /^(?:no|missing|unknown)\s+(?:(?:saved|previous)\s+)?(?:session|conversation)(?:\s+is available|\s+found|:\s*[\w-]+)?\.?$/i.test(
+      diagnostic
     ) ||
-    /\bno\s+rollout\s+found\s+for\s+thread\s+id\b/i.test(details)
-  const describesFailedResume =
-    /\b(?:failed|unable|cannot|can't|could not)\s+to\s+(?:resume|restore|reopen|reattach)\b.{0,80}\b(?:session|conversation)\b/i.test(
-      details
-    ) ||
-    /\b(?:session|conversation)\b.{0,40}\b(?:failed|was unable)\s+to\s+(?:resume|restore|reopen|reattach)\b/i.test(
-      details
-    ) ||
-    /\b(?:session|conversation)\b.{0,40}\b(?:could not|cannot|can't)\s+be\s+(?:resumed|restored|reopened|reattached)\b/i.test(
-      details
-    )
-
-  return describesMissingSession || describesFailedResume
+    missingCodexRollout.test(diagnostic)
+  )
 }
 
 const adoptableFailure = (
@@ -153,13 +227,6 @@ const adoptableFailure = (
 const authoritativeFailure = (
   reason: AcpSessionResumeAuthoritativeFailureReason
 ): AcpSessionResumeFailureClassification => Object.freeze({ disposition: 'authoritative', reason })
-
-const isCodexResponsesResumeContext = (
-  context: AcpSessionResumeFailureContext | undefined
-): boolean =>
-  context?.currentFrameworkId === 'codex' &&
-  (context.currentModelRoute === 'codex-responses' ||
-    context.currentModelRoute === 'codex-responses-compatibility')
 
 const hasNoStructuredErrorData = (value: unknown): boolean => {
   if (value === undefined) return true
@@ -274,6 +341,23 @@ class AcpSessionResumePolicy {
     if (!message.readable) return authoritativeFailure('uninspectable-error')
 
     if (
+      context?.currentFrameworkId === 'codex' &&
+      (code.value === -32603 || code.value === -32600)
+    ) {
+      const data = readProperty(error, 'data')
+      if (!data.readable) return authoritativeFailure('uninspectable-error')
+      const providers = codexProviderMismatch(
+        code.value,
+        message.value,
+        data.value,
+        context.effectiveCodexProviderId
+      )
+      if (providers) {
+        return { disposition: 'authoritative', reason: 'codex-provider-mismatch', providers }
+      }
+    }
+
+    if (
       context?.currentFrameworkId === 'pi' &&
       code.value === -32602 &&
       typeof message.value === 'string' &&
@@ -297,8 +381,8 @@ class AcpSessionResumePolicy {
 
     const service = readProperty(data.value, 'service')
     if (!service.readable) return authoritativeFailure('uninspectable-error')
-    if (service.value === 'session') return adoptableFailure('session-service-failure')
-    if (service.value !== undefined) return authoritativeFailure('non-session-service-failure')
+    if (service.value !== undefined && service.value !== 'session')
+      return authoritativeFailure('non-session-service-failure')
 
     const errorKind = readProperty(data.value, 'errorKind')
     if (!errorKind.readable) return authoritativeFailure('uninspectable-error')
@@ -307,25 +391,8 @@ class AcpSessionResumePolicy {
     }
     if (errorKind.value !== undefined) return authoritativeFailure('unknown-error-kind')
 
-    if (
-      typeof message.value === 'string' &&
-      /resource not found|session not found|no rollout found for thread id/i.test(message.value)
-    ) {
+    if (describesUnresumableSession(message.value)) {
       return adoptableFailure('session-not-found-message')
-    }
-
-    if (typeof message.value === 'string' && /^unknown error\.?$/i.test(message.value.trim())) {
-      if (isCodexResponsesResumeContext(context)) {
-        return adoptableFailure('legacy-codex-session-unavailable')
-      }
-      if (
-        context?.providerSessionIdPersisted === false &&
-        context.currentFrameworkId === 'opencode' &&
-        (context.currentModelRoute === 'opencode-anthropic' ||
-          context.currentModelRoute === 'opencode-openai')
-      ) {
-        return adoptableFailure('legacy-opencode-session-unavailable')
-      }
     }
 
     if (typeof message.value !== 'string' || !/^internal error\.?$/i.test(message.value.trim())) {
@@ -340,17 +407,12 @@ class AcpSessionResumePolicy {
     if (
       context?.currentFrameworkId === 'codex' &&
       typeof details.value === 'string' &&
-      /^no rollout found for thread id [0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i.test(
-        details.value.trim()
-      )
+      missingCodexRollout.test(details.value.trim())
     ) {
       return adoptableFailure('codex-rollout-not-found')
     }
     if (describesUnresumableSession(details.value)) {
       return adoptableFailure('legacy-unresumable-details')
-    }
-    if (hasNoStructuredErrorData(data.value) && isCodexResponsesResumeContext(context)) {
-      return adoptableFailure('legacy-codex-session-unavailable')
     }
     return authoritativeFailure('unrelated-internal-error')
   }

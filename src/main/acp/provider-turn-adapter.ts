@@ -25,6 +25,7 @@ export type AcpProviderTurnFinalizationInput = Readonly<{
 export type AcpProviderModelCallUsage = Readonly<
   AcpModelStepTokenUsage & {
     sourceInvocationId?: string
+    teamUsageRecordRef?: string
     contextUsedTokens?: number
     contextWindowSize?: number
   }
@@ -80,6 +81,9 @@ export type AcpProviderTurnProbe = Readonly<{
  */
 export type AcpProviderTurnAdapter = Readonly<{
   /** Some ACP providers encode request failures in a successful terminal RPC response. */
-  getPromptError?: (response: Readonly<PromptResponse>) => Error | undefined
+  getPromptError?: (
+    response: Readonly<PromptResponse>,
+    providerSessionId?: string
+  ) => Error | undefined
   begin: (input: AcpProviderTurnBeginInput) => AcpProviderTurnProbe | Promise<AcpProviderTurnProbe>
 }>

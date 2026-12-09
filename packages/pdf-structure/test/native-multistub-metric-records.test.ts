@@ -3,13 +3,11 @@ import { pathToFileURL } from 'node:url'
 import { resolve } from './paths'
 import { readPdfFixture } from './read-fixture'
 const { recoverNativeRepeatedMetricSourceGrid: prove } = await import(
-  pathToFileURL(resolve('resources/literature-pdf-native-repeated-metric-grid.mjs')).href
+  pathToFileURL(resolve('resources/table/grids/native-repeated-metric-grid.mjs')).href
 )
-const { refineTable } = await import(
-  pathToFileURL(resolve('resources/literature-pdf-table-refine.mjs')).href
-)
+const { refineTable } = await import(pathToFileURL(resolve('resources/table/refine.mjs')).href)
 const { refineMeasuredAssignedNumericSegments, attachMeasuredTableSourceSegments } = await import(
-  pathToFileURL(resolve('resources/literature-pdf-source-segments.mjs')).href
+  pathToFileURL(resolve('resources/table/source-segments.mjs')).href
 )
 type Input = ReturnType<typeof JSON.parse>
 const input = (): Input =>

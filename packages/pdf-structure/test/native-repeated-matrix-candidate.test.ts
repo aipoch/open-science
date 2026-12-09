@@ -2,7 +2,7 @@ import { expect, it } from 'vitest'
 import { resolve } from './paths'
 import { pathToFileURL } from 'node:url'
 const { nativeRepeatedMatrixCandidate } = await import(
-  pathToFileURL(resolve('resources/literature-pdf-native-repeated-matrix-candidate.mjs')).href
+  pathToFileURL(resolve('resources/table/native-repeated-matrix-candidate.mjs')).href
 )
 const input = (): ReturnType<typeof JSON.parse> => {
   const items: ReturnType<typeof JSON.parse>[] = [],

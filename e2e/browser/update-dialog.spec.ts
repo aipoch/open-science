@@ -433,6 +433,18 @@ test('keeps manual instructions and package reveal available during restricted i
   })
 })
 
+test('reveals the prepared macOS app from the existing Finder link', async ({ page }, testInfo) => {
+  await page.goto('/update-dialog.html?continuous&short&locale=zh-Hans&stage=ready&package=app')
+  const dialog = page.getByRole('dialog')
+  const links = dialog.getByTestId('manual-update-links')
+  const reveal = links.getByRole('button', { name: '在访达中显示', exact: true })
+  await expect(reveal).toBeVisible()
+  await dialog.screenshot({ path: testInfo.outputPath('prepared-mac-app.png') })
+  await reveal.click()
+  await links.getByRole('button', { name: '安装说明', exact: true }).click()
+  await expect(dialog.getByText('Open-Science.app', { exact: true })).toBeVisible()
+})
+
 test('offers external manual installation guidance in About', async ({ page }) => {
   await page.goto('/update-dialog.html?settings&continuous&short')
   const dialog = page.getByRole('dialog', { name: 'General', exact: true })

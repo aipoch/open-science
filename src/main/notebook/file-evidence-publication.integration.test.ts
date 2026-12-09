@@ -106,7 +106,7 @@ type PublicationResult = {
   attempts: { code: string; previous: string; source: string; next: string }[]
   receipt: { phase: string }
   files: string[]
-  recovery?: { result: ChildResult; receipt: { phase: string } }
+  recovery?: { result: ChildResult; receipt: { phase: string }; files: string[] }
 }
 
 const runChild = (
@@ -166,6 +166,57 @@ it('publishes an import-owned project receipt when the worker cannot create hard
       phase: 'owned',
       ownershipToken: 'a5722944-8803-47e3-a8c3-a1fe725a8708'
     })
+  } finally {
+    await rm(root, { recursive: true, force: true })
+  }
+})
+
+it('reaps publication temporaries of exited workers and keeps live or fresh ones', async () => {
+  const root = await mkdtemp(join(tmpdir(), 'evidence-worker-temporaries-'))
+  try {
+    const exited = spawn(process.execPath, ['-e', ''])
+    await new Promise((resolve) => exited.once('close', resolve))
+    const uuid = (n: number): string => `0000000${n}-0000-4000-8000-000000000000`
+    const old = new Date(Date.now() - 25 * 60 * 60 * 1000)
+    const names = {
+      deadReceipt: `.receipt-${exited.pid}-${uuid(1)}.tmp`,
+      deadPublish: `.publish-${exited.pid}-${uuid(2)}.tmp`,
+      livePublish: `.publish-${process.pid}-${uuid(3)}.tmp`,
+      legacyOld: `.publish-${uuid(4)}.tmp`,
+      legacyFresh: `.receipt-${uuid(5)}.tmp`,
+      shadowTemporary: `.tmp-${uuid(6)}`,
+      unrelated: 'notes.tmp'
+    }
+    for (const name of Object.values(names)) await writeFile(join(root, name), 'partial')
+    await utimes(join(root, names.legacyOld), old, old)
+    const metadata = await stat(root)
+    const result = await runChild(
+      process.execPath,
+      [workerPath],
+      root,
+      JSON.stringify({
+        operation: 'ensure-project',
+        projectName: 'project-1',
+        expectedRootIdentity: { dev: metadata.dev, ino: metadata.ino }
+      })
+    )
+    expect(result.code, result.stdout + result.stderr).toBe(0)
+    const files = await readdir(root)
+    expect(files).not.toContain(names.deadReceipt)
+    expect(files).not.toContain(names.deadPublish)
+    expect(files).not.toContain(names.legacyOld)
+    expect(files).toEqual(
+      expect.arrayContaining([
+        names.livePublish,
+        names.legacyFresh,
+        names.shadowTemporary,
+        names.unrelated
+      ])
+    )
+    // The worker's own publications in this request never leave temporaries behind.
+    expect(files.filter((name) => /^\.(?:publish|receipt)-.*\.tmp$/u.test(name)).sort()).toEqual(
+      [names.legacyFresh, names.livePublish].sort()
+    )
   } finally {
     await rm(root, { recursive: true, force: true })
   }
@@ -233,7 +284,10 @@ const exercisePublication = async (
       )
       recovery = {
         result: retried,
-        receipt: JSON.parse(await readFile(join(root, '.project-ownership-project-1.json'), 'utf8'))
+        receipt: JSON.parse(
+          await readFile(join(root, '.project-ownership-project-1.json'), 'utf8')
+        ),
+        files: await readdir(root)
       }
     }
     return { result, attempts, receipt, files, recovery }
@@ -733,6 +787,58 @@ describe.skipIf(process.platform !== 'win32')('file-evidence Windows atomic publ
     }
   })
 
+  it('uses the Windows native realpath implementation for pool-addressed lanes', async () => {
+    const fixture = await mkdtemp(join(tmpdir(), 'evidence-native-realpath-'))
+    const root = join(fixture, 'execution-file-evidence', 'project-1', 'session-1')
+    const pool = join(fixture, 'execution-file-evidence', 'project-1', 'blobs')
+    await mkdir(root, { recursive: true })
+    await mkdir(pool)
+    try {
+      const metadata = await stat(root)
+      const blobMetadata = await stat(pool)
+      const result = await runChild(
+        process.execPath,
+        [workerPath],
+        root,
+        JSON.stringify({
+          operation: 'begin',
+          expectedRootIdentity: metadata,
+          blobRoot: pool,
+          expectedBlobRootIdentity: blobMetadata,
+          blobStorageKeyPrefix: 'execution-file-evidence/project-1/blobs',
+          poolAddressed: true,
+          activityId: 'native-realpath-run',
+          activityKind: 'notebook-run',
+          evidenceId: 'native-realpath-evidence',
+          receiptName: 'receipt-native-realpath-run.json',
+          stagingName: 'staging-native-realpath-run',
+          finalName: 'activity-native-realpath-run',
+          storageKeyPrefix: 'execution-file-evidence/project-1/session-1',
+          maxEvidenceBytes: 65536,
+          maxActivityBytes: 65536,
+          maxGenerationBytes: 1024,
+          availableBytes: 1048576,
+          diskReserveBytes: 0,
+          rootKinds: ['data'],
+          rootsAvailable: true,
+          reasonCodes: [],
+          readPaths: [],
+          changes: [],
+          scientificOutputs: [],
+          initialViewState: 'complete',
+          initialFiles: []
+        })
+      )
+      expect(result.code, result.stdout + result.stderr).toBe(0)
+      expect(JSON.parse(result.stdout)).toMatchObject({
+        ok: true,
+        capturedInitialGenerations: 0
+      })
+    } finally {
+      await rm(fixture, { recursive: true, force: true })
+    }
+  })
+
   it('publishes, settles, reconciles and cleans a long resident root with no binding between requests', async () => {
     const fixture = await mkdtemp(join(tmpdir(), 'evidence-resident-'))
     const root = join(fixture, 'long-'.repeat(30), 'lane-'.repeat(30))
@@ -945,6 +1051,10 @@ describe.skipIf(process.platform !== 'win32')('file-evidence Windows atomic publ
         expect(recovery?.result).toMatchObject({ code: 0, stderr: '' })
         expect(JSON.parse(recovery!.result.stdout)).toEqual({ ok: true, projectOwned: true })
         expect(recovery?.receipt.phase).toBe('owned')
+        // The next worker reaps the temporary file its exited predecessor retained.
+        expect(
+          recovery!.files.filter((name) => name.startsWith('.receipt-') && name.endsWith('.tmp'))
+        ).toEqual([])
       },
       publicationTimeoutMs
     )

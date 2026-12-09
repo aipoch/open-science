@@ -1456,6 +1456,27 @@ const frozenViewImageResult = (value) => {
   })
 }
 
+async function hostReadPdfPage(options) {
+  const request = exactHostObject(options, 'host.readPdfPage options', {
+    path: true,
+    page: true,
+    includeImage: true
+  })
+  if (!RPC_ENDPOINT) throw new Error('host.readPdfPage is unavailable: RPC endpoint not set')
+  const res = await capturedRpcFetch(RPC_ENDPOINT, {
+    method: 'POST',
+    headers: { 'content-type': 'application/json', authorization: 'Bearer ' + (RPC_TOKEN || '') },
+    body: JSON.stringify({
+      method: 'readPdfPageCall',
+      params: { ...request, control_invocation_id: currentControlInvocation()?.invocationId }
+    })
+  })
+  const body = await res.json().catch(() => ({}))
+  if (!res.ok || body.error)
+    throw new Error(typeof body.error === 'string' ? body.error : JSON.stringify(body.error))
+  return Object.freeze(body.result)
+}
+
 async function hostViewImage(source, options = undefined) {
   if (arguments.length < 1 || arguments.length > 2) {
     throw new TypeError('host.viewImage accepts source and optional options')
@@ -3329,7 +3350,19 @@ const hostAgents = {
   // Privileged: switch binds only the trusted calling session (server-captured). After approval the
   // outer control tool finishes, then the same task continues under the target; null reverts to Main.
   async switch(nameOrNull) {
-    return agentsRpc('switch', { name: nameOrNull === undefined ? null : nameOrNull })
+    if (nameOrNull !== null && (typeof nameOrNull !== 'string' || !nameOrNull.trim())) {
+      const childHandle =
+        nameOrNull &&
+        typeof nameOrNull === 'object' &&
+        typeof nameOrNull.frameId === 'string' &&
+        typeof nameOrNull.attemptId === 'string'
+      throw new Error(
+        childHandle
+          ? 'host.agents.switch: To read a Subagent Attempt, use host.collect([{ frameId, attemptId }], { timeoutSeconds: 0 }).'
+          : 'host.agents.switch: Pass a Specialist name or explicit null to return to Main Agent.'
+      )
+    }
+    return agentsRpc('switch', { name: nameOrNull })
   },
   // Privileged and revision-guarded: bound conversations become unavailable (not Main) after delete.
   async delete(name, options) {
@@ -3659,6 +3692,7 @@ const sandbox = {
     artifacts: hostArtifacts,
     artifactPath: hostArtifactPath,
     viewImage: hostViewImage,
+    readPdfPage: hostReadPdfPage,
     lineage: hostLineage,
     frames: hostFrames,
     sessions: hostSessions,

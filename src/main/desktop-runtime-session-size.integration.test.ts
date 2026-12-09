@@ -1,8 +1,9 @@
 import { createDesktopRecoveryEventBuffer } from './desktop-recovery-event-buffer'
 import { randomUUID } from 'node:crypto'
+import { WebSocket } from 'ws'
 import { afterEach, expect, it, vi } from 'vitest'
 import { ApplicationEventHub } from './application-events'
-import { connectDesktopRuntime } from './desktop-runtime-client'
+import { connectDesktopRuntime, type DesktopRuntimeClient } from './desktop-runtime-client'
 import { startDesktopRuntimeTransport } from './desktop-runtime-transport'
 import { stringifyRpcJson } from './rpc-json'
 import { MAX_RUNTIME_PAYLOAD_BYTES } from '../shared/runtime-payload-transfer'
@@ -22,6 +23,120 @@ const cleanups: Array<() => Promise<void> | void> = []
 afterEach(async () => {
   for (const cleanup of cleanups.splice(0).reverse()) await cleanup()
   vi.clearAllMocks()
+})
+
+it('rejects a released document’s pending results and reads the committed Session after reattaching', async () => {
+  const document = randomUUID()
+  const readStarted = Promise.withResolvers<void>()
+  const writeStarted = Promise.withResolvers<AbortSignal>()
+  const resume = Promise.withResolvers<void>()
+  let revision = 1
+  let reads = 0
+  let writes = 0
+  const server = await startDesktopRuntimeTransport({
+    version: 'test',
+    events: new ApplicationEventHub(),
+    commands: {
+      commandNames: () => ['sessions:load-one', 'sessions:save-session'],
+      invoke: async (name, { callerLease }) => {
+        if (name === 'sessions:save-session') {
+          writes += 1
+          revision += 1
+          writeStarted.resolve(callerLease.signal)
+          await resume.promise
+        } else if (++reads === 1) {
+          readStarted.resolve()
+          await resume.promise
+        }
+        return { revision }
+      }
+    }
+  })
+  cleanups.push(server.close)
+  const attach = (): Promise<DesktopRuntimeClient> =>
+    connectDesktopRuntime({
+      endpoint: server.endpoint,
+      onEvent: () => {},
+      onDisconnect: () => {}
+    })
+  const client = await attach()
+  cleanups.push(client.close)
+  const read = client.invoke(document, 'sessions:load-one', [])
+  const write = client.invoke(document, 'sessions:save-session', [])
+  const outcomes = Promise.allSettled([read, write])
+  try {
+    const [, signal] = await Promise.all([readStarted.promise, writeStarted.promise])
+    const released = Promise.withResolvers<void>()
+    signal.addEventListener('abort', () => released.resolve(), { once: true })
+    client.release(document)
+    await released.promise
+    await expect(write).rejects.toMatchObject({ code: 'payload-write-unconfirmed' })
+  } finally {
+    resume.resolve()
+  }
+  expect(await outcomes).toMatchObject([
+    { status: 'rejected', reason: { code: 'payload-caller-released' } },
+    { status: 'rejected', reason: { code: 'payload-write-unconfirmed' } }
+  ])
+  const reattached = await attach()
+  cleanups.push(reattached.close)
+  await expect(reattached.invoke(randomUUID(), 'sessions:load-one', [])).resolves.toEqual({
+    revision: 2
+  })
+  expect(writes).toBe(1)
+})
+
+it('preserves the typed disconnect between write result pages and never repeats the mutation', async () => {
+  let revision = 1
+  const write = vi.fn(async () => ({ revision: ++revision, text: 'x'.repeat(9 * 1024 * 1024) }))
+  const server = await startDesktopRuntimeTransport({
+    version: 'test',
+    events: new ApplicationEventHub(),
+    commands: {
+      commandNames: () => ['sessions:save-session', 'sessions:load-one'],
+      invoke: (name) => (name === 'sessions:save-session' ? write() : Promise.resolve({ revision }))
+    }
+  })
+  cleanups.push(server.close)
+  const attach = (): Promise<DesktopRuntimeClient> =>
+    connectDesktopRuntime({ endpoint: server.endpoint, onEvent: vi.fn(), onDisconnect: vi.fn() })
+  const client = await attach()
+  cleanups.push(client.close)
+  const originalEmit = WebSocket.prototype.emit
+  let firstPageReceived = false
+  const frames = vi.spyOn(WebSocket.prototype, 'emit').mockImplementation(function (
+    this: WebSocket,
+    event,
+    ...args
+  ) {
+    const emitted = originalEmit.call(this, event, ...args)
+    const frame = args[0]
+    if (
+      !firstPageReceived &&
+      event === 'message' &&
+      Buffer.isBuffer(frame) &&
+      frame.toString('utf8', 0, 256).includes('"nextOffset":1048576')
+    ) {
+      firstPageReceived = true
+      // The first response has been delivered and the next request has yet to be sent.
+      queueMicrotask(client.close)
+    }
+    return emitted
+  })
+  try {
+    await expect(client.invoke(randomUUID(), 'sessions:save-session', [])).rejects.toMatchObject({
+      code: 'desktop-runtime-disconnected'
+    })
+    expect(firstPageReceived).toBe(true)
+  } finally {
+    frames.mockRestore()
+  }
+  const reattached = await attach()
+  cleanups.push(reattached.close)
+  await expect(reattached.invoke(randomUUID(), 'sessions:load-one', [])).resolves.toEqual({
+    revision: 2
+  })
+  expect(write).toHaveBeenCalledOnce()
 })
 
 function largeReadableSession(): PersistedChatSession {

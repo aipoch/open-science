@@ -1,3 +1,4 @@
+import { resolveProviderHttpAccess } from './provider-http-access'
 import {
   prepareNativeResponsesRequest,
   NativeResponsesRequestError,
@@ -5,6 +6,11 @@ import {
 } from '@aipoch/providers/protocol'
 import { randomUUID } from 'node:crypto'
 import type { ServerResponse } from 'node:http'
+import {
+  teamBillingForAcceptedResponse,
+  teamUsageRef,
+  type TeamReceiptCapture
+} from './team-turn-receipts'
 import {
   observeProviderFailure,
   safeNetworkErrorCode,
@@ -66,7 +72,11 @@ import {
 type JsonObject = Record<string, any>
 
 type NativeResponsesCompatibilityTarget = {
+  teamUsageDeploymentKey?: string
+  captureTeamReceipt?: TeamReceiptCapture
   onProviderFailure?: ProviderFailureObserver
+  allowInsecureHttp?: boolean
+  isInsecureHttpAllowed?: (url: string) => Promise<boolean>
   baseUrl: string
   key?: string
   resolveKey?: (forceRefresh?: boolean) => Promise<string>
@@ -689,7 +699,8 @@ export class NativeResponsesCompatibilityProxy {
     if (explicit.length > 0) return explicit
     const selectorCatalog = boundedSkillSelectorCatalog(catalog)
     if (selectorCatalog.length === 0) return []
-    if (!this.target.model) return []
+    const target = this.target
+    if (!target.model) return []
 
     const timeout = new AbortController()
     let timedOut = false
@@ -701,16 +712,18 @@ export class NativeResponsesCompatibilityProxy {
     }, this.options.skillSelectorTimeoutMs ?? 15_000)
     timer.unref?.()
     try {
-      const resolvedKey = this.target.resolveKey ? await this.target.resolveKey() : this.target.key
-      const url = responsesUrl(this.target.baseUrl)
+      const resolvedKey = target.resolveKey ? await target.resolveKey() : target.key
+      const url = responsesUrl(target.baseUrl)
+      const allowInsecureHttp = await resolveProviderHttpAccess(target, url)
       const response = await fetchProviderRequest(this.fetchImpl, url, {
+        allowInsecureHttp,
         method: 'POST',
         headers: {
           'content-type': 'application/json',
           ...(resolvedKey ? { authorization: `Bearer ${resolvedKey}` } : {})
         },
         body: JSON.stringify({
-          model: this.target.model,
+          model: target.model,
           stream: false,
           instructions:
             'Select only the Skills needed to execute the current user request. Do not perform the task. Call select_skills exactly once using only catalog names. Return an empty list when no Skill applies.\n\nSkill catalog:\n' +
@@ -743,11 +756,18 @@ export class NativeResponsesCompatibilityProxy {
       if (!response.ok) {
         void response.body?.cancel().catch(() => undefined)
         log.warn('native Responses Skill selection failed', {
-          model: this.target.model,
+          model: target.model,
           reason: 'upstream-http',
           status: response.status
         })
         return []
+      }
+      if (target.teamUsageDeploymentKey) {
+        observeUsage?.({
+          teamBilling: teamBillingForAcceptedResponse(
+            teamUsageRef(target.teamUsageDeploymentKey, response)
+          )
+        })
       }
       const payload = JSON.parse(
         await readBoundedResponseText(
@@ -774,14 +794,14 @@ export class NativeResponsesCompatibilityProxy {
 
       const selected = resolveSelectedSkills(argumentsValue.skill_names, selectorCatalog)
       log.info('native Responses Skill selection completed', {
-        model: this.target.model,
+        model: target.model,
         catalogCount: catalog.length,
         selectedCount: selected.length
       })
       return selected
     } catch {
       log.warn('native Responses Skill selection failed', {
-        model: this.target.model,
+        model: target.model,
         reason: timedOut ? 'timeout' : selectionSignal.aborted ? 'cancelled' : 'invalid-response'
       })
       return []
@@ -899,20 +919,22 @@ export class NativeResponsesCompatibilityProxy {
       // Codex currently advertises built-in tools even when reviewer session metadata disables them.
       // Replace the full declaration set at this boundary so reviewer turns can reach only their
       // scope-bounded reviewer MCP, matching the Chat bridge's fail-closed contract.
-      const scopedBody =
-        reviewerScoped || toolLessScoped || hostMessageScoped || hostMessageBoundaryActive
-          ? {
-              ...body,
-              tools: namespaceToolDeclarations(
-                reviewerScoped
-                  ? (target.reviewerScope?.namespacedTools ?? [])
-                  : hostMessageScoped
-                    ? hostMessageTools
-                    : []
-              ),
-              tool_choice: 'auto'
-            }
-          : body
+      let scopedBody = body
+      if (reviewerScoped || toolLessScoped || hostMessageScoped || hostMessageBoundaryActive) {
+        scopedBody = {
+          ...body,
+          tools: namespaceToolDeclarations(
+            reviewerScoped
+              ? (target.reviewerScope?.namespacedTools ?? [])
+              : hostMessageScoped
+                ? hostMessageTools
+                : []
+          ),
+          tool_choice: 'auto'
+        }
+        // The xAI sanitizer would merge these declarations back into the scoped tool list.
+        delete scopedBody.additional_tools
+      }
       const routedBody = target.model ? { ...scopedBody, model: target.model } : scopedBody
       const aliases = prepareNativeResponsesRequest(routedBody, target.vendorId)
       const flattenedRequest = aliases.request
@@ -994,6 +1016,8 @@ export class NativeResponsesCompatibilityProxy {
         toolLessScoped
       })
       phase = 'upstream-fetch'
+      const upstreamUrl = responsesUrl(target.baseUrl)
+      const allowInsecureHttp = await resolveProviderHttpAccess(target, upstreamUrl)
       const replay = this.deterministicErrors.get(replayKey)
       if (replay) {
         phase = 'forward-response'
@@ -1013,7 +1037,9 @@ export class NativeResponsesCompatibilityProxy {
       )
       const providerRequestStartedAt = Date.now()
       const fetchUpstream = withProviderConnectionMarker(this.fetchImpl, response)
-      let upstream = await fetchProviderRequest(fetchUpstream, responsesUrl(target.baseUrl), {
+      const finishTeamReceipt = target.captureTeamReceipt?.(request.headers)
+      let upstream = await fetchProviderRequest(fetchUpstream, upstreamUrl, {
+        allowInsecureHttp,
         method: 'POST',
         headers: headersToForward,
         body: upstreamRequestBody,
@@ -1021,7 +1047,9 @@ export class NativeResponsesCompatibilityProxy {
       })
       if (upstream.status === 401 && target.resolveKey) {
         const refreshedKey = await target.resolveKey(true)
-        upstream = await fetchProviderRequest(fetchUpstream, responsesUrl(target.baseUrl), {
+        const retryAllowInsecureHttp = await resolveProviderHttpAccess(target, upstreamUrl)
+        upstream = await fetchProviderRequest(fetchUpstream, upstreamUrl, {
+          allowInsecureHttp: retryAllowInsecureHttp,
           method: 'POST',
           headers: upstreamHeaders(request, refreshedKey),
           body: upstreamRequestBody,
@@ -1029,6 +1057,8 @@ export class NativeResponsesCompatibilityProxy {
         })
       }
       clearUpstreamTimeout()
+      const reference = teamUsageRef(target.teamUsageDeploymentKey, upstream)
+      if (reference || !upstream.ok) finishTeamReceipt?.(reference)
       const contentType = upstream.headers.get('content-type') ?? ''
       const responseType = upstreamResponseType(contentType)
       log.info('native Responses compatibility upstream response', {

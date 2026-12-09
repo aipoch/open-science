@@ -1,3 +1,4 @@
+import { localSettingsCommandsAvailable } from '@/lib/session-package-capabilities'
 import { ResourceGroupHeader, ResourceCatalogPending } from '../marketplace/ResourceCenterModeTabs'
 import { ResourceCardBody, ResourceCardFooter } from '../marketplace/ResourceMarketplaceIdentity'
 import {
@@ -658,6 +659,7 @@ export function ConnectorsPanel({
                 </DropdownMenuItem>
                 <DropdownMenuItem
                   className="gap-2.5"
+                  disabled={!localSettingsCommandsAvailable('addCustomServer')}
                   onSelect={() => onNavigate({ kind: 'import' })}
                 >
                   <FileUp className="size-4 shrink-0" aria-hidden="true" />
@@ -996,6 +998,11 @@ export function ConnectorsPanel({
                               <DropdownMenuContent align="end">
                                 <DropdownMenuItem
                                   className="gap-2 text-xs"
+                                  disabled={
+                                    !localSettingsCommandsAvailable(
+                                      'previewCustomServerTemplateExport'
+                                    )
+                                  }
                                   onSelect={() => onNavigate({ kind: 'export', id: server.id })}
                                 >
                                   <Download className="size-3.5" aria-hidden="true" />

@@ -261,7 +261,7 @@ describe('agent-aware history replay', () => {
     }
   )
 
-  it('reserves capped upload replay for an older selected image before recent documents', () => {
+  it('keeps selected uploads in their original order', () => {
     const messages = [
       message({
         role: 'user',
@@ -299,16 +299,16 @@ describe('agent-aware history replay', () => {
       )
     ]
 
-    const replay = buildWorkspaceHistoryReplay(messages, { target: 'claude-code' }, 'project-1')!
+    const replay = buildWorkspaceHistoryReplay(messages, { target: 'opencode' }, 'project-1')!
     const attachmentIds = replay.historyAttachments.map((attachment) => attachment.id)
 
-    expect(attachmentIds).toHaveLength(10)
+    expect(attachmentIds).toHaveLength(11)
     expect(attachmentIds).toContain('original-image')
-    expect(attachmentIds).not.toContain('document-0')
+    expect(attachmentIds).toContain('document-0')
     expect(attachmentIds).toContain('document-9')
   })
 
-  it('fills the upload cap with documents after omitting images for a text-only model', () => {
+  it('keeps image references for a text-only model', () => {
     const messages = [
       ...Array.from({ length: 10 }, (_, index) =>
         message({
@@ -350,14 +350,15 @@ describe('agent-aware history replay', () => {
 
     const replay = buildWorkspaceHistoryReplay(
       messages,
-      { target: 'claude-code' },
+      { target: 'opencode' },
       'project-1',
       false
     )!
 
-    expect(replay.historyAttachments.map((attachment) => attachment.id)).toEqual(
-      Array.from({ length: 10 }, (_, index) => `document-${index}`)
-    )
+    expect(replay.historyAttachments.map((attachment) => attachment.id)).toEqual([
+      ...Array.from({ length: 10 }, (_, index) => `image-${index}`),
+      ...Array.from({ length: 10 }, (_, index) => `document-${index}`)
+    ])
     expect(replay.historyImages).toEqual([])
   })
 

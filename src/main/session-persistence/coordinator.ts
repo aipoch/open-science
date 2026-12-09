@@ -1,3 +1,4 @@
+import { startMainSendPhase, traceMainSendWait, withSendAttempt } from '../send-attempt-diagnostics'
 import { recoverDetachedIdleRun } from './turn-outcome-authority'
 import { assertLiteratureAttachmentsUnreferenced } from './literature-attachment-removal'
 import { ProjectFilesReconciliationError } from '../project-files/repository'
@@ -57,7 +58,11 @@ import type {
 import type { SessionDeletionReceipt } from '../artifacts/provenance-message-snapshot'
 import type { ManagedFileSoftDeleteToken } from '../project-files/repository'
 import * as computeHostAccess from '../compute/session-compute-host-access'
-import type { ProjectSessionDeletionState, SessionRecoverySnapshot } from './repository'
+import type {
+  ProjectSessionDeletionState,
+  SessionLocation,
+  SessionRecoverySnapshot
+} from './repository'
 import { createLogger, diagnosticErrorFields, type Logger } from '@aipoch/diagnostics/node'
 import { startDiagnosticOperation } from '@aipoch/diagnostics/node'
 import type { AcpRuntimeEvent } from '../../shared/acp'
@@ -121,6 +126,7 @@ const SESSION_CPU_TRACE_ENABLED = process.env.OPEN_SCIENCE_PERF_SESSION_TRACE ==
 type SessionMutationRepository = {
   shouldPreserveRuntimeState?(projectId: string, sessionId: string): boolean
   hasLiveRuntimeSession?(projectId: string, sessionId: string): boolean
+  locateSession?(sessionId: string): Promise<SessionLocation | undefined>
   deleteRecoveryFile?(request: DeleteSessionRecoveryFileRequest): Promise<void>
   loadAllWithDiagnostics(options?: {
     mode?: 'repair' | 'read-only'
@@ -1519,9 +1525,11 @@ class SessionPersistenceCoordinator implements DelegatedWorkRecordCommands {
   // Finds a persisted Session's owner for runtime admission. Fresh, unsaved sessions have no durable
   // archive state and deliberately return undefined.
   sessionProjectId(sessionId: string): Promise<string | undefined> {
-    return this.operationScheduler.runSessionIdentity(sessionId, async () =>
-      this.stateOwner.sessionProjectId(sessionId)
-    )
+    return this.operationScheduler.runSessionIdentity(sessionId, async () => {
+      const metadataProjectId = this.stateOwner.sessionProjectId(sessionId)
+      if (metadataProjectId !== undefined) return metadataProjectId
+      return (await this.repository.locateSession?.(sessionId))?.projectId
+    })
   }
 
   // Metadata commands retain field-level optimistic concurrency without carrying a transcript.
@@ -1558,47 +1566,85 @@ class SessionPersistenceCoordinator implements DelegatedWorkRecordCommands {
     options: SaveSessionOptions = {},
     authority: SessionSaveAuthority = { taskRunCommit: false }
   ): Promise<PersistedChatSession> {
-    // A renderer may already have a delayed projection save when another client reserves export.
-    // Wait outside the scheduler lane so browsing/global reads and unrelated Sessions stay usable.
-    const terminalWriteRelease = this.stateOwner.assertRuntimeTerminalWriteAvailable(session.id)
-    if (terminalWriteRelease) await terminalWriteRelease
-    if (options.conversationCommands?.some(({ kind }) => kind === 'prepare-prompt')) {
-      const failure = this.stateOwner
-        .listRuntimeTerminalFailures()
-        .find(
-          (event) =>
-            event.sessionId === session.id && event.terminalScope?.projectId === session.projectId
-        )
-      if (failure?.promptMessageId && failure.terminalScope)
-        await this.stateOwner.retryRuntimeTerminalCommit({
-          projectId: session.projectId,
-          sessionId: session.id,
-          promptMessageId: failure.promptMessageId,
-          executionId: failure.terminalScope.executionId
-        })
-    }
-    for (;;) {
-      const result = await this.operationScheduler.runSession(
-        session.projectId,
-        session.id,
-        async () => {
-          const reservation = this.exportingSessions.get(sessionKey(session.projectId, session.id))
-          if (reservation) return { released: reservation.released }
-          await assertSessionIdentityOwnership(this.repository, this.stateOwner, session)
-          const save = (): Promise<PersistedChatSession> =>
-            this.stateOwner.saveSession(
-              session,
-              sanitizeRendererSaveSessionOptions(options, session),
-              authority
+    const prompt = options.conversationCommands?.find(
+      (command) =>
+        command.kind === 'prepare-prompt' ||
+        command.kind === 'append-user' ||
+        command.kind === 'start-run' ||
+        command.kind === 'resume-run'
+    )
+    const promptMessageId =
+      prompt?.kind === 'prepare-prompt'
+        ? prompt.promptMessageId
+        : prompt?.kind === 'append-user'
+          ? prompt.message.id
+          : prompt?.kind === 'start-run' || prompt?.kind === 'resume-run'
+            ? prompt.run.promptMessageId
+            : undefined
+    return withSendAttempt(
+      options.sendAttempt,
+      { projectId: session.projectId, sessionId: session.id, promptMessageId },
+      () =>
+        traceMainSendWait('save-session', async () => {
+          // A renderer may already have a delayed projection save when another client reserves export.
+          // Wait outside the scheduler lane so browsing/global reads and unrelated Sessions stay usable.
+          const terminalWriteRelease = this.stateOwner.assertRuntimeTerminalWriteAvailable(
+            session.id
+          )
+          if (terminalWriteRelease)
+            await traceMainSendWait('wait-terminal-write', () => terminalWriteRelease)
+          if (options.conversationCommands?.some(({ kind }) => kind === 'prepare-prompt')) {
+            const failure = this.stateOwner
+              .listRuntimeTerminalFailures()
+              .find(
+                (event) =>
+                  event.sessionId === session.id &&
+                  event.terminalScope?.projectId === session.projectId
+              )
+            if (failure?.promptMessageId && failure.terminalScope)
+              await traceMainSendWait('retry-terminal-write', () =>
+                this.stateOwner.retryRuntimeTerminalCommit({
+                  projectId: session.projectId,
+                  sessionId: session.id,
+                  promptMessageId: failure.promptMessageId!,
+                  executionId: failure.terminalScope!.executionId
+                })
+              )
+          }
+          for (;;) {
+            const enterLane = startMainSendPhase('wait-save-lane')
+            let entered = false
+            const saveInSession = this.operationScheduler.runSession(
+              session.projectId,
+              session.id,
+              async () => {
+                entered = true
+                enterLane('completed')
+                const reservation = this.exportingSessions.get(
+                  sessionKey(session.projectId, session.id)
+                )
+                if (reservation) return { released: reservation.released }
+                await assertSessionIdentityOwnership(this.repository, this.stateOwner, session)
+                const save = (): Promise<PersistedChatSession> =>
+                  this.stateOwner.saveSession(
+                    session,
+                    sanitizeRendererSaveSessionOptions(options, session),
+                    authority
+                  )
+                return { saved: await traceMainSendWait('persist-session', save) }
+              }
             )
-          return { saved: await save() }
-        }
-      )
-      if (result.saved) {
-        return this.projectRuntimeSession(result.saved)
-      }
-      await result.released
-    }
+            const result = await saveInSession.catch((error) => {
+              if (!entered) enterLane('failed')
+              throw error
+            })
+            if (result.saved) {
+              return this.projectRuntimeSession(result.saved)
+            }
+            await traceMainSendWait('wait-session-export', () => result.released)
+          }
+        })
+    )
   }
 
   saveSessionSpecialistBinding(

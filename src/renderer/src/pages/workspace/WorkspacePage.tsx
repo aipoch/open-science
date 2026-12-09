@@ -1,3 +1,6 @@
+import { usesUploadReferences } from '../../../../shared/uploads'
+import { canDownloadArtifacts } from './browser-artifact-download'
+import { TEAM_PROVIDER_TYPE } from '../../../../shared/team'
 import type { ScheduleSummary } from '../../../../shared/session-schedules'
 import { ScheduleStarterPanel } from './schedules/ScheduleStarterPanel'
 import { ScheduleRunPanel } from './schedules/ScheduleRunPanel'
@@ -43,12 +46,14 @@ import { useNavigationStore } from '@/stores/navigation-store'
 import { useProjectStore } from '@/stores/project-store'
 import { useSettingsStore } from '@/stores/settings-store'
 import { useSessionPendingInteractions } from '@/hooks/useSessionPendingInteractions'
+import type { ComputeResourceTarget } from '@/stores/preview-workbench-contract'
 import {
   createNotebookPreviewItem,
   createProjectComputePreviewItem,
   createProjectFilesPreviewItem,
   createProjectLibraryPreviewItem,
   createProjectMarketplacePreviewItem,
+  createSessionArtifactsPreviewItem,
   PROJECT_MARKETPLACE_PREVIEW_ID,
   PROJECT_COMPUTE_PREVIEW_ID,
   PROJECT_FILES_PREVIEW_ID,
@@ -340,6 +345,7 @@ const WorkspacePage = ({
   const runtime = useWorkspaceAgentRuntime()
   const {
     actionError,
+    clearActionError,
     pendingPermissions,
     permissionProfiles,
     permissionGrants,
@@ -620,6 +626,9 @@ const WorkspacePage = ({
     historyPolicy: composerHistoryPolicy,
     canStageAttachments: canEditDraft,
     supportsImageInput,
+    uploadReferencesEnabled: usesUploadReferences(
+      activeSession?.agentFrameworkId ?? selectedAgentFrameworkId
+    ),
     uploads: window.api.uploads,
     onSessionSizeLimit
   })
@@ -780,15 +789,16 @@ const WorkspacePage = ({
       actionTarget: authenticationOperationTarget
     }
   )
-  const labSignInExpired = useSettingsStore((state) => {
-    if (state.lab?.state !== 'expired') return false
+  const teamSignInExpired = useSettingsStore((state) => {
+    if (state.team?.state !== 'expired') return false
     const providerId = activeAgentConfiguration?.providerId
     return Boolean(
-      providerId && state.providers.find((provider) => provider.id === providerId)?.type === 'lab'
+      providerId &&
+      state.providers.find((provider) => provider.id === providerId)?.type === TEAM_PROVIDER_TYPE
     )
   })
   const conversation = useWorkspaceConversationController({
-    cancelInFlightRun: labSignInExpired,
+    cancelInFlightRun: teamSignInExpired,
     activeSession,
     projectId: scopedProjectId,
     currentDraftKey,
@@ -797,6 +807,9 @@ const WorkspacePage = ({
       isSessionPersistenceReady &&
       (!activeSession || !persistenceBlockedSessionIds.includes(activeSession.id)),
     supportsImageInput,
+    uploadReferencesEnabled: usesUploadReferences(
+      activeSession?.agentFrameworkId ?? selectedAgentFrameworkId
+    ),
     agentConfiguration: activeAgentConfiguration,
     agentConfigurationReady: !agentConfigurationUnavailable,
     permissionProfile: activePermissionProfile,
@@ -1207,6 +1220,8 @@ const WorkspacePage = ({
     if (!isSessionPersistenceReady) return
 
     // The draft effect saves the outgoing doc/attachments and restores the new-conversation state.
+    clearActionError()
+    sessionController.actions.clearExportError()
     setAttachmentError(null)
     setNewConversationPermissionProfile(defaultPermissionProfile)
     setNewConversationAutoReviewEnabled(false)
@@ -1219,6 +1234,7 @@ const WorkspacePage = ({
     sessionController.actions.resetNewConversationSpecialist()
     clearSelection()
   }, [
+    clearActionError,
     clearSelection,
     defaultPermissionProfile,
     isSessionPersistenceReady,
@@ -1597,6 +1613,15 @@ const WorkspacePage = ({
     usePreviewWorkbenchStore.getState().upsertAndActivateItem(createProjectFilesPreviewItem())
   }
 
+  // Opens one Session's generated Artifacts as a stable session-scoped workbench tool tab.
+  const openSessionArtifactsPreview = (session: ChatSession): void => {
+    usePreviewWorkbenchStore
+      .getState()
+      .upsertAndActivateItem(
+        createSessionArtifactsPreviewItem(session.id, session.projectId ?? scopedProjectId)
+      )
+  }
+
   const openLibraryPreview = (): boolean => {
     if (!isSessionPersistenceReady) {
       return useNavigationStore.getState().openProjectLiterature(scopedProjectId, 'user')
@@ -1611,11 +1636,6 @@ const WorkspacePage = ({
     if (scheduleScope?.projectId === scopedProjectId) navigation.closeSchedule()
     else navigation.openSchedule(scopedProjectId)
   }
-  const openComputePreview = (): void => {
-    if (!isSessionPersistenceReady) return
-    usePreviewWorkbenchStore.getState().upsertAndActivateItem(createProjectComputePreviewItem())
-  }
-
   const openMarketplacePreview = (): boolean => {
     if (!isSessionPersistenceReady) return false
     usePreviewWorkbenchStore.getState().upsertAndActivateItem(createProjectMarketplacePreviewItem())
@@ -1629,6 +1649,12 @@ const WorkspacePage = ({
     typeof window.api.notebook?.onChanged === 'function' &&
     typeof window.api.compute?.jobsList === 'function' &&
     typeof window.api.compute?.onJobUpdated === 'function'
+  const openComputePreview = (target?: ComputeResourceTarget, onOpened?: () => void): void => {
+    if (!isSessionPersistenceReady || !canOpenProjectCompute) return
+    usePreviewWorkbenchStore
+      .getState()
+      .upsertAndActivateItem(createProjectComputePreviewItem(target), onOpened)
+  }
   const bookmarkSession =
     activeSession && isSessionPersistenceReady && !activeSession.packageOrigin
       ? activeSession
@@ -1657,43 +1683,20 @@ const WorkspacePage = ({
       >
         <NotebookMemoryNoticeBridge
           projectId={activeProjectId}
-          canManage={isSessionPersistenceReady && canOpenProjectCompute}
+          onManage={
+            isSessionPersistenceReady && canOpenProjectCompute ? openComputePreview : undefined
+          }
           onContinue={async (event) => {
-            if (event.source === 'reproduction') {
-              const session = useSessionStore
-                .getState()
-                .sessions.find(
-                  ({ id, projectId }) => id === event.sessionId && projectId === event.projectId
-                )
-              if (!session)
-                throw new Error(
-                  t('Open the affected project to retry or manage its Notebook resources.')
-                )
-              setCheckSession(session)
-              return
-            }
-            if (!event.refusalId) return
-            if (typeof window.api.acp?.continueNotebookExecution !== 'function') {
+            const session = useSessionStore
+              .getState()
+              .sessions.find(
+                ({ id, projectId }) => id === event.sessionId && projectId === event.projectId
+              )
+            if (!session)
               throw new Error(
-                t('Notebook continuation is unavailable. Update the application before retrying.')
+                t('Open the affected project to retry or manage its Notebook resources.')
               )
-            }
-            const result = await conversation.actions.submit.notebookContinuation({
-              projectId: event.projectId,
-              sessionId: event.sessionId,
-              cwd: event.workspaceCwd,
-              refusalId: event.refusalId,
-              messageBranchId: event.messageBranchId,
-              text: t(
-                'Recheck memory and reconsider the blocked Notebook work. Keep completed results and ask before repeating completed steps.'
-              )
-            })
-            if (!result)
-              throw new Error(
-                t(
-                  'Notebook continuation could not be started. The previous request remains stopped.'
-                )
-              )
+            setCheckSession(session)
           }}
         />
         {projectSessionCleanups.map((cleanup) => (
@@ -1785,12 +1788,15 @@ const WorkspacePage = ({
                 isComputeOpen={
                   canOpenProjectCompute && activePreviewItemId === PROJECT_COMPUTE_PREVIEW_ID
                 }
-                onOpenCompute={canOpenProjectCompute ? openComputePreview : undefined}
+                onOpenCompute={canOpenProjectCompute ? () => openComputePreview() : undefined}
                 onOpenSession={openSessionWithoutExportError}
                 onRenameSession={sessionController.actions.openEdit}
                 onRenameSessionTitle={sessionController.actions.renameTitle}
-                canDownloadArtifacts={typeof window.api?.saveSessionArtifacts === 'function'}
+                canDownloadArtifacts={canDownloadArtifacts('session')}
                 onDownloadArtifacts={sessionController.actions.openDownloadArtifacts}
+                onOpenArtifacts={
+                  isSessionPersistenceReady ? openSessionArtifactsPreview : undefined
+                }
                 onCheckArtifacts={
                   window.api.artifacts?.sessionReproducibility ? setCheckSession : undefined
                 }
@@ -1815,7 +1821,7 @@ const WorkspacePage = ({
                 }}
                 onNewProject={projectFormDialog.openCreateDialog}
                 canDownloadProjectArtifacts={
-                  typeof window.api?.saveProjectArtifacts === 'function' &&
+                  canDownloadArtifacts('project') &&
                   !isDownloadingProjectArtifacts &&
                   canCollectProjectArtifacts
                 }
@@ -1886,11 +1892,19 @@ const WorkspacePage = ({
                   close()
                   sessionController.actions.openEdit(session)
                 }}
-                canDownloadArtifacts={typeof window.api?.saveSessionArtifacts === 'function'}
+                canDownloadArtifacts={canDownloadArtifacts('session')}
                 onDownloadArtifacts={(session) => {
                   close()
                   sessionController.actions.openDownloadArtifacts(session)
                 }}
+                onOpenArtifacts={
+                  isSessionPersistenceReady
+                    ? (session) => {
+                        close()
+                        openSessionArtifactsPreview(session)
+                      }
+                    : undefined
+                }
                 onCheckArtifacts={
                   window.api.artifacts?.sessionReproducibility
                     ? (session) => {
@@ -1954,7 +1968,7 @@ const WorkspacePage = ({
                   projectFormDialog.openCreateDialog()
                 }}
                 canDownloadProjectArtifacts={
-                  typeof window.api?.saveProjectArtifacts === 'function' &&
+                  canDownloadArtifacts('project') &&
                   !isDownloadingProjectArtifacts &&
                   canCollectProjectArtifacts
                 }
@@ -2008,6 +2022,10 @@ const WorkspacePage = ({
                       ({ sessionId }) => sessionId === activeSession?.id
                     ),
                     actionError: visibleActionError,
+                    actionErrorCode:
+                      !activeSession && visibleActionError === actionError
+                        ? runtime.actionErrorCode
+                        : undefined,
                     authenticationRecovery,
                     sideChatDisabledReason,
                     sessionImport: {
@@ -2122,6 +2140,9 @@ const WorkspacePage = ({
                         sessionController.actions.openEdit(session)
                       },
                       onForkSession: sessionForkAvailable() ? forkSession : undefined,
+                      onOpenArtifacts: isSessionPersistenceReady
+                        ? openSessionArtifactsPreview
+                        : undefined,
                       onExportSession:
                         typeof window.api.sessions?.exportConversation === 'function'
                           ? sessionController.actions.openExportConversation

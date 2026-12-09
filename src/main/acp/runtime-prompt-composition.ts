@@ -4,6 +4,11 @@ import { randomUUID } from 'node:crypto'
 
 import { createLogger, errorLogFields } from '@aipoch/diagnostics/node'
 import type { AcpPromptRequest, AcpRuntimeEvent } from '../../shared/acp'
+import { isDelegationSettlementPrompt } from '../../shared/task-continuation'
+import {
+  markTrustedNotebookBindingPermissionPrompts,
+  taskNotebookRuntimeSelection
+} from '../notebook/runtime-binding-admission'
 import type { AgentFramework } from '../agent-framework/types'
 import type { NotebookWorkingFile } from './artifact-publication-continuation'
 import type { ArtifactTurnHandle } from './artifact-turn-owner'
@@ -24,6 +29,7 @@ import {
   notebookUserOperation
 } from '../notebook/execution-intent'
 import type { AcpProviderSessionResumer } from './provider-session-resumer'
+import { notebookBackgroundResultOrigin } from '../background-result-delivery/continuation'
 import { shellRuntimeAgentContract } from '../notebook/shell-runtime'
 import { requestPlanReviewProviderStop } from './plan-review-provider-stop'
 
@@ -38,6 +44,10 @@ type AcpRuntimePromptHost = Readonly<{
   plan: AcpPromptTurnPlanWorkflow
   reload: AcpRuntimePromptReloadHost
   onPromptEnded?: (sessionId: string, turnToken: string) => void
+  acceptBuiltInSteeringReceipt?: (
+    sessionId: string,
+    notification: acp.SessionNotification
+  ) => boolean
   onProviderPromptAccepted?: (sessionId: string) => void
   artifactPublicationPrompt?: (
     sessionId: string,
@@ -227,6 +237,55 @@ const composeAcpRuntimePromptOwners = (
       : {}),
     emitState
   })
+  const notebookScope = (request: AcpPromptRequest) => ({
+    projectId: projectId(request.sessionId),
+    sessionId: request.sessionId,
+    messageBranchId: request.provenanceContext?.messageBranchId,
+    promptMessageId: request.provenanceContext?.promptMessageId
+  })
+  const currentNotebookIntent = (scope: ReturnType<typeof notebookScope>) =>
+    options.notebook?.currentExecutionIntent
+      ? options.notebook.currentExecutionIntent(scope)
+      : base.sessionCapabilities.notebookExecutionIntentFor(scope.sessionId)
+  const rememberNotebookIntent = (
+    request: AcpPromptRequest,
+    scope: ReturnType<typeof notebookScope>,
+    intent: NotebookExecutionIntent
+  ): void => {
+    markNotebookExecutionIntent(request, intent)
+    if (scope.promptMessageId)
+      options.notebook?.rememberExecutionIntent?.(scope, scope.promptMessageId, intent)
+  }
+  const resolveBackgroundResultGrant = (
+    request: AcpPromptRequest,
+    scope: ReturnType<typeof notebookScope>,
+    origin: string | undefined
+  ): NotebookExecutionIntent | undefined => {
+    if (!origin || !request.provenanceContext?.messageAncestry?.includes(origin)) return undefined
+    const grant = options.notebook?.resolveExecutionIntent?.(scope, origin)
+    const current = currentNotebookIntent(scope)
+    return grant?.canInheritForBackgroundResult &&
+      grant.scope.projectId === scope.projectId &&
+      grant.scope.sessionId === scope.sessionId &&
+      grant.scope.messageBranchId === scope.messageBranchId &&
+      !current?.refusalId &&
+      (grant.latestRefusal?.refusalOrder ?? 0) >= (current?.latestRefusal?.refusalOrder ?? 0)
+      ? grant
+      : undefined
+  }
+  const refuseBackgroundResultGrant = (
+    scope: ReturnType<typeof notebookScope>,
+    origin: string | undefined
+  ): NotebookExecutionIntent => {
+    const refused = new NotebookExecutionIntent(scope, undefined, 'turn')
+    refused.block('originating-execution-context-unavailable', {
+      phase: 'prompt-admission',
+      mode: 'background-results',
+      originMessageId: origin
+    })
+    return refused
+  }
+
   const beforeFrameworkPromptDispatch = async (input: {
     appSessionId: string
     framework: AgentFramework
@@ -260,7 +319,8 @@ const composeAcpRuntimePromptOwners = (
     const intent = input.request && notebookExecutionIntent(input.request)
     // A distinct Provider dispatch has its own credential even when it inherits the same stopped
     // intent. A late callback from its predecessor must never stop a newer explanatory branch.
-    if (intent) {
+    if (intent && input.request) {
+      const origin = notebookBackgroundResultOrigin(input.request)
       let refresh:
         | Awaited<ReturnType<typeof base.sessionCapabilities.prepareNotebookConnectionRefresh>>
         | undefined
@@ -269,7 +329,8 @@ const composeAcpRuntimePromptOwners = (
           appSessionId: input.appSessionId,
           projectId: projectId(input.appSessionId),
           cwd: input.cwd,
-          executionIntent: intent
+          executionIntent: intent,
+          preserveSessionIntent: origin !== undefined
         })
         const assertCurrent = (): void => {
           input.signal?.throwIfAborted()
@@ -298,6 +359,17 @@ const composeAcpRuntimePromptOwners = (
           await prepareFramework()
         }
         assertCurrent()
+        // Provider refresh can yield while another execution records a new Session refusal.
+        // Activate the same credential for reads even if its borrowed grant has expired.
+        if (origin && intent.refusalScope !== 'turn') {
+          const scope = notebookScope(input.request)
+          if (resolveBackgroundResultGrant(input.request, scope, origin) !== intent) {
+            const refused = refuseBackgroundResultGrant(scope, origin)
+            refresh.commit(refused)
+            rememberNotebookIntent(input.request, scope, refused)
+            return
+          }
+        }
         refresh.commit()
       } catch (error) {
         // A cancelled/failed preparation must not leave an executable current intent for a
@@ -436,8 +508,10 @@ const composeAcpRuntimePromptOwners = (
           }
         : {}),
       sideChatRelays: options.sideChatRelays,
-      routeNotification: (notification, sessionId) =>
-        session.sessionUpdateProjector.route(notification, { appSessionId: sessionId }),
+      routeNotification: (notification, sessionId) => {
+        if (host.acceptBuiltInSteeringReceipt?.(sessionId, notification)) return
+        session.sessionUpdateProjector.route(notification, { appSessionId: sessionId })
+      },
       artifactPublicationPrompt: host.artifactPublicationPrompt,
       diagnosticContext,
       pushUserMessage: ({ sessionId, promptMessageId, text, attribution }) =>
@@ -454,47 +528,172 @@ const composeAcpRuntimePromptOwners = (
           text
         }),
       beforePromptDispatch: beforeFrameworkPromptDispatch,
+      prepareTaskNotebookRuntime: async (request, workspaceCwd, signal) => {
+        const target = taskNotebookRuntimeSelection(request)
+        if (!target) return
+        const bind = options.notebook?.bindTaskRuntime
+        const { rootFrameId, agentFrameId, messageBranchId, runtimeSegmentId, promptMessageId } =
+          request.provenanceContext ?? {}
+        if (
+          !bind ||
+          !rootFrameId ||
+          !agentFrameId ||
+          !messageBranchId ||
+          !runtimeSegmentId ||
+          !promptMessageId
+        )
+          throw new Error('Notebook runtime selection is unavailable for this Task branch.')
+        notebookExecutionIntent(request)?.assertExecutable()
+        await bind(
+          markTrustedNotebookBindingPermissionPrompts(
+            {
+              ...target,
+              projectId: projectId(request.sessionId),
+              sessionId: request.sessionId,
+              workspaceCwd,
+              provenanceContext: {
+                rootFrameId,
+                agentFrameId,
+                messageBranchId,
+                runtimeSegmentId,
+                promptMessageId
+              }
+            },
+            request.permissionPrompts
+          ),
+          signal
+        )
+      },
       commitNotebookDispatch: (appSessionId) =>
         base.sessionCapabilities.commitNotebookDispatch(appSessionId),
-      prepareNotebookIntent: (request, mode) => {
+      notebookInterruptionCause: (request, outcome) =>
+        notebookExecutionIntent(request)?.refusalReason ===
+          'originating-execution-context-unavailable' &&
+        (outcome.kind === 'not-dispatched' ||
+          (outcome.kind === 'stopped' && outcome.response.stopReason === 'cancelled'))
+          ? 'notebook-authority-lost'
+          : undefined,
+      prepareNotebookIntent: (request, mode, signal) => {
         const notebook = options.notebook
         if (!notebook) return
-        const scope = {
-          projectId: projectId(request.sessionId),
-          sessionId: request.sessionId,
-          messageBranchId: request.provenanceContext?.messageBranchId,
-          promptMessageId: request.provenanceContext?.promptMessageId
-        }
-        const current = notebook.currentExecutionIntent
-          ? notebook.currentExecutionIntent(scope)
-          : base.sessionCapabilities.notebookExecutionIntentFor(request.sessionId)
+        const scope = notebookScope(request)
+        const lookupCurrent = (): NotebookExecutionIntent | undefined =>
+          currentNotebookIntent(scope)
+        const current = lookupCurrent()
         // Lightweight runtime adapters without a Notebook authority port keep their existing
         // presentation-only contract. Production root and child capabilities always carry one.
         if (!notebook.createExecutionIntent && !current && !notebookExecutionIntent(request)) return
+        const backgroundResult =
+          mode.kind === 'application' && mode.attribution.feature === 'background-results'
+        const resultOrigin = backgroundResult ? notebookBackgroundResultOrigin(request) : undefined
         const operation = notebookUserOperation(request)
         let intent = notebookExecutionIntent(request)
         const humanTurn =
           mode.kind === 'user' &&
           mode.runtimeReviewOwner !== 'task' &&
+          !operation?.task &&
           !request.continuation &&
           !request.suppressUserMessage
-        if (humanTurn && operation && notebook.createExecutionIntent) {
+        const taskContinuation =
+          mode.kind === 'user' &&
+          mode.runtimeReviewOwner === 'task' &&
+          !request.continuation &&
+          !request.suppressUserMessage &&
+          operation?.task &&
+          operation.refusalId
+        const remember = (intent: NotebookExecutionIntent): void =>
+          rememberNotebookIntent(request, scope, intent)
+        if ((humanTurn || taskContinuation) && operation && notebook.createExecutionIntent) {
           operation.assertCurrent()
-          if (operation.projectId && operation.projectId !== scope.projectId)
-            throw new Error('Notebook continuation does not belong to this Project.')
-          if (
-            operation.refusalId &&
-            (current?.refusalId !== operation.refusalId ||
-              current.scope.messageBranchId !== scope.messageBranchId)
-          )
-            throw new Error('The Notebook refusal changed. Refresh it before continuing execution.')
-          // Ordinary chat may explain a refusal; only the purpose-owned human command creates
-          // another executable context after rejection.
-          if (current?.refusalId && !operation.refusalId) intent = current
-          else {
-            intent = notebook.createExecutionIntent(scope)
-            intent.prepareUserExecution(operation.refusalId ? operation.assertCurrent : undefined)
+          if (taskContinuation && operation.task) {
+            const { branchId, promptMessageId } = operation.task
+            if (operation.projectId !== scope.projectId)
+              throw new Error('Notebook continuation does not belong to this Project.')
+            if (
+              current?.refusalId !== operation.refusalId ||
+              current.scope.messageBranchId !== scope.messageBranchId ||
+              current.hasClaimedContinuation
+            )
+              throw new Error(
+                'The Notebook refusal changed. Refresh it before continuing execution.'
+              )
+            if (
+              branchId !== scope.messageBranchId ||
+              !request.provenanceContext?.messageAncestry?.includes(promptMessageId) ||
+              (current.scope.promptMessageId !== promptMessageId &&
+                notebook.resolveExecutionIntent?.(scope, promptMessageId) !== current)
+            )
+              throw new Error('The original Notebook stop is no longer in this Task branch.')
+            current.claimContinuation()
+            intent = notebook.createExecutionIntent({
+              ...scope,
+              continuedFromRefusalId: operation.refusalId
+            })
+            intent.prepareUserExecution(operation.assertCurrent, current)
+            remember(intent)
+            return
           }
+          const promptId = scope.promptMessageId
+          const existing = promptId ? notebook.resolveExecutionIntent?.(scope, promptId) : undefined
+          const refusal = current?.latestRefusal
+          const submission = request.notebookSubmission
+          const followsRefusal =
+            Boolean(refusal?.refusalId) &&
+            submission?.sessionId === scope.sessionId &&
+            submission.messageBranchId === scope.messageBranchId &&
+            submission.refusalId === refusal?.refusalId
+          const matchingRefusal =
+            followsRefusal && refusal?.acceptsHumanSubmissionFrom(scope.messageBranchId)
+              ? refusal
+              : undefined
+          if (refusal && (!followsRefusal || (!matchingRefusal && !refusal.refusalWasContinued)))
+            intent = refusal
+          else if (existing) intent = existing
+          else {
+            const recheckMemory =
+              matchingRefusal &&
+              (!matchingRefusal.refusalWasContinued ||
+                current?.refusalId ||
+                current?.hasPendingUserMemoryRecheck)
+            const createIntent = notebook.createExecutionIntent
+            const prepare = (): NotebookExecutionIntent => {
+              const next = createIntent({
+                ...scope,
+                ...(matchingRefusal ? { continuedFromRefusalId: matchingRefusal.refusalId } : {})
+              })
+              next.inheritRefusalHistory(current)
+              next.prepareUserExecution(
+                recheckMemory ? operation.assertCurrent : undefined,
+                matchingRefusal
+              )
+              return next
+            }
+            if (recheckMemory) {
+              const admissionSignal = operation.admissionSignal
+                ? AbortSignal.any([signal, operation.admissionSignal])
+                : signal
+              const assertCurrent = (): void => {
+                admissionSignal.throwIfAborted()
+                operation.assertCurrent()
+                const latest = lookupCurrent()
+                if (latest !== current || latest?.latestRefusal !== refusal)
+                  throw new Error('The Notebook refusal changed. Submit a new message to continue.')
+              }
+              return Promise.resolve({
+                signal: admissionSignal,
+                assertCurrent,
+                commit: () => {
+                  assertCurrent()
+                  remember(prepare())
+                }
+              })
+            }
+            intent = prepare()
+          }
+        } else if (backgroundResult) {
+          intent =
+            resolveBackgroundResultGrant(request, scope, resultOrigin) ??
+            refuseBackgroundResultGrant(scope, resultOrigin)
         } else if (!intent) {
           const origin =
             request.provenanceContext?.originMessageId ?? request.provenanceContext?.promptMessageId
@@ -517,11 +716,14 @@ const composeAcpRuntimePromptOwners = (
         }
         if (!intent) {
           intent = new NotebookExecutionIntent(scope)
-          intent.block('originating-execution-context-unavailable')
+          intent.block('originating-execution-context-unavailable', {
+            phase: 'prompt-admission',
+            mode: mode.kind === 'application' ? mode.attribution.feature : mode.kind,
+            originMessageId: request.provenanceContext?.originMessageId
+          })
         }
-        markNotebookExecutionIntent(request, intent)
-        const promptId = request.provenanceContext?.promptMessageId
-        if (promptId) notebook.rememberExecutionIntent?.(scope, promptId, intent)
+        remember(intent)
+        return undefined
       },
       observeNotebookExecutionLoop: ({
         appSessionId,
@@ -534,7 +736,15 @@ const composeAcpRuntimePromptOwners = (
         const credential = base.sessionCapabilities.notebookCredentialFor(appSessionId)
         const connection = base.connectionResources.connection
         const provider = activeSession(appSessionId)
-        if (!intent || !credential || !connection || provider?.sessionId !== providerSessionId)
+        // Delivery-only denials still let the provider read and explain the result. The
+        // cancellation loop is for a grant that was stopped after execution was authorized.
+        if (
+          !intent ||
+          intent.refusalScope === 'turn' ||
+          !credential ||
+          !connection ||
+          provider?.sessionId !== providerSessionId
+        )
           return () => undefined
         const isCurrent = (): boolean => {
           if (
@@ -555,7 +765,12 @@ const composeAcpRuntimePromptOwners = (
           if (!isCurrent()) return
           log.warn('Notebook Agent repeated a stopped execution', {
             sessionId: appSessionId,
-            providerSessionId
+            providerSessionId,
+            messageBranchId: request.provenanceContext?.messageBranchId,
+            promptMessageId: request.provenanceContext?.promptMessageId,
+            operationId: intent.refusalId,
+            reason: intent.refusalReason,
+            startedAt: intent.refusalAt
           })
           stopObservation = requestPlanReviewProviderStop({
             notify: () =>
@@ -615,7 +830,12 @@ const composeAcpRuntimePromptOwners = (
                 level: event.level ?? 'info'
               } as AcpRuntimeEvent
               await options.runtimeSessions!.commitTerminal(durableEvent, (published) =>
-                session.publication.pushEvent(published)
+                session.publication.pushEvent({
+                  ...published,
+                  ...(durableEvent.interruptionCause === 'notebook-authority-lost'
+                    ? { interruptionCause: 'notebook-authority-lost' as const }
+                    : {})
+                })
               )
             },
             retryTerminalCommits: (sessionId: string) =>
@@ -637,6 +857,7 @@ const composeAcpRuntimePromptOwners = (
     resolveProjectId: projectId,
     resolveProjectTracing: options.resolveProjectTracing,
     prepareContinuationReplay: host.reload.prepareContinuationReplay,
+    assertHistoryReplayDestination: callbacks.assertHistoryReplayDestination,
     disconnectForReload: host.reload.disconnect,
     resumeAfterReload: host.reload.resume,
     recordAdmittedPrompt: (request) => base.handoffContinuity.recordAdmittedPrompt(request),
@@ -688,6 +909,9 @@ const composeAcpRuntimePromptOwners = (
                 ...(planDeliveryCommandId ? { planDeliveryCommandId } : {}),
                 ...(delegatedMessageId ? { delegatedMessageId } : {}),
                 ...(applicationPrompt ? { applicationPrompt } : {}),
+                ...(continuationAdmission && isDelegationSettlementPrompt(request)
+                  ? { delegationSettlement: true }
+                  : {}),
                 ...(approvedHandoffContinuation ? { approvedHandoffContinuation } : {})
               },
               continuationAdmission

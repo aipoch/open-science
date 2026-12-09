@@ -5,14 +5,17 @@ import {
   type ModelReasoningEffort,
   type ResolvedReasoningEffort
 } from '@aipoch/providers'
-import { resolveReasoningEffortValue } from '../../shared/reasoning-effort'
+import {
+  resolveReasoningEffortValue,
+  type ReasoningEffortProfile
+} from '../../shared/reasoning-effort'
 
 import {
   canUseClaudeProviderTransport,
   CODEX_ISOLATED_PROVIDER_ID,
   DEFAULT_REASONING_EFFORT,
   isCodexSubscriptionProvider,
-  isLabProvider,
+  isTeamProvider,
   isXaiSubscriptionProvider,
   preferredEndpoint,
   providerValidationRoute,
@@ -41,6 +44,7 @@ import {
   normalizeMessagesRootUrl,
   resolveChatCompletionsUrl,
   resolveChatCompletionsBaseUrl,
+  resolveMessagesUrl,
   type ResponsesNamespacedTool
 } from '@aipoch/providers/protocol'
 import type { ClaudeRuntimeModelConfig } from './claude-config-provision'
@@ -48,10 +52,39 @@ import { codexBridgeStaticMcpTools } from './codex-bridge-tools'
 import type { ProviderAccountsModule, ProviderRuntimeTarget } from './provider-accounts'
 
 import type { StoredSettings } from './types'
+import { providerNetworkDestinationIsTrusted } from '../../shared/provider-network-authorization'
+
+const providerHttpIsTrusted = (settings: StoredSettings, baseUrl?: string): boolean =>
+  providerNetworkDestinationIsTrusted(
+    baseUrl ?? '',
+    settings.notebookNetwork?.trustedPrivateDestinations ?? []
+  )
 type BackendRouteProviderPort = Pick<
   ProviderAccountsModule,
   'resolveRuntimeTarget' | 'resolveRuntimeModelCatalog'
 >
+
+const resolveRuntimeTargetForSettings = (
+  providers: BackendRouteProviderPort,
+  settings: StoredSettings,
+  provider: Parameters<BackendRouteProviderPort['resolveRuntimeTarget']>[0],
+  selection: Parameters<BackendRouteProviderPort['resolveRuntimeTarget']>[1],
+  framework: Parameters<BackendRouteProviderPort['resolveRuntimeTarget']>[2]
+): ProviderRuntimeTarget =>
+  providerHttpIsTrusted(settings, provider.baseUrl)
+    ? providers.resolveRuntimeTarget(provider, selection, framework, { allowInsecureHttp: true })
+    : providers.resolveRuntimeTarget(provider, selection, framework)
+
+const resolveRuntimeModelCatalogForSettings = (
+  providers: BackendRouteProviderPort,
+  settings: StoredSettings,
+  provider: Parameters<BackendRouteProviderPort['resolveRuntimeModelCatalog']>[0],
+  framework: Parameters<BackendRouteProviderPort['resolveRuntimeModelCatalog']>[1]
+): ProviderRuntimeTarget[] =>
+  providerHttpIsTrusted(settings, provider.baseUrl)
+    ? providers.resolveRuntimeModelCatalog(provider, framework, { allowInsecureHttp: true })
+    : providers.resolveRuntimeModelCatalog(provider, framework)
+
 type BackendRoutePlanInput = Readonly<{
   settings: StoredSettings
   frameworkId: AgentFrameworkId
@@ -76,7 +109,7 @@ export type PiPlannedTarget = PlannedProviderTarget &
     wire: PiModelWire
     // Upstream URL for API-key providers. xAI subscription targets use the app OAuth bridge.
     endpoint?: string
-    oauth?: 'xai' | 'lab'
+    oauth?: 'xai' | 'team'
   }>
 type BackendTransportPlan =
   | Readonly<{ kind: 'direct' }>
@@ -133,16 +166,23 @@ const piWireFor = (
   target: ProviderRuntimeTarget
 ): Pick<PiPlannedTarget, 'wire' | 'endpoint' | 'oauth'> | undefined => {
   if (isXaiSubscriptionProvider(target.provider.type)) {
-    return { wire: 'chat-completions', oauth: 'xai' }
+    return { wire: 'responses', oauth: 'xai' }
   }
-  if (isLabProvider(target.provider.type)) {
-    const wire = preferredEndpoint(target.apiEndpoints, ['responses', 'chat-completions'])
+  if (isTeamProvider(target.provider.type)) {
+    const wire = preferredEndpoint(target.apiEndpoints, [
+      'responses',
+      'chat-completions',
+      'messages'
+    ])
     const base = target.provider.baseUrl?.replace(/\/+$/u, '')
     if (!wire || !base) return undefined
     return {
       wire,
-      endpoint: `${base}/${wire === 'responses' ? 'responses' : 'chat/completions'}`,
-      oauth: 'lab'
+      endpoint:
+        wire === 'messages'
+          ? resolveMessagesUrl(base)
+          : `${base}/${wire === 'responses' ? 'responses' : 'chat/completions'}`,
+      oauth: 'team'
     }
   }
   if (target.provider.type !== 'custom' && target.provider.type !== 'official') return undefined
@@ -165,6 +205,10 @@ const modelEffort = (
   intent === DEFAULT_REASONING_EFFORT
     ? DEFAULT_REASONING_EFFORT
     : resolveReasoningEffortValue(intent, target.reasoningEffortProfile)
+const supportedReasoningValues = (
+  profile: ReasoningEffortProfile
+): ModelReasoningEffort[] | undefined =>
+  profile.supported ? [...new Set(profile.exactValues ?? profile.slots)] : undefined
 const claudeTargetId = (providerId: string, model: string): string =>
   JSON.stringify([providerId, model])
 const transportTargetId = (
@@ -207,9 +251,7 @@ class BackendRoutePlanner {
     const modelRoute = forcedCompatibility ? 'codex-responses-compatibility' : configuredRoute
     const resolvedEffort = input.resolvedEffort ?? modelEffort(input.effortIntent, input.target)
     const sessionEffort = resolvedEffort === 'default' ? undefined : resolvedEffort
-    const supportedReasoningEfforts = input.target.reasoningEffortProfile.supported
-      ? [...new Set(input.target.reasoningEffortProfile.slots)]
-      : undefined
+    const supportedReasoningEfforts = supportedReasoningValues(input.target.reasoningEffortProfile)
     const routeCandidates = this.routeCandidates(
       input.settings,
       input.target,
@@ -224,7 +266,9 @@ class BackendRoutePlanner {
         : input.frameworkId === 'claude-code'
           ? []
           : activeProvider
-            ? this.providers.resolveRuntimeModelCatalog(
+            ? resolveRuntimeModelCatalogForSettings(
+                this.providers,
+                input.settings,
                 activeProvider,
                 getAgentFramework(input.frameworkId)
               )
@@ -360,6 +404,9 @@ class BackendRoutePlanner {
                   runtimeTarget: candidate,
                   baseUrl,
                   ...(candidate.provider.key ? { key: candidate.provider.key } : {}),
+                  ...(candidate.provider.requestPolicy && {
+                    requestPolicy: candidate.provider.requestPolicy
+                  }),
                   model,
                   ...(candidate.provider.vendorId === 'apodex'
                     ? { backgroundModel: 'apodex-1.1-mini' }
@@ -423,7 +470,7 @@ class BackendRoutePlanner {
       })
     }
     const model = active.effectiveModel ?? active.provider.model
-    return active.provider.type === 'custom' && model
+    return (active.provider.type === 'custom' || isTeamProvider(active.provider.type)) && model
       ? Object.freeze({
           kind: 'codex-native-responses',
           targets: this.plannedTargets(candidates, frameworkId, effortIntent),
@@ -440,15 +487,14 @@ class BackendRoutePlanner {
       candidates.flatMap((target): PlannedProviderTarget[] => {
         const model = target.effectiveModel ?? target.provider.model
         const effort = modelEffort(effortIntent, target)
+        const reasoningEfforts = supportedReasoningValues(target.reasoningEffortProfile)
         return model
           ? [
               Object.freeze({
                 id: transportTargetId(frameworkId, target.providerId, model),
                 target,
                 ...(effort === 'default' ? {} : { reasoningEffort: effort }),
-                ...(target.reasoningEffortProfile.supported
-                  ? { reasoningEfforts: [...new Set(target.reasoningEffortProfile.slots)] }
-                  : {})
+                ...(reasoningEfforts ? { reasoningEfforts } : {})
               })
             ]
           : []
@@ -471,13 +517,13 @@ class BackendRoutePlanner {
         !shareProviderTransportFamily(active.provider.type, candidate.provider.type)
       )
         return false
-      // A Pi session that is using a personal model must not start Lab's bridge. Lab forwarding is
-      // optional infrastructure; a Lab bridge failure must not take down an otherwise personal
-      // session. Lab is included only after the session has explicitly switched to Lab.
+      // A Pi session that is using a personal model must not start Team's bridge. Team forwarding is
+      // optional infrastructure; a Team bridge failure must not take down an otherwise personal
+      // session. Team is included only after the session has explicitly switched to Team.
       if (
         frameworkId === 'pi' &&
-        !isLabProvider(active.provider.type) &&
-        isLabProvider(candidate.provider.type)
+        !isTeamProvider(active.provider.type) &&
+        isTeamProvider(candidate.provider.type)
       )
         return false
       const endpoint =
@@ -528,7 +574,9 @@ class BackendRoutePlanner {
         configured =
           provider.id === active.providerId
             ? active
-            : this.providers.resolveRuntimeTarget(
+            : resolveRuntimeTargetForSettings(
+                this.providers,
+                settings,
                 provider,
                 { kind: 'configured', requestedModel: provider.model },
                 framework
@@ -539,7 +587,9 @@ class BackendRoutePlanner {
       }
       candidates.push(configured)
       try {
-        candidates.push(...this.providers.resolveRuntimeModelCatalog(provider, framework))
+        candidates.push(
+          ...resolveRuntimeModelCatalogForSettings(this.providers, settings, provider, framework)
+        )
       } catch {
         // A stale model catalog cannot discard the provider's configured target.
       }
@@ -562,12 +612,11 @@ class BackendRoutePlanner {
       )
       .map((candidate) => {
         const effort = modelEffort(effortIntent, candidate)
+        const reasoningEfforts = supportedReasoningValues(candidate.reasoningEffortProfile)
         return Object.freeze({
           provider: candidate.provider,
           ...(effort === 'default' ? {} : { reasoningEffort: effort }),
-          ...(candidate.reasoningEffortProfile.supported
-            ? { reasoningEfforts: [...new Set(candidate.reasoningEffortProfile.slots)] }
-            : {})
+          ...(reasoningEfforts ? { reasoningEfforts } : {})
         })
       })
   }

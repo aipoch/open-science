@@ -1,6 +1,8 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react'
 import { useShallow } from 'zustand/react/shallow'
 
+import { isDesktopRenderer } from '@/lib/interface-scale'
+import { isRemoteWebSurface } from '@/lib/session-package-capabilities'
 import { loadSessionHistoryPage } from '@/lib/session-persistence/session-history'
 import { useDesktopRuntimeRecoveryStore } from '@/stores/desktop-runtime-recovery-store'
 import { useNavigationStore } from '@/stores/navigation-store'
@@ -24,7 +26,28 @@ const useActiveFilmSessionIds = (projectId: string): ReadonlySet<string> => {
 
   useEffect(() => {
     const researchVideo = window.api?.researchVideo
-    if (!connected || !researchVideo?.activeSessions || !researchVideo.onActivityChanged) return
+    if (!connected || !researchVideo?.activeSessions || isRemoteWebSurface()) return
+    if (!isDesktopRenderer()) {
+      // Local Web polls its authorized channel. The desktop broadcast includes session ids.
+      let disposed = false
+      let timer: ReturnType<typeof setTimeout>
+      const poll = async (): Promise<void> => {
+        try {
+          const sessions = await researchVideo.activeSessions()
+          if (!disposed) setSnapshot({ epoch, sessions })
+        } catch {
+          // Reconnects resume with the next snapshot.
+        } finally {
+          if (!disposed) timer = setTimeout(() => void poll(), 5000)
+        }
+      }
+      void poll()
+      return () => {
+        disposed = true
+        clearTimeout(timer)
+      }
+    }
+    if (!researchVideo.onActivityChanged) return
     let subscribed = true
     let changed = false
     const apply = (sessions: readonly ResearchVideoActiveSession[]): void => {
@@ -90,12 +113,29 @@ const WorkspaceSidebarContainer = ({
       ),
     [pendingCredentialRequests]
   )
-  const otherProjects = useProjectStore(
+  const projects = useProjectStore(
     useShallow((state) =>
       state.projects.filter(
         (project) => project.id !== projectId && project.archivedAt === undefined
       )
     )
+  )
+  const otherProjects = useSessionStore(
+    useShallow((state) => {
+      const lastActivityAt = new Map(projects.map((project) => [project.id, project.updatedAt]))
+      for (const session of state.sessions) {
+        if (session.isPending || session.archivedAt !== undefined) continue
+        const previous = lastActivityAt.get(session.projectId)
+        if (previous !== undefined) {
+          lastActivityAt.set(session.projectId, Math.max(previous, session.updatedAt))
+        }
+      }
+      return [...projects].sort(
+        (left, right) =>
+          Number(Boolean(right.pinned)) - Number(Boolean(left.pinned)) ||
+          lastActivityAt.get(right.id)! - lastActivityAt.get(left.id)!
+      )
+    })
   )
   const openProject = useNavigationStore((state) => state.openProject)
   const handleOpenProject = useCallback(
@@ -129,6 +169,7 @@ const WorkspaceSidebarContainer = ({
 
   return (
     <WorkspaceSidebar
+      key={projectId}
       {...sidebarProps}
       importProjectId={projectId}
       onMobileClose={onMobileClose}

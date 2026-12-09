@@ -1,10 +1,10 @@
 import { expect, test } from 'vitest'
+import { groupPdfTranslationPages } from '../../src/reader/layout/layout.js'
 import {
-  groupPdfTranslationPages,
   type PdfLayoutPage,
   type PdfLayoutTextItem,
   type PdfTranslationLayout
-} from '../../src/reader/layout.js'
+} from '../../src/reader/layout/types.js'
 
 function item(
   str: string,

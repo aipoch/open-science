@@ -2,15 +2,13 @@ import { resolve } from './paths'
 import { pathToFileURL } from 'node:url'
 import { expect, it } from 'vitest'
 import { readPdfFixture } from './read-fixture'
-const { refineTable } = await import(
-  pathToFileURL(resolve('resources/literature-pdf-table-refine.mjs')).href
-)
+const { refineTable } = await import(pathToFileURL(resolve('resources/table/refine.mjs')).href)
 const load = (): ReturnType<typeof JSON.parse> =>
   readPdfFixture(
     resolve('test/fixtures/source-grids/numbered-case-records-with-variable-height-stubs.jsonl')
   )
 const { recoverIdentifierRecords } = await import(
-  pathToFileURL(resolve('resources/literature-pdf-sectional-records.mjs')).href
+  pathToFileURL(resolve('resources/table/grids/sectional-records.mjs')).href
 )
 it('owns every consecutive native identifier and its variable-height description', () => {
   const f = load(),

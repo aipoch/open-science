@@ -1,3 +1,4 @@
+import { recoverableConversationPrompt } from '../../shared/conversation-recovery'
 import { classifyFailure } from '../../shared/failure/classify'
 import { hasPendingSandboxNetworkApproval } from '../../shared/sandbox-network-approval'
 import { createLogger, diagnosticErrorFields } from '@aipoch/diagnostics/node'
@@ -19,6 +20,7 @@ import {
 } from '../../shared/runtime-session-projection'
 import {
   INTERRUPTED_TURN_ERROR,
+  latestTurnAnchor,
   materializeSessionConversationGraph,
   setTurnOutcome,
   type MessageAttribution,
@@ -26,6 +28,7 @@ import {
   type PersistedChatSession
 } from '../../shared/session-persistence'
 import type { AgentFrameworkId } from '../../shared/settings'
+import { DelegationSettlementAdmissionError } from '../../shared/task-continuation'
 import { matchPlanDelivery } from '../session-plan/plan-delivery'
 import type { RuntimeSessionMutationOptions } from './runtime-session-mutation'
 
@@ -73,6 +76,8 @@ export type RuntimeSessionAdmission = {
     beforeSessionWrite?: () => Promise<void>
   }
   approvedHandoffContinuation?: boolean
+  // Set only for a wake emitted by Main's live child settlement dispatcher.
+  delegationSettlement?: boolean
 }
 
 export type RuntimeSessionContinuationAdmission = {
@@ -346,9 +351,7 @@ const resolvePromptRuntimeSegmentId = (
     .filter(({ agentFrameId }) => agentFrameId === scope.agentFrameId)
     .at(-1)
   const originalSegment = graph?.runtimeSegments.find(({ id }) => id === prompt.runtimeSegmentId)
-  const hasRecovery =
-    session.resumeRecovery?.kind === 'resume-required' &&
-    session.resumeRecovery.promptMessageId === scope.promptMessageId
+  const hasRecovery = recoverableConversationPrompt(session, scope.promptMessageId) !== undefined
   const hasAdmission =
     graph &&
     hasDurableRuntimeSessionAdmission(
@@ -449,6 +452,51 @@ const continuationRunFor = (
   return {
     promptMessageId: scope.promptMessageId,
     startedAt: Math.max(now, (session.runtimeTranscriptLastRun?.startedAt ?? 0) + 1)
+  }
+}
+
+const delegationSettlementRunFor = (
+  session: PersistedChatSession,
+  scope: RuntimeSessionTurnScope,
+  now: number
+): PersistedActiveRun => {
+  const graph = session.conversationGraph
+  const previous = session.runtimeTranscriptLastRun
+  // The settlement scheduler captures the prompt's own Segment. Reliable message delivery can
+  // create a new Segment on the same branch; an older wake must not borrow that execution scope.
+  const segment = graph?.runtimeSegments.findLast(
+    ({ agentFrameId }) => agentFrameId === scope.agentFrameId
+  )
+  if (
+    !graph ||
+    graph.rootFrameId !== scope.agentFrameId ||
+    graph.activeFrameId !== scope.agentFrameId ||
+    graph.frames.find(({ id }) => id === scope.agentFrameId)?.activeBranchId !==
+      scope.messageBranchId ||
+    segment?.id !== scope.runtimeSegmentId ||
+    segment.endedAt !== undefined ||
+    previous?.promptMessageId !== scope.promptMessageId
+  )
+    throw new DelegationSettlementAdmissionError()
+  const prompt = latestTurnAnchor(resolveActiveConversationMessages(graph))
+  if (prompt?.id !== scope.promptMessageId) throw new DelegationSettlementAdmissionError()
+  if (hasPendingSandboxNetworkApproval(session))
+    throw new DelegationSettlementAdmissionError('network_approval_pending')
+  if (
+    prompt.turnOutcome?.kind !== 'completed' ||
+    session.activeRun ||
+    session.status !== 'idle' ||
+    session.archivedAt !== undefined ||
+    session.packageOrigin ||
+    session.resumeRecovery ||
+    session.promptPreparation ||
+    session.runtimeContext?.permission?.state === 'pending' ||
+    session.runtimeContext?.plan?.approval === 'pending'
+  )
+    throw new Error('The parent Session is not ready for a background continuation.')
+  return {
+    promptMessageId: scope.promptMessageId,
+    startedAt: Math.max(now, previous.startedAt + 1)
   }
 }
 
@@ -751,9 +799,14 @@ export class RuntimeSessionOwner {
       loaded = admitApplicationPrompt(loaded, scope, admission, this.now())
       loaded = admitDelegatedMessage(loaded, scope, admission, this.now())
     }
-    const continuationRun =
-      continuationRunFor(loaded, scope, this.now(), admission.planDeliveryCommandId) ??
-      this.approvedHandoffRunFor(loaded, scope, admission)
+    const resolveContinuationRun = (
+      session: PersistedChatSession
+    ): PersistedActiveRun | undefined =>
+      admission.delegationSettlement && !sameExecution
+        ? delegationSettlementRunFor(session, scope, this.now())
+        : (continuationRunFor(session, scope, this.now(), admission.planDeliveryCommandId) ??
+          this.approvedHandoffRunFor(session, scope, admission))
+    const continuationRun = resolveContinuationRun(loaded)
     const promptRuntimeSegmentId = sameExecution
       ? previousTurn.promptRuntimeSegmentId
       : admission.delegatedMessageId
@@ -803,11 +856,9 @@ export class RuntimeSessionOwner {
       for (const { turn, batch } of priorBatches) latest = this.applyTurnEvents(latest, turn, batch)
       latest = admitApplicationPrompt(latest, scope, admission, this.now())
       latest = admitDelegatedMessage(latest, scope, admission, this.now())
-      // Re-derive against the durable record Main is about to write: only a still-parked turn may
-      // be continued, and its re-armed run has to be newer than the run it replaces.
-      const resumedRun =
-        continuationRunFor(latest, scope, this.now(), admission.planDeliveryCommandId) ??
-        this.approvedHandoffRunFor(latest, scope, admission)
+      // Recheck against the durable record Main is about to write, including the parent path for
+      // a settlement wake. A re-armed run must be newer than the run it replaces.
+      const resumedRun = resolveContinuationRun(latest)
       if (
         !admission.delegatedMessageId &&
         resolvePromptRuntimeSegmentId(latest, scope) !== promptRuntimeSegmentId
@@ -820,12 +871,14 @@ export class RuntimeSessionOwner {
         delegatedMessageId: _delegatedMessageId,
         applicationPrompt: _applicationPrompt,
         approvedHandoffContinuation: _approvedHandoffContinuation,
+        delegationSettlement: _delegationSettlement,
         ...runtimeBinding
       } = admission
       void _planDeliveryCommandId
       void _delegatedMessageId
       void _applicationPrompt
       void _approvedHandoffContinuation
+      void _delegationSettlement
       const durableAdmission = {
         executionId: scope.executionId,
         promptMessageId: scope.promptMessageId,
@@ -1340,6 +1393,7 @@ export class RuntimeSessionOwner {
         changes = reduced.changes
         if (consumeReplay) {
           delete next.pendingHistoryReplay
+          delete next.codexHistoryReplayDestination
           delete next.branchContextResetRequired
           // Only decisions from before this Attempt were delivered by its prompt. A new question
           // answered during this Attempt belongs to a later continuation and keeps its receipt.

@@ -2,13 +2,13 @@ import { expect, it } from 'vitest'
 import { pathToFileURL } from 'node:url'
 import { resolve } from './paths'
 const { tableTextToken } = await import(
-  pathToFileURL(resolve('resources/literature-pdf-orientation.mjs')).href
+  pathToFileURL(resolve('resources/shared/orientation.mjs')).href
 )
 const { associateFigures } = await import(
-  pathToFileURL(resolve('resources/literature-pdf-association.mjs')).href
+  pathToFileURL(resolve('resources/figure/association.mjs')).href
 )
 const { collectTableRules } = await import(
-  pathToFileURL(resolve('resources/literature-pdf-graphics.mjs')).href
+  pathToFileURL(resolve('resources/paint/graphics.mjs')).href
 )
 import { OPS } from 'pdfjs-dist/legacy/build/pdf.mjs'
 
@@ -167,7 +167,7 @@ it('includes complete source font envelopes and continued Type3 axis rows below 
   expect(JSON.stringify(f)).toBe(before)
 })
 const { nativeOpenAxisBottomBounds } = await import(
-  pathToFileURL(resolve('resources/literature-pdf-figure-native-open-axis-bottom.mjs')).href
+  pathToFileURL(resolve('resources/figure/native/open-axis-bottom.mjs')).href
 )
 const prove = (f: ReturnType<typeof JSON.parse>): number[] | undefined =>
   nativeOpenAxisBottomBounds(f.page, f.figure, f.captions, f.tables, f.tokens, f.context)
@@ -401,7 +401,7 @@ it('refuses an axis whose source ticks are erased by a later native Form backgro
   expect(JSON.stringify(f)).toBe(before)
 })
 const { nativeOpenAxisBottomEvidence } = await import(
-  pathToFileURL(resolve('resources/literature-pdf-figure-native-open-axis-bottom.mjs')).href
+  pathToFileURL(resolve('resources/figure/native/open-axis-bottom.mjs')).href
 )
 it.each([
   'old-band continuation cover',
@@ -628,10 +628,10 @@ it('does not claim a whole first row whose covered overhang leaves the exclusive
   expect(JSON.stringify(f)).toBe(before)
 })
 const { nativeFigureLabelBounds } = await import(
-  pathToFileURL(resolve('resources/literature-pdf-figure-crop-geometry.mjs')).href
+  pathToFileURL(resolve('resources/figure/crop-geometry.mjs')).href
 )
 const { nativeOpenAxisHeaderSourceItems } = await import(
-  pathToFileURL(resolve('resources/literature-pdf-figure-native-open-axis-bottom.mjs')).href
+  pathToFileURL(resolve('resources/figure/native/open-axis-bottom.mjs')).href
 )
 const anonymousHeaderPanels = (
   options: ReturnType<typeof JSON.parse> = {}

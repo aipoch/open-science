@@ -3,11 +3,9 @@ import { expect, it } from 'vitest'
 import { resolve } from './paths'
 import { pathToFileURL } from 'node:url'
 
-const { refineTable } = await import(
-  pathToFileURL(resolve('resources/literature-pdf-table-refine.mjs')).href
-)
+const { refineTable } = await import(pathToFileURL(resolve('resources/table/refine.mjs')).href)
 const { isAdjacentTableScript } = await import(
-  pathToFileURL(resolve('resources/literature-pdf-table-geometry.mjs')).href
+  pathToFileURL(resolve('resources/table/geometry.mjs')).href
 )
 const fixture = readPdfFixture(
   resolve('test/fixtures/source-grids/repeated-measurement-section.jsonl')

@@ -1,4 +1,4 @@
-import type { OrgCaseUploadMetadata } from '../../shared/org-cases'
+import type { TeamCaseUploadMetadata } from '../../shared/team-cases'
 import { ApplicationCommandError } from '../../shared/application-command-contract'
 import type { PackageFileSelection } from '../../shared/session-package'
 import { randomUUID } from 'node:crypto'
@@ -18,6 +18,7 @@ import {
   packageImportPercent
 } from '../../shared/session-package'
 import type {
+  AgentPackageOperationReference,
   BrowserPackageTransfer,
   PackageOperationRequest,
   PackageOperationSnapshot,
@@ -26,7 +27,8 @@ import type {
   PackageSelectionSummary,
   SessionPackageRequest,
   SessionPackageImportRequest,
-  SensitiveContentEvidence
+  SensitiveContentEvidence,
+  SensitiveExportDecision
 } from '../../shared/session-package'
 
 export class PackageExportBlockedError extends Error {}
@@ -45,7 +47,7 @@ export class SessionPackageOperation {
   private importQueueFull = false
   private browserTransfers: BrowserPackageTransfer[] = []
   private selection?: (selection: PackageFileSelection) => void
-  private selectedUploadTarget?: OrgCaseUploadMetadata
+  private selectedUploadTarget?: TeamCaseUploadMetadata
   private lastProgressAt = 0
   private completion: Promise<unknown> = Promise.resolve()
   async close(): Promise<void> {
@@ -53,7 +55,8 @@ export class SessionPackageOperation {
     await this.completion
   }
   constructor(
-    private readonly changed: (snapshot: PackageOperationSnapshot) => void = () => undefined
+    private readonly changed: (snapshot: PackageOperationSnapshot) => void = () => undefined,
+    private readonly persistImport?: (snapshot: PackageOperationSnapshot) => Promise<void>
   ) {}
 
   get snapshot(): PackageOperationSnapshot | null {
@@ -165,7 +168,13 @@ export class SessionPackageOperation {
       completedBytes: current.progress.completedBytes,
       totalBytes: current.progress.totalBytes,
       completedFiles: current.progress.completedFiles,
-      totalFiles: current.progress.totalFiles
+      totalFiles: current.progress.totalFiles,
+      ...(current.sensitiveExportDecision
+        ? {
+            reviewDecision: current.sensitiveExportDecision.decision,
+            reviewSource: current.sensitiveExportDecision.source
+          }
+        : {})
     }
   }
 
@@ -290,7 +299,7 @@ export class SessionPackageOperation {
     return pending
   }
 
-  get uploadTarget(): OrgCaseUploadMetadata | undefined {
+  get uploadTarget(): TeamCaseUploadMetadata | undefined {
     return this.selectedUploadTarget ? { ...this.selectedUploadTarget } : undefined
   }
 
@@ -332,6 +341,10 @@ export class SessionPackageOperation {
   respond(request: PackageOperationRequest): PackageOperationSnapshot | null {
     if (request.action === 'snapshot') return this.snapshot
     if (
+      request.action === 'agent-export' ||
+      request.action === 'agent-import' ||
+      request.action === 'agent-fork' ||
+      request.action === 'respond-export-review' ||
       [
         'reveal',
         'retry-cleanup',
@@ -433,6 +446,53 @@ export class SessionPackageOperation {
     this.publish()
   }
 
+  requestSensitiveExportReview(
+    review: NonNullable<PackageOperationSnapshot['sensitiveExportReview']>,
+    evidence: SensitiveContentEvidence[]
+  ): void {
+    if (!this.current || !this.controller) throw new Error('No active export operation.')
+    this.current = {
+      ...this.current,
+      state: 'awaiting-selection',
+      progress: { phase: 'confirming' },
+      sensitiveExportReview: review,
+      sensitiveContent: evidence.slice(0, 20),
+      presentationRevision: (this.current.presentationRevision ?? 0) + 1
+    }
+    this.publish()
+  }
+
+  finishSensitiveExportReview(
+    decision?: Pick<SensitiveExportDecision, 'source' | 'decision'>
+  ): void {
+    const review = this.current?.sensitiveExportReview
+    if (!this.current || !review || !this.controller) return
+    const destinationPath = this.current.agent?.destinationPath
+    this.current = {
+      ...this.current,
+      sensitiveExportReview: undefined,
+      sensitiveContent: undefined,
+      ...(decision && destinationPath
+        ? {
+            sensitiveExportDecision: {
+              ...decision,
+              destinationPath,
+              expiresAt: review.expiresAt,
+              sizeBytes: review.fileDigest.sizeBytes,
+              sha256: review.fileDigest.checksum
+            }
+          }
+        : {}),
+      ...(this.current.state === 'awaiting-selection' ? { state: 'running' as const } : {})
+    }
+    this.publish()
+  }
+
+  setAgentFailure(failure: NonNullable<PackageOperationSnapshot['agent']>['failure']): void {
+    if (this.current?.agent)
+      this.current = { ...this.current, agent: { ...this.current.agent, failure } }
+  }
+
   async retryCleanup(
     work: (signal: AbortSignal) => Promise<void>
   ): Promise<PackageOperationSnapshot | null> {
@@ -454,7 +514,9 @@ export class SessionPackageOperation {
     try {
       await work(this.controller.signal)
       this.diagnostic.complete({ cleanupPending: false })
-      this.current = { ...previous, cleanupPending: false }
+      const cleaned = { ...previous, cleanupPending: false }
+      if (previous.kind === 'import' && previous.agent) await this.persistImport?.(cleaned)
+      this.current = cleaned
     } catch (error) {
       if (this.controller.signal.aborted) this.diagnostic.cancel({ cleanupPending: true })
       else this.diagnostic.fail(error, { cleanupPending: true })
@@ -486,7 +548,8 @@ export class SessionPackageOperation {
     importTarget?: PackageOperationSnapshot['importTarget'],
     requiresRecovery?: () => boolean,
     downloadSlug?: string,
-    exportDestination?: PackageOperationSnapshot['exportDestination']
+    exportDestination?: PackageOperationSnapshot['exportDestination'],
+    agent?: AgentPackageOperationReference
   ): Promise<T> {
     if (this.controller)
       throw new ApplicationCommandError(
@@ -501,6 +564,7 @@ export class SessionPackageOperation {
       kind,
       session,
       ...(exportDestination ? { exportDestination } : {}),
+      ...(agent ? { agent } : {}),
       importTarget,
       state: 'running',
       ...(downloadSlug ? { useCaseDownload: { slug: downloadSlug, completedBytes: 0 } } : {}),
@@ -508,8 +572,10 @@ export class SessionPackageOperation {
     }
     this.diagnostic = startDiagnosticOperation(createLogger('session-package'), {
       operation: `session-package.${kind}`,
-      operationId: this.current.id
+      operationId: this.current.id,
+      ...(agent?.correlationId ? { fields: { correlationId: agent.correlationId } } : {})
     })
+    if (kind === 'import' && agent) await this.persistImport?.(this.current)
     this.publish()
     let settled!: () => void
     this.completion = new Promise<void>((resolve) => {
@@ -519,7 +585,7 @@ export class SessionPackageOperation {
       const result = await (kind === 'export' || kind === 'fork'
         ? withImageTaskSnapshot(() => work(controller.signal))
         : work(controller.signal))
-      this.current = {
+      const completed: PackageOperationSnapshot = {
         ...this.current!,
         state: 'succeeded',
         files: undefined,
@@ -527,13 +593,15 @@ export class SessionPackageOperation {
         sessionTitle: undefined,
         importPreview: undefined
       }
+      if (kind === 'import' && agent) await this.persistImport?.(completed)
+      this.current = completed
       this.diagnostic.complete(this.diagnosticFields())
       return result
     } catch (error) {
       const sensitiveContent = this.current?.sensitiveContent
       // A cancelled transfer can still own a durable import that must remain retryable.
       const recoveryRequired = this.current?.result?.recovery || requiresRecovery?.()
-      this.current = {
+      const failed: PackageOperationSnapshot = {
         ...this.current!,
         state: controller.signal.aborted && !recoveryRequired ? 'cancelled' : 'failed',
         files: undefined,
@@ -553,6 +621,8 @@ export class SessionPackageOperation {
           : {}),
         ...(sensitiveContent ? { sensitiveContent } : {})
       }
+      if (kind === 'import' && agent) await this.persistImport?.(failed)
+      this.current = failed
       if (controller.signal.aborted) this.diagnostic.cancel(this.diagnosticFields())
       else this.diagnostic.fail(error, this.diagnosticFields())
       throw error

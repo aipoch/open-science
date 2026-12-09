@@ -86,6 +86,8 @@ import {
   WEB,
   RUNTIME_VALIDATED,
   LOCAL,
+  LOCAL_METHOD,
+  LOCAL_EVENT,
   MAPPED_ELECTRON,
   POSITIONAL,
   EVENT,
@@ -97,13 +99,13 @@ import {
 export const backgroundResultDeliveryGetSessionActivityContracts = {
   'backgroundResultDelivery.getSessionActivity': callable<
     (request: BackgroundResultDeliverySessionRequest) => Promise<SessionBackgroundResultActivity>
-  >()('background-result-delivery', ['background-result-delivery:session-activity', ELECTRON]),
+  >()('background-result-delivery', ['background-result-delivery:session-activity', LOCAL_METHOD]),
   'backgroundResultDelivery.getProjectActivity': callable<
     (request: BackgroundResultDeliveryProjectRequest) => Promise<ProjectBackgroundActivity>
-  >()('background-result-delivery', ['background-result-delivery:project-activity', ELECTRON]),
+  >()('background-result-delivery', ['background-result-delivery:project-activity', LOCAL_METHOD]),
   'backgroundResultDelivery.onChanged': callable<
     (listener: AcpListener<ProjectBackgroundActivityChangedEvent>) => RemoveListener
-  >()('background-result-delivery', ['background-result-delivery:changed', ELECTRON_EVENT])
+  >()('background-result-delivery', ['background-result-delivery:changed', LOCAL_EVENT])
 } as const
 
 export const handoffListContracts = {
@@ -135,7 +137,7 @@ export const sessionsDeleteSessionContracts = {
   >()('sessions', ['sessions:set-pinned', WEB, undefined, undefined, RUNTIME_VALIDATED]),
   'sessions.exportConversation': callable<
     (request: ExportConversationRequest) => Promise<ExportConversationResult>
-  >()('sessions', ['sessions:export-conversation', MAPPED_ELECTRON]),
+  >()('sessions', ['sessions:export-conversation', LOCAL_METHOD]),
   'sessions.inspectDiagnostics': callable<
     (request: SessionDiagnosticRequest) => Promise<SessionDiagnosticInspection>
   >()('sessions', [
@@ -206,17 +208,17 @@ export const sessionsDeleteSessionContracts = {
   ]),
   'sessions.orgCasesList': callable<
     (
-      query?: import('../org-cases').ListOrgCasesQuery
-    ) => Promise<import('../org-cases').ListOrgCasesResult>
+      query?: import('../team-cases').ListTeamCasesQuery
+    ) => Promise<import('../team-cases').ListTeamCasesResult>
   >()('sessions', ['sessions:org-cases-list', LOCAL, undefined, undefined, RUNTIME_VALIDATED]),
   'sessions.orgCaseDetail': callable<
-    (caseId: string) => Promise<import('../org-cases').GetOrgCaseDetailResult>
+    (caseId: string) => Promise<import('../team-cases').GetTeamCaseDetailResult>
   >()('sessions', ['sessions:org-case-detail', LOCAL, undefined, undefined, RUNTIME_VALIDATED]),
   'sessions.orgCaseImport': callable<
-    (caseId: string) => Promise<import('../org-cases').ImportOrgCaseResult>
+    (caseId: string) => Promise<import('../team-cases').ImportTeamCaseResult>
   >()('sessions', ['sessions:org-case-import', LOCAL, undefined, undefined, RUNTIME_VALIDATED]),
   'sessions.orgCaseCancelImport': callable<
-    (caseId?: string) => Promise<import('../org-cases').CancelOrgCaseImportResult>
+    (caseId?: string) => Promise<import('../team-cases').CancelTeamCaseImportResult>
   >()('sessions', [
     'sessions:org-case-cancel-import',
     LOCAL,
@@ -226,7 +228,7 @@ export const sessionsDeleteSessionContracts = {
   ]),
   'sessions.onOrgCaseDownload': callable<
     (
-      listener: (snapshot: import('../org-cases').OrgCaseDownloadSnapshot | null) => void
+      listener: (snapshot: import('../team-cases').TeamCaseDownloadSnapshot | null) => void
     ) => RemoveListener
   >()('sessions', ['sessions:org-case-download-changed', EVENT]),
   'sessions.list': callable<() => Promise<ListSessionSummariesResult>>()('sessions', [
@@ -327,29 +329,29 @@ export const sessionsDeleteSessionContracts = {
 export const sideChatCancelContracts = {
   'sideChat.cancel': callable<(request: SideChatSessionRequest) => Promise<void>>()('side-chat', [
     'side-chat:cancel',
-    ELECTRON
+    LOCAL_METHOD
   ]),
   'sideChat.close': callable<(request: SideChatCloseRequest) => Promise<void>>()('side-chat', [
     'side-chat:close',
-    ELECTRON
+    LOCAL_METHOD
   ]),
   'sideChat.list': callable<() => Promise<SideChatSnapshotList>>()('side-chat', [
     'side-chat:list',
-    ELECTRON
+    LOCAL_METHOD
   ]),
   'sideChat.onEvent': callable<(listener: AcpListener<SideChatRuntimeEvent>) => RemoveListener>()(
     'side-chat',
-    ['side-chat:event', ELECTRON_EVENT]
+    ['side-chat:event', LOCAL_EVENT]
   ),
   'sideChat.onRelayDelivered': callable<
     (listener: AcpListener<SideChatRelayDeliveredEvent>) => RemoveListener
-  >()('side-chat', ['side-chat:relay-delivered', ELECTRON_EVENT]),
+  >()('side-chat', ['side-chat:relay-delivered', LOCAL_EVENT]),
   'sideChat.send': callable<(request: SideChatPromptRequest) => Promise<void>>()('side-chat', [
     'side-chat:send',
-    ELECTRON
+    LOCAL_METHOD
   ]),
   'sideChat.start': callable<(request: SideChatStartRequest) => Promise<SideChatStartResponse>>()(
     'side-chat',
-    ['side-chat:start', ELECTRON]
+    ['side-chat:start', LOCAL_METHOD]
   )
 } as const

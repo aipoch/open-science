@@ -1,3 +1,5 @@
+import type { LocalProviderModel } from '../../shared/local-provider-preset'
+import type { ProviderModel } from '../../shared/configured-provider-model'
 import type { CatalogSnapshot, CatalogStatus } from '@aipoch/providers'
 import type { CodeBuddyAuthMode } from '../../shared/codebuddy-subscription'
 import type { McpOAuthConfig, McpOAuthState } from '@aipoch/connector-mcp-client'
@@ -14,10 +16,13 @@ import type {
   ModelProtocol,
   ModelReasoningEffort,
   OfficialVendorId,
+  CloudflareGateway,
+  LocalProviderPresetId,
+  ManualProviderConnection,
   CustomReasoningEffortTransport
 } from '@aipoch/providers'
 import type { ReasoningEffort } from '../../shared/model-preference-contract'
-import type { LabModelCapabilities } from '../../shared/lab'
+import type { TeamModelCapabilities } from '../../shared/team'
 import type { ReasoningEffortPresetSetting } from '../../shared/reasoning-effort'
 import type { NetworkProxySettings } from '../../shared/network-proxy'
 import type { NotebookLanguage } from '../../shared/notebook-language-contract'
@@ -109,26 +114,31 @@ export type StoredProvider = {
   // Set for official-vendor providers only.
   vendorId?: OfficialVendorId
   region?: string
+  cloudflare?: CloudflareGateway
+  manualConnection?: ManualProviderConnection
+  localPresetId?: LocalProviderPresetId
+  localModels?: readonly LocalProviderModel[]
+  manualModels?: readonly ProviderModel[]
   // Model ids fetched live from the vendor (via "refresh from vendor"). When present, these take
   // precedence over the bundled registry catalog for this provider.
   fetchedModels?: string[]
   modelCatalog?: CatalogSnapshot
   modelCatalogStatus?: CatalogStatus
   catalogParameters?: Record<string, string>
-  // Per-model protocol sets for app-managed heterogeneous catalogs (Lab). Keys are the stored model
-  // ids (namespaced for Lab); absent means apiEndpoints applies to every model.
+  // Per-model protocol sets for app-managed heterogeneous catalogs (Team). Keys are the stored model
+  // ids (namespaced for Team); absent means apiEndpoints applies to every model.
   modelProtocols?: Record<string, ModelProtocol[]>
-  // Per-model streaming support for app-managed catalogs (Lab). Absent means the legacy
+  // Per-model streaming support for app-managed catalogs (Team). Absent means the legacy
   // assumption (streaming is supported).
   modelStreaming?: Record<string, boolean>
-  // Exact Lab deployment address this record was derived from (non-secret). Used to bind the model
+  // Exact Team deployment address this record was derived from (non-secret). Used to bind the model
   // catalog and host-owned credentials to one institution even when two deployments share an origin.
-  labServerUrl?: string
-  // Monotonic per-catalog-write identity used to conditionally clean up a stale Lab catalog without
+  teamServerUrl?: string
+  // Monotonic per-catalog-write identity used to conditionally clean up a stale Team catalog without
   // deleting a newer login's record at the same address.
-  labCatalogToken?: string
-  // Raw per-model capability documents from Lab, keyed by namespaced stored model id.
-  modelCapabilities?: Record<string, LabModelCapabilities>
+  teamCatalogToken?: string
+  // Raw per-model capability documents from Team, keyed by namespaced stored model id.
+  modelCapabilities?: Record<string, TeamModelCapabilities>
   // Per-model reasoning levels advertised by CodeBuddy's ACP catalog.
   modelReasoningEfforts?: Record<string, ModelReasoningEffort[]>
   // Non-secret identity returned by xAI after device authorization.
@@ -252,6 +262,8 @@ export type StoredCodexInfo = CodexInfo & {
 }
 
 // The whole settings.json document.
+export type ApplySharedDestination = (undoWrite: () => Promise<void>) => Promise<void>
+
 export type StoredSettings = {
   modalRuntime?: import('../../shared/compute-python-runtime').ComputePythonSelection
   huggingFaceRuntime?: import('../../shared/compute-python-runtime').ComputePythonSelection

@@ -1,10 +1,13 @@
 import { randomUUID } from 'node:crypto'
 import { join } from 'node:path'
-import { buildContributionTemplateZip } from '@aipoch/specialists/node'
+import {
+  buildContributionTemplateZip,
+  CONTRIBUTION_TEMPLATE_FILENAME
+} from '@aipoch/specialists/contribution-template'
 import { type ContributionTemplateExportResult } from '../../../shared/specialist'
 import { englishNativeTranslator, type NativeTranslator } from '../../locale/main-process-messages'
 
-export const CONTRIBUTION_TEMPLATE_FILENAME = 'open-science-specialist-template.zip'
+export { CONTRIBUTION_TEMPLATE_FILENAME }
 
 export const resolveContributionTemplateReadmePath = (appPath: string): string =>
   join(appPath, 'resources', 'specialists', 'template', 'v1', 'README.txt').replace(

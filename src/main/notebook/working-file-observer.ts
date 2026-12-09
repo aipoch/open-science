@@ -38,7 +38,7 @@ import { availableBytes } from '../storage/usage'
 import { NodeVersionFileOperator } from '../managed-file-versions/version-file-operator'
 import { reportNotebookFileAnalysis } from './evidence-diagnostics'
 import { createRootNotebookLane } from './lane-identity'
-import { notebookPromptInputPath } from './prompt-input-materialization'
+import { notebookPromptInputPaths } from './prompt-input-materialization'
 import { getNotebookFileEvidenceLocation } from './repository'
 import { analyzeScientificOutputs } from './scientific-output-analysis'
 
@@ -1735,8 +1735,10 @@ const beginEvidenceCapture = async (
   )
   const registeredInputsByPath = new Map<string, NotebookRunInputFile | undefined>()
   for (const input of request.registeredInputFiles ?? []) {
-    const path = `data/${notebookPromptInputPath(input.filename, input.checksum)}`
-    registeredInputsByPath.set(path, registeredInputsByPath.has(path) ? undefined : input)
+    for (const candidate of notebookPromptInputPaths(input)) {
+      const path = `data/${candidate}`
+      registeredInputsByPath.set(path, registeredInputsByPath.has(path) ? undefined : input)
+    }
   }
   const initialViewState: ExecutionFileEvidenceCoverage = observations.every(
     (observation) => observation.initialAvailable

@@ -20,6 +20,7 @@ import {
   resolveReasoningEffortControl
 } from '../../../../shared/reasoning-effort'
 import { createInitialSettingsState, useSettingsStore } from '@/stores/settings-store'
+import { TEAM_PROVIDER_ID, type TeamModelSummary } from '../../../../shared/team'
 import { ComposerModelPicker } from './ComposerModelPicker'
 import { incompatibilityReason } from './composer-model-picker-utils'
 import * as bridgePolicy from '../../../../shared/provider-bridge-policy'
@@ -258,6 +259,18 @@ describe('ComposerModelPicker', () => {
     expect(onChange).not.toHaveBeenCalled()
   })
 
+  it('explains a non-streaming model under Codex even when the provider supports Responses', async () => {
+    useSettingsStore.setState({
+      ...codexFramework,
+      providers: [provider({ apiEndpoints: ['responses'], modelStreaming: { m: false } })]
+    })
+    render()
+    await openMenu(container.querySelector('button')!)
+    await openSubmenu(modelRowTrigger()!)
+    const row = menuItems().find((item) => item.getAttribute('aria-disabled') === 'true')
+    expect(row?.title).toContain('does not support streaming')
+  })
+
   it('renders nothing when there is a single selectable option', () => {
     useSettingsStore.setState({
       providers: [provider({ id: 'p1', models: ['only'], reasoningEffortPreset: 'unsupported' })]
@@ -487,7 +500,7 @@ describe('ComposerModelPicker', () => {
 
     const expectedReason = incompatibilityReason(
       { apiEndpoints: ['chat-completions'], type: 'custom', name: 'OpenAI Gateway' },
-      'Claude Code',
+      { id: 'claude-code', displayName: 'Claude Code' },
       ['messages'],
       i18next.getFixedT('en')
     )
@@ -596,7 +609,7 @@ describe('ComposerModelPicker', () => {
   it('explains an endpoint mismatch by route, not by vendor name', () => {
     const reason = incompatibilityReason(
       { apiEndpoints: ['chat-completions'], type: 'custom', name: 'OpenAI Gateway' },
-      'Claude Code',
+      { id: 'claude-code', displayName: 'Claude Code' },
       ['messages'],
       i18next.getFixedT('en')
     )
@@ -643,6 +656,110 @@ describe('ComposerModelPicker', () => {
 
     const trigger = container.querySelector('[aria-label="Select model"]')
     expect(trigger?.textContent).toContain('my-model')
+  })
+
+  it('shows each Team model’s points multiplier in the model menu', async () => {
+    const models: TeamModelSummary[] = [
+      {
+        id: 'team:model-a',
+        name: 'Model A',
+        protocols: ['responses'],
+        streaming: true,
+        pricing: { multiplier: 0.22, free: false }
+      },
+      {
+        id: 'team:model-b',
+        name: 'Model B',
+        protocols: ['responses'],
+        streaming: true,
+        pricing: { multiplier: 0, free: true }
+      },
+      {
+        id: 'team:legacy',
+        name: 'Legacy',
+        protocols: ['responses'],
+        streaming: true
+      },
+      {
+        id: 'team:non-streaming',
+        name: 'Non-streaming',
+        protocols: ['responses'],
+        streaming: false,
+        pricing: { multiplier: 1, free: false }
+      }
+    ]
+    useSettingsStore.setState({
+      ...codexFramework,
+      providers: [
+        provider({
+          id: TEAM_PROVIDER_ID,
+          name: 'team',
+          type: 'lab',
+          apiEndpoints: ['responses'],
+          models: models.map(({ id }) => id),
+          modelStreaming: { 'team:non-streaming': false }
+        }),
+        provider({ models: ['team:model-a'], apiEndpoints: ['responses'] })
+      ],
+      team: { state: 'authenticated', models },
+      activeProviderId: TEAM_PROVIDER_ID,
+      activeModel: 'team:model-a'
+    })
+    render()
+
+    await openMenu(container.querySelector('[aria-label="Select model"]')!)
+    await openSubmenu(modelRowTrigger()!)
+
+    expect(radioItems().map((item) => item.textContent)).toEqual([
+      'model-a0.22x',
+      'model-bFree',
+      'legacy',
+      'team:model-a'
+    ])
+    expect(radioItems()[0]?.getAttribute('aria-checked')).toBe('true')
+    expect(radioItems()[0]?.querySelector('svg.lucide-handshake')).not.toBeNull()
+    const unsupported = menuItems().find((item) => item.getAttribute('aria-disabled') === 'true')
+    expect(unsupported?.textContent).toBe('non-streaming1.00xunsupported')
+
+    act(() => radioItems()[1]!.click())
+    expect(onChange).toHaveBeenCalledWith({
+      providerId: TEAM_PROVIDER_ID,
+      model: 'team:model-b',
+      reasoningEffort: 'default'
+    })
+  })
+
+  it('lists incompatible Team models even when the Agent cannot use any Team model', async () => {
+    const model = 'team:claude-haiku-5-5'
+    useSettingsStore.setState({
+      ...codexFramework,
+      providers: [
+        provider({
+          id: TEAM_PROVIDER_ID,
+          name: 'team',
+          type: 'lab',
+          apiEndpoints: ['messages'],
+          modelProtocols: { [model]: ['messages'], 'team:gemini': [] },
+          models: [model, 'team:gemini']
+        })
+      ]
+    })
+    render()
+
+    await openMenu(container.querySelector('[aria-label="No compatible model"]')!)
+    await openSubmenu(modelRowTrigger()!)
+
+    const rows = menuItems().filter((item) => item.getAttribute('aria-disabled') === 'true')
+    expect(rows.map((row) => row.textContent)).toEqual([
+      'claude-haiku-5-5unsupported',
+      'geminiunsupported'
+    ])
+    expect(rows[0]?.getAttribute('aria-label')).toContain('/v1/messages')
+    expect(rows[1]?.getAttribute('aria-label')).toBe(
+      'This team model has no API protocol supported by the desktop app.'
+    )
+    act(() => rows[0]!.click())
+    expect(onChange).not.toHaveBeenCalled()
   })
 
   it('lets a missing-provider Session explicitly select an available provider and model', async () => {

@@ -4,13 +4,13 @@ import { OPS } from 'pdfjs-dist/legacy/build/pdf.mjs'
 import { resolve } from './paths'
 
 const { splitPdfNumericRuns } = await import(
-  pathToFileURL(resolve('resources/literature-pdf-symbol-text.mjs')).href
+  pathToFileURL(resolve('resources/shared/symbol-text.mjs')).href
 )
 const { tableTextToken } = await import(
-  pathToFileURL(resolve('resources/literature-pdf-orientation.mjs')).href
+  pathToFileURL(resolve('resources/shared/orientation.mjs')).href
 )
 const { attachMeasuredTableSourceSegments, refineMeasuredAssignedNumericSegments } = await import(
-  pathToFileURL(resolve('resources/literature-pdf-source-segments.mjs')).href
+  pathToFileURL(resolve('resources/table/source-segments.mjs')).href
 )
 
 type Origin = { pageNumber: number; index: number; text: string }

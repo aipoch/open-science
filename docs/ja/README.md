@@ -53,17 +53,17 @@
 
 > このドキュメントは英語版 `README.md` の翻訳です。内容に相違がある場合は、[英語版](../../README.md)が優先されます。
 
-### 💡 AIPOCH Open-Science v1.3.4 の更新
+### 💡 AIPOCH Open-Science v1.4.2 の更新
 
-_2026 年 11 月 22 日_
+_2026 年 12 月 4 日_
 
-- **組み込み Agent の内部が見えるように**：プロジェクトは Agent トレーシングをオプトインでき、ターン、モデルリクエスト、ツール実行の相関スパンを、自分がホストする OTLP/HTTP レシーバーに、捕捉の詳細度を自分で制御しながらエクスポートできます。
-- **Windows のアップデートが阻害されなく**：アプリ内アップデートは、組み込み Agent が実行中でも停止しなくなり、Windows の安定版アップデートは再びコンパクトなインストーラーの差分として適用されます。
-- **長い Notebook の履歴も快適に**：Run の開始と終了、結果の選択、プレビューのオープンで、履歴全体の再読み込みが行われなくなりました。
-- **信頼できるメモリの読み値**：Compute サマリーは macOS でアクティビティモニターと一致するようになり、Windows ではコミット済みメモリを上限とともに表示します。
-- **CodeBuddy の reasoning effort**：effort ピッカーは、選択した CodeBuddy モデルが実際にサポートするレベルのみを提示するようになりました。
+- **実行中にエージェントを正す**：「今すぐ送信」で、ターンがまだ実行中のまま組み込みのエージェントへ訂正を届けられるようになり、ターンが進む前に反映されます。
+- **新しい分岐を作らず失敗したターンを再試行**：最後に失敗したターンを再試行すると、元の会話と元のメッセージが続き、これまでの出力、失敗の診断、そしてまだ送っていなかった下書きが残ります。
+- **チームのスキルマーケットプレイス**：チームが公開するスキルを閲覧・プレビュー・インストール・更新でき、ローカルのスキルはチームへ共有できます。
+- **呼び出し履歴のチームポイント**：モデルがチームサーバーを介して提供される場合、各呼び出しとターン全体で使用したポイントがメッセージのフッターとコンテキストウィンドウのダイアログに表示されます。
+- **Lab は Team に**：チーム機能はナビゲーション、モデルピッカー、設定全体で名称が変わります。既存のサーバー、ケース、スキルはそのまま使えます。
 
-[v1.3.4 のリリースノート全文](https://github.com/aipoch/open-science/releases/tag/v1.3.4)
+[v1.4.2 のリリースノート全文](https://github.com/aipoch/open-science/releases/tag/v1.4.2)
 
 <a id="share-your-research"></a>
 
@@ -71,7 +71,7 @@ _2026 年 11 月 22 日_
 
 [`.science` パッケージ](https://aipoch.com/docs/guides/research-packages/)に、共有したい会話の分岐、ファイルのバージョン、Notebook の記録、検証の証跡をまとめます。受け取った人は自分のプロジェクトに取り込み、読み取り専用の記録を開いて、図表のもとになった入力をたどれます。検証記録は送信側で行った確認を示します。デスクトップアプリでフォークすると、編集可能なコピーが作成されます。
 
-同じ作業を[研究フィルム](https://aipoch.com/docs/guides/research-films/)で紹介できます。デスクトップアプリで完了した会話の分岐を選び、フィルムを生成します。設定したモデルがセッション記録から構成を作り、ローカルの音声エンジンが英語のナレーションを生成します。内容を確認して HTML プレーヤーをダウンロードするか、MP4 に書き出します。対象の分岐に生成済みのフィルムがあれば、そのプレーヤーを `.science` パッケージに含めることもできます。
+同じ作業を[研究フィルム](https://aipoch.com/docs/guides/research-films/)で紹介できます。デスクトップアプリで完了した会話の分岐を選び、フィルムを生成します。設定したモデルがセッション記録から構成を作ります。フィルムには英語のナレーションが付きます。内容を確認して HTML プレーヤーをダウンロードするか、MP4 に書き出します。対象の分岐に生成済みのフィルムがあれば、そのプレーヤーを `.science` パッケージに含めることもできます。
 
 ## 🚀 クイックスタート
 
@@ -127,24 +127,11 @@ Windows での再インストールでは研究データが保持されます。
 
 ### 2. 初回設定を完了する
 
-設定ガイドに従って、**環境 → データの場所 → エージェントランタイム → モデルプロバイダー → Notebook ランタイム**の順に進みます。
-
-必要な環境とエージェントランタイムのチェックを完了し、モデル接続をテストします。Python/R Notebook の設定は任意で、Notebook とデータの場所は後から設定で変更できます。
+初回起動時は、画面の案内に従ってモデルプロバイダーに接続します。データの保存先を変更したり、エージェントや Notebook を設定したりする場合は、詳細設定を開きます。最後に設定を確認して利用を開始します。
 
 初回設定が済んだら、外観と通知はシステム設定で変更できます。一般設定では、アプリ情報、診断、コマンドラインツールを確認でき、手動インストールと更新のガイドも開けます。
 
-以前の「モデル」設定タブは **ローカル機能** に変わり、PDF 抽出、OCR 言語パック、研究ナレーションをまとめています。ナレーションにはローカルにインストールした音声モデルが必要です。
-
-<table>
-  <tr>
-    <td width="50%"><img src="../images/readme/onboarding-environment.jpg" alt="AIPOCH Open-Science の自動初回環境チェック"></td>
-    <td width="50%"><img src="../images/readme/onboarding-model-provider.jpg" alt="AIPOCH Open-Science の初回モデルプロバイダー設定"></td>
-  </tr>
-  <tr>
-    <td align="center"><sub>ホスト互換性、ストレージ、ネットワークのチェック</sub></td>
-    <td align="center"><sub>プロバイダー、API Key、エンドポイント、モデルの検証</sub></td>
-  </tr>
-</table>
+以前の「モデル」設定タブは **ローカル機能** に変わり、PDF 抽出、OCR 言語パック、研究ナレーションをまとめています。ローカルでナレーションを生成するには、ローカルにインストールした音声モデルが必要です。
 
 ### 3. 研究プロジェクトを始める
 
@@ -173,26 +160,30 @@ Windows での再インストールでは研究データが保持されます。
 
 AIPOCH は AIPOCH Open-Science を、論文の検索から内容に関する質問への回答、研究計画の実行までのタスクで評価しました。以下は AIPOCH 自身による実行結果であり、各スコアは特定のタスクと評価設定に対応します。 計算結果の再現とデータに基づく仮説の発見も評価しました。
 
-| タスク                     | Benchmark              | AIPOCH Open-Science の結果                                                                                                                                       |
-| -------------------------- | ---------------------- | ---------------------------------------------------------------------------------------------------------------------------------------------------------------- |
-| 対象論文を見つける         | LitQA2-FullText-Search | LitQA2-FullText-Search の **テスト 75 問中 68 問**で、対象論文が上位 30 件に含まれました（**Recall@30：90.67%**、gpt-6-astra）。                                 |
-| 文献に基づいて回答する     | LitQA2-FullText        | 別の LitQA2-FullText 評価では、Open-Science が **75 問中 70 問に正解**しました（**正解率 93.33%**、deepseek-flash、Max 推論）。                                  |
-| 引用付きの回答をまとめる   | ScholarQA-CS2          | ScholarQA-CS2 の検証用 100 問で、deepseek-v4-flash を使用し **総合品質スコア 0.9289/1** を記録しました。公式テストの参考結果は異なる問題を使用しています。       |
-| 研究ワークフローを実行する | ASI-Bench              | 同じモデルを使ったローカルの ASI-Bench 評価で、B4 は Open-Science が **59.46**、Codex が **55.45** でした。B2 はほぼ同じスコアでした（**56.11** と **56.09**）。 |
-| ML・NLP の実験を再現する   | AstaBench SUPER-Expert | DeepSeek Flash/Max を使った 45 タスクのローカル評価で output_match/mean **46.30%**。                                                                             |
-| 科学研究のタスクを実行する | TB-Science 0.1         | 70 タスク、GPT-6 Astra/max：ローカル実行 210 回中 **145 回合格**（**69.05%**）。公式順位ではなく、各実行の記録は未公開です。                                     |
-| 生物医学データを分析する   | BiomniBench-DA         | BiomniBench-DA Public 50 で、2 つの評価モデルのスコアは **81.04** と **77.06**、等重み平均は **79.05** でした。                                                  |
-| 公表された結果の再現       | CORE-Bench-Hard        | CORE-Bench-Hard — ローカル評価ではテスト37件中36件に正答（97.30%）。最終集計には再試行を含みます。                                                               |
-| データからの仮説の発見     | DiscoveryBench         | DiscoveryBench — 検証セットから選んだ25件に対するローカルのモデル採点は平均0.7467/1でした。                                                                      |
+| タスク                     | Benchmark                             | AIPOCH Open-Science の結果                                                                                                                                       |
+| -------------------------- | ------------------------------------- | ---------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| 対象論文を見つける         | LitQA2-FullText-Search                | LitQA2-FullText-Search の **テスト 75 問中 68 問**で、対象論文が上位 30 件に含まれました（**Recall@30：90.67%**、gpt-6-astra）。                                 |
+| 文献に基づいて回答する     | LitQA2-FullText                       | 別の LitQA2-FullText 評価では、Open-Science が **75 問中 70 問に正解**しました（**正解率 93.33%**、deepseek-flash、Max 推論）。                                  |
+| 引用付きの回答をまとめる   | ScholarQA-CS2                         | ScholarQA-CS2 の検証用 100 問で、deepseek-v4-flash を使用し **総合品質スコア 0.9289/1** を記録しました。公式テストの参考結果は異なる問題を使用しています。       |
+| 研究ワークフローを実行する | ASI-Bench                             | 同じモデルを使ったローカルの ASI-Bench 評価で、B4 は Open-Science が **59.46**、Codex が **55.45** でした。B2 はほぼ同じスコアでした（**56.11** と **56.09**）。 |
+| ML・NLP の実験を再現する   | AstaBench SUPER-Expert                | DeepSeek Flash/Max を使った 45 タスクのローカル評価で output_match/mean **46.30%**。                                                                             |
+| 科学ソフトウェアを修正する | SWE-bench Science、119 タスク         | GPT-6 Astra を用いたローカル評価で **119 タスク中 62 タスク**に合格（**52.10%**）。                                                                              |
+| 科学研究のタスクを実行する | TB-Science 0.1                        | 70 タスク、GPT-6 Astra/max：ローカル実行 210 回中 **145 回合格**（**69.05%**）。公式順位ではなく、各実行の記録は未公開です。                                     |
+| 生物医学データを分析する   | BiomniBench-DA                        | BiomniBench-DA Public 50 で、2 つの評価モデルのスコアは **81.04** と **77.06**、等重み平均は **79.05** でした。                                                  |
+| 公表された結果の再現       | CORE-Bench-Hard                       | CORE-Bench-Hard — ローカル評価ではテスト37件中36件に正答（97.30%）。最終集計には再試行を含みます。                                                               |
+| データからの仮説の発見     | DiscoveryBench                        | DiscoveryBench — 検証セットから選んだ25件に対するローカルのモデル採点は平均0.7467/1でした。                                                                      |
+| 研究論文の比較             | ArxivDIGESTables-Clean, テスト100課題 | **49.03%** (`score_tables/mean`). 別の評価モデルを用いたローカル評価.                                                                                            |
 
 <details>
 <summary>評価範囲とレポート</summary>
 
-**評価範囲：** 報告は、記載されたモデルとデータ分割による 2026 年 8 月から 11 月のローカル・内部実行を対象とし、現行リリース用に再実行したものではありません。参考スコアは過去のスナップショットであり、リアルタイムの順位ではありません。異なるベンチマーク系列のスコアは直接比較できず、数値の差は統計的有意性を示しません。
+**評価範囲：** 報告は、記載されたモデルとデータ分割による 2026 年 8 月から 12 月のローカル・内部実行を対象とし、現行リリース用に再実行したものではありません。参考スコアは過去のスナップショットであり、リアルタイムの順位ではありません。異なるベンチマーク系列のスコアは直接比較できず、数値の差は統計的有意性を示しません。
 
-詳細は [AstaBench と ASI-Bench のレポート](https://aipoch.com/benchmark/open-science)、[BiomniBench-DA のレポート](https://aipoch.com/blog/open-science-biomnibench-da)、[TB-Science 0.1 のローカル結果](https://aipoch.com/blog/aipoch-open-science-terminal-bench-science-local-result)をご覧ください。 [SUPER-Expert のローカル結果](https://aipoch.com/blog/aipoch-open-science-astabench-super-expert-local-result)も参照してください。
+詳細は [AstaBench と ASI-Bench のレポート](https://aipoch.com/benchmark/open-science)、[BiomniBench-DA のレポート](https://aipoch.com/blog/open-science-biomnibench-da)、[TB-Science 0.1 のローカル結果](https://aipoch.com/blog/aipoch-open-science-terminal-bench-science-local-result)をご覧ください。 [SUPER-Expert のローカル結果](https://aipoch.com/blog/aipoch-open-science-astabench-super-expert-local-result)も参照してください。 [SWE-bench Science のローカル結果](https://aipoch.com/blog/aipoch-open-science-swe-bench-science-local-result)も参照してください。
 
 [CORE-Bench-Hard · 再現性評価レポート](https://aipoch.com/blog/aipoch-open-science-core-bench-hard)
+
+[ArxivDIGESTables-Clean · 評価レポート](https://aipoch.com/blog/aipoch-open-science-arxivdigestables-clean)
 
 </details>
 

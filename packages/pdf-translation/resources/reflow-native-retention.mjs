@@ -26,9 +26,20 @@ const mathematicalFont = (o) =>
 
 // This only selects existing source-crop/page fallback. It never authorizes
 // changing native atoms or inventing typography from flattened source text.
-export function readNativeReflowRetention(native, source, input, geometry) {
+export function readNativeReflowRetention(
+  native,
+  source,
+  input,
+  geometry,
+  allowRegions = false,
+  pageFallback = 'all',
+  links = [],
+  provenShearRuns
+) {
   const units = new Set(),
     pages = new Set(),
+    regionsToRetain = [],
+    footnotes = new Map(),
     inventory = new Map(),
     { p, m } = native,
     at = native.alloc(24)
@@ -124,11 +135,14 @@ export function readNativeReflowRetention(native, source, input, geometry) {
               .join('')
           )
       const regions = []
+      const proven = []
+      let notesOnly = true
       for (const [fragmentIndex, fragment] of unit.fragments.entries()) {
         const row = read(fragment.pageNumber)
         if (!row || !valid(fragment.rect)) {
           closed = false
           if (
+            (pageFallback !== 'unsafe-only' || unit.kind !== 'text') &&
             Number.isSafeInteger(fragment.pageNumber) &&
             fragment.pageNumber > 0 &&
             fragment.pageNumber <= geometry.length
@@ -136,6 +150,8 @@ export function readNativeReflowRetention(native, source, input, geometry) {
             pages.add(fragment.pageNumber)
           continue
         }
+        const proof = provenShearRuns?.get(unitIndex)
+        const regularBaseline = (o) => o.horizontal || proof?.has(o.i)
         const owned = row.objects.filter((o) => o.type === 1 && intersects(o.rect, fragment.rect)),
           exact =
             owned.length > 0 &&
@@ -150,14 +166,15 @@ export function readNativeReflowRetention(native, source, input, geometry) {
             ) &&
             compact(owned.map((o) => o.text).join('')) ===
               compact(fragment.items.map((i) => i.text).join('')),
-          finite = owned.every((o) => o.horizontal && Number.isFinite(o.size) && o.size > 0),
+          finite = owned.every((o) => regularBaseline(o) && Number.isFinite(o.size) && o.size > 0),
           font = owned.some(mathematicalFont),
-          hierarchy = owned.some((base, i) => {
+          hierarchy = owned.filter((base, i) => {
             const small = owned[i + 1]
             if (
               !small ||
-              !base.horizontal ||
-              !small.horizontal ||
+              !regularBaseline(base) ||
+              !regularBaseline(small) ||
+              base.fontName !== small.fontName ||
               !Number.isFinite(base.size) ||
               !Number.isFinite(small.size) ||
               base.size <= 0 ||
@@ -169,7 +186,7 @@ export function readNativeReflowRetention(native, source, input, geometry) {
             const ratio = small.size / base.size,
               rise = small.baseline - base.baseline,
               gap = small.bounds[0] - base.bounds[2]
-            return (
+            const script =
               ratio >= 0.5 &&
               ratio < 0.85 &&
               Math.abs(rise) >= base.size * 0.05 &&
@@ -178,14 +195,54 @@ export function readNativeReflowRetention(native, source, input, geometry) {
               gap <= base.size * 0.5 &&
               small.bounds[3] > base.bounds[1] &&
               small.bounds[1] < base.bounds[3]
-            )
+            if (script) {
+              const digits = small.text.trim(),
+                page = fragment.pageNumber
+              const hit =
+                rise > 0 &&
+                /^\d{1,4}$/u.test(digits) &&
+                links.filter(
+                  (l) =>
+                    !l.unsupported &&
+                    l.pageNumber === page &&
+                    l.destination?.pageNumber === page &&
+                    l.footnote === digits &&
+                    l.regions.length === 1 &&
+                    contains(small.rect, l.regions[0])
+                )
+              const uniquePosition = (text) => {
+                const matches = [...text.matchAll(new RegExp(`(?<!\\d)${digits}(?!\\d)`, 'gu'))]
+                return matches.length === 1 && /[\p{L})\]]$/u.test(text.slice(0, matches[0].index))
+                  ? matches[0].index
+                  : -1
+              }
+              const pos =
+                hit?.length === 1 && uniquePosition(unit.source) >= 0
+                  ? uniquePosition(unit.translation)
+                  : -1
+              if (
+                pos >= 0 &&
+                input.units.filter(
+                  (u) =>
+                    u.fragments[0]?.pageNumber === page &&
+                    new RegExp(`^${digits}\\s*https?://`, 'u').test(u.source)
+                ).length === 1
+              )
+                proven.push({
+                  pos,
+                  length: digits.length,
+                  ratio,
+                  rise: rise / base.size,
+                  link: hit[0]
+                })
+              else notesOnly = false
+            }
+            return script
           })
         // Opaque Forms alone supply no math evidence. Their paint still prevents
         // a local crop below when independent native hierarchy requires retention.
-        unsafe ||=
-          font ||
-          hierarchy ||
-          owned.some((o) => !o.horizontal || !Number.isFinite(o.size) || o.size <= 0)
+        unsafe ||= font || hierarchy.length > 0 || !finite
+        if (font || !finite) notesOnly = false
         const dimensions = input.pages?.[fragment.pageNumber - 1] ?? row.g,
           scale = Math.min(2, 2400 / Math.max(dimensions.width, dimensions.height)),
           pw = Math.ceil(dimensions.width * scale),
@@ -243,11 +300,110 @@ export function readNativeReflowRetention(native, source, input, geometry) {
             )
         )
       )
-      if (!closed || scaffold) for (const f of unit.fragments) pages.add(f.pageNumber)
-      else units.add(unitIndex)
+      const isolated =
+        !scaffold &&
+        regions.length === unit.fragments.length &&
+        regions.every(
+          ({ fragment }) =>
+            !input.units.some(
+              (peer, index) =>
+                index !== unitIndex &&
+                peer.fragments.some(
+                  (f) =>
+                    f.pageNumber === fragment.pageNumber &&
+                    valid(f.rect) &&
+                    intersects(f.rect, fragment.rect)
+                )
+            )
+        )
+      if (
+        closed &&
+        !scaffold &&
+        notesOnly &&
+        proven.length &&
+        unit.kind === 'text' &&
+        unit.source !== unit.translation
+      ) {
+        footnotes.set(unitIndex, proven)
+        continue
+      }
+      if (!closed || scaffold) {
+        // A source-only reference row can be painted intact without copying its
+        // entire page. Require an isolated crop including all native glyph ink.
+        if (
+          pageFallback === 'unsafe-only' &&
+          unit.kind === 'reference' &&
+          unit.translation === unit.source &&
+          isolated &&
+          regions.every(({ fragment, g }) => {
+            const rect = fragment.rect,
+              row = read(fragment.pageNumber),
+              scale = Math.min(2, 2400 / Math.max(g.width, g.height)),
+              w = Math.ceil(g.width * scale),
+              h = Math.ceil(g.height * scale),
+              left = Math.floor(rect.x * w) / w,
+              top = Math.floor(rect.y * h) / h,
+              crop = {
+                x: left,
+                y: top,
+                width: Math.ceil((rect.x + rect.width) * w) / w - left,
+                height: Math.ceil((rect.y + rect.height) * h) / h - top
+              },
+              atoms = row.objects.filter((o) => intersects(o.rect, crop))
+            return (
+              atoms.length &&
+              fragment.items?.length &&
+              row.objects.every((o) => Object.values(o.rect).every(Number.isFinite)) &&
+              atoms.every(
+                (o) => (o.type === 1 || o.type === 3) && valid(o.rect) && contains(o.rect, crop)
+              ) &&
+              compact(
+                atoms
+                  .filter((o) => o.type === 1)
+                  .map((o) => o.text)
+                  .join('')
+              ) === compact(fragment.items.map((i) => i.text).join('')) &&
+              fragment.items.every(
+                (i) => itemOwners.get(`${fragment.pageNumber}:${i.index}`) === 1
+              ) &&
+              !(fragmentsByPage.get(fragment.pageNumber) ?? []).some(
+                (f) =>
+                  f.unitIndex !== unitIndex &&
+                  input.units[f.unitIndex].translation !== input.units[f.unitIndex].source &&
+                  intersects(f.fragment.rect, crop)
+              )
+            )
+          })
+        ) {
+          units.add(unitIndex)
+          for (const { fragment } of regions)
+            regionsToRetain.push({
+              unitIndex,
+              pageNumber: fragment.pageNumber,
+              rect: fragment.rect
+            })
+          continue
+        }
+        if (allowRegions && isolated)
+          for (const { fragment } of regions)
+            regionsToRetain.push({
+              unitIndex,
+              pageNumber: fragment.pageNumber,
+              rect: fragment.rect
+            })
+        else if (pageFallback !== 'unsafe-only' || unit.kind !== 'text')
+          for (const f of unit.fragments) {
+            pages.add(f.pageNumber)
+          }
+      } else units.add(unitIndex)
     }
   } finally {
     native.free(at)
   }
-  return { units, pages }
+  return {
+    units,
+    pages,
+    ...(allowRegions || regionsToRetain.length ? { regions: regionsToRetain } : {}),
+    ...(footnotes.size ? { footnotes } : {})
+  }
 }

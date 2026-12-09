@@ -270,8 +270,9 @@ describe('notebook MCP server config', () => {
     expect(NOTEBOOK_SYSTEM_PROMPT_APPEND).toContain('OPEN_SCIENCE_RUNTIME_DIR')
     expect(NOTEBOOK_SYSTEM_PROMPT_APPEND).not.toContain('~/.open-science/runtime/')
     // The prompt guides relative writes to the working directory rather than a guessed absolute path.
-    expect(NOTEBOOK_SYSTEM_PROMPT_APPEND).toContain('writable session workspace')
-    expect(NOTEBOOK_SYSTEM_PROMPT_APPEND).toContain('plain relative paths')
+    expect(NOTEBOOK_SYSTEM_PROMPT_APPEND).toContain(
+      '`notebookPath` relative to the session Notebook working directory.'
+    )
     expect(NOTEBOOK_SYSTEM_PROMPT_APPEND).not.toContain(
       '~/.open-science/notebooks/default-project/<sessionId>/'
     )
@@ -279,29 +280,28 @@ describe('notebook MCP server config', () => {
     expect(NOTEBOOK_SYSTEM_PROMPT_APPEND).toContain(
       'The notebook runtime does not classify files for you'
     )
-    expect(NOTEBOOK_SYSTEM_PROMPT_APPEND).toContain('not an execution verdict')
+    expect(NOTEBOOK_SYSTEM_PROMPT_APPEND).toContain('not a verdict')
     expect(NOTEBOOK_SYSTEM_PROMPT_APPEND).toContain(
-      '`stale` means a tracked dependency changed after that run'
+      '`stale` means a tracked dependency changed since the run'
     )
     expect(NOTEBOOK_SYSTEM_PROMPT_APPEND).toContain(
-      'does not mean the run failed or its captured output is incorrect'
+      'does not mean failure or incorrect captured output'
     )
     expect(NOTEBOOK_SYSTEM_PROMPT_APPEND).toContain('write_artifact_file')
     expect(NOTEBOOK_SYSTEM_PROMPT_APPEND).toContain('open-science-artifacts')
     expect(NOTEBOOK_SYSTEM_PROMPT_APPEND).not.toContain(
       '`open-science-artifacts.write_artifact_file`'
     )
-    expect(NOTEBOOK_SYSTEM_PROMPT_APPEND).toContain('"kind": "localPath"')
+    expect(NOTEBOOK_SYSTEM_PROMPT_APPEND).toContain('kind:"localPath"')
     expect(NOTEBOOK_SYSTEM_PROMPT_APPEND).not.toContain(
       'for binary final outputs, read base64 content'
     )
     // write_artifact_file now resolves a relative name against the notebook data dir, so the guidance
     // must steer the model to the saved relative filename — not to a rebuilt absolute path. Guard the
     // old "use an ABSOLUTE path" / "will not resolve a bare relative name" wording from regressing.
-    expect(NOTEBOOK_SYSTEM_PROMPT_APPEND).toContain('Reuse saved relative filename and runId')
-    expect(NOTEBOOK_SYSTEM_PROMPT_APPEND).toContain(
-      '`write_artifact_file({ "filename": "plot.png", "source": { "kind": "localPath", "path": "plot.png" }, "producerRunId": "<runId>" })`'
-    )
+    expect(NOTEBOOK_SYSTEM_PROMPT_APPEND).toContain('saved relative filename')
+    expect(NOTEBOOK_SYSTEM_PROMPT_APPEND).toContain('producerRunId')
+    expect(NOTEBOOK_SYSTEM_PROMPT_APPEND).toContain('source: {kind:"localPath",path}')
     expect(NOTEBOOK_SYSTEM_PROMPT_APPEND).not.toContain('use an ABSOLUTE path')
     expect(NOTEBOOK_SYSTEM_PROMPT_APPEND).not.toContain('will not resolve a bare relative name')
   })
@@ -315,7 +315,7 @@ describe('notebook MCP server config', () => {
   })
 
   it('directs agents to concise Host SDK help without prefetching every topic', () => {
-    expect(NOTEBOOK_SYSTEM_PROMPT_APPEND).toContain('call forms in `repl_execute`')
+    expect(NOTEBOOK_SYSTEM_PROMPT_APPEND).toContain('`repl_execute` call forms')
     expect(NOTEBOOK_SYSTEM_PROMPT_APPEND).not.toContain('role-aware catalog')
     expect(NOTEBOOK_SYSTEM_PROMPT_APPEND).not.toContain('host.sendFrameMessage(')
     expect(NOTEBOOK_SYSTEM_PROMPT_APPEND).not.toContain('host.send_message(')
@@ -325,11 +325,11 @@ describe('notebook MCP server config', () => {
     expect(REPL_EXECUTE_DOC).toMatch(/do not prefetch.*topics/i)
     expect(REPL_EXECUTE_DOC).toContain("return JSON.stringify(await host.help('topic'))")
     expect(REPL_EXECUTE_DOC).toContain('catalog visibility does not grant access')
-    expect(REPL_EXECUTE_DOC).toContain('Restored conversation history does not restore variables')
-    expect(REPL_EXECUTE_DOC).toContain(
-      'never probe old variable names or replay side-effecting calls'
-    )
-    expect(REPL_EXECUTE_DOC).toContain('host.viewImage({ path: "plot.png" })')
+    expect(REPL_EXECUTE_DOC).toContain('History does not restore variables')
+    expect(REPL_EXECUTE_DOC).toContain('never probe old names or replay side effects')
+    expect(REPL_EXECUTE_DOC).toContain('host.viewImage({ path: "inputs/example.png" })')
+    expect(REPL_EXECUTE_DOC).toContain('host.readPdfPage({ path: "inputs/report.pdf", page: 3')
+    expect(REPL_EXECUTE_DOC).toContain('empty text is not visual evidence')
     expect(REPL_EXECUTE_DOC).toContain('Omit profile to inherit the parent')
   })
 
@@ -353,8 +353,8 @@ describe('notebook MCP server config', () => {
     expect(NOTEBOOK_SYSTEM_PROMPT_APPEND).toContain('notebook_execute')
     expect(NOTEBOOK_SYSTEM_PROMPT_APPEND).not.toContain('append code deltas')
     expect(NOTEBOOK_SYSTEM_PROMPT_APPEND).not.toContain('finish the cell')
-    expect(NOTEBOOK_SYSTEM_PROMPT_APPEND).toContain('repeat kernelSkillIds per dependent cell')
-    expect(NOTEBOOK_SYSTEM_PROMPT_APPEND).toContain('call directly in code')
+    expect(NOTEBOOK_SYSTEM_PROMPT_APPEND).toContain('Repeat kernelSkillIds for dependent cells')
+    expect(NOTEBOOK_SYSTEM_PROMPT_APPEND).toContain('call Skills directly')
     expect(NOTEBOOK_SYSTEM_PROMPT_APPEND).toContain('never import')
     expect(NOTEBOOK_SYSTEM_PROMPT_APPEND).not.toMatch(/host registry|injected exports|live kernel/i)
     const executeTool = NOTEBOOK_RPC_TOOLS.find((entry) => entry.name === 'notebook_execute')
@@ -796,7 +796,7 @@ describe('ask_user_question tool', () => {
         }
       }
     })
-    expect(tool!.description).toContain('Include pros and/or cons only for meaningful trade-offs.')
+    expect(tool!.description).toContain('Include pros/cons only for meaningful trade-offs.')
     expect(tool!.description).toContain("Use the user's language and omit unsupported claims.")
     const options = [
       { label: 'Both', description: 'Context', pros: 'Benefit', cons: 'Cost' },
@@ -856,7 +856,7 @@ describe('ask_user_question tool', () => {
     expect(tool?.method).toBe('requestUserInput')
     expect(NOTEBOOK_SYSTEM_PROMPT_APPEND).toContain('ask_user_question')
     expect(NOTEBOOK_SYSTEM_PROMPT_APPEND).toContain('materially different interpretations')
-    expect(NOTEBOOK_SYSTEM_PROMPT_APPEND).toContain('first tool call')
+    expect(NOTEBOOK_SYSTEM_PROMPT_APPEND).toContain('`ask_user_question` first')
     expect(NOTEBOOK_SYSTEM_PROMPT_APPEND).toContain('all 1-3 known questions in one call')
     expect(NOTEBOOK_SYSTEM_PROMPT_APPEND).toContain('do not inspect or use other tools first')
 
@@ -1109,6 +1109,90 @@ describe('notebook_execute tool', () => {
       const text = (result.content as { text: string }[])[0]!.text
       expect(text).toContain(`${error}\n`)
       expect(text).toContain(nextStep)
+    } finally {
+      fetchRpc.mockRestore()
+      await client.close()
+      await server.close()
+    }
+  })
+
+  it.each([
+    ['NOTEBOOK_EXECUTION_REQUIRES_USER_ACTION: Execution was stopped.', 'send a new message'],
+    [
+      'Notebook execution declined: this code requires one-time approval.',
+      'Wait for the user to authorize a different action.'
+    ],
+    ['Notebook runtime selection declined.', 'Wait for the user to authorize a different action.']
+  ])(
+    'does not suggest retry for a stopped or declined Notebook action: %s',
+    async (error, guidance) => {
+      const server = createNotebookMcpServer({
+        endpoint: 'http://127.0.0.1:4567',
+        token: 'test-token',
+        projectId: 'project-1',
+        sessionId: 'session-1',
+        workspaceCwd: '/workspace'
+      })
+      const client = new ModelContextProtocolClient({ name: 'notebook-stop', version: '1.0.0' })
+      const [clientTransport, serverTransport] = InMemoryTransport.createLinkedPair()
+      const fetchRpc = vi
+        .spyOn(globalThis, 'fetch')
+        .mockResolvedValue(new Response(JSON.stringify({ error }), { status: 500 }))
+      try {
+        await server.connect(serverTransport)
+        await client.connect(clientTransport)
+        const result = await client.callTool({
+          name: 'notebook_execute',
+          arguments: { code: 'print(42)' }
+        })
+        expect(result.isError).toBe(true)
+        const text = (result.content as { text: string }[])[0]!.text
+        expect(text).toContain(guidance)
+        expect(text).not.toMatch(/retrying once|retry once/i)
+      } finally {
+        fetchRpc.mockRestore()
+        await client.close()
+        await server.close()
+      }
+    }
+  )
+
+  it('returns memory refusals as errors from the originating MCP tools', async () => {
+    const environment = {
+      endpoint: 'http://127.0.0.1:4567',
+      token: 'test-token',
+      projectId: 'project-1',
+      sessionId: 'session-1',
+      workspaceCwd: '/workspace'
+    }
+    const server = createNotebookMcpServer(environment)
+    const client = new ModelContextProtocolClient({ name: 'memory-refusal', version: '1.0.0' })
+    const [clientTransport, serverTransport] = InMemoryTransport.createLinkedPair()
+    const fetchRpc = vi.spyOn(globalThis, 'fetch')
+    try {
+      await server.connect(serverTransport)
+      await client.connect(clientTransport)
+      for (const [name, args, code] of [
+        ['notebook_execute', { code: '1' }, 'NOTEBOOK_MEMORY_PRESSURE'],
+        ['notebook_execute', { language: 'r', code: '1' }, 'NOTEBOOK_MEMORY_UNAVAILABLE'],
+        ['repl_execute', { code: '1' }, 'NOTEBOOK_MEMORY_PRESSURE'],
+        ['bash_execute', { command: 'pwd' }, 'NOTEBOOK_MEMORY_UNAVAILABLE']
+      ] as const) {
+        const error = {
+          code,
+          message: 'Execution was not started.',
+          recovery: {
+            execution: 'not-started',
+            retryAfter: 'runtime-ready',
+            guidance:
+              'Report the failure and wait for a new user request before retrying Notebook execution.'
+          }
+        }
+        fetchRpc.mockResolvedValueOnce(new Response(JSON.stringify({ error }), { status: 409 }))
+        const result = await client.callTool({ name, arguments: args })
+        expect(result.isError).toBe(true)
+        expect(JSON.parse((result.content as { text: string }[])[0].text)).toEqual(error)
+      }
     } finally {
       fetchRpc.mockRestore()
       await client.close()
@@ -1785,6 +1869,9 @@ describe('repl_execute tool', () => {
 
   it('describes the control-plane repl (host.mcp + handoff) distinctly from notebook_execute', () => {
     expect(tool?.description).toBe(REPL_EXECUTE_DOC)
+    expect(tool?.description).toMatch(
+      /Use images visible in this message\. For other file images or details, .*host\.viewImage/
+    )
     expect(NOTEBOOK_SYSTEM_PROMPT_APPEND).toContain('host.capabilities')
     expect(tool?.description).toContain('host.capabilities')
     expect(tool?.description).toContain('host.llm')
@@ -1952,7 +2039,7 @@ describe('repl_execute tool', () => {
     }
   })
 
-  it('delivers verified REPL exit recovery in the immediate MCP response and history', async () => {
+  it('delivers REPL exit recovery in the immediate MCP response and history', async () => {
     const root = await mkdtemp(join(tmpdir(), 'repl-exit-mcp-'))
     const recovery = {
       execution: 'may-have-run' as const,
@@ -1961,8 +2048,7 @@ describe('repl_execute tool', () => {
         kind: 'repl' as const,
         signal: 'SIGKILL',
         exitCode: null,
-        cause: 'unknown' as const,
-        cleanup: 'verified' as const
+        cause: 'unknown' as const
       }
     }
     const service = new NotebookRuntimeService({
@@ -2014,7 +2100,9 @@ describe('repl_execute tool', () => {
       const result = JSON.parse(text)
       expect(response.isError).toBe(true)
       expect(result).toMatchObject({ runId: run.runId, status: 'failed', recovery })
-      expect(result.recovery.guidance).toContain('no extra restart')
+      expect(result.recovery.guidance).toContain(
+        'The next execution starts a fresh interpreter if needed.'
+      )
       expect(run.recovery).toEqual(recovery)
     } finally {
       await client.close()
@@ -3169,6 +3257,25 @@ describe('manage_environments tool', () => {
 })
 
 describe('compactNotebookExecutionResult', () => {
+  it('asks for a new user request without adding the generic Bash retry hint after memory refusal', () => {
+    const result = compactNotebookExecutionResult({
+      runId: 'refused-bash',
+      kernelKind: 'bash',
+      status: 'failed',
+      recovery: {
+        execution: 'not-started',
+        retryAfter: 'runtime-ready',
+        memoryRejectionCode: 'NOTEBOOK_MEMORY_PRESSURE'
+      }
+    })
+    expect(result).toMatchObject({
+      runId: 'refused-bash',
+      errorCode: 'NOTEBOOK_MEMORY_PRESSURE',
+      recovery: { guidance: expect.stringContaining('wait for a new user request') }
+    })
+    expect(result).not.toHaveProperty('hint')
+  })
+
   it.each([
     [false, false],
     [true, false],

@@ -1,3 +1,4 @@
+import type { AcpPromptRequest } from '../../../../shared/acp'
 import type { SessionReadingContext } from '../../../../shared/session-reading'
 import type { PersistedConversationGraph } from '../../../../shared/conversation-graph'
 import type { Annotation } from '../../../../shared/annotation-contract'
@@ -48,7 +49,12 @@ export type ComposerPdfProseReadingRestore = {
 
 export type ComposerDraft = {
   // Process-local retry owner for this restored snapshot; never a Main Session field.
-  retrySessionOwner?: { sessionId: string; projectId: string }
+  retrySessionOwner?: {
+    sessionId: string
+    projectId: string
+    messageId?: string
+    draftVersion?: number
+  }
   setupSessionToken?: string
   queuedEdit?: MessageQueueEditIntent
   restoredPdfProseReading?: ComposerPdfProseReadingRestore
@@ -85,12 +91,13 @@ export type ComposerSendSnapshot = {
 export type MessageQueuePhase = 'queued' | 'interrupting' | 'sending' | 'error'
 
 export type MessageQueueError = {
-  kind: 'branch' | 'send' | 'edit' | 'cancel'
+  kind: 'branch' | 'send' | 'edit' | 'cancel' | 'delivery-unconfirmed'
   detail?: string
 }
 
 export type MessageQueueItem = {
   kind: 'user' | 'application'
+  notebookSubmission?: AcpPromptRequest['notebookSubmission']
   id: string
   sessionId: string
   agentFrameId: string

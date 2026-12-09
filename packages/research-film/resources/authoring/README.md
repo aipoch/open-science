@@ -30,11 +30,11 @@ The player renders frames dynamically from its timeline. It contains its own aud
 
 ## Supported generated subset
 
-Keep the existing field names. The screenplay has `version: 1`, `title`, `case`, `session: "session.json"`, `files: "files"`, `profile: "user"`, optional `disclaimer`, and `scenes`.
+Keep the existing field names. The screenplay has `version: 1`, `title`, `case`, `session: "session.json"`, `files: "files"`, `profile: "marketing"`, optional `disclaimer`, and `scenes`.
 
 Each scene uses `id`, `role`, `msg`, optional `highlight`, `layout`, `lines` and `panels`. Message indices and highlights refer to the supplied snapshot. Aim for 5–9 scenes and 130–180 spoken words, up to 360 words in total. Each new caption line can carry 220 characters, with up to 320 characters for pronunciation. The player sizes each timed caption phrase to fit the frame. Cues refer to zero-based caption lines such as `"0"`, `"0:word"`, `"0.end"`, `"1+0.4"` or `"end-1"`.
 
-The hook starts with a `title` panel followed by an `animation` panel using `size: "band"` and `box: "plain"`. Draw the actual topic below the title from the opening frame. Reuse its drawing through a shared helper, then show meaningful changes in later scenes. Close with the result or limitation and `end_card`.
+The hook starts with a `title` panel followed by an `animation` panel using `size: "band"` and `box: "plain"`. Draw the actual topic below the title from the opening frame. Reuse its drawing through a shared helper, then show meaningful changes in later scenes. Close with the case report and then the branded end card.
 
 Animation panels retain `script`, `use`, `data`, `size`, `box`, `at` and `until`. Files use distinct `anims/<name>.js` paths, with at most 16 shared/helper and scene files in total. Each file is a JavaScript function body, not a module. Shared `use` files define functions; scene scripts call them with `k`. The application writes helpers before scene scripts and limits concurrent scene authoring.
 
@@ -49,3 +49,5 @@ Runtime checks cover the supported screenplay shape and size limits, source mess
 The desktop renderer seeks through the standalone player to check playback. It records the count of visual observations, including caption overflow, panel overlap and drawing issues. A model call has up to ten minutes. A local narration request has six minutes, and the build worker has eight minutes between progress events. Drawing errors, blank animations, text overlap and clipping share a budget of three targeted repairs. A readable caption that wraps or sits near the margin is only a diagnostic observation. The player is checked in both aspect ratios after each build. If these checks find no repairable issues the film is ready. At the limit the desktop publishes the playable version with the fewest rendering failures across both sizes, then the fewest text defects, keeping the earliest on a tie. An embedded session app that fails to run triggers the drawing fallback.
 
 Results are saved separately from source conversation history. The source archive retains the frozen inputs and generated materials for reproducibility; it is not an executable CLI distribution.
+
+The Explanation preset uses the Style 01 use-case profile. The opening includes the logo pair, a sourced context strip, a two-line serif question with gold emphasis, a timed note and a plain animated band. Body illustrations reuse the opening subject in a square card beside the evidence. The outro shows the case report and then the particle logo, “Science, Open to All”, feature chips, web address and AIPOCH logo. The player owns the brand artwork, timing and layout.

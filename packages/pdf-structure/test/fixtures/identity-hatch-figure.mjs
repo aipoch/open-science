@@ -1,7 +1,7 @@
 /* eslint-disable @typescript-eslint/explicit-function-return-type */
 import { OPS } from 'pdfjs-dist/legacy/build/pdf.mjs'
 import { anonymousClosedSaveFigure } from './closed-save-figure.mjs'
-import { tableTextToken } from '../../resources/literature-pdf-orientation.mjs'
+import { tableTextToken } from '../../resources/shared/orientation.mjs'
 
 export function anonymousIdentityHatchFigure(pair = false) {
   const f = anonymousClosedSaveFigure(),

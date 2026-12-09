@@ -1,12 +1,12 @@
 import { randomUUID } from 'node:crypto'
+import { UnsupportedLegacyArtifactIdError } from '../managed-file-versions/error'
 
 import type { PersistedChatSession } from '../../shared/session-persistence'
-import type { ProjectFileSource } from '../../shared/project-files'
+import type { ProjectFileSource, ProjectFilesIndexStatus } from '../../shared/project-files'
 import { PENDING_UPLOAD_SESSION_ID } from '../../shared/uploads'
 import { createLogger } from '@aipoch/diagnostics/node'
 import {
   buildProjectCollisionFilters,
-  describeError,
   extractSessionFiles,
   type LegacyArtifactVersionAdopter,
   type LegacyUploadVersionUpgrader,
@@ -46,7 +46,7 @@ class ProjectFilesReconciliationError extends AggregateError {
 // Owns every Project Files projection mutation and its completeness state. The public repository
 // delegates here while retaining the stable caller interface and the query orchestration for FI2.
 class ProjectFilesMutationOwner {
-  private readonly incompleteSessions = new Map<string, string>()
+  private readonly incompleteSessions = new Map<string, ProjectFilesIndexStatus>()
   private readonly incompleteProjects = new Set<string>()
   private isReconciliationIncomplete = false
 
@@ -197,11 +197,70 @@ class ProjectFilesMutationOwner {
           acceptedFiles.push(file)
         }
 
+        // Direct CLI/MCP publication creates a Project file without adding a conversation message.
+        // Preserve those active native rows across Session saves. Message-owned uploads still follow
+        // their references, and a deletion marker is never treated as an independent publication.
+        const independentCandidates = existingRows.filter(
+          (row) =>
+            row.source === 'upload' &&
+            row.messageId === null &&
+            row.deletedAt === null &&
+            row.deleteOperationId === null &&
+            !retainedSeqs.has(row.seq)
+        )
+        const independentIds = new Set<string>()
+        if (independentCandidates.length) {
+          const [origin, sync, deletion, uploads] = await Promise.all([
+            tx.fileOriginSession.findUnique({
+              where: {
+                projectId_sessionId: { projectId: session.projectId, sessionId: session.id }
+              }
+            }),
+            tx.managedFileSessionSync.findUnique({
+              where: {
+                projectId_sessionId: { projectId: session.projectId, sessionId: session.id }
+              }
+            }),
+            tx.projectDeletionIntent.findUnique({ where: { projectId: session.projectId } }),
+            tx.uploadFile.findMany({
+              where: {
+                projectId: session.projectId,
+                sessionId: session.id,
+                id: { in: independentCandidates.map((row) => row.sourceFileId) }
+              },
+              include: { currentVersion: true }
+            })
+          ])
+          if (
+            origin?.state === 'active' &&
+            !origin.deletedAt &&
+            !origin.deletionOperationId &&
+            !sync?.deletedAt &&
+            !sync?.deleteOperationId &&
+            !deletion
+          ) {
+            for (const upload of uploads) {
+              if (
+                upload.currentVersion?.state === 'ready' &&
+                upload.currentVersion.originKind !== 'legacy'
+              )
+                independentIds.add(`${upload.id}:${upload.currentVersion.id}`)
+            }
+          }
+        }
+
         // A partial scan cannot prove that an existing row was removed from the session. Preserve the
         // last readable projection while still committing newly readable files from this attempt.
-        const preservedRows = hasIncompleteFiles
-          ? existingRows.filter((row) => row.deletedAt === null && !retainedSeqs.has(row.seq))
-          : []
+        const preservedRows = existingRows.filter(
+          (row) =>
+            row.deletedAt === null &&
+            !retainedSeqs.has(row.seq) &&
+            (hasIncompleteFiles ||
+              (row.source === 'upload' &&
+                row.messageId === null &&
+                row.deleteOperationId === null &&
+                independentIds.has(`${row.sourceFileId}:${row.sourceVersionId}`)))
+        )
         for (const row of preservedRows) {
           retainedSeqs.add(row.seq)
           retainedSources.set(row.seq, row.source as ProjectFileSource)
@@ -259,13 +318,20 @@ class ProjectFilesMutationOwner {
 
       const key = sessionKey(session.projectId, session.id)
       if (hasIncompleteFiles) {
-        this.incompleteSessions.set(key, extraction.errors.join('; '))
+        this.incompleteSessions.set(key, {
+          isIndexComplete: false,
+          ...(extraction.errors.every((error) => error instanceof UnsupportedLegacyArtifactIdError)
+            ? { onlyUnsupportedLegacyArtifacts: true }
+            : {})
+        })
       } else {
         this.incompleteSessions.delete(key)
       }
       return changedSources
     } catch (error) {
-      this.incompleteSessions.set(sessionKey(session.projectId, session.id), describeError(error))
+      this.incompleteSessions.set(sessionKey(session.projectId, session.id), {
+        isIndexComplete: false
+      })
       throw error
     }
   }
@@ -585,12 +651,21 @@ class ProjectFilesMutationOwner {
     else this.isReconciliationIncomplete = true
   }
 
-  isIndexComplete(projectId: string): boolean {
-    return (
-      !this.isReconciliationIncomplete &&
-      !this.incompleteProjects.has(projectId) &&
-      ![...this.incompleteSessions.keys()].some((key) => key.startsWith(`${projectId}:`))
-    )
+  getIndexStatus(projectId: string, sessionId?: string): ProjectFilesIndexStatus {
+    if (this.isReconciliationIncomplete || this.incompleteProjects.has(projectId))
+      return { isIndexComplete: false }
+    if (sessionId !== undefined)
+      return (
+        this.incompleteSessions.get(sessionKey(projectId, sessionId)) ?? { isIndexComplete: true }
+      )
+
+    let projectStatus: ProjectFilesIndexStatus = { isIndexComplete: true }
+    for (const [key, status] of this.incompleteSessions) {
+      if (!key.startsWith(`${projectId}:`)) continue
+      if (!status.onlyUnsupportedLegacyArtifacts) return status
+      projectStatus = status
+    }
+    return projectStatus
   }
 }
 

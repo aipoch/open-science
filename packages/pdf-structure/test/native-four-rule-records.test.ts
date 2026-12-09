@@ -5,17 +5,15 @@ const { anonymousFourRuleRecords } = await import(
   pathToFileURL(resolve('test/fixtures/native-four-rule-records.mjs')).href
 )
 const { nativeFramedRecordPacket, nativeFramedRecordClosure } = await import(
-  pathToFileURL(resolve('resources/literature-pdf-native-cited-prose-records.mjs')).href
+  pathToFileURL(resolve('resources/table/grids/native-cited-prose-records.mjs')).href
 )
 const { recoverNativeFourRuleRecordGrid: recover } = await import(
-  pathToFileURL(resolve('resources/literature-pdf-native-four-rule-records.mjs')).href
+  pathToFileURL(resolve('resources/table/grids/native-four-rule-records.mjs')).href
 )
 const { recoverNativeWrappedCycleRecordGrid: old } = await import(
-  pathToFileURL(resolve('resources/literature-pdf-native-wrapped-cycle-records.mjs')).href
+  pathToFileURL(resolve('resources/table/grids/native-wrapped-cycle-records.mjs')).href
 )
-const { refineTable } = await import(
-  pathToFileURL(resolve('resources/literature-pdf-table-refine.mjs')).href
-)
+const { refineTable } = await import(pathToFileURL(resolve('resources/table/refine.mjs')).href)
 
 it.each(['terminal-wrapped', 'count-footer'])(
   'recovers a complete original four-rule %s table',

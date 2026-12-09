@@ -1,10 +1,11 @@
 import { persistentContentReferences } from '../storage/prisma-content-references'
+import { randomUUID } from 'node:crypto'
 import { copyFile, mkdir, mkdtemp, rm, writeFile } from 'node:fs/promises'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { PdfAnnotationRepository } from '../pdf-annotations/repository'
 
-import type { PrismaClient } from '@prisma/client'
+import type { Prisma, PrismaClient } from '@prisma/client'
 import { afterAll, afterEach, beforeAll, describe, expect, it, vi } from 'vitest'
 
 import { LiteratureReferenceResolver } from '@aipoch/literature-discovery'
@@ -19,6 +20,7 @@ import { normalizeIdentifier } from '@aipoch/literature-library'
 import { toCslItem } from '@aipoch/literature-citations/csl'
 import {
   LITERATURE_IMPORT_IDENTITY_CONFLICT,
+  LITERATURE_IMPORT_TRASHED_MATCH,
   literatureCandidateInputSchema,
   literatureCatalogCommandSchema,
   literatureCatalogSearchRequestSchema,
@@ -27,6 +29,7 @@ import {
 } from '@aipoch/literature-library/contracts'
 import { literatureItemInputSchema } from '@aipoch/literature-library/item'
 import { buildLiteratureMergeItem } from '../../renderer/src/pages/literature/duplicates/literature-merge'
+import { searchTitleRank } from '../../shared/search-text'
 import { migrateApplicationDatabase } from '../database/migration-service'
 import { createProjectDbClient } from '../projects/prisma-client'
 import { ProjectRepository } from '../projects/repository'
@@ -88,6 +91,41 @@ const candidate = (
     },
     origin: { kind: 'agent', projectId: 'project-1', sessionId: 'session-1' }
   })
+
+// Records how many rows each raw query returns, so a page test can prove search pushes counts and
+// limits into SQL instead of materializing every candidate before slicing.
+const observeRawRows = (client: PrismaClient): { client: PrismaClient; rowCounts: number[] } => {
+  const rowCounts: number[] = []
+  const wrapTransaction = (transaction: Prisma.TransactionClient): Prisma.TransactionClient =>
+    new Proxy(transaction, {
+      get(target, property, receiver) {
+        if (property === '$queryRaw') {
+          return async (...args: unknown[]): Promise<unknown> => {
+            const rows = await (
+              target.$queryRaw as unknown as (...input: unknown[]) => Promise<unknown>
+            )(...args)
+            if (Array.isArray(rows)) rowCounts.push(rows.length)
+            return rows
+          }
+        }
+        const value = Reflect.get(target, property, receiver) as unknown
+        return typeof value === 'function' ? value.bind(target) : value
+      }
+    }) as Prisma.TransactionClient
+  const observed = new Proxy(client, {
+    get(target, property, receiver) {
+      if (property === '$transaction') {
+        return (
+          operation: (transaction: Prisma.TransactionClient) => Promise<unknown>,
+          options?: { maxWait?: number; timeout?: number }
+        ) => target.$transaction((transaction) => operation(wrapTransaction(transaction)), options)
+      }
+      const value = Reflect.get(target, property, receiver) as unknown
+      return typeof value === 'function' ? value.bind(target) : value
+    }
+  })
+  return { client: observed, rowCounts }
+}
 
 describe('LiteratureCatalog', () => {
   let schemaRoot: string
@@ -1648,6 +1686,95 @@ describe('LiteratureCatalog', () => {
         limit: 1
       })
     ).toMatchObject({ entries: [{ id: paper.id }] })
+  })
+
+  it('counts global search candidates in SQL and limits pages to the requested window', async () => {
+    const catalog = await setup()
+    const created = await catalog.transact({
+      kind: 'create-item',
+      item: literatureItemInputSchema.parse({ itemType: 'journalArticle', title: 'Same title' })
+    })
+    if (created.kind !== 'item') throw new Error('Expected an item')
+    const template = await client!.literatureItem.findUniqueOrThrow({
+      where: { id: created.id }
+    })
+    await client!.literatureItem.createMany({
+      data: Array.from({ length: 25 }, () => ({ ...template, id: randomUUID() }))
+    })
+    const { client: observed, rowCounts } = observeRawRows(client!)
+    const observedCatalog = new LiteratureCatalog(async () => observed)
+
+    const counted = await observedCatalog.search({
+      scope: 'global-search',
+      entryKind: 'paper',
+      countOnly: true,
+      limit: 5
+    })
+    expect(counted).toEqual({ entries: [], totalCount: 26 })
+    // Only the COUNT aggregate may cross the database boundary during a count-only search.
+    expect(rowCounts).toEqual([1])
+
+    rowCounts.length = 0
+    const page = await observedCatalog.search({
+      scope: 'global-search',
+      entryKind: 'paper',
+      limit: 5
+    })
+    expect(page).toMatchObject({ totalCount: 26, nextOffset: 5 })
+    expect(page.entries).toHaveLength(5)
+    // The count plus the five candidate identities, never all 26 matching rows.
+    expect(rowCounts.sort((a, b) => a - b)).toEqual([1, 5])
+  })
+
+  it('pages same-score and same-timestamp papers and collections in stable order', async () => {
+    const catalog = await setup()
+    const papers: { id: string; title: string }[] = []
+    const collections: { id: string; name: string }[] = []
+    for (const suffix of ['A', 'B', 'C']) {
+      const title = `Alpha paper ${suffix}`
+      const paper = await catalog.transact({
+        kind: 'create-item',
+        item: literatureItemInputSchema.parse({ itemType: 'journalArticle', title })
+      })
+      papers.push({ id: paper.id, title })
+      const name = `Alpha collection ${suffix}`
+      const collection = await catalog.transact({ kind: 'create-collection', name })
+      collections.push({ id: collection.id, name })
+    }
+    await client!.literatureItem.updateMany({
+      where: { id: { in: papers.map(({ id }) => id) } },
+      data: { updatedAt: new Date(100) }
+    })
+    await client!.literatureCollection.updateMany({
+      where: { id: { in: collections.map(({ id }) => id) } },
+      data: { updatedAt: new Date(100) }
+    })
+    const expected = [
+      ...papers.map(({ id, title }) => ({ id, score: searchTitleRank(title, 'alpha') })),
+      ...collections.map(({ id, name }) => ({ id, score: searchTitleRank(name, 'alpha') }))
+    ]
+      .sort((a, b) => b.score - a.score || (a.id < b.id ? -1 : a.id > b.id ? 1 : 0))
+      .map(({ id }) => id)
+    expect(new Set(expected).size).toBe(6)
+
+    const ids: string[] = []
+    let offset: number | undefined
+    let pages = 0
+    do {
+      const page = await catalog.search({
+        scope: 'global-search',
+        query: 'alpha',
+        limit: 2,
+        offset
+      })
+      expect(page.totalCount).toBe(6)
+      ids.push(...page.entries.flatMap((entry) => ('id' in entry ? [entry.id] : [])))
+      offset = page.nextOffset
+      pages++
+    } while (offset !== undefined)
+    expect(pages).toBe(3)
+    expect(ids).toEqual(expected)
+    expect(new Set(ids).size).toBe(6)
   })
 
   it.each(['library', 'global-search'] as const)(
@@ -3368,11 +3495,16 @@ describe('LiteratureCatalog', () => {
       itemIds: [id]
     } = await catalog.importItems([input])
     await catalog.transact({ kind: 'set-item-lifecycle', itemIds: [id], state: 'deleted' })
-    for (const identifiers of [input.identifiers, [...input.identifiers].reverse()]) {
-      expect((await catalog.inspectImportItems([{ ...input, identifiers }], []))[0]).toMatchObject({
+    for (const [index, identifiers] of [
+      input.identifiers,
+      [...input.identifiers].reverse()
+    ].entries()) {
+      const preview = (await catalog.inspectImportItems([{ ...input, identifiers }], []))[0]
+      expect(preview).toMatchObject({
         status: 'existing',
         existingItemId: id
       })
+      expect(preview.existingItemInTrash).toBe(index === 0 ? true : undefined)
       await expect(catalog.importItems([{ ...input, identifiers }])).resolves.toMatchObject({
         itemIds: [id],
         reusedCount: 1
@@ -3381,6 +3513,60 @@ describe('LiteratureCatalog', () => {
     expect(await client!.literatureItem.findUnique({ where: { id } })).toMatchObject({
       deletedAt: null
     })
+  })
+
+  it('rejects a newly trashed match in the write transaction without partially importing its batch', async () => {
+    const catalog = await setup()
+    const original = candidate().item
+    const {
+      itemIds: [id]
+    } = await catalog.importItems([original])
+    const collection = await catalog.transact({ kind: 'create-collection', name: 'Race target' })
+    const owner = createLiteratureCommandOwner({
+      literatureCatalog: catalog
+    } as unknown as Parameters<typeof createLiteratureCommandOwner>[0])
+    const items = [
+      candidate({ doi: '10.1234/new-before-trash', title: 'New reference' }).item,
+      original
+    ]
+    const preview = await owner.importRecords({ mode: 'preview', items })
+    expect(preview.entries[1]).toMatchObject({ status: 'existing', existingItemId: id })
+    expect(preview.entries[1].existingItemInTrash).toBeUndefined()
+    // Simulate another window trashing the match after the command owner's own read-only
+    // inspection but before its separate committing transaction starts.
+    const inspect = catalog.inspectImportItems.bind(catalog)
+    vi.spyOn(catalog, 'inspectImportItems').mockImplementationOnce(async (...args) => {
+      const entries = await inspect(...args)
+      expect(entries[1].existingItemInTrash).toBeUndefined()
+      await catalog.transact({ kind: 'set-item-lifecycle', itemIds: [id], state: 'deleted' })
+      return entries
+    })
+    const before = await client!.literatureItem.findUnique({ where: { id } })
+    await expect(
+      owner.importRecords({
+        mode: 'commit',
+        items,
+        collectionId: collection.id,
+        onTrashedMatch: 'reject'
+      })
+    ).rejects.toMatchObject({ code: 'command-failed', message: LITERATURE_IMPORT_TRASHED_MATCH })
+    expect(await client!.literatureItem.count()).toBe(1)
+    const trashed = await client!.literatureItem.findUnique({ where: { id } })
+    expect(trashed!.deletedAt).not.toBeNull()
+    expect(trashed!.metadataRevision).toBe(before!.metadataRevision)
+    expect(await client!.literatureCollectionItem.count()).toBe(0)
+    const refreshed = await owner.importRecords({ mode: 'preview', items })
+    expect(refreshed.entries[1].existingItemInTrash).toBe(true)
+    // Existing import entrypoints retain their historical restore-and-reuse behavior.
+    const restored = await owner.importRecords({
+      mode: 'commit',
+      items,
+      collectionId: collection.id
+    })
+    expect(restored.imported).toMatchObject({ createdCount: 1, reusedCount: 1 })
+    expect(await client!.literatureItem.count()).toBe(2)
+    expect((await client!.literatureItem.findUnique({ where: { id } }))!.deletedAt).toBeNull()
+    expect(await client!.literatureCollectionItem.count()).toBe(2)
   })
 
   it('rechecks the current database after preview and preserves Trash and collection links on conflict', async () => {
@@ -3407,25 +3593,38 @@ describe('LiteratureCatalog', () => {
     expect((await client!.literatureItem.findUnique({ where: { id } }))!.deletedAt).not.toBeNull()
   })
 
-  it('keeps preview and commit aligned when later rows use an earlier matching row alias', async () => {
-    const catalog = await setup()
-    const a = candidate().item
-    const {
-      itemIds: [id]
-    } = await catalog.importItems([a])
-    const pmid = { scheme: 'pmid' as const, value: '12345', isPrimary: false }
-    const inputs = [
-      { ...a, identifiers: [...a.identifiers, pmid] },
-      { ...a, identifiers: [pmid] }
-    ]
-    expect(
-      (await catalog.inspectImportItems(inputs, [])).map(({ existingItemId }) => existingItemId)
-    ).toEqual([id, id])
-    await expect(catalog.importItems(inputs)).resolves.toMatchObject({
-      itemIds: [id],
-      reusedCount: 2
-    })
-  })
+  it.each([false, true])(
+    'keeps preview and commit aligned when later rows use an earlier matching row alias in Trash=%s',
+    async (inTrash) => {
+      const catalog = await setup()
+      const a = candidate().item
+      const {
+        itemIds: [id]
+      } = await catalog.importItems([a])
+      if (inTrash)
+        await catalog.transact({ kind: 'set-item-lifecycle', itemIds: [id], state: 'deleted' })
+      const pmid = { scheme: 'pmid' as const, value: '12345', isPrimary: false }
+      const inputs = [
+        { ...a, identifiers: [...a.identifiers, pmid] },
+        { ...a, identifiers: [pmid] }
+      ]
+      const preview = await catalog.inspectImportItems(inputs, [])
+      expect(preview.map(({ existingItemId }) => existingItemId)).toEqual([id, id])
+      expect(preview.map(({ existingItemInTrash }) => existingItemInTrash)).toEqual([
+        inTrash ? true : undefined,
+        inTrash ? true : undefined
+      ])
+      expect((await client!.literatureItem.findUnique({ where: { id } }))!.deletedAt !== null).toBe(
+        inTrash
+      )
+      await expect(catalog.importItems(inputs)).resolves.toMatchObject({
+        itemIds: [id],
+        reusedCount: 2
+      })
+      const restored = await catalog.inspectImportItems(inputs, [])
+      expect(restored.every((entry) => entry.existingItemInTrash === undefined)).toBe(true)
+    }
+  )
 
   it('normalizes multiple primary flags per scheme on explicit writes without discarding history', async () => {
     const catalog = await setup()

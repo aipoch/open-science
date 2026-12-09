@@ -158,7 +158,8 @@ function fixture() {
     },
     taskNotifications: { peekPendingOpenSession: vi.fn(), takePendingOpenSession: vi.fn() },
     notificationDelivery: { getAvailability: vi.fn(), sendTest: vi.fn() },
-    connectors: {},
+    connectors: { connectorService: { call: vi.fn() } },
+    researchSources: { manualLiteratureSourceSearch: { run: vi.fn() } },
     computeServices: { computeIpcModule: { handlers: {} } },
     computeAdmission: {},
     delegation: {
@@ -220,6 +221,38 @@ function invocation(
 }
 
 describe('composeCommandDependencies Literature snapshot boundary', () => {
+  it('wires independent manual research sources and gated agent Connector search', async () => {
+    const f = fixture()
+    const request = { source: 'pubmed' as const, query: 'cancer' }
+    const controller = new AbortController()
+    const manualResult = { source: 'manual-result' }
+    f.input.researchSources.manualLiteratureSourceSearch.run.mockResolvedValue(manualResult)
+    f.input.connectors.connectorService.call.mockResolvedValue({
+      pmids: [],
+      total_count: 0,
+      returned_count: 0,
+      has_more: false
+    })
+    const commands = f.compose()
+    await expect(
+      commands.literature.searchSource(request, controller.signal, 'manual')
+    ).resolves.toBe(manualResult)
+    expect(
+      f.input.researchSources.manualLiteratureSourceSearch.run
+    ).toHaveBeenCalledExactlyOnceWith(request, controller.signal)
+    expect(f.input.connectors.connectorService.call).not.toHaveBeenCalled()
+
+    await commands.literature.searchSource(request, controller.signal, 'connector')
+    expect(f.input.connectors.connectorService.call).toHaveBeenCalledExactlyOnceWith(
+      'pubmed',
+      'search_articles',
+      { query: 'cancer', retstart: 0, max_results: 20 },
+      { origin: 'internal' },
+      controller.signal
+    )
+    expect(f.input.researchSources.manualLiteratureSourceSearch.run).toHaveBeenCalledOnce()
+  })
+
   it('uses the research catalog snapshot service through the real Literature owner', async () => {
     const f = fixture()
     const request = { itemId: 'paper', expectedSourceKey: 'source-v2', language: 'en' }
@@ -428,12 +461,7 @@ it('forwards desktop diagnostics and session package caller identities', async (
     [() => e.exportSessionDiagnostics(call as never), f.diagnostics.export, [call.args[0]]],
     [() => e.cancelSessionDiagnostics(call as never), f.diagnostics.cancel, [call.args[0]]],
     [() => e.sessionPackageOperation(call as never), f.desktop.respond, [call.args[0]]],
-    [() => e.forkSession(call as never), f.desktop.fork, [call.args[0], 'lifecycle']],
-    [
-      () => e.exportConversationFromInvokingWindow(call as never),
-      f.input.sessionPackageSurfaces.conversationExportService.exportConversation,
-      [call.args[0], 'client']
-    ]
+    [() => e.forkSession(call as never), f.desktop.fork, [call.args[0], 'lifecycle']]
   ] as const
   for (const [invoke, owner, args] of cases) {
     owner.mockResolvedValue('result')
@@ -441,6 +469,25 @@ it('forwards desktop diagnostics and session package caller identities', async (
     expect(owner).toHaveBeenCalledExactlyOnceWith(...args)
   }
 })
+
+it.each([
+  ['web', true],
+  ['electron', false]
+] as const)(
+  'selects the conversation export destination from the %s caller',
+  async (surface, browserDownload) => {
+    const f = fixture()
+    const request = { projectId: 'project', browserDownload: !browserDownload }
+    await f
+      .compose()
+      .dataContent.electron.exportConversationFromInvokingWindow(
+        invocation(surface, [request]) as never
+      )
+    expect(
+      f.input.sessionPackageSurfaces.conversationExportService.exportConversation
+    ).toHaveBeenCalledExactlyOnceWith({ ...request, browserDownload }, 'client')
+  }
+)
 
 it('stages Web exports only when the caller supplied no destination', async () => {
   const f = fixture()
@@ -479,10 +526,9 @@ it('resolves Web uploads and releases the resolved package under the write gate'
     'web:client',
     'project',
     '/staged/package.science',
-    false,
     { ...options, onReleased: expect.any(Function) }
   )
-  const released = f.desktop.import.mock.calls[0][5].onReleased
+  const released = f.desktop.import.mock.calls[0][4].onReleased
   await released()
   expect(infrastructure.write).toHaveBeenCalledOnce()
   expect(f.input.uploadRepository.deleteUpload).toHaveBeenCalledWith({
@@ -506,14 +552,7 @@ it('passes the local CLI package directly to import without scheduling upload de
       ...invocation('web', [target, path, options]),
       callerContext: context
     } as never)
-    expect(f.desktop.import).toHaveBeenLastCalledWith(
-      'cli',
-      'web:cli',
-      target,
-      path,
-      false,
-      options
-    )
+    expect(f.desktop.import).toHaveBeenLastCalledWith('cli', 'web:cli', target, path, options)
   }
   expect(f.input.uploadRepository.resolveManagedUploadPath).not.toHaveBeenCalled()
 })
@@ -532,7 +571,6 @@ it('preserves explicit native package paths without upload resolution or release
     'lifecycle',
     'project',
     '/native.science',
-    false,
     options
   )
 })

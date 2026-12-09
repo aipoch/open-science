@@ -4,7 +4,9 @@ import { afterEach, describe, expect, it, vi } from 'vitest'
 import { ACP_ARTIFACT_CLEANUP_FAILED_EVENT_TITLE, type AcpRuntimeEvent } from '../../shared/acp'
 import { NotebookExecutionStopError } from '../../shared/notebook-execution-error'
 import {
+  createSessionFile,
   materializeSessionConversationGraph,
+  normalizeSessionFile,
   type PersistedChatSession
 } from '../../shared/session-persistence'
 import { RuntimeSessionOwner } from '../session-persistence/runtime-session-owner'
@@ -130,6 +132,33 @@ const stopped = (
 })
 
 describe('AcpPromptOutcomeFinalizer', () => {
+  it.each([true, false])(
+    'preserves lost Notebook authority with commitTerminal=%s',
+    async (commitTerminal) => {
+      const harness = createHarness()
+      harness.handles.interruptionCause = 'notebook-authority-lost'
+      if (commitTerminal) {
+        harness.handles.commitTerminal = vi.fn(async (event) => {
+          harness.events.push(event)
+        })
+      }
+      harness.interactions.captureTerminal(harness.interaction, 'cancelled')
+
+      await new AcpPromptOutcomeFinalizer().finalize(
+        harness.handles,
+        stopped({ stopReason: 'cancelled' })
+      )
+
+      expect(harness.events).toContainEqual(
+        expect.objectContaining({
+          kind: 'stop',
+          text: 'cancelled',
+          interruptionCause: 'notebook-authority-lost'
+        })
+      )
+    }
+  )
+
   it('starts terminal retries only after releasing interaction and the admission callback', async () => {
     const h = createHarness()
     let released = false
@@ -164,9 +193,16 @@ describe('AcpPromptOutcomeFinalizer', () => {
     async (clean) => {
       const h = createHarness()
       const cleanup = Promise.withResolvers<void>()
+      h.handles.interruptionCause = 'notebook-authority-lost'
       h.handles.disposeArtifact = vi.fn(() => cleanup.promise)
       h.handles.commitTerminal = vi.fn(async (event) => {
         h.events.push(event)
+      })
+      await h.interactions.cancelPrompt({
+        sessionId: 's1',
+        notify: async () => {},
+        onAccepted: () => {},
+        onTimeout: () => {}
       })
       await h.interactions.cancelPrompt({
         sessionId: 's1',
@@ -176,6 +212,7 @@ describe('AcpPromptOutcomeFinalizer', () => {
         onTimeout: () => {}
       })
       h.interactions.captureTerminal(h.interaction, 'stop')
+      expect(h.interactions.isCancellationAccepted(h.interaction, 'runtime')).toBe(true)
       h.interactions.supersede(h.interaction)
       const replacement = h.interactions.claim({ sessionId: 's1', kind: 'prompt' })
       expect(h.interactions.isCancellationAccepted(replacement, 'user')).toBe(false)
@@ -194,6 +231,7 @@ describe('AcpPromptOutcomeFinalizer', () => {
         await expect(final).rejects.toBe(failure)
       }
       expect(h.events.map((event) => event.kind)).toEqual([clean ? 'stop' : 'error'])
+      expect(h.events[0].interruptionCause).toBe(clean ? 'notebook-authority-lost' : undefined)
       expect(h.handles.disposeArtifact).toHaveBeenCalledOnce()
     }
   )
@@ -590,6 +628,50 @@ describe('AcpPromptOutcomeFinalizer', () => {
       failure: { category: 'input' }
     },
     {
+      name: 'OpenCode nested provider context limit',
+      error: Object.assign(
+        new Error(
+          'Internal error: 400 BadRequest: {"error":{"message":"Input exceeds the context limit (1048568 tokens)","type":"invalid_request_error"}}'
+        ),
+        {
+          code: -32603,
+          data: { service: 'session', errorName: 'APIError', statusCode: 400 },
+          name: 'RequestError'
+        }
+      ),
+      recoverable: 'context-overflow',
+      failure: {
+        category: 'input',
+        reason: 'input/context-overflow',
+        contextOverflowSource: 'provider'
+      }
+    },
+    {
+      name: 'OpenCode flattened unsupported parameter',
+      error: Object.assign(new Error('Internal error: Unsupported parameter: temperature'), {
+        code: -32603,
+        data: { service: 'session', errorName: 'APIError' },
+        name: 'RequestError'
+      }),
+      recoverable: undefined,
+      failure: { category: 'configuration', reason: 'configuration/request-invalid' }
+    },
+    {
+      name: 'OpenCode nested unsupported parameter',
+      error: Object.assign(
+        new Error(
+          'Internal error: 400 BadRequest: {"error":{"message":"Unsupported parameter: temperature","type":"invalid_request_error"}}'
+        ),
+        {
+          code: -32603,
+          data: { service: 'session', errorName: 'APIError', statusCode: 400 },
+          name: 'RequestError'
+        }
+      ),
+      recoverable: undefined,
+      failure: { category: 'configuration', reason: 'configuration/request-invalid' }
+    },
+    {
       name: 'OpenCode typed overflow without provider wording',
       error: Object.assign(
         new Error(
@@ -939,6 +1021,75 @@ const ownerHarness = () => {
 }
 
 describe('prompt finalization with the Runtime Session owner', () => {
+  it.each(['stop', 'error'] as const)(
+    'stores Team receipts on the response without a token sample after %s',
+    async (terminalKind) => {
+      const h = ownerHarness()
+      await h.owner.begin(h.scope)
+      const handles = h.handles(async () => undefined)
+      handles.teamTurnBilling = { recordRefs: [`${'f'.repeat(64)}:req_abcdefghijklmnop`] }
+      handles.pushEvent({
+        kind: 'message',
+        role: 'assistant',
+        level: 'info',
+        title: 'Output',
+        text: 'Response',
+        sessionId: h.scope.sessionId,
+        promptMessageId: h.scope.promptMessageId
+      })
+      const finalizer = new AcpPromptOutcomeFinalizer()
+      if (terminalKind === 'stop') {
+        h.interactions.captureTerminal(h.interaction, 'stop')
+        await finalizer.finalize(handles, h.stopped('end_turn'))
+      } else {
+        const failure = new Error('Provider connection closed')
+        await expect(finalizer.finalize(handles, { kind: 'failed', error: failure })).rejects.toBe(
+          failure
+        )
+      }
+      await h.owner.flush(h.scope.sessionId, h.scope.promptMessageId)
+      const reopened = normalizeSessionFile(JSON.parse(JSON.stringify(createSessionFile(h.read()))))
+      const response = reopened?.messages.find(({ role }) => role === 'agent')
+      expect(response?.teamTurnBilling).toEqual(handles.teamTurnBilling)
+      expect(response?.turnUsage).toBeUndefined()
+    }
+  )
+
+  it('preserves earlier continuation Team receipts when a later continuation fails before calling Team', async () => {
+    const h = ownerHarness()
+    await h.owner.begin(h.scope)
+    const finalizer = new AcpPromptOutcomeFinalizer()
+    const firstHandles = h.handles(async () => undefined)
+    firstHandles.teamTurnBilling = { recordRefs: [`${'f'.repeat(64)}:req_abcdefghijklmnop`] }
+    firstHandles.pushEvent({
+      kind: 'message',
+      role: 'assistant',
+      level: 'info',
+      title: 'Output',
+      text: 'Part 1',
+      sessionId: h.scope.sessionId,
+      promptMessageId: h.scope.promptMessageId
+    })
+    h.interactions.captureTerminal(h.interaction, 'stop')
+    await finalizer.finalize(firstHandles, h.stopped('end_turn'))
+
+    const secondInteraction = h.interactions.claim({ sessionId: h.scope.sessionId, kind: 'prompt' })
+    const secondHandles = {
+      ...h.handles(async () => undefined),
+      interaction: secondInteraction,
+      teamTurnBilling: undefined
+    }
+    const failure = new Error('Local pre-dispatch failure')
+    await expect(
+      finalizer.finalize(secondHandles, { kind: 'failed', error: failure })
+    ).rejects.toBe(failure)
+
+    await h.owner.flush(h.scope.sessionId, h.scope.promptMessageId)
+    const reopened = normalizeSessionFile(JSON.parse(JSON.stringify(createSessionFile(h.read()))))
+    const response = reopened?.messages.find(({ role }) => role === 'agent')
+    expect(response?.teamTurnBilling).toEqual(firstHandles.teamTurnBilling)
+  })
+
   it.each([
     ['cancelled', 'cancelled'],
     ['end_turn', 'completed']

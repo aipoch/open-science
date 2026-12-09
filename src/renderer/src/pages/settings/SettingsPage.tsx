@@ -1,7 +1,13 @@
+import { TEAM_PROVIDER_TYPE } from '../../../../shared/team'
+import {
+  sameConfiguredProviderConnection,
+  sameProviderCredentialScope,
+  supportsConfiguredProviderModelList
+} from '@aipoch/providers'
 import { modelCatalogErrorMessage } from './model-catalog-feedback'
 import type { RefreshProviderModelsResult } from '../../../../shared/settings'
 import { codeBuddySiteForId } from '../../../../shared/codebuddy-subscription'
-import { isDesktopRenderer } from '@/lib/interface-scale'
+import { localSettingsCommandsAvailable } from '@/lib/session-package-capabilities'
 import { CodeBuddySignIn } from './CodeBuddySubscriptionRow'
 import { type SettingsEditorLeaveState, SettingsFormFooter } from './SettingsLayout'
 import { dismissSettingsManualUpdateGuide } from './settings-manual-update-guide'
@@ -27,8 +33,8 @@ import {
   BrainCircuit,
   ChartNoAxesCombined,
   Cloud,
-  FlaskConical,
   Globe,
+  Handshake,
   KeyRound,
   LockKeyhole,
   Maximize2,
@@ -109,13 +115,20 @@ import {
   createEmptyProviderFormValue,
   defaultCustomApiEndpoint,
   defaultProviderKindKey,
+  providerKindAvailability,
   getProviderFormErrors,
+  hasConfirmedEmptyLocalModelList,
   hasProviderFormErrors,
   providerFormApiEndpoints,
+  providerFormLocalModels,
+  providerFormManualModels,
+  providerFormModel,
+  cloudModelFormRows,
   providerFormTokenLimits,
   providerKindPatch,
   type ProviderFormValue
 } from './provider-form-value'
+import { providerModelFormRow, mergeLocalModels } from './provider-model-form'
 import { SettingsPanelLoadingBoundary } from './SettingsPanelLoadingBoundary'
 import { localizeProviderResourceMessage } from './validation-message'
 import { ProviderTestResultCard } from './ProviderTestResultCard'
@@ -210,7 +223,7 @@ const ArchivedPanel = lazy(async () => ({
 const TokenUsagePanel = lazy(async () => ({
   default: (await import('./TokenUsagePanel')).TokenUsagePanel
 }))
-const LabPanel = lazy(async () => ({ default: (await import('./LabPanel')).LabPanel }))
+const TeamPanel = lazy(async () => ({ default: (await import('./TeamPanel')).TeamPanel }))
 
 type SettingsPageProps = {
   open: boolean
@@ -255,6 +268,28 @@ const toFormValue = (provider: ProviderView): ProviderFormValue =>
     reasoningEffortTransport: provider.reasoningEffortTransport ?? 'reasoning-effort',
     vendorId: provider.vendorId,
     region: provider.region,
+    cloudflare: provider.cloudflare,
+    manualConnection: provider.manualConnection,
+    localPresetId: provider.localPresetId,
+    syncedLocalModels: provider.localPresetId
+      ? (provider.modelCatalog?.models ?? provider.syncedLocalModelIds?.map((id) => ({ id })))
+      : undefined,
+    manualModels:
+      provider.type === 'official' && supportsConfiguredProviderModelList(provider.vendorId)
+        ? (provider.manualModels?.map(providerModelFormRow) ?? cloudModelFormRows(provider))
+        : undefined,
+    localModels: provider.localPresetId
+      ? (provider.localModels?.map(providerModelFormRow) ??
+        (provider.model
+          ? [
+              providerModelFormRow({
+                id: provider.model,
+                contextWindow: provider.contextWindow,
+                reasoningEffortPreset: provider.reasoningEffortPreset
+              })
+            ]
+          : []))
+      : undefined,
     catalogParameters: provider.catalogParameters
   })
 
@@ -267,7 +302,9 @@ const toUpsertRequest = (
   codexTransport: value.codexTransport,
   name: value.name,
   baseUrl: value.baseUrl,
-  model: value.model,
+  model: providerFormModel(value),
+  localModels: providerFormLocalModels(value),
+  manualModels: providerFormManualModels(value),
   ...providerFormTokenLimits(value),
   apiEndpoints: providerFormApiEndpoints(value),
   supportsImageInput: value.supportsImageInput,
@@ -275,6 +312,9 @@ const toUpsertRequest = (
   reasoningEffortTransport: value.type === 'custom' ? value.reasoningEffortTransport : undefined,
   vendorId: value.vendorId,
   region: value.region,
+  cloudflare: value.cloudflare,
+  manualConnection: value.manualConnection,
+  localPresetId: value.type === 'custom' ? (value.localPresetId ?? null) : undefined,
   catalogParameters: value.catalogParameters,
   key: value.key || undefined
 })
@@ -338,7 +378,7 @@ const SETTINGS_GROUPS: ReadonlyArray<SettingsGroup> = [
       { id: 'connectors', labelKey: 'Connectors', Icon: ConnectorsNavIcon },
       { id: 'network', labelKey: 'Network', Icon: Globe },
       { id: 'remote-control', labelKey: 'Remote', Icon: MonitorSmartphone },
-      { id: 'lab', labelKey: 'Lab', Icon: FlaskConical },
+      { id: 'team', labelKey: 'Team', Icon: Handshake },
       { id: 'credentials', labelKey: 'Credentials', Icon: KeyRound },
       { id: 'compute', labelKey: 'Compute', Icon: Zap }
     ]
@@ -939,7 +979,7 @@ const SettingsPage = forwardRef<SettingsPageHandle, SettingsPageProps>(function 
           networkView.kind === 'proxy'
             ? t('Proxy')
             : networkView.kind === 'domains'
-              ? t('Notebook network access')
+              ? t('Agent & Notebook network')
               : t('Package mirror')
       }
     }
@@ -1075,15 +1115,11 @@ const SettingsPage = forwardRef<SettingsPageHandle, SettingsPageProps>(function 
     ((modelView.kind === 'create' && Boolean(modelView.providerKindKey)) ||
       modelView.kind === 'edit')
   // Kinds offered when adding a provider; the picker and the form's type dropdown share them.
-  const createKindAvailability = {
-    codeBuddyProviders:
-      agentFrameworkId === 'codebuddy' && isDesktopRenderer()
-        ? providers.map((provider) => provider.id)
-        : undefined,
-    showCodexSubscriptions:
-      agentFrameworkId === 'codex' || agentFrameworkId === 'open-science-agent',
-    showClaudeIsolated: agentFrameworkId === 'claude-code'
-  }
+  const createKindAvailability = providerKindAvailability(
+    agentFrameworkId,
+    providers,
+    localSettingsCommandsAvailable('codeBuddyAccount')
+  )
   // Resolve the edited provider from the live store so a model refresh (which updates the cache) is
   // reflected in the form; undefined until the provider is found (or when creating).
   const editingProvider =
@@ -1093,14 +1129,18 @@ const SettingsPage = forwardRef<SettingsPageHandle, SettingsPageProps>(function 
   const providerEditTargetMissing = modelView.kind === 'edit' && editingProvider === undefined
   // Required-field errors for the open draft; a custom provider must be complete before it can save.
   const credentialSource =
-    editingProvider?.type === formValue.type && editingProvider.vendorId === formValue.vendorId
+    editingProvider && sameProviderCredentialScope(editingProvider, formValue)
       ? editingProvider
       : undefined
   const regionalCredential =
     credentialSource?.region === formValue.region ? credentialSource : undefined
   const parameters = catalogParameterKey(formValue.catalogParameters)
   const catalogSource =
-    !formValue.key && parameters === catalogParameterKey(regionalCredential?.catalogParameters)
+    !formValue.key &&
+    parameters === catalogParameterKey(regionalCredential?.catalogParameters) &&
+    (!formValue.localPresetId ||
+      (regionalCredential?.localPresetId === formValue.localPresetId &&
+        regionalCredential.baseUrl?.trim() === formValue.baseUrl.trim()))
       ? regionalCredential
       : undefined
   const providerConflict =
@@ -1130,14 +1170,20 @@ const SettingsPage = forwardRef<SettingsPageHandle, SettingsPageProps>(function 
     formValue.type,
     formValue.vendorId,
     formValue.region,
+    formValue.localPresetId,
+    formValue.localPresetId ? formValue.baseUrl : undefined,
     parameters,
     formValue.key
   ])
   const visibleCatalogPreview =
     catalogPreview?.signature === catalogSignature ? catalogPreview.result : undefined
+  const visibleModelCatalog = visibleCatalogPreview?.catalog ?? catalogSource?.modelCatalog
+  const saveEmptyLocalModels =
+    modelView.kind === 'edit' && hasConfirmedEmptyLocalModelList(formValue, visibleModelCatalog)
   const formErrors = getProviderFormErrors(formValue, {
     hasStoredKey: credentialSource?.hasKey,
-    modelCatalog: visibleCatalogPreview?.catalog ?? catalogSource?.modelCatalog
+    modelCatalog: visibleModelCatalog,
+    allowEmptyLocalModels: saveEmptyLocalModels
   })
   const canSave = canRunProviderOperation && !hasProviderFormErrors(formErrors)
   const [seededModelView, setSeededModelView] = useState<string | undefined>(modelViewKey)
@@ -1145,7 +1191,11 @@ const SettingsPage = forwardRef<SettingsPageHandle, SettingsPageProps>(function 
     setSeededModelView(modelViewKey)
     if (modelView.kind === 'create' && modelView.providerKindKey) {
       const initial = createEmptyProviderFormValue(
-        providerKindPatch(modelView.providerKindKey, customApiEndpoint)
+        providerKindPatch(
+          modelView.providerKindKey,
+          customApiEndpoint,
+          activeFramework?.supportedApiTypes
+        )
       )
       setFormValue(initial)
       setProviderDraftBaseline(initial)
@@ -1165,9 +1215,12 @@ const SettingsPage = forwardRef<SettingsPageHandle, SettingsPageProps>(function 
   const catalogNeedsSave = Boolean(visibleCatalogPreview?.draftToken)
   const providerFormDirty =
     catalogNeedsSave ||
+    !sameConfiguredProviderConnection(providerDraftBaseline, formValue) ||
     Object.entries({ ...providerDraftBaseline, ...formValue }).some(
       ([key, value]) =>
         key !== 'providerFormTouched' &&
+        key !== 'cloudflare' &&
+        key !== 'manualConnection' &&
         (key === 'catalogParameters'
           ? parameters !== catalogParameterKey(providerDraftBaseline.catalogParameters)
           : value !== providerDraftBaseline[key as keyof ProviderFormValue])
@@ -1228,6 +1281,10 @@ const SettingsPage = forwardRef<SettingsPageHandle, SettingsPageProps>(function 
   }
 
   const openEdit = (provider: ProviderView): void => {
+    if (provider.type === TEAM_PROVIDER_TYPE) {
+      navigatePanel('team')
+      return
+    }
     postSaveValidationGeneration.current += 1
     postSaveValidationProviderId.current = undefined
     setBusyProviderId(undefined)
@@ -1243,7 +1300,8 @@ const SettingsPage = forwardRef<SettingsPageHandle, SettingsPageProps>(function 
     setPendingSkillLeave(null)
     closeForm()
   }
-  const canTestConnection = formValue.type === 'custom' || formValue.type === 'official'
+  const canTestConnection =
+    !saveEmptyLocalModels && (formValue.type === 'custom' || formValue.type === 'official')
   const prospectiveRequest = (): UpsertProviderRequest => ({
     ...toUpsertRequest(formValue, editingProvider?.id),
     catalogDraftToken: visibleCatalogPreview?.draftToken,
@@ -1298,10 +1356,10 @@ const SettingsPage = forwardRef<SettingsPageHandle, SettingsPageProps>(function 
           result.runtimeReconnectFailed ? 'reconnect' : result.refreshFailed ? 'refresh' : undefined
         )
       } else {
-        // Subscription authentication continues through its existing flow.
         const providerId = await persistProvider(prospectiveRequest())
         if (generation !== formOperationGeneration.current) return
-        if (providerId) {
+        // Persist directly when the catalog confirms no models are available instead of probing a model.
+        if (providerId && !saveEmptyLocalModels) {
           const validationGeneration = ++postSaveValidationGeneration.current
           postSaveValidationProviderId.current = providerId
           setBusyProviderId(providerId)
@@ -1346,8 +1404,12 @@ const SettingsPage = forwardRef<SettingsPageHandle, SettingsPageProps>(function 
     if (!canRunProviderOperation) return
     const generation = ++catalogOperationGeneration.current
     setIsRefreshingModels(true)
+    const localPresetId = formValue.localPresetId
     const refreshSavedProvider =
-      modelView.kind === 'edit' && Boolean(editingProvider?.id) && !providerFormDirty
+      !localPresetId &&
+      modelView.kind === 'edit' &&
+      Boolean(editingProvider?.id) &&
+      !providerFormDirty
     try {
       const savedTarget = editingProvider
         ? {
@@ -1367,7 +1429,25 @@ const SettingsPage = forwardRef<SettingsPageHandle, SettingsPageProps>(function 
             }
       )
       if (generation !== catalogOperationGeneration.current) return
-      if (refreshSavedProvider && result.ok && !result.refreshFailed) {
+      if (localPresetId && result.ok) {
+        setFormValue((current) => {
+          if (
+            current.localPresetId !== localPresetId ||
+            current.baseUrl !== formValue.baseUrl ||
+            current.key !== formValue.key
+          )
+            return current
+          const localModels = mergeLocalModels(
+            current.localModels ?? [],
+            result.catalog?.models ?? result.models ?? [],
+            current.syncedLocalModels
+          )
+          return { ...current, localModels, syncedLocalModels: result.catalog?.models }
+        })
+        setCatalogPreview(
+          result.catalog || result.draftToken ? { signature: catalogSignature, result } : undefined
+        )
+      } else if (refreshSavedProvider && result.ok && !result.refreshFailed) {
         setCatalogPreview(undefined)
       } else {
         setCatalogPreview({
@@ -1995,8 +2075,8 @@ const SettingsPage = forwardRef<SettingsPageHandle, SettingsPageProps>(function 
                       <NotificationsPanel />
                     ) : activePanel === 'remote-control' ? (
                       <RemoteControlPanel />
-                    ) : activePanel === 'lab' ? (
-                      <LabPanel />
+                    ) : activePanel === 'team' ? (
+                      <TeamPanel />
                     ) : activePanel === 'agent' ? (
                       <AgentPanel
                         title={t('Agent framework')}
@@ -2134,9 +2214,7 @@ const SettingsPage = forwardRef<SettingsPageHandle, SettingsPageProps>(function 
                           onRefreshModels={
                             canRunProviderOperation ? handleRefreshModels : undefined
                           }
-                          modelCatalog={
-                            visibleCatalogPreview?.catalog ?? catalogSource?.modelCatalog
-                          }
+                          modelCatalog={visibleModelCatalog}
                           modelCatalogStatus={
                             visibleCatalogPreview?.catalogStatus ??
                             catalogSource?.modelCatalogStatus

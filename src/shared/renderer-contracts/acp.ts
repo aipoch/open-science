@@ -10,6 +10,7 @@ import type {
   AcpDeleteSessionRequest,
   AcpPermissionResponse,
   AcpPromptRequest,
+  AcpResetSessionContextRequest,
   AcpResumeSessionRequest,
   AcpRevokePermissionGrantRequest,
   AcpRuntimeEvent,
@@ -34,6 +35,7 @@ import {
   callable,
   DEFAULT_EMPTY,
   DEFAULT_EMPTY_ABSENT_ONLY,
+  ELECTRON,
   EVENT,
   RUNTIME_VALIDATED,
   WEB,
@@ -58,7 +60,7 @@ export const contracts = {
   >()('acp', ['acp:continue-interrupted-turn']),
   'acp.continueNotebookExecution': callable<
     (request: AcpContinueNotebookExecutionRequest) => Promise<AcpStateCommandResponse>
-  >()('acp', ['acp:continue-notebook-execution']),
+  >()('acp', ['acp:continue-notebook-execution', ELECTRON]),
   'acp.createSession': callable<
     (request?: AcpCreateSessionRequest) => Promise<AcpCreateSessionResponse>
   >()('acp', ['acp:create-session', WEB, DEFAULT_EMPTY, DEFAULT_EMPTY_ABSENT_ONLY]),
@@ -85,7 +87,7 @@ export const contracts = {
     EVENT
   ]),
   'acp.resetSessionContext': callable<
-    (request: AcpResumeSessionRequest) => Promise<AcpCreateSessionResponse>
+    (request: AcpResetSessionContextRequest) => Promise<AcpCreateSessionResponse>
   >()('acp', ['acp:reset-session-context']),
   'acp.discardUnavailablePlan': callable<
     (request: PlanResponseIdentity) => Promise<{ revision: number }>

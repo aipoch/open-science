@@ -1,9 +1,12 @@
 import type {
   AcpCreateSessionRequest,
   AcpCreateSessionResponse,
-  AcpDeleteSessionRequest
+  AcpDeleteSessionRequest,
+  AcpRuntimeState
 } from '../../shared/acp'
 import { DEFAULT_ARTIFACT_PROJECT_ID } from '../../shared/artifacts'
+import { removeCodeBuddyProfile } from '../settings/codebuddy-session-profile'
+import { resolveConfigRoot } from '../storage-root'
 import { withDataRootWrite } from '../storage/migration-state'
 import { createLogger, diagnosticErrorFields } from '@aipoch/diagnostics/node'
 import { waitForSessionCreationCleanup } from './session-creation-cleanup'
@@ -14,13 +17,16 @@ import {
 
 type AcpSessionCreator = {
   createSession(request: AcpCreateSessionRequest): Promise<AcpCreateSessionResponse>
-  deleteSession(request: AcpDeleteSessionRequest): Promise<unknown>
+  deleteSession(
+    request: AcpDeleteSessionRequest
+  ): Promise<Pick<AcpRuntimeState, 'sessionIds'> | void>
 }
 const log = createLogger('acp')
 
 type DataRootWrite = <Result>(write: () => Promise<Result>) => Promise<Result>
 
 type AcpCreateSessionWorkflowDependencies = {
+  resolveConfigRoot: () => string
   workspaces: ManagedSessionWorkspaceCapability
   withDataRootWrite: DataRootWrite
   withProjectAvailable<Result>(
@@ -82,10 +88,21 @@ const createAcpCreateSessionWorkflow = (
               await workspace.commit(response.sessionId)
             } catch (publicationError) {
               rejectResult(publicationError)
+              releaseWorkspace = false
               try {
-                await sessions.deleteSession({ sessionId: response.sessionId })
+                const remaining = await sessions.deleteSession({ sessionId: response.sessionId })
+                if (
+                  response.frameworkId === 'codebuddy' &&
+                  (!remaining || remaining.sessionIds.includes(response.sessionId))
+                ) {
+                  throw new Error('Could not confirm removal of the unpublished CodeBuddy Session.')
+                }
+                releaseWorkspace = true
+                if (response.frameworkId === 'codebuddy') {
+                  const root = (dependencies.resolveConfigRoot ?? resolveConfigRoot)()
+                  await removeCodeBuddyProfile(root, projectId, response.sessionId)
+                }
               } catch (cleanupError) {
-                releaseWorkspace = false
                 log.warn(
                   'Managed workspace Session rollback failed',
                   diagnosticErrorFields(cleanupError)

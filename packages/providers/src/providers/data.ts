@@ -5,7 +5,15 @@ import {
   bailianCatalog,
   openCodeCatalog
 } from './catalog-configurations'
-import type { OfficialVendor } from './types'
+import type { OfficialModel, OfficialVendor } from './types'
+
+// https://platform.stepfun.ai/docs/en/guides/models/step-5
+const step5: OfficialModel = {
+  id: 'step-5',
+  contextWindow: 1_000_000,
+  maxOutputTokens: 65_536,
+  reasoningEffort: { supported: true, values: ['low', 'medium', 'high', 'xhigh', 'max'] }
+}
 
 // The shipped vendor set. Each entry owns its endpoint and catalog; model lists are intentionally
 // conservative so a vendor's unrelated model types do not appear in the composer.
@@ -651,7 +659,10 @@ const definitions: readonly OfficialVendor[] = [
         { id: 'china', baseUrl: 'https://api.minimax.cn/v1' }
       ],
       modelsList: bearerCatalog,
-      models: [{ id: 'MiniMax-H3-Image', label: 'MiniMax H3 Image' }]
+      models: [
+        { id: 'MiniMax-H3-Image', label: 'MiniMax H3 Image' },
+        { id: 'MiniMax-H3-Image-Highspeed', label: 'MiniMax H3 Image Highspeed' }
+      ]
     },
     reasoningEffort: { supported: false },
     // MiniMax serves the Anthropic /v1/messages route under `/anthropic`, plus the OpenAI-compatible
@@ -680,8 +691,13 @@ const definitions: readonly OfficialVendor[] = [
       }
     ],
     models: [
-      // M3.1 always thinks and supports five effort levels (default: max).
+      // M4 and M3.1 always think and support five effort levels (default: max).
       // https://platform.minimax.cn/docs/guides/text-generation
+      {
+        id: 'MiniMax-M4',
+        contextWindow: 1_000_000,
+        reasoningEffort: { supported: true, values: ['low', 'medium', 'high', 'xhigh', 'max'] }
+      },
       {
         id: 'MiniMax-M3.1-Flash',
         contextWindow: 1_000_000,
@@ -702,9 +718,14 @@ const definitions: readonly OfficialVendor[] = [
       { id: 'MiniMax-M2.7', contextWindow: 204_800 },
       { id: 'MiniMax-M2.5', contextWindow: 204_800 }
     ],
-    // M3 and M3.1 are natively multimodal; older M2 models remain text-only.
+    // M4, M3 and M3.1 are natively multimodal; older M2 models remain text-only.
     multimodal: {
-      multimodalModels: ['MiniMax-M3', 'MiniMax-M3.1-Flash', 'MiniMax-M3.1-Flash-Preview']
+      multimodalModels: [
+        'MiniMax-M4',
+        'MiniMax-M3',
+        'MiniMax-M3.1-Flash',
+        'MiniMax-M3.1-Flash-Preview'
+      ]
     }
   },
   {
@@ -738,12 +759,12 @@ const definitions: readonly OfficialVendor[] = [
       }
     ],
     models: [
+      step5,
       { id: 'step-5-preview', contextWindow: 1_000_000 },
       { id: 'step-3.7-flash', contextWindow: 262_144 },
       { id: 'step-3.5-flash', contextWindow: 262_144 }
     ],
-    // Step 5 Preview and step-3.7-flash are multimodal; step-3.5-flash is text-only.
-    multimodal: { multimodalModels: ['step-5-preview', 'step-3.7-flash'] }
+    multimodal: { multimodalModels: [step5.id, 'step-5-preview', 'step-3.7-flash'] }
   },
   {
     id: 'stepplan',
@@ -772,8 +793,9 @@ const definitions: readonly OfficialVendor[] = [
       }
     ],
     // step-router-v1 auto-switches between deepseek-v4-pro and step-3.7-flash; step-3.5-flash-2603 is
-    // the high-frequency-agent build. Step 5 Preview leads as the recommended flagship default.
+    // the high-frequency-agent build.
     models: [
+      step5,
       { id: 'step-5-preview', contextWindow: 1_000_000, maxOutputTokens: 65_536 },
       { id: 'step-3.7-flash', contextWindow: 262_144, maxOutputTokens: 256_000 },
       { id: 'step-3.5-flash', contextWindow: 262_144, maxOutputTokens: 256_000 },
@@ -785,8 +807,7 @@ const definitions: readonly OfficialVendor[] = [
       },
       { id: 'step-router-v1', contextWindow: 262_144, maxOutputTokens: 256_000 }
     ],
-    // Step 5 Preview and step-3.7-flash are multimodal; the agent/code builds are text-only.
-    multimodal: { multimodalModels: ['step-5-preview', 'step-3.7-flash'] }
+    multimodal: { multimodalModels: [step5.id, 'step-5-preview', 'step-3.7-flash'] }
   },
   {
     id: 'xiaomimimo',
@@ -1590,7 +1611,7 @@ const definitions: readonly OfficialVendor[] = [
       ]
     }
   },
-  // OpenRouter is an aggregation gateway (many vendors behind one key), so it sits last in the picker.
+  // OpenRouter is an aggregation gateway with many vendors behind one key.
   {
     id: 'openrouter',
     label: 'OpenRouter',
@@ -1901,7 +1922,16 @@ const definitions: readonly OfficialVendor[] = [
       ]
     }
   },
-  // Requesty is also a multi-vendor gateway, so it follows OpenRouter at the end of the picker.
+  {
+    id: 'vectrust',
+    label: 'Vectrust',
+    requiresConnectionConfiguration: true,
+    apiEndpoints: ['messages', 'chat-completions', 'responses'],
+    apiKeyUrl: 'https://api.openai-next.com/console/token',
+    models: [],
+    reasoningEffort: { supported: false }
+  },
+  // Requesty is another multi-vendor gateway.
   {
     id: 'requesty',
     label: 'Requesty',
@@ -2067,6 +2097,38 @@ const definitions: readonly OfficialVendor[] = [
         'xai/grok-4.6'
       ]
     }
+  },
+  {
+    id: 'cloudflare-ai-gateway',
+    label: 'Cloudflare AI Gateway',
+    cloudProvider: true,
+    requiresConnectionConfiguration: true,
+    apiEndpoints: ['chat-completions', 'messages'],
+    apiKeyUrl: 'https://dash.cloudflare.com/profile/api-tokens',
+    models: [],
+    reasoningEffort: { supported: false }
+  },
+  {
+    id: 'aws-bedrock',
+    label: 'AWS Bedrock',
+    cloudProvider: true,
+    requiresConnectionConfiguration: true,
+    apiEndpoints: ['messages', 'chat-completions'],
+    messagesApiKeyHeader: true,
+    apiKeyUrl: 'https://console.aws.amazon.com/bedrock/home#/api-keys',
+    models: [],
+    reasoningEffort: { supported: false }
+  },
+  {
+    id: 'microsoft-foundry',
+    label: 'Microsoft Foundry',
+    cloudProvider: true,
+    requiresConnectionConfiguration: true,
+    apiEndpoints: ['messages', 'chat-completions'],
+    messagesApiKeyHeader: true,
+    apiKeyUrl: 'https://ai.azure.com/',
+    models: [],
+    reasoningEffort: { supported: false }
   },
   {
     id: 'kilo',

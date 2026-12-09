@@ -11,6 +11,7 @@ import {
   createPastedTextAnchor,
   docArtifactCount,
   docFromMessageParts,
+  docFromTemplate,
   docFromText,
   docIsEmpty,
   docSessionCount,
@@ -20,16 +21,71 @@ import {
   docToSkillIds,
   docToText,
   domToDoc,
+  domToDocWithCaret,
   emptyDoc,
   insertPastedTextNodeAtLogicalOffset,
+  insertDictationText,
   LONG_PASTE_CHARACTER_THRESHOLD,
   LONG_PASTE_LINE_THRESHOLD,
   MAX_COMPOSER_ARTIFACT_MENTIONS,
   pastedTextLogicalOffset,
+  plainTextFromTemplate,
   restorePastedTextNode,
   shouldAttachPastedText,
   type ComposerDoc
 } from './composer-doc'
+
+it.each([
+  ['before', 'AB', 0, 'AB', 'X', ''],
+  ['inside', 'AB', 0, 'XAB', '', ''],
+  ['inside', 'AB', 1, 'AXB', '', ''],
+  ['inside', 'AB', 2, 'ABX', '', ''],
+  ['inside', '', 0, 'X', '', ''],
+  ['after', 'AB', 1, 'AB', '', 'X']
+] as const)(
+  'preserves the %s slot caret in %j at %i',
+  (where, value, offset, expected, before, after) => {
+    const slot = { type: 'slot', placeholder: 'subject', value } as const
+    const root = document.createElement('div')
+    applyDocToDom(root, { nodes: [slot] })
+    const el = root.firstChild!
+    const { doc, caret } = domToDocWithCaret(
+      root,
+      where === 'inside' ? (el.firstChild ?? el) : root,
+      offset
+    )
+    expect(insertDictationText(doc, caret, 'X').nodes).toEqual([
+      ...(before ? [{ type: 'text', text: before }] : []),
+      { ...slot, value: expected },
+      ...(after ? [{ type: 'text', text: after }] : [])
+    ])
+    expect(doc.nodes).toEqual([slot])
+  }
+)
+
+it('uses the same caret coordinates for an appended transcript and subsequent background dictation', () => {
+  const first = insertDictationText(docFromText('abc'), { nodeIndex: 1, offset: 0 }, 'def')
+  expect(first).toEqual(docFromText('abcdef'))
+  const root = document.createElement('div')
+  applyDocToDom(root, first)
+  const { caret } = domToDocWithCaret(root, root, root.childNodes.length)
+  expect(insertDictationText(first, caret, 'X')).toEqual(docFromText('abcdefX'))
+  const chip = { type: 'skill', id: 'a', name: 'atomic' } as const
+  const legacy: ComposerDoc = {
+    nodes: [
+      { type: 'text', text: 'ab' },
+      { type: 'text', text: 'cd' },
+      chip,
+      { type: 'text', text: 'z' }
+    ]
+  }
+  expect(insertDictationText(legacy, { nodeIndex: 0, offset: 3 }, 'X').nodes).toEqual([
+    { type: 'text', text: 'abcXd' },
+    chip,
+    { type: 'text', text: 'z' }
+  ])
+  expect(legacy.nodes[0]).toEqual({ type: 'text', text: 'ab' })
+})
 
 describe('docToText', () => {
   it('concatenates text nodes and renders skill nodes as /<name>', () => {
@@ -1051,5 +1107,55 @@ describe('appendLiteratureMentions', () => {
         (node) => node.type === 'literature'
       )
     ).toHaveLength(MAX_COMPOSER_ARTIFACT_MENTIONS)
+  })
+})
+
+describe('template slot nodes', () => {
+  it('parses [[placeholder]] variables, strips markers for preview, and flattens on send', () => {
+    const template = 'Search past [[5 years]] on [[research topic]].'
+    const doc = docFromTemplate(template)
+    expect(doc.nodes).toEqual([
+      { type: 'text', text: 'Search past ' },
+      { type: 'slot', placeholder: '5 years', value: '' },
+      { type: 'text', text: ' on ' },
+      { type: 'slot', placeholder: 'research topic', value: '' },
+      { type: 'text', text: '.' }
+    ])
+    expect(plainTextFromTemplate(template)).toBe('Search past 5 years on research topic.')
+    expect(docToText(doc)).toBe('Search past 5 years on research topic.')
+    expect(docToMessageParts(doc)).toEqual([
+      { type: 'text', text: 'Search past 5 years on research topic.' }
+    ])
+
+    const filled: ComposerDoc = {
+      nodes: doc.nodes.map((node) =>
+        node.type === 'slot' && node.placeholder === 'research topic'
+          ? { ...node, value: 'CRISPR base editing' }
+          : node
+      )
+    }
+    expect(docToText(filled)).toBe('Search past 5 years on CRISPR base editing.')
+    expect(docToMessageParts(filled)).toEqual([
+      { type: 'text', text: 'Search past 5 years on CRISPR base editing.' }
+    ])
+  })
+
+  it('round-trips empty and filled slot spans through the contenteditable DOM', () => {
+    const root = document.createElement('div')
+    const doc = docFromTemplate('Analyze [[data file]] for [[question]].')
+    applyDocToDom(root, doc)
+
+    const slots = root.querySelectorAll<HTMLElement>('[data-composer-node-type="slot"]')
+    expect(slots).toHaveLength(2)
+    expect(slots[0].getAttribute('data-slot-placeholder')).toBe('data file')
+    expect(slots[0].textContent).toBe('')
+    expect(domToDoc(root)).toEqual(doc)
+
+    slots[0].textContent = 'cohort.csv'
+    expect(domToDoc(root).nodes[1]).toEqual({
+      type: 'slot',
+      placeholder: 'data file',
+      value: 'cohort.csv'
+    })
   })
 })

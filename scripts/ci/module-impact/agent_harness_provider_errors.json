@@ -3,16 +3,15 @@
   "capabilityOverlays": [],
   "fallbackCapability": "main_runtime",
   "ownerPaths": [
-    "packages/agent-harness/src/errors/normalize-upstream-error.ts",
-    "packages/agent-harness/src/errors/normalize-upstream-error.test.ts",
+    "packages/agent-harness/src/errors/adapter-error.ts",
     "packages/agent-harness/src/fixtures/chat-completions/README.md",
     "packages/agent-harness/src/fixtures/chat-completions/empty-choices.sse",
     "packages/agent-harness/src/fixtures/chat-completions/repeated-stop.sse",
     "packages/agent-harness/src/fixtures/chat-completions/repeated-tool-calls.sse"
   ],
-  "interfacePaths": ["packages/agent-harness/src/errors/normalize-upstream-error.ts"],
+  "interfacePaths": ["packages/agent-harness/src/errors/adapter-error.ts"],
   "testFiles": {
-    "owner": ["packages/agent-harness/src/errors/normalize-upstream-error.test.ts"],
+    "owner": [],
     "contract": [
       "packages/agent-harness/src/chat-completions.test.ts",
       "packages/agent-harness/src/chat-completions.integration.test.ts",

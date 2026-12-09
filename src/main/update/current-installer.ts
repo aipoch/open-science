@@ -10,14 +10,16 @@ export type InstallerFileIdentity = {
   modified: number
 }
 
-export type InspectInstallerFile = (path: string) => Promise<InstallerFileIdentity | null>
+export type InspectInstallerFile = (
+  path: string,
+  appBundle?: boolean
+) => Promise<InstallerFileIdentity | null>
 
-export const inspectInstallerFile: InspectInstallerFile = async (path) => {
+export const inspectInstallerFile: InspectInstallerFile = async (path, appBundle) => {
   if (!isAbsolute(path)) return null
   try {
     const [file, realPath] = await Promise.all([lstat(path), realpath(path)])
-    // A directory, symlink, or partial transfer is never a completed installer.
-    if (!file.isFile()) return null
+    if (appBundle ? !file.isDirectory() || extname(path) !== '.app' : !file.isFile()) return null
     return {
       realPath,
       device: file.dev,
@@ -35,7 +37,7 @@ export const installerFormat = (
   platform: NodeJS.Platform
 ): UpdateInstaller['format'] => {
   const extension = extname(fileName).slice(1).toLowerCase()
-  const formats = { darwin: ['zip', 'dmg'], win32: ['exe'], linux: ['deb', 'appimage'] }
+  const formats = { darwin: ['zip', 'dmg', 'app'], win32: ['exe'], linux: ['deb', 'appimage'] }
   return formats[platform as keyof typeof formats]?.includes(extension)
     ? (extension as UpdateInstaller['format'])
     : 'unknown'
@@ -78,7 +80,10 @@ export const confirmInstaller = (
       format: installerFormat(formatFileName, platform),
       platform
     },
-    file: inspectFile(status.localPath).catch(() => null)
+    file: inspectFile(
+      status.localPath,
+      platform === 'darwin' && extname(status.localPath) === '.app'
+    ).catch(() => null)
   }
 }
 
@@ -93,7 +98,9 @@ export const inspectConfirmedInstaller = async (
 ): Promise<InstallerInspection> => {
   if (!artifact || !isCurrent(artifact)) return { kind: 'unavailable' }
   const confirmed = await artifact.file
-  const file = confirmed ? await inspectFile(artifact.path).catch(() => null) : null
+  const file = confirmed
+    ? await inspectFile(artifact.path, artifact.description.format === 'app').catch(() => null)
+    : null
   // No late result may clear, describe, or reveal a superseding release or artifact.
   if (!isCurrent(artifact)) return { kind: 'unavailable' }
   if (
@@ -116,6 +123,7 @@ export const withoutMissingInstaller = (
   installationActive = false
 ): UpdateStatus => {
   const remaining = { ...status }
+  delete remaining.retryInstallation
   delete remaining.localPath
   delete remaining.artifactSha512
   delete remaining.progress

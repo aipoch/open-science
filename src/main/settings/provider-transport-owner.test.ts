@@ -3,9 +3,16 @@ import type { AddressInfo } from 'node:net'
 import { ResponsesToChatCompletionsBridge } from './responses-to-chat-completions-bridge'
 import { describe, expect, it, vi } from 'vitest'
 import { bufferChatCompletionsToolNames } from '@aipoch/providers/protocol'
+import type { ModelProtocol } from '@aipoch/providers'
+import { SETTINGS_FILE_VERSION } from '../../shared/settings-runtime'
+import { TEAM_USAGE_SESSION_HEADER } from '../../shared/team'
 
 import type { ProviderRuntimeTarget } from './provider-accounts'
-import type { BackendRoutePlan, BackendTransportPlan } from './backend-route-planner'
+import {
+  BackendRoutePlanner,
+  type BackendRoutePlan,
+  type BackendTransportPlan
+} from './backend-route-planner'
 import {
   ProviderTransportOwner,
   type ProviderTransportOwnerOptions
@@ -15,6 +22,9 @@ import {
   type ProtocolForwardingBridgeTarget
 } from './protocol-forwarding-bridge'
 import { MessagesBridge, type MessagesBridgeTarget } from './messages-bridge'
+import { createXaiOAuthProviderBridge } from './xai-oauth-provider-bridge'
+import { NativeResponsesCompatibilityProxy } from './native-responses-compatibility'
+import { teamUsageDeploymentKey } from './team-turn-receipts'
 import {
   ChatCompletionsCompatibilityBridge,
   type ChatCompletionsCompatibilityTarget
@@ -142,6 +152,147 @@ const makePlan = (transport: BackendTransportPlan): BackendRoutePlan => ({
   sessionEffort: 'high',
   providerModelCatalog: [],
   transport
+})
+
+describe('Team transport receipts', () => {
+  it.each([
+    ['pi', 'chat-completions', 'x-session-id', false],
+    ['pi', 'responses', 'x-session-id', false],
+    ['pi', 'messages', 'x-session-id', false],
+    ['claude-code', 'messages', 'x-claude-code-session-id', false],
+    ['codebuddy', 'chat-completions', undefined, false],
+    ['codex', 'responses', 'thread-id', false],
+    ['codex', 'responses', 'session-id', true],
+    ['opencode', 'chat-completions', TEAM_USAGE_SESSION_HEADER, false]
+  ] as const)(
+    '%s collects scoped Team receipts on %s (%s, compatibility: %s)',
+    async (frameworkId, wire, header, needsNativeResponsesCompatibility) => {
+      const deployment = 'https://team.example.test'
+      const baseUrl = `${deployment}/v1`
+      const apiEndpoints: ModelProtocol[] = [wire]
+      const target: ProviderRuntimeTarget = {
+        ...makeTarget(),
+        providerId: 'builtin-lab',
+        providerType: 'lab',
+        effectiveModel: 'team:research-default',
+        apiEndpoints,
+        needsChatResponsesToChatCompletionsBridge: false,
+        needsNativeResponsesCompatibility,
+        provider: {
+          type: 'lab',
+          baseUrl,
+          chatCompletionsBaseUrl: baseUrl,
+          teamServerUrl: deployment,
+          model: 'team:research-default',
+          apiEndpoints
+        }
+      }
+      const plan = new BackendRoutePlanner({
+        providers: {
+          resolveRuntimeTarget: () => target,
+          resolveRuntimeModelCatalog: () => [target]
+        }
+      }).planBackend({
+        settings: { version: SETTINGS_FILE_VERSION, providers: [] },
+        frameworkId,
+        target,
+        effortIntent: 'default',
+        conversationSkillImportEnabled: false
+      })
+      let requestCount = 0
+      const getId = (index: number): string => `req_${String(index).padStart(16, '0')}`
+      const upstream: typeof fetch = async (_url, init) => {
+        expect(new Headers(init?.headers).get('authorization')).toBe('Bearer team-access')
+        const body = JSON.parse(String(init?.body))
+        expect(body.model).toBe('research-default')
+        const selected = JSON.stringify({ skill_names: ['synthesis'] })
+        const payload =
+          body.stream === false
+            ? wire === 'responses'
+              ? { output: [{ type: 'function_call', name: 'select_skills', arguments: selected }] }
+              : { choices: [{ message: { content: selected } }] }
+            : { ok: true }
+        return Response.json(payload, { headers: { 'x-request-id': getId(++requestCount) } })
+      }
+      const owner = new ProviderTransportOwner({
+        getTeamAccessToken: async () => 'team-access',
+        createProtocolForwardingBridge: (targets, id, options) =>
+          new ProtocolForwardingBridge(targets, id, upstream, options),
+        createResponsesToChatCompletionsBridge: (target, options) =>
+          new ResponsesToChatCompletionsBridge(target, fetch, options),
+        createNativeResponsesProxy: (entry) =>
+          new NativeResponsesCompatibilityProxy(entry, upstream)
+      })
+      const generation = await owner.acquire({ activeTarget: target, plan })
+      try {
+        const selectSkills =
+          generation.responsesConnection?.lease.selectSkills ??
+          generation.providerTransportLease?.selectSkills
+        if (frameworkId === 'codebuddy' || needsNativeResponsesCompatibility) {
+          const observeUsage = vi.fn()
+          const skill = {
+            name: 'synthesis',
+            path: '/skills/synthesis/SKILL.md',
+            description: 'Summarize a group of sources'
+          }
+          await expect(
+            selectSkills?.(
+              'Compare the results of these experiments',
+              [skill],
+              undefined,
+              observeUsage
+            )
+          ).resolves.toEqual([{ name: skill.name, path: skill.path }])
+          expect(observeUsage).toHaveBeenCalledExactlyOnceWith({
+            teamBilling: { recordRefs: [`${teamUsageDeploymentKey(deployment)}:${getId(1)}`] }
+          })
+        }
+        const base =
+          generation.responsesConnection?.baseUrl ??
+          generation.provider?.baseUrl ??
+          generation.providerConfiguration!.baseUrl
+        const token =
+          generation.responsesConnection?.token ??
+          generation.provider?.key ??
+          generation.providerConfiguration!.headers['x-api-key']
+        const route = wire === 'chat-completions' ? 'chat/completions' : wire
+        const url = `${base.replace(/\/v1\/?$|\/$/u, '')}/v1/${route}`
+        const begin = (generation.providerTransportLease ?? generation.messagesBridgeLease)!
+          .beginTeamTurn!
+        const send = async (sessionId?: string): Promise<void> => {
+          const response = await fetch(url, {
+            method: 'POST',
+            headers: {
+              authorization: `Bearer ${token}`,
+              'content-type': 'application/json',
+              ...(header && sessionId ? { [header]: sessionId } : {})
+            },
+            body: JSON.stringify({
+              model: 'decoy',
+              ...(wire === 'responses' ? { input: 'probe' } : { messages: [] })
+            })
+          })
+          expect(await response.json()).toEqual({ ok: true })
+        }
+        await send('session-a') // Outside the active prompt.
+        const stop = begin('session-a')
+        if (header) {
+          const stopOther = begin('session-b')
+          await send('unknown-session')
+          await send('session-b')
+          expect(stopOther()).toEqual({
+            recordRefs: [`${teamUsageDeploymentKey(deployment)}:${getId(requestCount)}`]
+          })
+        }
+        await send('session-a')
+        expect(stop()).toEqual({
+          recordRefs: [`${teamUsageDeploymentKey(deployment)}:${getId(requestCount)}`]
+        })
+      } finally {
+        await generation.release()
+      }
+    }
+  )
 })
 
 describe('ProviderTransportOwner harness leases', () => {
@@ -955,7 +1106,7 @@ describe('ProviderTransportOwner generations', () => {
     await generation.release()
   })
 
-  it('routes CodeBuddy Lab skill selection through the local forwarding bridge', async () => {
+  it('routes CodeBuddy Team skill selection through the local forwarding bridge', async () => {
     const selector = makeResponsesToChatCompletionsBridge(0)
     const bridge = makeOpenAiBridge(0)
     let targets: readonly ProtocolForwardingBridgeTarget[] = []
@@ -967,22 +1118,22 @@ describe('ProviderTransportOwner generations', () => {
     const owner = new ProviderTransportOwner({
       createResponsesToChatCompletionsBridge,
       createProtocolForwardingBridge,
-      getLabAccessToken: vi.fn(async () => 'lab-access-token')
+      getTeamAccessToken: vi.fn(async () => 'lab-access-token')
     })
     const base = makeTarget()
     const activeTarget: ProviderRuntimeTarget = {
       ...base,
       providerId: 'builtin-lab',
       providerType: 'lab',
-      effectiveModel: 'lab:research-default',
+      effectiveModel: 'team:research-default',
       provider: {
         ...base.provider,
         type: 'lab',
         baseUrl: 'https://lab.example.com/v1',
         chatCompletionsBaseUrl: 'https://lab.example.com/v1',
-        model: 'lab:research-default',
+        model: 'team:research-default',
         key: undefined,
-        labServerUrl: 'https://lab.example.com',
+        teamServerUrl: 'https://lab.example.com',
         apiEndpoints: ['chat-completions']
       }
     }
@@ -1003,9 +1154,9 @@ describe('ProviderTransportOwner generations', () => {
     expect(createResponsesToChatCompletionsBridge).toHaveBeenCalledWith(
       expect.objectContaining({
         baseUrl: 'http://127.0.0.1:44000/v1',
-        model: 'lab:research-default'
+        model: 'team:research-default'
       }),
-      { skillSelectorFailureMode: 'throw' }
+      { skillSelectorFailureMode: 'throw', skillSelectorTeamReceiptFromLoopback: true }
     )
     await generation.release()
   })
@@ -1274,23 +1425,23 @@ describe('ProviderTransportOwner generations', () => {
     await generation.release()
   })
 
-  it('prepares Lab credentials and wire model for the native Responses path', async () => {
+  it('prepares Team credentials and wire model for the native Responses path', async () => {
     const proxy = makeNativeProxy()
     let captured:
       { baseUrl?: string; model?: string; resolveKey?: () => Promise<string> } | undefined
-    const getLabAccessToken = vi.fn(async () => 'lab-access-token')
+    const getTeamAccessToken = vi.fn(async () => 'lab-access-token')
     const owner = new ProviderTransportOwner({
       createNativeResponsesProxy: (target) => {
         captured = target
         return proxy
       },
-      getLabAccessToken
+      getTeamAccessToken
     })
     const activeTarget: ProviderRuntimeTarget = {
       ...makeTarget(),
       providerId: 'builtin-lab',
       providerType: 'lab',
-      effectiveModel: 'lab:research-default',
+      effectiveModel: 'team:research-default',
       apiEndpoints: ['responses'],
       needsChatResponsesToChatCompletionsBridge: false,
       needsNativeResponsesCompatibility: true,
@@ -1298,8 +1449,8 @@ describe('ProviderTransportOwner generations', () => {
         type: 'lab',
         baseUrl: 'https://lab.example.com/v1',
         chatCompletionsBaseUrl: 'https://lab.example.com/v1',
-        labServerUrl: 'https://lab.example.com',
-        model: 'lab:research-default',
+        teamServerUrl: 'https://lab.example.com',
+        model: 'team:research-default',
         apiEndpoints: ['responses']
       }
     }
@@ -1313,9 +1464,9 @@ describe('ProviderTransportOwner generations', () => {
       baseUrl: 'https://lab.example.com/v1',
       model: 'research-default'
     })
-    if (!captured?.resolveKey) throw new Error('expected a prepared Lab target')
+    if (!captured?.resolveKey) throw new Error('expected a prepared Team target')
     await expect(captured.resolveKey()).resolves.toBe('lab-access-token')
-    expect(getLabAccessToken).toHaveBeenCalledWith(undefined, 'https://lab.example.com')
+    expect(getTeamAccessToken).toHaveBeenCalledWith(undefined, 'https://lab.example.com')
     await generation.release()
   })
 
@@ -1340,6 +1491,158 @@ describe('ProviderTransportOwner generations', () => {
     ).rejects.toBe(startError)
 
     expect(proxy.close).toHaveBeenCalledTimes(1)
+  })
+
+  it('sanitizes Pi native xAI requests while preserving encrypted reasoning and SSE', async () => {
+    const reasoning = { type: 'reasoning', id: 'rs_1', encrypted_content: 'fixture-ciphertext' }
+    const toolResult = {
+      type: 'function_call_output',
+      call_id: 'call_read',
+      output: 'Fixture data'
+    }
+    const search = { type: 'web_search', filters: { allowed_domains: ['example.test'] } }
+    const event = {
+      type: 'response.completed',
+      response: { id: 'resp_1', status: 'completed', output: [reasoning] }
+    }
+    const frames = `event: ${event.type}\ndata: ${JSON.stringify(event)}\n\n`
+    const upstream = vi.fn<typeof fetch>(
+      async () =>
+        new Response(frames, {
+          headers: { 'content-type': 'text/event-stream', 'request-id': 'xai-pi-fixture' }
+        })
+    )
+    const owner = new ProviderTransportOwner({
+      getXaiOAuthAccessToken: async () => 'xai-fixture',
+      createXaiOAuthProviderBridge: (targets, id, wire, getToken, options) =>
+        createXaiOAuthProviderBridge(targets, id, wire, getToken, {
+          token: typeof options === 'object' ? options.token : undefined,
+          fetchImpl: upstream
+        })
+    })
+    const target = makeTarget()
+    target.providerId = 'builtin-xai-subscription'
+    target.providerType = 'xai-subscription'
+    target.effectiveModel = 'grok-4.7'
+    target.provider = {
+      ...target.provider,
+      type: 'xai-subscription',
+      model: 'grok-4.7',
+      key: undefined
+    }
+    const generation = await owner.acquire({
+      activeTarget: target,
+      plan: {
+        ...makePlan({ kind: 'direct' }),
+        transport: {
+          kind: 'pi',
+          initialTargetId: 'xai',
+          targets: [{ id: 'xai', target, wire: 'responses', oauth: 'xai' }]
+        }
+      }
+    })
+    try {
+      const { provider, piModelBridge } = generation
+      if (!provider?.baseUrl || !piModelBridge) throw new Error('expected a Pi model bridge')
+      expect(provider.apiEndpoints).toEqual(['responses'])
+      expect(generation.providerModelCatalog?.[0]?.provider.apiEndpoints).toEqual(['responses'])
+      const body = {
+        model: 'client-alias',
+        stream: true,
+        store: false,
+        include: ['reasoning.encrypted_content'],
+        safety_identifier: 'caller-fixture',
+        additional_tools: [{ ...search, external_web_access: true, search_context_size: 'low' }],
+        input: [{ ...reasoning, content: null }, toolResult]
+      }
+      const response = await fetch(provider.baseUrl + '/v1/responses', {
+        method: 'POST',
+        headers: {
+          authorization: 'Bearer ' + piModelBridge.token,
+          'content-type': 'application/json'
+        },
+        body: JSON.stringify(body)
+      })
+      expect(response.status).toBe(200)
+      expect(response.headers.get('request-id')).toBe('xai-pi-fixture')
+      expect(await response.text()).toBe(frames)
+      const [url, init] = upstream.mock.calls[0]
+      expect(url).toBe('https://api.x.ai/v1/responses')
+      expect(new Headers(init?.headers).get('authorization')).toBe('Bearer xai-fixture')
+      expect(JSON.parse(String(init?.body))).toEqual({
+        model: 'grok-4.7',
+        stream: true,
+        store: false,
+        include: body.include,
+        tools: [search],
+        input: [reasoning, toolResult]
+      })
+    } finally {
+      await generation.release()
+    }
+  })
+
+  it('passes live HTTP authorization to Pi messages and protocol bridges', async () => {
+    let allowed = true
+    let messageTargets: readonly MessagesBridgeTarget[] = []
+    let protocolTargets: readonly ProtocolForwardingBridgeTarget[] = []
+    const owner = new ProviderTransportOwner({
+      isProviderHttpAllowed: async () => allowed,
+      createMessagesBridge: (targets) => {
+        messageTargets = targets
+        return makeMessagesBridge()
+      },
+      createProtocolForwardingBridge: (targets) => {
+        protocolTargets = targets
+        return makeOpenAiBridge(9)
+      }
+    })
+    const makeHttpTarget = (providerId: string): ProviderRuntimeTarget => ({
+      ...makeTarget(),
+      providerId,
+      provider: {
+        ...makeTarget().provider,
+        type: 'custom',
+        baseUrl: 'http://gateway.example/v1',
+        apiEndpoints: ['messages', 'chat-completions']
+      },
+      apiEndpoints: ['messages', 'chat-completions']
+    })
+    const messageTarget = makeHttpTarget('message-provider')
+    const protocolTarget = makeHttpTarget('protocol-provider')
+
+    const generation = await owner.acquire({
+      activeTarget: messageTarget,
+      plan: {
+        ...makePlan({ kind: 'direct' }),
+        transport: {
+          kind: 'pi',
+          initialTargetId: 'message',
+          targets: [
+            {
+              id: 'message',
+              target: messageTarget,
+              wire: 'messages',
+              endpoint: 'http://gateway.example/v1/messages'
+            },
+            {
+              id: 'protocol',
+              target: protocolTarget,
+              wire: 'chat-completions',
+              endpoint: 'http://gateway.example/v1/chat/completions'
+            }
+          ]
+        }
+      }
+    })
+
+    for (const expected of [true, false]) {
+      allowed = expected
+      for (const target of [messageTargets[0], protocolTargets[0]]) {
+        expect(await target?.isInsecureHttpAllowed?.('http://gateway.example/v1')).toBe(expected)
+      }
+    }
+    await generation.release()
   })
 
   it('owns Claude bridge credentials, retargeting, bypass aliases, and idempotent release', async () => {

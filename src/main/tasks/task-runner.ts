@@ -19,11 +19,12 @@ import {
 import type { ArtifactVersionDescriptor } from '../../shared/artifact-provenance'
 import type {
   ArtifactFile,
+  ArtifactReference,
   FinalizeRunArtifactsRequest,
   FinalizeRunArtifactsResult,
   ResolveArtifactVersionDescriptorsRequest
 } from '../../shared/artifacts'
-import { artifactCreatedAtMs } from '../../shared/artifacts'
+import { artifactCreatedAtMs, MAX_ARTIFACT_VERSION_DESCRIPTOR_IDS } from '../../shared/artifacts'
 import { ComputeHostPreferenceValidationError } from '../../shared/compute'
 import { buildConfiguredModelCatalog } from '../../shared/configured-model-catalog'
 import {
@@ -31,12 +32,14 @@ import {
   getActiveConversationContext
 } from '../../shared/conversation-graph'
 import { NotebookExecutionStopError } from '../../shared/notebook-execution-error'
+import type { NotebookTaskContinuationOperation } from '../notebook/execution-intent'
 import type { PermissionProfileId } from '../../shared/permission-profiles'
 import { DEFAULT_PERMISSION_PROFILE } from '../../shared/permission-profiles'
 import {
   PROJECT_DESCRIPTION_MAX_LENGTH,
   PROJECT_NAME_MAX_LENGTH,
   type Project,
+  type UpdateProjectArchiveRequest,
   type UpdateProjectRequest
 } from '../../shared/projects'
 import {
@@ -66,7 +69,9 @@ import {
   type PersistedArtifact,
   type PersistedChatMessage,
   type PersistedChatSession,
+  type UpdateSessionArchiveRequest,
   type PersistedMessageImage,
+  type SaveSessionOptions,
   type PersistedToolActivity,
   type SettleTaskSessionCompletionRequest,
   type StageTaskSessionCompletionRequest
@@ -79,8 +84,8 @@ import type {
 import type {
   AcquiredTaskArtifact,
   CreateTaskProjectRequest,
+  StartTaskRunRequest,
   SubmitTaskRunRequest,
-  TaskApiErrorCode,
   TaskProject,
   TaskProjectSessionDefaults,
   TaskRun,
@@ -90,32 +95,59 @@ import type {
   TaskRunReview,
   TaskRunStatus,
   TaskSessionConfiguration,
+  TaskSessionOrigin,
   TaskSessionSummary,
   UpdateTaskProjectRequest
 } from '../../shared/task-api'
+import type {
+  TaskInteractionDecisionSource,
+  TaskInteractionMode,
+  TaskInteractionPolicy
+} from '../../shared/task-interaction'
 import { ArchiveAvailabilityError, archiveAvailabilityMessage } from '../archive/availability-error'
 import { toErrorMessage } from '../error-message'
-import type { TaskRunJournal, TaskRunJournalEntry } from './task-run-journal'
+import type {
+  TaskRunJournal,
+  TaskRunJournalEntry,
+  TaskRunPermissionRecord
+} from './task-run-journal'
+import {
+  DelegationSettlementAdmissionError,
+  type TaskContinuationTracker
+} from '../../shared/task-continuation'
+import { TaskRunnerError } from './task-runner-error'
+import { switchSessionBranch, type SwitchSessionBranchResult } from './session-branch'
 
 const log = createLogger('task-runner')
+
+const taskRunLimitMessage = (stopReason?: string): string | undefined => {
+  if (stopReason === 'max_tokens')
+    return 'The model reached its output token limit before completing this Run.'
+  if (stopReason === 'max_turn_requests')
+    return 'The model reached its turn limit before completing this Run. Check the model and context window for this Session.'
+  return undefined
+}
 
 type TaskProjectPort = {
   list(): Promise<Project[]>
   create(request: CreateTaskProjectRequest): Promise<Project>
   update?(request: UpdateProjectRequest): Promise<Project>
+  updateArchive?(request: UpdateProjectArchiveRequest): Promise<Project>
+}
+
+type TaskSessionReadRequest = {
+  projectId?: string
+  sessionId: string
 }
 
 type TaskSessionPort = {
+  find?(sessionId: string): Promise<PersistedChatSession | undefined>
+  findArtifact?(
+    artifactId: string
+  ): Promise<{ session: PersistedChatSession; artifact: PersistedArtifact } | undefined>
   list(): Promise<PersistedChatSession[]>
-  find(sessionId: string): Promise<PersistedChatSession | undefined>
-  findArtifact(artifactId: string): Promise<
-    | {
-        session: PersistedChatSession
-        artifact: PersistedArtifact
-      }
-    | undefined
-  >
-  save(session: PersistedChatSession): Promise<PersistedChatSession>
+  get?(request: TaskSessionReadRequest): Promise<PersistedChatSession | undefined>
+  save(session: PersistedChatSession, options?: SaveSessionOptions): Promise<PersistedChatSession>
   bindSession(request: BindTaskSessionRequest): Promise<PersistedChatSession>
   admitTurn(request: AdmitTaskSessionTurnRequest): Promise<PersistedChatSession>
   stageCompletion(request: StageTaskSessionCompletionRequest): Promise<PersistedChatSession>
@@ -125,6 +157,7 @@ type TaskSessionPort = {
     session: PersistedChatSession,
     expectedRevision: number
   ): Promise<PersistedChatSession>
+  updateArchive?(request: UpdateSessionArchiveRequest): Promise<PersistedChatSession>
   setDelegationPolicy(projectId: string, sessionId: string, policy: DelegationPolicy): Promise<void>
 }
 
@@ -184,6 +217,7 @@ type TaskAgentCreateSessionRequest = {
 
 type TaskAgentResumeSessionRequest = {
   otelTraces?: true
+  resetContext?: true
   sessionId: string
   providerSessionId?: string
   providerContinuityToken?: string
@@ -203,9 +237,13 @@ type TaskAgentPromptRequest = {
   otelTraces?: true
   permissionPrompts?: 'none'
   sessionId: string
+  taskRunId?: string
   promptMessageId: string
   provenanceContext: AgentTurnProvenanceContext
   text: string
+  notebookRuntime?: StartTaskRunRequest['notebookRuntime']
+  uploadReferences?: ArtifactReference[]
+  notebookContinuation?: NotebookTaskContinuationOperation
   turnIntent?: 'plan-first'
   skillIds?: string[]
   historyPreamble?: string
@@ -219,12 +257,20 @@ type TaskAgentPromptObserver = {
 }
 
 type TaskAgentPort = {
+  assertAttachedTracingReady?(sessionId: string): Promise<void>
+  delegateInteractions?: import('../delegation/durable-delegated-work-contract').TaskDelegateInteractions
+  questions?: {
+    list(sessionId: string): import('../acp/elicitation-owner').LiveTaskQuestion[]
+    respond(
+      input: import('../acp/question-continuation-workflow').TaskQuestionOwnerResponse
+    ): Promise<void>
+  }
+  setContinuationTracker?(tracker: TaskContinuationTracker): () => void
   withSessionAvailable<Result>(
     projectId: string,
     sessionId: string,
     operation: () => Promise<Result>
   ): Promise<Result>
-  assertAttachedTracingReady?(sessionId: string): Promise<void>
   listAttachedSessionIds(): Promise<string[]>
   createSession(request: TaskAgentCreateSessionRequest): Promise<TaskAgentSession>
   resumeSession(request: TaskAgentResumeSessionRequest): Promise<TaskAgentSession>
@@ -232,6 +278,25 @@ type TaskAgentPort = {
   setMemoryEnabled(sessionId: string, enabled: boolean): Promise<void>
   prompt(request: TaskAgentPromptRequest, observer?: TaskAgentPromptObserver): Promise<void>
   cancelPrompt(sessionId: string): Promise<void>
+  respondDelegatedPlan?(
+    command: import('../../shared/session-plan/contract').PlanResponseCommand,
+    isCurrent: () => boolean
+  ): Promise<import('../session-plan/plan-service').PlanResponseResult>
+  getTaskPermissions?(
+    sessionId: string,
+    promptMessageId: string
+  ): import('../../shared/acp-permission-contract').AcpPermissionRequest[]
+  respondTaskPermission?(
+    sessionId: string,
+    promptMessageId: string,
+    requestId: string,
+    optionId: string,
+    decision: import('../acp/permission-broker').TaskPermissionDecision
+  ): Promise<boolean>
+  restoreTaskPermission?(
+    scope: { projectId: string; sessionId: string; requestId: string; optionId: string },
+    decision: import('../acp/permission-continuation-workflow').TaskRestoredPermissionDecision
+  ): Promise<boolean>
 }
 
 type TaskArtifactPort = {
@@ -268,6 +333,10 @@ type TaskRunnerDependencies = {
   reviewer: TaskReviewerPort
   computePreferences: TaskComputePreferencePort
   settings: TaskSettingsPort
+  resolveUploadReference?(
+    projectId: string,
+    versionId: string
+  ): Promise<ArtifactReference | undefined>
   isSessionBusy?: (projectId: string, sessionId: string) => boolean
   runWithLifecycleContext<Result>(operation: () => Result): Result
   runJournal?: TaskRunJournal
@@ -282,7 +351,7 @@ type TaskRunEventAccumulator = {
   assistantEventIds: string[]
   images: PersistedMessageImage[]
   imageBytes: number
-  runtimeCancelled?: boolean
+  runtimeStopReason?: 'cancelled' | 'max_tokens' | 'max_turn_requests'
   terminalStop?: Pick<AcpRuntimeEvent, 'turnUsage' | 'modelCallUsage'>
   runtimeError?: Pick<AcpRuntimeEvent, 'text' | 'failure'>
   activities: Map<string, PendingTaskRunActivity>
@@ -291,6 +360,12 @@ type TaskRunEventAccumulator = {
 }
 
 type MutableTaskRun = TaskRun & {
+  permissionPrompts?: 'none'
+  interactionPolicy?: TaskInteractionPolicy
+  changingInteractionMode?: boolean
+  committingPermissionDecision?: boolean
+  continuationKind?: TaskRunJournalEntry['continuationKind']
+  permissionInteractions?: TaskRunJournalEntry['permissionInteractions']
   eventAccumulator?: TaskRunEventAccumulator
   completion: Promise<void>
   promptMessageId: string
@@ -450,6 +525,7 @@ const createTaskRunActivities = (
 
 const cloneRun = (run: MutableTaskRun): TaskRun => ({
   ...(run.requestId ? { requestId: run.requestId } : {}),
+  ...(run.continuedFromRunId ? { continuedFromRunId: run.continuedFromRunId } : {}),
   id: run.id,
   sessionId: run.sessionId,
   projectId: run.projectId,
@@ -464,6 +540,7 @@ const cloneRun = (run: MutableTaskRun): TaskRun => ({
   failureCode: run.failureCode,
   artifacts: [...run.artifacts],
   attention: run.attention,
+  interactionPolicy: run.interactionPolicy ?? { mode: 'relay', revision: 0 },
   review: run.review,
   preferredComputeHostIds: [...run.preferredComputeHostIds]
 })
@@ -474,6 +551,11 @@ const cloneRunForJournal = (run: MutableTaskRun): TaskRunJournalEntry => {
     ...cloneRun(run),
     status: run.terminalStatus ?? run.status,
     ...(run.promptMessageId ? { promptMessageId: run.promptMessageId } : {}),
+    ...(run.continuationKind ? { continuationKind: run.continuationKind } : {}),
+    ...(run.permissionPrompts ? { permissionPrompts: run.permissionPrompts } : {}),
+    ...(run.permissionInteractions?.length
+      ? { permissionInteractions: [...run.permissionInteractions] }
+      : {}),
     ...(sessionCommit
       ? {
           sessionCommitStatus: sessionCommit.status,
@@ -491,10 +573,18 @@ const cloneRunForJournal = (run: MutableTaskRun): TaskRunJournalEntry => {
   }
 }
 
+const isAppContinuation = (
+  run: Pick<TaskRunJournalEntry, 'continuedFromRunId' | 'continuationKind'>
+): boolean => Boolean(run.continuedFromRunId && run.continuationKind !== 'notebook')
+
 const sessionOwnsTaskRunPrompt = (
   session: PersistedChatSession,
-  run: Pick<TaskRunJournalEntry, 'id' | 'sessionId' | 'projectId' | 'promptMessageId'>
+  run: Pick<
+    TaskRunJournalEntry,
+    'id' | 'sessionId' | 'projectId' | 'promptMessageId' | 'continuedFromRunId' | 'continuationKind'
+  >
 ): boolean =>
+  !isAppContinuation(run) &&
   run.promptMessageId !== undefined &&
   session.id === run.sessionId &&
   session.projectId === run.projectId &&
@@ -563,7 +653,15 @@ const selectTaskHistoryMessages = (session: PersistedChatSession): PersistedChat
   for (const messageId of cutoffMessageIds) {
     const index = session.messages.findIndex((message) => message.id === messageId)
     // A stale recovery reference must not turn an interrupted prompt into replay history.
-    if (index < 0) return []
+    if (index < 0) {
+      // A confirmed branch change can leave a cutoff on the previous branch.
+      if (
+        session.branchContextResetRequired &&
+        session.conversationGraph?.messages.some(({ id }) => id === messageId)
+      )
+        continue
+      return []
+    }
     cutoffIndex = Math.min(cutoffIndex, index)
   }
 
@@ -586,6 +684,20 @@ const consumePendingHistoryReplay = (session: PersistedChatSession): PersistedCh
   return accepted
 }
 
+const summarizeSessionOrigin = ({
+  importId,
+  sourceProjectId,
+  sourceSessionId,
+  importedAt,
+  manifestChecksum
+}: TaskSessionOrigin): TaskSessionOrigin => ({
+  importId,
+  sourceProjectId,
+  sourceSessionId,
+  importedAt,
+  manifestChecksum
+})
+
 const summarizeSession = (session: PersistedChatSession): TaskSessionSummary => ({
   id: session.id,
   projectId: session.projectId,
@@ -596,12 +708,18 @@ const summarizeSession = (session: PersistedChatSession): TaskSessionSummary => 
   specialistId: session.specialistId,
   delegationPolicy: session.delegationPolicy === 'deny' ? 'deny' : 'allow',
   pinned: session.pinned === true,
+  ...(session.revision !== undefined ? { revision: session.revision } : {}),
   archivedAt: session.archivedAt,
   createdAt: session.createdAt,
   updatedAt: session.updatedAt,
   output: [...session.messages].reverse().find((message) => message.role === 'agent')?.content,
   error: session.error,
-  artifactCount: session.artifacts?.length ?? 0
+  artifactCount: session.artifacts?.length ?? 0,
+  readOnly: Boolean(session.packageOrigin),
+  ...(session.packageOrigin
+    ? { packageOrigin: summarizeSessionOrigin(session.packageOrigin) }
+    : {}),
+  ...(session.forkOrigin ? { forkOrigin: summarizeSessionOrigin(session.forkOrigin) } : {})
 })
 
 const projectTaskProjection = (project: Project): TaskProject => ({
@@ -611,6 +729,7 @@ const projectTaskProjection = (project: Project): TaskProject => ({
   isExample: project.isExample,
   ...(project.pinned ? { pinned: true } : {}),
   ...(project.archivedAt ? { archivedAt: project.archivedAt } : {}),
+  ...(project.archiveRevision !== undefined ? { archiveRevision: project.archiveRevision } : {}),
   createdAt: project.createdAt,
   updatedAt: project.updatedAt,
   hasAgentContext: Boolean(project.agentContext?.trim())
@@ -711,16 +830,6 @@ const applyProjectDefaultsPatch = (
     else next[key] = value
   }
   return projectSessionDefaultsSchema.parse(next)
-}
-
-class TaskRunnerError extends Error {
-  constructor(
-    readonly code: TaskApiErrorCode,
-    message: string
-  ) {
-    super(message)
-    this.name = 'TaskRunnerError'
-  }
 }
 
 const isMissingPathError = (error: unknown): boolean =>
@@ -828,6 +937,10 @@ class TaskRunner {
     return () => this.progressListeners.delete(listener)
   }
 
+  hasActiveWork(): boolean {
+    return this.activeRunBySession.size > 0
+  }
+
   resolveActiveRun(sessionId: string, promptMessageId?: string): TaskRunIdentity | undefined {
     const runId = this.activeRunBySession.get(sessionId)
     const run = runId ? this.runs.get(runId) : undefined
@@ -836,8 +949,11 @@ class TaskRunner {
     return { runId: run.id, sessionId: run.sessionId, projectId: run.projectId }
   }
 
-  async listProjects(): Promise<TaskProject[]> {
-    return (await this.dependencies.projects.list()).map(projectTaskProjection)
+  async listProjects(options: { includeArchived?: boolean } = {}): Promise<TaskProject[]> {
+    const projects = await this.dependencies.projects.list()
+    return projects
+      .filter((project) => options.includeArchived === true || project.archivedAt === undefined)
+      .map(projectTaskProjection)
   }
 
   async createProject(request: CreateTaskProjectRequest): Promise<TaskProject> {
@@ -941,15 +1057,108 @@ class TaskRunner {
     }
   }
 
-  async listSessions(projectId?: string): Promise<TaskSessionSummary[]> {
-    const sessions = await this.dependencies.sessions.list()
-    if (!projectId) return sessions.map(summarizeSession)
-    const resolved = await this.resolveProject(projectId)
-    return sessions.filter((session) => session.projectId === resolved.id).map(summarizeSession)
+  async updateProjectArchive(request: UpdateProjectArchiveRequest): Promise<TaskProject> {
+    if (
+      !request ||
+      typeof request.id !== 'string' ||
+      !request.id.trim() ||
+      typeof request.archived !== 'boolean' ||
+      !Number.isSafeInteger(request.expectedArchiveRevision) ||
+      request.expectedArchiveRevision < 0
+    ) {
+      throw new TaskRunnerError('invalid_request', 'Invalid Project archive update.')
+    }
+    if (!this.dependencies.projects.updateArchive) {
+      throw new Error('Project archive is unavailable.')
+    }
+    try {
+      return projectTaskProjection(await this.dependencies.projects.updateArchive(request))
+    } catch (error) {
+      if (error instanceof Error && error.message === 'Project archive state changed elsewhere.') {
+        throw new TaskRunnerError(
+          'project_conflict',
+          'Project archive state changed elsewhere. Refresh it and try again.'
+        )
+      }
+      if (error instanceof Error && error.message === 'Project not found.') {
+        throw new TaskRunnerError('project_not_found', error.message)
+      }
+      if (error instanceof Error && error.message.includes('Finish or stop')) {
+        throw new TaskRunnerError('project_conflict', error.message)
+      }
+      throw error
+    }
   }
 
-  async getSession(sessionId: string): Promise<TaskSessionSummary> {
-    return summarizeSession(await this.findSession(sessionId))
+  async listSessions(
+    projectId?: string,
+    options: { includeArchived?: boolean } = {}
+  ): Promise<TaskSessionSummary[]> {
+    const sessions = await this.dependencies.sessions.list()
+    const visible = sessions.filter(
+      (session) => options.includeArchived === true || session.archivedAt === undefined
+    )
+    if (!projectId) return visible.map(summarizeSession)
+    const resolved = await this.resolveProject(projectId)
+    return visible.filter((session) => session.projectId === resolved.id).map(summarizeSession)
+  }
+
+  async updateSessionArchive(request: UpdateSessionArchiveRequest): Promise<TaskSessionSummary> {
+    if (
+      !request ||
+      typeof request.projectId !== 'string' ||
+      !request.projectId.trim() ||
+      typeof request.sessionId !== 'string' ||
+      !request.sessionId.trim() ||
+      typeof request.archived !== 'boolean' ||
+      !Number.isSafeInteger(request.expectedRevision) ||
+      request.expectedRevision < 0
+    ) {
+      throw new TaskRunnerError('invalid_request', 'Invalid Session archive update.')
+    }
+    const session = await this.findSession(request.sessionId, request.projectId)
+    if (session.packageOrigin) {
+      throw new TaskRunnerError('session_read_only', 'Imported Session is read-only.')
+    }
+    if (!this.dependencies.sessions.updateArchive) {
+      throw new Error('Session archive is unavailable.')
+    }
+    try {
+      return summarizeSession(await this.dependencies.sessions.updateArchive(request))
+    } catch (error) {
+      if (error instanceof Error && error.message.includes('read-only')) {
+        throw new TaskRunnerError('session_read_only', error.message)
+      }
+      if (error instanceof Error && error.message.includes('revision conflict')) {
+        throw new TaskRunnerError('session_revision_conflict', error.message)
+      }
+      if (error instanceof Error && error.message.includes('Finish or stop')) {
+        throw new TaskRunnerError('session_busy', error.message)
+      }
+      if (error instanceof Error && error.message === 'Session not found.') {
+        throw new TaskRunnerError('session_not_found', error.message)
+      }
+      if (error instanceof Error && error.message.includes('archived Project')) {
+        throw new TaskRunnerError('project_archived', error.message)
+      }
+      throw error
+    }
+  }
+
+  async getSession(sessionId: string, projectId?: string): Promise<TaskSessionSummary> {
+    return summarizeSession(await this.findSession(sessionId, projectId))
+  }
+
+  switchSessionBranch(request: unknown): Promise<SwitchSessionBranchResult> {
+    return switchSessionBranch(
+      (sessionId, projectId) => this.findSession(sessionId, projectId),
+      (session, options) => this.dependencies.sessions.save(session, options),
+      (session) =>
+        this.activeRunBySession.has(session.id) ||
+        this.dependencies.isSessionBusy?.(session.projectId, session.id) === true,
+      this.dependencies.now,
+      request
+    )
   }
 
   async ensureSessionAttached(sessionId: string): Promise<PersistedChatSession> {
@@ -975,9 +1184,12 @@ class TaskRunner {
     return session
   }
 
-  async getSessionConfiguration(sessionId: string): Promise<TaskSessionConfiguration> {
+  async getSessionConfiguration(
+    sessionId: string,
+    projectId?: string
+  ): Promise<TaskSessionConfiguration> {
     const [session, settings, availableComputeHosts] = await Promise.all([
-      this.findSession(sessionId),
+      this.findSession(sessionId, projectId),
       this.dependencies.settings.get(),
       this.dependencies.computePreferences.listAvailable?.() ?? Promise.resolve([])
     ])
@@ -1035,12 +1247,18 @@ class TaskRunner {
       typeof request !== 'object' ||
       !Number.isSafeInteger(request.expectedRevision) ||
       request.expectedRevision < 0 ||
-      !parsed.success ||
-      Object.keys(parsed.data).length === 1
+      !parsed.success
     ) {
       throw new TaskRunnerError('invalid_request', 'Invalid Session configuration update.')
     }
-    const session = await this.findSession(sessionId)
+    const { expectedRevision, projectId, ...patch } = parsed.data
+    if (Object.keys(patch).length === 0) {
+      throw new TaskRunnerError('invalid_request', 'Invalid Session configuration update.')
+    }
+    const session = await this.findSession(sessionId, projectId)
+    if (session.packageOrigin) {
+      throw new TaskRunnerError('session_read_only', 'Imported Session configuration is read-only.')
+    }
     if ((session.revision ?? 0) !== request.expectedRevision) {
       throw new TaskRunnerError(
         'session_revision_conflict',
@@ -1055,7 +1273,6 @@ class TaskRunner {
       throw new TaskRunnerError('session_busy', `Session has active work: ${session.id}`)
     }
     const settings = await this.dependencies.settings.get()
-    const patch = parsed.data
     const agentConfiguration = patch.agentConfiguration
       ? validateTaskAgentConfiguration(
           mergeAgentConfigurationPatch(
@@ -1091,10 +1308,7 @@ class TaskRunner {
       updatedAt: Math.max(session.updatedAt + 1, this.dependencies.now())
     }
     try {
-      const persisted = await this.dependencies.sessions.updateConfiguration(
-        next,
-        request.expectedRevision
-      )
+      const persisted = await this.dependencies.sessions.updateConfiguration(next, expectedRevision)
       this.dependencies.computePreferences.project?.(persisted)
     } catch (error) {
       if (isSessionConfigurationBusyError(error)) {
@@ -1190,12 +1404,50 @@ class TaskRunner {
     }
   }
 
-  async listArtifacts(sessionId: string): Promise<PersistedArtifact[]> {
-    return [...((await this.findSession(sessionId)).artifacts ?? [])]
+  async listArtifacts(
+    sessionId: string
+  ): Promise<Array<PersistedArtifact & { artifactRunId?: string; producerRunId?: string }>> {
+    const session = await this.findSession(sessionId)
+    const artifacts = session.artifacts ?? []
+    const versionIds = artifacts
+      .filter(({ kind }) => kind === 'managed-file')
+      .map(({ versionId, id }) => versionId ?? id)
+    const descriptors = new Map<string, ArtifactVersionDescriptor>()
+    for (let i = 0; i < versionIds.length; i += MAX_ARTIFACT_VERSION_DESCRIPTOR_IDS) {
+      const batch = await this.dependencies.artifacts.resolveVersionDescriptors({
+        projectId: session.projectId,
+        appSessionId: session.id,
+        versionIds: versionIds.slice(i, i + MAX_ARTIFACT_VERSION_DESCRIPTOR_IDS)
+      })
+      for (const descriptor of batch) descriptors.set(descriptor.versionId, descriptor)
+    }
+    return artifacts.map((artifact) => {
+      const version = descriptors.get(artifact.versionId ?? artifact.id)
+      return version
+        ? {
+            ...artifact,
+            artifactId: version.artifactId,
+            versionId: version.versionId,
+            versionNumber: version.versionNumber,
+            artifactRunId: version.runId,
+            producerRunId: version.producerRunId,
+            name: version.name,
+            mimeType: version.mimeType,
+            size: version.size,
+            sha256: version.checksum
+          }
+        : artifact
+    })
   }
 
   async acquireArtifact(artifactId: string): Promise<TaskArtifactLease> {
-    const owner = await this.dependencies.sessions.findArtifact(artifactId)
+    const owner = this.dependencies.sessions.findArtifact
+      ? await this.dependencies.sessions.findArtifact(artifactId)
+      : (await this.dependencies.sessions.list())
+          .flatMap((session) =>
+            (session.artifacts ?? []).map((artifact) => ({ session, artifact }))
+          )
+          .find((candidate) => candidate.artifact.id === artifactId)
     if (!owner?.artifact) {
       throw new TaskRunnerError('artifact_not_found', `Artifact not found: ${artifactId}`)
     }
@@ -1238,7 +1490,13 @@ class TaskRunner {
       )
   }
 
-  async startRun(request: SubmitTaskRunRequest, requestId?: string): Promise<TaskRun> {
+  async startRun(
+    request: SubmitTaskRunRequest,
+    requestId?: string,
+    continuation?: Omit<NotebookTaskContinuationOperation, 'assertCurrent'> & {
+      originalRunId: string
+    }
+  ): Promise<TaskRun> {
     this.assertAcceptingRuns()
     await this.initialize()
     this.assertAcceptingRuns()
@@ -1260,6 +1518,21 @@ class TaskRunner {
     if (request.cwd !== undefined && typeof request.cwd !== 'string') {
       throw new TaskRunnerError('invalid_request', 'Working directory must be a string.')
     }
+    const target = request.notebookRuntime
+    if (
+      target !== undefined &&
+      (!target ||
+        (target.language !== 'python' && target.language !== 'r') ||
+        typeof target.runtimeId !== 'string' ||
+        !target.runtimeId ||
+        target.runtimeId.length > 4096 ||
+        Object.keys(target).length !== 2)
+    ) {
+      throw new TaskRunnerError(
+        'invalid_request',
+        'Supply the Notebook language and exact runtime ID.'
+      )
+    }
     if (
       request.permissionProfile !== undefined &&
       !['ask', 'auto', 'full'].includes(request.permissionProfile)
@@ -1279,10 +1552,20 @@ class TaskRunner {
         'Permission prompts must be none when specified.'
       )
     }
-    if (request.permissionPrompts === 'none' && request.turnIntent === 'plan-first') {
+    if (
+      request.interactionMode !== undefined &&
+      request.interactionMode !== 'relay' &&
+      request.interactionMode !== 'delegate'
+    ) {
+      throw new TaskRunnerError('invalid_request', 'Interaction mode must be relay or delegate.')
+    }
+    if (
+      request.permissionPrompts === 'none' &&
+      (request.turnIntent === 'plan-first' || request.interactionMode === 'delegate')
+    ) {
       throw new TaskRunnerError(
         'invalid_request',
-        'Plan-first requires an available human approver.'
+        'Plan-first and task delegation require permission prompts.'
       )
     }
     if (request.turnIntent !== undefined && request.turnIntent !== 'plan-first') {
@@ -1338,18 +1621,34 @@ class TaskRunner {
     if (!prompt) throw new TaskRunnerError('invalid_request', 'Prompt is required.')
     const cwd =
       request.cwd === undefined ? undefined : await canonicalizeTaskWorkingDirectory(request.cwd)
-    let normalizedRequest: SubmitTaskRunRequest = cwd === undefined ? request : { ...request, cwd }
+    let normalizedRequest: StartTaskRunRequest = cwd === undefined ? request : { ...request, cwd }
 
+    const versions = request.uploadVersionIds
+    if (
+      versions !== undefined &&
+      (!Array.isArray(versions) ||
+        versions.length < 1 ||
+        versions.length > 16 ||
+        versions.some((id) => typeof id !== 'string' || !/^[A-Za-z0-9_-]{1,256}$/u.test(id)) ||
+        new Set(versions).size !== versions.length)
+    ) {
+      throw new TaskRunnerError('invalid_request', 'Supply 1–16 unique exact upload version IDs.')
+    }
     const project = await this.resolveProject(request.project)
     if (project.archivedAt !== undefined) {
       throw new TaskRunnerError('project_archived', archiveAvailabilityMessage('project-archived'))
     }
-    const sessions = await this.dependencies.sessions.list()
     const existing = request.sessionId
-      ? sessions.find((session) => session.id === request.sessionId)
+      ? await this.readSession(request.sessionId, project.id)
       : undefined
     if (request.sessionId && !existing) {
       throw new TaskRunnerError('session_not_found', `Session not found: ${request.sessionId}`)
+    }
+    if (existing && existing.projectId !== project.id) {
+      throw new TaskRunnerError(
+        'session_project_mismatch',
+        `Session ${existing.id} does not belong to project ${project.id}.`
+      )
     }
     if (existing?.packageOrigin) {
       throw new TaskRunnerError(
@@ -1359,12 +1658,6 @@ class TaskRunner {
     }
     if (existing?.archivedAt !== undefined) {
       throw new TaskRunnerError('session_archived', archiveAvailabilityMessage('session-archived'))
-    }
-    if (existing && existing.projectId !== project.id) {
-      throw new TaskRunnerError(
-        'invalid_request',
-        `Session ${existing.id} does not belong to project ${project.id}.`
-      )
     }
     if (
       existing &&
@@ -1470,30 +1763,54 @@ class TaskRunner {
         )
       }
     }
+    const uploadReferences =
+      versions &&
+      (await Promise.all(
+        versions.map(async (versionId) => {
+          const resolve = this.dependencies.resolveUploadReference
+          if (!resolve)
+            throw new TaskRunnerError(
+              'unsupported_capability',
+              'Run upload inputs are unavailable.'
+            )
+          const reference = await resolve(project.id, versionId)
+          if (!reference)
+            throw new TaskRunnerError(
+              'invalid_request',
+              'An uploaded file version is unavailable in the selected Project.'
+            )
+          return reference
+        })
+      ))
     const userMessageId = this.dependencies.createId()
     const runId = this.dependencies.createId()
     if (existing) this.reserveSession(existing.id, runId)
     type PreparedSession = Awaited<ReturnType<TaskRunner['prepareSession']>>
     let accepted: { prepared: PreparedSession; session: PersistedChatSession; run: MutableTaskRun }
     try {
-      const prepareAndAccept = async (): Promise<typeof accepted> => {
-        const prepared = await this.prepareSession(
-          project,
-          existing,
-          normalizedRequest,
-          prompt,
-          userMessageId
-        )
+      const prepare = (
+        requestForPreparation = normalizedRequest
+      ): ReturnType<TaskRunner['prepareSession']> =>
+        this.prepareSession(project, existing, requestForPreparation, prompt, userMessageId)
+      const acceptPrepared = async (prepared: PreparedSession): Promise<typeof accepted> => {
         this.assertAcceptingRuns()
         let session = prepared.session
         this.reserveSession(session.id, runId)
         const run = {
           ...(requestId ? { requestId } : {}),
+          ...(continuation
+            ? {
+                continuedFromRunId: continuation.originalRunId,
+                continuationKind: 'notebook' as const
+              }
+            : {}),
           id: runId,
           sessionId: session.id,
           projectId: project.id,
           cwd: session.cwd,
           status: 'running' as const,
+          interactionPolicy: { mode: request.interactionMode ?? 'relay', revision: 0 },
+          permissionPrompts: request.permissionPrompts,
           startedAt: this.dependencies.now(),
           artifacts: [],
           preferredComputeHostIds: [
@@ -1547,32 +1864,33 @@ class TaskRunner {
         }
         return { prepared, session, run }
       }
-      const prepareWithComputeHosts = (): Promise<typeof accepted> => {
-        if (normalizedRequest.computeHostIds === undefined || (existing && !request.otelTraces)) {
-          return prepareAndAccept()
-        }
+      const prepareWithReservation = async (): Promise<typeof accepted> => {
+        if (normalizedRequest.computeHostIds === undefined || (existing && !request.otelTraces))
+          return acceptPrepared(await prepare())
         return this.dependencies.computePreferences.withReservation(
           normalizedRequest.computeHostIds,
           async (computeHostIds) => {
             normalizedRequest = { ...normalizedRequest, computeHostIds }
-            return prepareAndAccept()
+            return acceptPrepared(await prepare(normalizedRequest))
           }
         )
       }
-      accepted = existing
-        ? await this.dependencies.agent.withSessionAvailable(
-            project.id,
-            existing.id,
-            prepareWithComputeHosts
-          )
-        : await prepareWithComputeHosts()
+      if (existing) {
+        accepted = await this.dependencies.agent.withSessionAvailable(
+          project.id,
+          existing.id,
+          prepareWithReservation
+        )
+      } else {
+        accepted = await prepareWithReservation()
+      }
     } catch (error) {
       if (existing) this.releaseSession(existing.id, runId)
-      if (error instanceof TaskRunTracingError)
-        throw new TaskRunnerError('invalid_configuration', error.message)
       if (error instanceof ComputeHostPreferenceValidationError) {
         throw new TaskRunnerError('invalid_request', error.message)
       }
+      if (error instanceof TaskRunTracingError)
+        throw new TaskRunnerError('invalid_configuration', error.message)
       if (error instanceof ArchiveAvailabilityError) {
         throw new TaskRunnerError(
           error.code === 'project-archived' ? 'project_archived' : 'session_archived',
@@ -1597,7 +1915,9 @@ class TaskRunner {
       prepared.historyPreamble,
       prepared.contextReset,
       prepared.resumeFallback,
-      prepared.persistOnPromptAdmission
+      prepared.persistOnPromptAdmission,
+      continuation,
+      uploadReferences
     ).finally(() => {
       this.releaseSession(session.id, runId)
       if (run.status !== 'running') this.publishProgress(run, run.status)
@@ -1608,20 +1928,343 @@ class TaskRunner {
   getRun(runId: string): TaskRun {
     const run = this.runs.get(runId)
     if (!run) throw new TaskRunnerError('run_not_found', `Run not found: ${runId}`)
-    const snapshot = cloneRun(run)
+    const snapshot = this.publicRun(run)
     // A terminal fact is public only after all Session admission ownership has been released.
     if (this.activeRunBySession.get(run.sessionId) === run.id) {
       snapshot.status = 'running'
       snapshot.completedAt = undefined
     }
+    const continuations: NonNullable<TaskRun['continuations']> = []
+    for (const entry of this.runs.values()) {
+      if (
+        entry.continuedFromRunId !== run.id ||
+        entry.projectId !== run.projectId ||
+        entry.sessionId !== run.sessionId ||
+        !entry.requestId
+      )
+        continue
+      continuations.push({
+        runId: entry.id,
+        requestId: entry.requestId,
+        status:
+          this.activeRunBySession.get(entry.sessionId) === entry.id ? 'running' : entry.status,
+        ...(entry.failureCode ? { failureCode: entry.failureCode } : {})
+      })
+    }
+    if (continuations.length) snapshot.continuations = continuations
     return snapshot
+  }
+
+  async beginContinuation(
+    originalRunId: string,
+    promptMessageId: string,
+    requestId: string
+  ): Promise<{
+    run: TaskRun
+    onProviderDispatched: () => void
+    settle: (outcome: { stopReason?: string; error?: unknown }) => Promise<void>
+  }> {
+    await this.initialize()
+    const original = this.runs.get(originalRunId)
+    if (!original)
+      throw new TaskRunnerError('run_not_found', 'The original Task Run could not be found.')
+    this.assertAcceptingRuns()
+    const id = this.dependencies.createId()
+    this.reserveSession(original.sessionId, id)
+    const completion = Promise.withResolvers<void>()
+    const run: MutableTaskRun = {
+      requestId,
+      continuedFromRunId: original.id,
+      continuationKind: 'app',
+      id,
+      sessionId: original.sessionId,
+      projectId: original.projectId,
+      cwd: original.cwd,
+      status: 'running',
+      startedAt: this.dependencies.now(),
+      artifacts: [],
+      preferredComputeHostIds: [...original.preferredComputeHostIds],
+      eventAccumulator: createTaskRunEventAccumulator(),
+      promptMessageId,
+      progressPhase: 'accepted',
+      providerAccepted: false,
+      firstVisibleOutput: false,
+      completion: completion.promise
+    }
+    this.pruneRuns()
+    this.runs.set(id, run)
+    try {
+      await this.persistRuns()
+    } catch (error) {
+      this.runs.delete(id)
+      this.releaseSession(run.sessionId, id)
+      completion.resolve()
+      throw error
+    }
+    this.publishProgress(run, 'accepted')
+    this.scheduleHeartbeat(run)
+    return {
+      run: this.getRun(id),
+      onProviderDispatched: () => {
+        run.providerAccepted = true
+        this.publishProgress(run, 'provider-accepted')
+      },
+      settle: async ({ stopReason, error }) => {
+        const captured = run.eventAccumulator!
+        run.completedAt = this.dependencies.now()
+        run.output = captured.assistantOutput || undefined
+        run.artifacts = captured.publishedArtifacts
+        const limitMessage = taskRunLimitMessage(stopReason)
+        const failed = error !== undefined || !run.providerAccepted || limitMessage !== undefined
+        this.stopHeartbeat(run)
+        try {
+          if (failed) {
+            // The coordinator wraps failures from the prompt admission guard with a cause.
+            const admission =
+              error instanceof DelegationSettlementAdmissionError
+                ? error
+                : error instanceof Error &&
+                    error.cause instanceof DelegationSettlementAdmissionError
+                  ? error.cause
+                  : undefined
+            run.error =
+              admission?.message ??
+              (error instanceof TaskRunnerError && error.code === 'interaction_revision_conflict'
+                ? DelegationSettlementAdmissionError.scopeChangedMessage
+                : (limitMessage ??
+                  (run.providerAccepted
+                    ? 'The continuation failed after the Provider accepted it. Check the Session for any partial result before continuing.'
+                    : 'The continuation stopped before the Provider accepted it. Check the original Run and current Session before continuing.')))
+          }
+          if (stopReason === 'cancelled' && !failed) run.cancelledAt = run.completedAt
+          await this.persistTerminalRun(
+            run,
+            failed ? 'failed' : stopReason === 'cancelled' ? 'cancelled' : 'completed'
+          )
+        } finally {
+          this.releaseSession(run.sessionId, id)
+          run.eventAccumulator = undefined
+          completion.resolve()
+          if (run.status !== 'running') this.publishProgress(run, run.status)
+        }
+      }
+    }
+  }
+
+  getRunPromptMessageId(runId: string): string | undefined {
+    return this.runs.get(runId)?.promptMessageId || undefined
+  }
+
+  private interactionPolicyOwner(run: MutableTaskRun): MutableTaskRun | undefined {
+    let owner = run
+    const visited = new Set([run.id])
+    while (owner.continuedFromRunId) {
+      const previous = this.runs.get(owner.continuedFromRunId)
+      if (
+        !previous ||
+        visited.has(previous.id) ||
+        previous.sessionId !== run.sessionId ||
+        previous.projectId !== run.projectId
+      )
+        return undefined
+      visited.add(previous.id)
+      owner = previous
+    }
+    return owner
+  }
+
+  private publicRun(run: MutableTaskRun): TaskRun {
+    return {
+      ...cloneRun(run),
+      interactionPolicy: this.interactionPolicyOwner(run)?.interactionPolicy ?? {
+        mode: 'relay',
+        revision: 0
+      }
+    }
+  }
+
+  async setRunInteractionMode(
+    runId: string,
+    expectedRevision: number,
+    mode: TaskInteractionMode
+  ): Promise<TaskInteractionPolicy> {
+    const run = this.runs.get(runId)
+    if (!run) throw new TaskRunnerError('run_not_found', `Run not found: ${runId}`)
+    const owner = this.interactionPolicyOwner(run)
+    if (!owner)
+      throw new TaskRunnerError(
+        'task_delegation_required',
+        'The original task policy is no longer available.'
+      )
+    if (mode !== 'relay' && mode !== 'delegate')
+      throw new TaskRunnerError('invalid_request', 'Interaction mode must be relay or delegate.')
+    if (owner.permissionPrompts === 'none' && mode === 'delegate')
+      throw new TaskRunnerError('invalid_request', 'Task delegation requires permission prompts.')
+    if (run.status === 'cancelled')
+      throw new TaskRunnerError('interaction_not_found', 'The original Run was cancelled.')
+    const current = owner.interactionPolicy ?? { mode: 'relay', revision: 0 }
+    if (
+      owner.changingInteractionMode ||
+      owner.committingPermissionDecision ||
+      current.revision !== expectedRevision
+    )
+      throw new TaskRunnerError(
+        'interaction_revision_conflict',
+        'Read the current Run interaction policy before changing it.'
+      )
+    if (current.mode === mode) return current
+    const next = { mode, revision: current.revision + 1 }
+    owner.changingInteractionMode = true
+    owner.interactionPolicy = next
+    try {
+      await this.persistRuns()
+      return next
+    } catch (error) {
+      // A failed write cannot grant authority in the current process.
+      owner.interactionPolicy = { mode: 'relay', revision: next.revision }
+      log.error('Task interaction policy needs recovery.', { runId, error })
+      throw new TaskRunnerError(
+        'submission_unavailable',
+        'Could not confirm the task interaction policy change.'
+      )
+    } finally {
+      owner.changingInteractionMode = false
+    }
+  }
+
+  assertTaskInteractionDecision(
+    runId: string | undefined,
+    source: TaskInteractionDecisionSource,
+    expectedModeRevision?: number
+  ): void {
+    const run = runId ? this.runs.get(runId) : undefined
+    if (run?.status === 'cancelled' || run?.cancelRequestedAt !== undefined)
+      throw new TaskRunnerError('interaction_revision_conflict', 'The original Run was cancelled.')
+    if (source === 'user_relay') return
+    const owner = run && this.interactionPolicyOwner(run)
+    if (!owner || owner.changingInteractionMode || owner.interactionPolicy?.mode !== 'delegate')
+      throw new TaskRunnerError(
+        'task_delegation_required',
+        'This Run has no current task delegation.'
+      )
+    if (owner.interactionPolicy.revision !== expectedModeRevision)
+      throw new TaskRunnerError(
+        'interaction_revision_conflict',
+        'Read the current Run interaction policy before responding.'
+      )
+  }
+
+  getPermissionInteractions(runId: string): readonly TaskRunPermissionRecord[] {
+    return this.runs.get(runId)?.permissionInteractions ?? []
+  }
+
+  findRunIdForPermission(sessionId: string, interactionId: string): string | undefined {
+    return [...this.runs.values()].findLast(
+      (run) =>
+        run.sessionId === sessionId &&
+        run.permissionInteractions?.some(({ id }) => id === interactionId)
+    )?.id
+  }
+
+  async recordPermissionInteraction(
+    runId: string,
+    interaction: TaskRunPermissionRecord
+  ): Promise<void> {
+    const run = this.runs.get(runId)
+    if (!run) throw new TaskRunnerError('run_not_found', `Run not found: ${runId}`)
+    const existing = run.permissionInteractions ?? []
+    const prior = existing.find(({ id }) => id === interaction.id)
+    if (!interaction.response && prior) return
+    run.permissionInteractions = [
+      ...existing.filter(({ id }) => id !== interaction.id).slice(-31),
+      interaction
+    ]
+    try {
+      await this.persistRuns()
+    } catch (error) {
+      // A release write may be ambiguous. Keep the prior fail-closed receipt for local queries.
+      if (interaction.response?.status === 'released') {
+        run.permissionInteractions = [...existing]
+      }
+      log.error('Could not confirm Task permission receipt persistence.', { runId, error })
+      throw new TaskRunnerError(
+        'submission_unavailable',
+        'Could not confirm the permission receipt. Query the original interaction before retrying.'
+      )
+    }
+  }
+
+  async withPermissionDecision<T>(runId: string, operation: () => Promise<T>): Promise<T> {
+    const run = this.runs.get(runId)
+    if (!run) throw new TaskRunnerError('run_not_found', `Run not found: ${runId}`)
+    const owner = this.interactionPolicyOwner(run) ?? run
+    if (owner.committingPermissionDecision || owner.changingInteractionMode)
+      throw new TaskRunnerError(
+        'interaction_revision_conflict',
+        'A decision for this Run is being committed. Check the current state.'
+      )
+    owner.committingPermissionDecision = true
+    try {
+      return await operation()
+    } finally {
+      owner.committingPermissionDecision = false
+    }
+  }
+
+  sharesContinuationPrompt(run: TaskRun, promptMessageId: string): boolean {
+    return (
+      isAppContinuation(this.runs.get(run.id) ?? run) ||
+      [...this.runs.values()].some(
+        (entry) => entry.continuedFromRunId === run.id && entry.promptMessageId === promptMessageId
+      )
+    )
+  }
+
+  findRunIdForPrompt(
+    sessionId: string,
+    promptMessageId: string,
+    admittedAt?: number
+  ): string | undefined {
+    return [...this.runs.values()].findLast(
+      (run) =>
+        run.sessionId === sessionId &&
+        run.promptMessageId === promptMessageId &&
+        (admittedAt === undefined || run.startedAt <= admittedAt)
+    )?.id
+  }
+
+  resolveInteractionRun(
+    scope: { sessionId: string; projectId: string },
+    promptMessageId: string,
+    taskRunId?: string
+  ): { runId?: string; unresolved?: true } {
+    const matchesPrompt = (run: MutableTaskRun): boolean =>
+      run.sessionId === scope.sessionId &&
+      run.projectId === scope.projectId &&
+      run.promptMessageId === promptMessageId
+    if (taskRunId) {
+      const run = this.runs.get(taskRunId)
+      return run && matchesPrompt(run) ? { runId: run.id } : { unresolved: true }
+    }
+    const matching = [...this.runs.values()].filter(matchesPrompt)
+    if (!matching.length) return {}
+    // New app continuations always record their exact owner. A legacy unbound interaction can
+    // therefore belong to a unique original Run, but not to an ambiguous older continuation.
+    const legacy = matching.filter(({ continuationKind }) => continuationKind !== 'app')
+    return legacy.length === 1 && !isAppContinuation(legacy[0])
+      ? { runId: legacy[0].id }
+      : { unresolved: true }
+  }
+
+  findLatestRunIdForSession(sessionId: string): string | undefined {
+    return [...this.runs.values()].findLast((run) => run.sessionId === sessionId)?.id
   }
 
   async waitForRun(runId: string): Promise<TaskRun> {
     const run = this.runs.get(runId)
     if (!run) throw new TaskRunnerError('run_not_found', `Run not found: ${runId}`)
     await run.completion
-    return cloneRun(run)
+    return this.publicRun(run)
   }
 
   async cancelRun(runId: string): Promise<TaskRun> {
@@ -1629,17 +2272,17 @@ class TaskRunner {
     if (!run) throw new TaskRunnerError('run_not_found', `Run not found: ${runId}`)
     if (run.status !== 'running') {
       await run.completion
-      return cloneRun(run)
+      return this.publicRun(run)
     }
     if (run.terminalStatus) {
       await run.completion
-      return cloneRun(run)
+      return this.publicRun(run)
     }
     const existingCancellation = run.cancellation
     if (existingCancellation) {
       await existingCancellation.dispatch
       await run.completion
-      return cloneRun(run)
+      return this.publicRun(run)
     }
 
     run.cancelRequestedAt = this.dependencies.now()
@@ -1679,7 +2322,7 @@ class TaskRunner {
 
     await cancellation.dispatch
     await run.completion
-    return cloneRun(run)
+    return this.publicRun(run)
   }
 
   private async failUnpublishedRunAfterSessionSave(
@@ -1712,9 +2355,8 @@ class TaskRunner {
 
     let session: PersistedChatSession | undefined
     try {
-      session = (await this.dependencies.sessions.list()).find((candidate) =>
-        sessionOwnsTaskRunPrompt(candidate, run)
-      )
+      session = await this.readSession(run.sessionId, run.projectId)
+      if (session && !sessionOwnsTaskRunPrompt(session, run)) session = undefined
     } catch (error) {
       log.error('Failed to verify a Session after its save reported an error.', {
         error: toErrorMessage(error),
@@ -1819,11 +2461,13 @@ class TaskRunner {
     if (existing && request.computeHostIds !== undefined && !request.otelTraces) {
       existing = await this.dependencies.computePreferences.set(existing.id, request.computeHostIds)
     }
+    const branchContextReset = existing?.branchContextResetRequired === true
     let sessionInfo: TaskAgentSession
 
     if (existing) {
       const attachedSessionIds = await this.dependencies.agent.listAttachedSessionIds()
       if (
+        !branchContextReset &&
         attachedSessionIds.includes(existing.id) &&
         !existing.agentConfiguration &&
         !existing.agentBackendId
@@ -1848,6 +2492,7 @@ class TaskRunner {
       } else {
         sessionInfo = await this.dependencies.agent.resumeSession({
           ...(request.otelTraces ? { otelTraces: true } : {}),
+          ...(branchContextReset ? { resetContext: true } : {}),
           sessionId: existing.id,
           cwd: existing.cwd,
           projectId: project.id,
@@ -1904,7 +2549,8 @@ class TaskRunner {
       const providerContinuityToken = sessionInfo.providerContinuityToken
       const agentConfiguration = sessionInfo.agentConfiguration ?? existing.agentConfiguration
       const persistedPermissionProfile = request.permissionProfile ?? existing.permissionProfile
-      const needsHistoryReplay = sessionInfo.contextReset === true && !existing.pendingHistoryReplay
+      const reset = branchContextReset || sessionInfo.contextReset === true
+      const needsHistoryReplay = reset && !existing.pendingHistoryReplay
       const setupChanged =
         cwd !== existing.cwd ||
         persistedPermissionProfile !== existing.permissionProfile ||
@@ -1917,7 +2563,10 @@ class TaskRunner {
       if (setupChanged) {
         // Provider resume has already happened, even if prompt admission later rejects.
         // Persist only its binding onto the latest Session under the existing write queue.
-        existing = await this.dependencies.sessions.bindSession({
+        const selected =
+          existing.conversationGraph ??
+          materializeSessionConversationGraph(existing).conversationGraph
+        const bound = await this.dependencies.sessions.bindSession({
           session: {
             id: existing.id,
             projectId: existing.projectId,
@@ -1930,8 +2579,21 @@ class TaskRunner {
             agentConfiguration,
             updatedAt: now
           },
-          contextReset: sessionInfo.contextReset === true
+          contextReset: reset
         })
+        const current =
+          bound.conversationGraph ?? materializeSessionConversationGraph(bound).conversationGraph
+        if (
+          current.activeFrameId !== selected.activeFrameId ||
+          current.frames.find(({ id }) => id === current.activeFrameId)?.activeBranchId !==
+            selected.frames.find(({ id }) => id === selected.activeFrameId)?.activeBranchId
+        ) {
+          throw new TaskRunnerError(
+            'session_branch_conflict',
+            'The active conversation branch changed before Task prompt admission.'
+          )
+        }
+        existing = bound
       }
     }
 
@@ -2000,7 +2662,9 @@ class TaskRunner {
       delete session.resumeRecovery
     }
 
-    const contextReset = Boolean(sessionInfo.contextReset || existing?.pendingHistoryReplay)
+    const contextReset = Boolean(
+      branchContextReset || sessionInfo.contextReset || existing?.pendingHistoryReplay
+    )
     let sessionToCommit = session
     if (existing) {
       const currentGraph = materializeSessionConversationGraph(existing).conversationGraph
@@ -2056,7 +2720,9 @@ class TaskRunner {
     historyPreamble?: string,
     contextReset?: boolean,
     resumeFallback?: TaskAgentPromptRequest['resumeFallback'],
-    persistOnPromptAdmission = false
+    persistOnPromptAdmission = false,
+    notebookContinuation?: Omit<NotebookTaskContinuationOperation, 'assertCurrent'>,
+    uploadReferences?: ArtifactReference[]
   ): Promise<void> {
     let promptError: unknown
     let admissionPersistenceError: unknown
@@ -2074,10 +2740,28 @@ class TaskRunner {
       await this.dependencies.agent.prompt(
         {
           sessionId: session.id,
+          taskRunId: run.id,
+          ...(request.otelTraces ? { otelTraces: true } : {}),
           promptMessageId,
           provenanceContext,
           text: prompt,
-          ...(request.otelTraces ? { otelTraces: true } : {}),
+          ...(uploadReferences ? { uploadReferences } : {}),
+          ...(request.notebookRuntime ? { notebookRuntime: request.notebookRuntime } : {}),
+          ...(notebookContinuation
+            ? {
+                notebookContinuation: {
+                  ...notebookContinuation,
+                  assertCurrent: () => {
+                    if (
+                      this.disposed ||
+                      this.activeRunBySession.get(session.id) !== run.id ||
+                      run.cancelRequestedAt !== undefined
+                    )
+                      throw new Error('This Notebook continuation Run is no longer active.')
+                  }
+                }
+              }
+            : {}),
           ...(request.permissionPrompts ? { permissionPrompts: request.permissionPrompts } : {}),
           ...(request.turnIntent ? { turnIntent: request.turnIntent } : {}),
           ...(request.skillIds?.length ? { skillIds: request.skillIds } : {}),
@@ -2122,9 +2806,8 @@ class TaskRunner {
 
     if (admissionPersistenceError !== undefined) {
       await this.withLifecycleSessionAvailable(run.projectId, session.id, async () => {
-        const latestSession = (await this.dependencies.sessions.list()).find(
-          (candidate) => candidate.id === session.id && candidate.projectId === run.projectId
-        )
+        const latestSession = await this.readSession(session.id, run.projectId)
+        if (latestSession?.projectId !== run.projectId) return
         if (latestSession?.activeRun?.promptMessageId !== run.promptMessageId) return
         await this.failRun(run, latestSession, undefined, admissionPersistenceError)
       }).catch(() => undefined)
@@ -2175,7 +2858,10 @@ class TaskRunner {
     promptError: unknown,
     cancellationAtPromptFailure: MutableTaskRun['cancellation']
   ): Promise<void> {
-    const runtimeCancelled = run.eventAccumulator?.runtimeCancelled === true
+    const stopReason = run.eventAccumulator?.runtimeStopReason
+    const runtimeCancelled = stopReason === 'cancelled'
+    const limitMessage = taskRunLimitMessage(stopReason)
+    if (promptError === undefined && limitMessage) promptError = new Error(limitMessage)
     const acceptedSession =
       promptError === undefined ? consumePendingHistoryReplay(admittedSession) : admittedSession
 
@@ -2397,10 +3083,11 @@ class TaskRunner {
     // Main stamps transcript ownership while admitting the prompt, after the Task callback may have
     // returned its Session snapshot. Reload after prompt completion so selection follows current
     // authority rather than that necessarily stale admission receipt.
-    const authoritative = (await this.dependencies.sessions.list()).find(
-      (candidate) => candidate.id === session.id && candidate.projectId === session.projectId
-    )
-    if (authoritative?.runtimeTranscriptOwner === 'main') {
+    const authoritative = await this.readSession(session.id, session.projectId)
+    if (
+      authoritative?.projectId === session.projectId &&
+      authoritative.runtimeTranscriptOwner === 'main'
+    ) {
       const materialized = materializeSessionConversationGraph(authoritative)
       const graph = materialized.conversationGraph
       if (!graph) throw new Error('Main-owned Task Session has no durable conversation graph.')
@@ -2567,18 +3254,27 @@ class TaskRunner {
     for (const run of this.runs.values()) {
       if (run.status !== 'running' || run.terminalStatus || run.sessionId !== event.sessionId)
         continue
+      const planOwner = event.planProjection?.originatingTaskRunId
+      if (planOwner && planOwner !== run.id) continue
+      if (
+        isAppContinuation(run) &&
+        (!run.providerAccepted || event.promptMessageId !== run.promptMessageId)
+      )
+        continue
       if (event.promptMessageId !== undefined && event.promptMessageId !== run.promptMessageId) {
         continue
       }
       if (run.eventAccumulator) {
-        // Only the current prompt's terminal fact can cancel this Run. Unscoped compatibility
+        // Only the current prompt's terminal fact can stop this Run. Unscoped compatibility
         // events may still contribute output/usage, but cannot decide its terminal status.
         if (
           event.kind === 'stop' &&
-          event.text === 'cancelled' &&
-          event.promptMessageId === run.promptMessageId
+          event.promptMessageId === run.promptMessageId &&
+          (event.text === 'cancelled' ||
+            event.text === 'max_tokens' ||
+            event.text === 'max_turn_requests')
         ) {
-          run.eventAccumulator.runtimeCancelled = true
+          run.eventAccumulator.runtimeStopReason = event.text
         }
         accumulateTaskRunEvent(run.eventAccumulator, event)
       }
@@ -2988,9 +3684,31 @@ class TaskRunner {
     }
   }
 
-  private async findSession(sessionId: string): Promise<PersistedChatSession> {
-    const session = await this.dependencies.sessions.find(sessionId)
+  private async readSession(
+    sessionId: string,
+    projectId?: string
+  ): Promise<PersistedChatSession | undefined> {
+    if (this.dependencies.sessions.get) {
+      const session = await this.dependencies.sessions.get({
+        sessionId,
+        ...(projectId !== undefined ? { projectId } : {})
+      })
+      if (session || projectId === undefined) return session
+      return this.dependencies.sessions.get({ sessionId })
+    }
+    if (this.dependencies.sessions.find) return this.dependencies.sessions.find(sessionId)
+    return (await this.dependencies.sessions.list()).find((candidate) => candidate.id === sessionId)
+  }
+
+  async findSession(sessionId: string, projectId?: string): Promise<PersistedChatSession> {
+    const session = await this.readSession(sessionId, projectId)
     if (!session) throw new TaskRunnerError('session_not_found', `Session not found: ${sessionId}`)
+    if (projectId !== undefined && session.projectId !== projectId) {
+      throw new TaskRunnerError(
+        'session_project_mismatch',
+        'Session does not belong to this Project.'
+      )
+    }
     return session
   }
 }

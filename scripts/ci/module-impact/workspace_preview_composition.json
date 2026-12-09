@@ -1,4 +1,5 @@
 {
+  "fullTestReason": "SessionArtifactsPreview.tsx joins the preview-composition owners while its reviewed boundary addition travels with this pull request; trusted CI Integrity reads the pre-merge policy, so selection is reclassified to full tests until the policy is on main.",
   "ownerPaths": [
     "src/renderer/src/pages/workspace/FilePreviewDialog.escape.test.tsx",
     "src/renderer/src/pages/workspace/FilePreviewDialog.focus.test.tsx",
@@ -12,6 +13,8 @@
     "src/renderer/src/pages/workspace/PreviewFileSurface.tsx",
     "src/renderer/src/pages/workspace/PreviewPanel.test.tsx",
     "src/renderer/src/pages/workspace/PreviewPanel.tsx",
+    "src/renderer/src/pages/workspace/SessionArtifactsPreview.test.tsx",
+    "src/renderer/src/pages/workspace/SessionArtifactsPreview.tsx",
     "src/renderer/src/pages/workspace/previews/PreviewToolContent.multi-plan-progress.test.tsx",
     "src/renderer/src/pages/workspace/previews/PreviewToolContent.plan-progress-refresh.test.tsx",
     "src/renderer/src/pages/workspace/previews/PreviewToolContent.plan.test.tsx",
@@ -24,6 +27,7 @@
     "src/renderer/src/pages/workspace/MobilePreviewSheet.tsx",
     "src/renderer/src/pages/workspace/PreviewFileSurface.tsx",
     "src/renderer/src/pages/workspace/PreviewPanel.tsx",
+    "src/renderer/src/pages/workspace/SessionArtifactsPreview.tsx",
     "src/renderer/src/pages/workspace/previews/PreviewToolContent.tsx"
   ],
   "testFiles": {
@@ -36,6 +40,7 @@
       "src/renderer/src/pages/workspace/PreviewFileSurface.freshness.test.tsx",
       "src/renderer/src/pages/workspace/PreviewFileSurface.test.tsx",
       "src/renderer/src/pages/workspace/PreviewPanel.test.tsx",
+      "src/renderer/src/pages/workspace/SessionArtifactsPreview.test.tsx",
       "src/renderer/src/pages/workspace/previews/PreviewToolContent.multi-plan-progress.test.tsx",
       "src/renderer/src/pages/workspace/previews/PreviewToolContent.plan-progress-refresh.test.tsx",
       "src/renderer/src/pages/workspace/previews/PreviewToolContent.plan.test.tsx",

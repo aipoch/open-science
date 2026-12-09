@@ -394,17 +394,18 @@ class BackgroundResultDeliveryRepository {
   async prepareContinuation(
     ids: readonly string[],
     claimToken: string,
-    continuationMessageId: string
+    continuationMessageId: string,
+    previousContinuationMessageId?: string
   ): Promise<number> {
     const client = await this.getClient()
+    const owned = { id: { in: [...ids] }, state: 'claimed', claimToken }
+    if (previousContinuationMessageId === continuationMessageId)
+      return client.backgroundResultDelivery.count({
+        where: { ...owned, continuationMessageId }
+      })
     return (
       await client.backgroundResultDelivery.updateMany({
-        where: {
-          id: { in: [...ids] },
-          state: 'claimed',
-          claimToken,
-          OR: [{ continuationMessageId: null }, { continuationMessageId }]
-        },
+        where: { ...owned, continuationMessageId: previousContinuationMessageId ?? null },
         data: { continuationMessageId }
       })
     ).count

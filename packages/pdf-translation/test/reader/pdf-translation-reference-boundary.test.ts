@@ -23,22 +23,26 @@ import {
 } from 'pdf-lib'
 import { getDocument, OPS } from 'pdfjs-dist/legacy/build/pdf.mjs'
 import type { PDFDocumentProxy, PDFPageProxy } from 'pdfjs-dist'
-import * as terminalBoundary from '../../src/reader/appendix-overview-boundary.js'
+import * as terminalBoundary from '../../src/reader/references/appendix-overview-boundary.js'
 import {
   nativeTerminalPlotCaptionInk,
   nativeTerminalPlotScope,
   carryNativeTerminalPlotScope
-} from '../../src/reader/native-source-geometry.js'
-import { extractPdfTranslationSource } from '../../src/reader/extraction.js'
-import { groupPdfTranslationPages, type PdfLayoutPage } from '../../src/reader/layout.js'
-import { applyPdfContentFirstPolicy } from '../../src/reader/content-policy.js'
-import { createPdfTranslationSource, type PdfTranslationSource } from '../../src/reader/source.js'
+} from '../../src/reader/native/source-geometry.js'
+import { extractPdfTranslationSource } from '../../src/reader/extraction/extraction.js'
+import { groupPdfTranslationPages } from '../../src/reader/layout/layout.js'
+import { type PdfLayoutPage } from '../../src/reader/layout/types.js'
+import { applyPdfContentFirstPolicy } from '../../src/reader/extraction/content-policy.js'
+import {
+  createPdfTranslationSource,
+  type PdfTranslationSource
+} from '../../src/reader/extraction/source.js'
 import {
   getPdfTranslationLayoutSnapshot,
   rememberPdfTranslationExtraction,
   restorePdfTranslationExtraction
-} from '../../src/reader/snapshot.js'
-import { pdfTranslationLayoutSnapshotSchema } from '../../src/snapshot.js'
+} from '../../src/reader/extraction/snapshot.js'
+import { pdfTranslationLayoutSnapshotSchema } from '../../src/contracts/snapshot.js'
 
 const fontkit = createRequire(import.meta.url)('fontkit') as Parameters<
   PDFDocument['registerFontkit']
@@ -299,14 +303,14 @@ describe('native reference boundary through content-first preparation', () => {
   )
 })
 
-import { restoreNativeOrdinaryAppendixProse } from '../../src/reader/wrapped-section-prose.js'
+import { restoreNativeOrdinaryAppendixProse } from '../../src/reader/layout/wrapped-section-prose.js'
 import {
   rememberNativeCaptionEligibility,
   hasNativeCaptionEligibility,
   hasNativeOrdinaryProseEligibility,
   carryNativeCaptionEligibility
-} from '../../src/reader/caption-eligibility.js'
-import { pdfReflowContentKinds } from '../../src/reader/reflow-content.js'
+} from '../../src/reader/captions/eligibility.js'
+import { pdfReflowContentKinds } from '../../src/reader/extraction/reflow-content.js'
 
 // These generated pages exercise the native publisher, not a serialized role flag.
 const nativeProseFixture = () => {
@@ -1058,7 +1062,7 @@ describe('native wrapped algorithm continuation', () => {
   )
 })
 
-import { applyCachedPdfFigureSources } from '../../src/reader/figure-source.js'
+import { applyCachedPdfFigureSources } from '../../src/reader/structure/figure-source.js'
 import type { PdfStructureResult } from '@aipoch/pdf-structure/result'
 
 describe('complete terminal figure pages after a bibliography', () => {

@@ -2,7 +2,7 @@ import { Check, Loader2, Search } from 'lucide-react'
 import { useEffect, useId, useRef, useState } from 'react'
 import { useTranslation } from 'react-i18next'
 
-import { Popover, PopoverContent, PopoverTrigger } from '@/components/ui/popover'
+import { Popover, PopoverPanel, PopoverTrigger } from '@/components/ui/popover'
 import { cn } from '@/lib/utils'
 import { useSpecialistStore } from '@/stores/specialist-store'
 import type { SpecialistListItem } from '../../../../shared/specialist'
@@ -142,12 +142,14 @@ const ComposerSpecialistPicker = ({
           {loadingLabel}
         </span>
       ) : null}
-      <PopoverContent
+      <PopoverPanel
+        aria-label={t('Choose Specialist')}
         side="top"
         align="start"
         sideOffset={8}
         collisionPadding={8}
-        className="w-[min(16rem,calc(100vw-1rem))] rounded-xl border border-border-200 bg-bg-000 p-1.5 text-text-000 shadow-menu"
+        className="w-[min(16rem,calc(100vw-1rem))]"
+        bodyClassName="p-1.5"
         onEscapeKeyDown={(event) => {
           if (event.isComposing || composingRef.current || event.keyCode === 229)
             event.preventDefault()
@@ -272,7 +274,7 @@ const ComposerSpecialistPicker = ({
             </div>
           )}
         </div>
-      </PopoverContent>
+      </PopoverPanel>
     </Popover>
   )
 }

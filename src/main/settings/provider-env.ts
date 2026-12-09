@@ -1,9 +1,11 @@
+import type { ProviderRequestPolicy } from '@aipoch/providers/transport'
 import type { CodeBuddyAuthMode, CodeBuddySite } from '../../shared/codebuddy-subscription'
 import { homedir } from 'node:os'
 import { join } from 'node:path'
 
 import {
   getOfficialVendor,
+  type CloudflareGateway,
   type ModelProtocol,
   type OfficialVendorId,
   type CustomReasoningEffortTransport
@@ -33,10 +35,12 @@ export type ResolvedProvider = {
   // Retained for official providers even though they use the custom credential path at runtime.
   // Transport adapters need this stable identity because `none` has vendor-specific wire semantics.
   vendorId?: OfficialVendorId
+  requestPolicy?: ProviderRequestPolicy
+  cloudflareMode?: CloudflareGateway['mode']
   // Anthropic /v1/messages base (also the sole base for a custom provider). Claude always uses this.
   baseUrl?: string
-  // Exact Lab deployment address; host-owned credential resolution must match this address.
-  labServerUrl?: string
+  // Exact Team deployment address; host-owned credential resolution must match this address.
+  teamServerUrl?: string
   // Distinct OpenAI /v1/chat/completions base for a dual-endpoint vendor (e.g. DeepSeek). Used only
   // when the chosen endpoint is chat-completions; falls back to baseUrl when absent.
   chatCompletionsBaseUrl?: string
@@ -45,7 +49,7 @@ export type ResolvedProvider = {
   responsesBaseUrl?: string
   model?: string
   modelAllowsAnonymousAccess?: boolean
-  // False only when the selected Lab model explicitly does not support streaming. Absent means the
+  // False only when the selected Team model explicitly does not support streaming. Absent means the
   // provider's model is assumed streaming-capable.
   streaming?: boolean
   // Model token limits. Context is the shared request/response budget; input/output are independent
@@ -62,6 +66,8 @@ export type ResolvedProvider = {
   supportsImageInput?: boolean
   // Explicit only for user-defined gateways; official providers use vendorId for transport mapping.
   reasoningEffortTransport?: CustomReasoningEffortTransport
+  /** Main-owned runtime capability granted by the shared Agent & Notebook network rule. */
+  allowInsecureHttp?: boolean
 }
 
 // A context window is not a model's output limit; leave unlisted models to their runtime.

@@ -14,7 +14,8 @@
     "src/shared/literature-overview.ts",
     "src/shared/literature-overview-batch.ts",
     "src/shared/literature-synthesis.ts",
-    "src/shared/literature-synthesis.test.ts"
+    "src/shared/literature-synthesis.test.ts",
+    "src/shared/literature-source-search.ts"
   ],
   "interfacePaths": [
     "src/shared/literature.ts",
@@ -26,7 +27,8 @@
     "src/shared/literature-link.ts",
     "src/shared/literature-overview.ts",
     "src/shared/literature-overview-batch.ts",
-    "src/shared/literature-synthesis.ts"
+    "src/shared/literature-synthesis.ts",
+    "src/shared/literature-source-search.ts"
   ],
   "consumerModules": [
     "host_command_runtime",

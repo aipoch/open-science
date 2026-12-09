@@ -133,6 +133,7 @@ beforeEach(() => {
 afterEach(() => {
   act(() => root.unmount())
   container.remove()
+  vi.useRealTimers()
   vi.restoreAllMocks()
 })
 
@@ -1009,74 +1010,89 @@ describe('Specialist Marketplace settings', () => {
     })
   })
 
-  it('shows streamed package download progress while preparing an install', async () => {
-    const prepared =
-      deferred<Awaited<ReturnType<typeof window.api.specialist.prepareMarketplaceInstall>>>()
-    let reportProgress:
-      Parameters<typeof window.api.specialist.onMarketplaceDownloadProgress>[0] | undefined
-    window.api.specialist.getMarketplaceRelease = vi.fn().mockResolvedValue(release)
-    window.api.specialist.onMarketplaceDownloadProgress = vi.fn((listener) => {
-      reportProgress = listener
-      return vi.fn()
-    })
-    window.api.specialist.prepareMarketplaceInstall = vi.fn().mockReturnValue(prepared.promise)
-    window.api.specialist.installMarketplace = vi.fn().mockResolvedValue({
-      status: 'installed',
-      specialist: { id: 'example-specialist' },
-      provenanceLinked: true
-    })
-
-    await act(async () => {
-      root.render(
-        <SpecialistMarketplace
-          view={{
-            kind: 'marketplace-release',
-            sourceId: 'github-example',
-            id: 'example-specialist',
-            version: '2.0.0'
-          }}
-          onNavigate={vi.fn()}
-        />
-      )
-    })
-    await act(async () => {
-      fireEvent.click(
-        Array.from(container.querySelectorAll('button')).find((button) =>
-          button.textContent?.includes('Install Specialist')
-        )!
-      )
-      await Promise.resolve()
-    })
-
-    const progress = container.querySelector('[role="progressbar"]')
-    expect(progress?.getAttribute('data-indeterminate')).toBe('true')
-
-    await act(async () => {
-      reportProgress?.({
+  it.each(['desktop', 'web'])(
+    'shows package download progress on %s only while preparing an install',
+    async (surface) => {
+      vi.useFakeTimers()
+      const prepared =
+        deferred<Awaited<ReturnType<typeof window.api.specialist.prepareMarketplaceInstall>>>()
+      let reportProgress:
+        Parameters<typeof window.api.specialist.onMarketplaceDownloadProgress>[0] | undefined
+      window.api.specialist.getMarketplaceRelease = vi.fn().mockResolvedValue(release)
+      const sample = {
         sourceId: 'github-example',
         specialistId: 'example-specialist',
         version: '2.0.0',
         transferred: 50,
         total: 100,
         percent: 50
+      }
+      const query = vi.fn().mockResolvedValue(sample)
+      if (surface === 'desktop') {
+        window.api.specialist.onMarketplaceDownloadProgress = vi.fn((listener) => {
+          reportProgress = listener
+          return vi.fn()
+        })
+      } else {
+        window.api.specialist.getMarketplaceDownloadProgress = query
+      }
+      window.api.specialist.prepareMarketplaceInstall = vi.fn().mockReturnValue(prepared.promise)
+      window.api.specialist.installMarketplace = vi.fn().mockResolvedValue({
+        status: 'installed',
+        specialist: { id: 'example-specialist' },
+        provenanceLinked: true
       })
-    })
-    expect(progress?.getAttribute('aria-valuenow')).toBe('50')
-    expect(container.textContent).toContain('50 B / 100 B / 50%')
 
-    await act(async () => {
-      prepared.resolve({
-        release,
-        package: { candidateToken: 'candidate', diagnostics: [], installable: true }
+      await act(async () => {
+        root.render(
+          <SpecialistMarketplace
+            view={{
+              kind: 'marketplace-release',
+              sourceId: 'github-example',
+              id: 'example-specialist',
+              version: '2.0.0'
+            }}
+            onNavigate={vi.fn()}
+          />
+        )
       })
-      await prepared.promise
-    })
-    expect(container.querySelector('[role="progressbar"]')).toBeNull()
-    expect(window.api.specialist.installMarketplace).toHaveBeenCalledWith({
-      candidateToken: 'candidate',
-      skillConflictResolutions: []
-    })
-  })
+      await act(async () => {
+        fireEvent.click(
+          Array.from(container.querySelectorAll('button')).find((button) =>
+            button.textContent?.includes('Install Specialist')
+          )!
+        )
+        await Promise.resolve()
+      })
+
+      const progress = container.querySelector('[role="progressbar"]')
+      expect(progress?.getAttribute('data-indeterminate')).toBe('true')
+
+      await act(async () => {
+        if (surface === 'desktop') reportProgress?.(sample)
+        else await vi.advanceTimersByTimeAsync(500)
+      })
+      expect(progress?.getAttribute('aria-valuenow')).toBe('50')
+      expect(container.textContent).toContain('50 B / 100 B / 50%')
+
+      await act(async () => {
+        prepared.resolve({
+          release,
+          package: { candidateToken: 'candidate', diagnostics: [], installable: true }
+        })
+        await prepared.promise
+      })
+      await act(async () => {
+        await vi.advanceTimersByTimeAsync(1000)
+      })
+      expect(query).toHaveBeenCalledTimes(surface === 'web' ? 1 : 0)
+      expect(container.querySelector('[role="progressbar"]')).toBeNull()
+      expect(window.api.specialist.installMarketplace).toHaveBeenCalledWith({
+        candidateToken: 'candidate',
+        skillConflictResolutions: []
+      })
+    }
+  )
 
   it('shows the specific package validation reason and blocks installation', async () => {
     window.api.specialist.getMarketplaceRelease = vi.fn().mockResolvedValue(release)

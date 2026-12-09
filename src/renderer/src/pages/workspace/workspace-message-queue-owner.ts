@@ -1,4 +1,5 @@
 import type { WorkspaceAgentRuntime } from '@/lib/acp/useWorkspaceAgentRuntime'
+import type { AcpPromptRequest } from '../../../../shared/acp'
 import type { PermissionProfileId } from '../../../../shared/permission-profiles'
 import type { MessageAttribution } from '../../../../shared/session-message-contract'
 import type { SessionAgentConfiguration } from '../../../../shared/settings'
@@ -16,6 +17,7 @@ type MessageQueueAdmission = {
   session: ChatSession
   snapshot: ComposerSendSnapshot
   text: string
+  notebookSubmission?: AcpPromptRequest['notebookSubmission']
   forcedSkillIds: string[]
   permissionProfile: PermissionProfileId
   agentConfiguration: SessionAgentConfiguration
@@ -41,7 +43,6 @@ type WorkspaceMessageQueueControllerOptions = {
   promptInFlightSessionIds: string[]
   sendPreparationInFlightSessionIds: string[]
   saveAsSkillInFlightSessionIds: string[]
-  isSideChatOpen: (sessionId: string) => boolean
   composer: {
     setError: (error: string | null) => void
     restoreQueuedDraft: (snapshot: ComposerSendSnapshot) => boolean
@@ -115,7 +116,6 @@ type WorkspaceMessageQueueRuntimeOptions = Pick<
   | 'isBarrierInFlight'
   | 'isSpecialistReady'
   | 'isPersistenceBlocked'
-  | 'isSideChatOpen'
   | 'hasPendingPermissionRequest'
   | 'isProjectActive'
   | 'abortFixLoop'
@@ -232,7 +232,8 @@ class WorkspaceMessageQueueOwner {
     itemId: string,
     update: Partial<
       Pick<MessageQueueItem, 'phase' | 'error' | 'deferredUntilIdle' | 'messageAppended'>
-    >
+    >,
+    announcement?: string
   ): void => {
     const items = this.itemsFor(sessionId)
     const index = items.findIndex((item) => item.id === itemId)
@@ -240,7 +241,7 @@ class WorkspaceMessageQueueOwner {
     const next = [...items]
     next[index] = { ...next[index], ...update }
     this.queues.set(sessionId, next)
-    this.emit()
+    this.emit(announcement)
   }
 
   discardSession = (

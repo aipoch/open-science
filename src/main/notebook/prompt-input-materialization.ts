@@ -13,13 +13,15 @@ import {
   sep
 } from 'node:path'
 
-import type { NotebookPromptInput, NotebookRunInputFile } from '../../shared/notebook'
+import {
+  MAX_NOTEBOOK_INPUT_FILENAME_BYTES,
+  NOTEBOOK_INPUTS_DIR,
+  type NotebookPromptInput,
+  type NotebookRunInputFile
+} from '../../shared/notebook'
 import { toSafeUploadFilename } from '../uploads/storage-helpers'
 import { publishNoReplace } from '../uploads/atomic-no-replace-publisher'
 import { getNotebookDataRoot, getNotebookSessionRoot } from './repository'
-
-const INPUTS_DIR = 'inputs'
-const MAX_FILENAME_BYTES = 255
 
 const sha256File = async (path: string): Promise<string> => {
   const hash = createHash('sha256')
@@ -39,17 +41,73 @@ const isMissingFileError = (error: unknown): boolean =>
   'code' in error &&
   (error as NodeJS.ErrnoException).code === 'ENOENT'
 
-const inputFilename = (filename: string, checksum: string, fullChecksum = false): string => {
+const takeUtf8Bytes = (text: string, limit: number): string => {
+  let result = ''
+  let bytes = 0
+  for (const character of text) {
+    const size = Buffer.byteLength(character)
+    if (bytes + size > limit) break
+    result += character
+    bytes += size
+  }
+  return result
+}
+
+const inputFilename = (
+  filename: string,
+  checksum: string,
+  fullChecksum = false,
+  versionId?: string
+): string => {
   const safeName = toSafeUploadFilename(filename)
   const extension = extname(safeName)
   const stem = basename(safeName, extension)
+  if (versionId) {
+    const digest = createHash('sha256')
+      .update(versionId)
+      .update('\0')
+      .update(checksum)
+      .digest('hex')
+    const suffix = `-${fullChecksum ? digest : digest.slice(0, 24)}`
+    const boundedExtension = takeUtf8Bytes(extension, 32)
+    const boundedStem = takeUtf8Bytes(
+      stem,
+      MAX_NOTEBOOK_INPUT_FILENAME_BYTES - Buffer.byteLength(boundedExtension) - suffix.length
+    )
+    return `${boundedStem}${suffix}${boundedExtension}`
+  }
   const suffix = `-${checksum.slice(0, fullChecksum ? checksum.length : 12)}`
-  const maxStemBytes = MAX_FILENAME_BYTES - Buffer.byteLength(extension) - suffix.length
+  const maxStemBytes =
+    MAX_NOTEBOOK_INPUT_FILENAME_BYTES - Buffer.byteLength(extension) - suffix.length
   return `${stem.slice(0, maxStemBytes)}${suffix}${extension}`
 }
 
-const notebookPromptInputPath = (filename: string, checksum: string): string =>
-  posix.join(INPUTS_DIR, inputFilename(filename, checksum))
+const notebookPromptInputPath = (
+  filename: string,
+  checksum: string,
+  fullChecksum = false
+): string => posix.join(NOTEBOOK_INPUTS_DIR, inputFilename(filename, checksum, fullChecksum))
+
+const notebookPromptInputPaths = (
+  input: Pick<NotebookRunInputFile, 'filename' | 'checksum' | 'sourceKind' | 'inputFileVersionId'>
+): string[] => {
+  const paths = [notebookPromptInputPath(input.filename, input.checksum)]
+  if (input.sourceKind === 'upload-version') {
+    paths.push(
+      posix.join(
+        NOTEBOOK_INPUTS_DIR,
+        inputFilename(input.filename, input.checksum, false, input.inputFileVersionId)
+      )
+    )
+    paths.push(
+      posix.join(
+        NOTEBOOK_INPUTS_DIR,
+        inputFilename(input.filename, input.checksum, true, input.inputFileVersionId)
+      )
+    )
+  }
+  return paths
+}
 
 const resolveTrustedDirectory = async (
   storageRoot: string,
@@ -110,7 +168,7 @@ const ensureInputDirectory = async (
 ): Promise<string> => {
   const inputRoot = await resolveTrustedDirectory(
     storageRoot,
-    join(getNotebookDataRoot(storageRoot, projectId, appSessionId), INPUTS_DIR),
+    join(getNotebookDataRoot(storageRoot, projectId, appSessionId), NOTEBOOK_INPUTS_DIR),
     true
   )
   if (!inputRoot) throw new Error('Notebook input path is not trusted Notebook storage.')
@@ -123,7 +181,7 @@ const deleteNotebookPromptInputDirectory = async (
 ): Promise<void> => {
   const inputRoot = await resolveTrustedDirectory(
     storageRoot,
-    join(sessionRoot, 'data', INPUTS_DIR),
+    join(sessionRoot, 'data', NOTEBOOK_INPUTS_DIR),
     false
   )
   if (inputRoot) await rm(inputRoot, { recursive: true, force: true })
@@ -166,21 +224,48 @@ const matchesInput = async (path: string, input: NotebookRunInputFile): Promise<
   )
 }
 
-const materializeNotebookPromptInput = async (request: {
+type MaterializeNotebookPromptInputRequest = {
   storageRoot: string
   projectId: string
   appSessionId: string
   input: NotebookRunInputFile
+  versionDistinctUploadPaths?: boolean
   copyContent: (destination: string) => Promise<void>
-}): Promise<NotebookPromptInput> => {
+}
+
+// `created` is true only when this call published the working copy. A reused file may belong to
+// another turn, so only a creating caller may later discard it.
+type MaterializedNotebookPromptInput = {
+  promptInput: NotebookPromptInput
+  created: boolean
+  inputsRoot: string
+}
+
+const materializeNotebookPromptInputFile = async (
+  request: MaterializeNotebookPromptInputRequest
+): Promise<MaterializedNotebookPromptInput> => {
   const inputsRoot = await ensureInputDirectory(
     request.storageRoot,
     request.projectId,
     request.appSessionId
   )
+  const materialized = (candidate: string, created: boolean): MaterializedNotebookPromptInput => ({
+    promptInput: {
+      sourceKind: request.input.sourceKind,
+      inputFileVersionId: request.input.inputFileVersionId,
+      filename: request.input.filename,
+      notebookPath: posix.join(NOTEBOOK_INPUTS_DIR, candidate)
+    },
+    created,
+    inputsRoot
+  })
+  const versionId =
+    request.versionDistinctUploadPaths && request.input.sourceKind === 'upload-version'
+      ? request.input.inputFileVersionId
+      : undefined
   const candidates = [
-    inputFilename(request.input.filename, request.input.checksum),
-    inputFilename(request.input.filename, request.input.checksum, true)
+    inputFilename(request.input.filename, request.input.checksum, false, versionId),
+    inputFilename(request.input.filename, request.input.checksum, true, versionId)
   ]
 
   for (const candidate of candidates) {
@@ -200,12 +285,7 @@ const materializeNotebookPromptInput = async (request: {
       })
     ) {
       await chmod(destination, 0o444)
-      return {
-        sourceKind: request.input.sourceKind,
-        inputFileVersionId: request.input.inputFileVersionId,
-        filename: request.input.filename,
-        notebookPath: posix.join(INPUTS_DIR, candidate)
-      }
+      return materialized(candidate, false)
     }
     const temporaryName = `.input-${randomUUID()}`
     const temporaryPath = join(inputsRoot, temporaryName)
@@ -225,22 +305,12 @@ const materializeNotebookPromptInput = async (request: {
         throw new Error('Notebook input path changed outside trusted Notebook storage.')
       }
       publishNoReplace(await realpath(request.storageRoot), inputsRoot, temporaryName, candidate)
-      return {
-        sourceKind: request.input.sourceKind,
-        inputFileVersionId: request.input.inputFileVersionId,
-        filename: request.input.filename,
-        notebookPath: posix.join(INPUTS_DIR, candidate)
-      }
+      return materialized(candidate, true)
     } catch (error) {
       if (!isFileExistsError(error)) throw error
       if (await matchesInput(destination, request.input)) {
         await chmod(destination, 0o444)
-        return {
-          sourceKind: request.input.sourceKind,
-          inputFileVersionId: request.input.inputFileVersionId,
-          filename: request.input.filename,
-          notebookPath: posix.join(INPUTS_DIR, candidate)
-        }
+        return materialized(candidate, false)
       }
     } finally {
       await rm(temporaryPath, { force: true })
@@ -250,9 +320,56 @@ const materializeNotebookPromptInput = async (request: {
   throw new Error(`Notebook input path conflicts with another file: ${request.input.filename}`)
 }
 
+const materializeNotebookPromptInput = async (
+  request: MaterializeNotebookPromptInputRequest
+): Promise<NotebookPromptInput> => (await materializeNotebookPromptInputFile(request)).promptInput
+
+const PROMPT_INPUT_NAME = /^[^/\\]+$/
+
+// Removes a working copy published by a discarded preparation. It re-resolves the trusted inputs
+// directory and deletes only the exact expected file whose bytes still match the immutable Version.
+// Returns false and leaves the file in place when any identity check fails.
+const removeNotebookPromptInput = async (request: {
+  storageRoot: string
+  projectId: string
+  appSessionId: string
+  notebookPath: string
+  expectedInputsRoot: string
+  input: Pick<NotebookRunInputFile, 'sizeBytes' | 'checksum'>
+}): Promise<boolean> => {
+  const name = request.notebookPath.startsWith(`${NOTEBOOK_INPUTS_DIR}/`)
+    ? request.notebookPath.slice(NOTEBOOK_INPUTS_DIR.length + 1)
+    : undefined
+  if (!name || name === '.' || name === '..' || !PROMPT_INPUT_NAME.test(name)) return false
+  const inputsRoot = await resolveTrustedDirectory(
+    request.storageRoot,
+    join(
+      getNotebookDataRoot(request.storageRoot, request.projectId, request.appSessionId),
+      NOTEBOOK_INPUTS_DIR
+    ),
+    false
+  )
+  if (!inputsRoot || inputsRoot !== request.expectedInputsRoot) return false
+  const path = join(inputsRoot, name)
+  if (dirname(path) !== inputsRoot) return false
+  const state = await lstat(path).catch((error) => {
+    if (isMissingFileError(error)) return undefined
+    throw error
+  })
+  if (!state || !state.isFile() || state.isSymbolicLink()) return false
+  if (state.size !== request.input.sizeBytes) return false
+  if ((await sha256File(path)) !== request.input.checksum) return false
+  await rm(path, { force: true })
+  return true
+}
+
 export {
   deleteNotebookProjectPromptInputs,
   deleteNotebookSessionPromptInputs,
   materializeNotebookPromptInput,
-  notebookPromptInputPath
+  materializeNotebookPromptInputFile,
+  notebookPromptInputPath,
+  notebookPromptInputPaths,
+  removeNotebookPromptInput
 }
+export type { MaterializedNotebookPromptInput }

@@ -4752,6 +4752,42 @@ describe('normalizeSessionFile with activities', () => {
     ).toEqual({ kind: 'before-message', messageId: 'prompt-1' })
   })
 
+  it('preserves the need to confirm an unbound legacy Codex replay after saving', () => {
+    const options = { requireLegacyCodexReplayApproval: true }
+    const legacy: PersistedChatSession = {
+      id: 'legacy-codex-replay',
+      projectId: 'project-a',
+      title: 'Legacy replay',
+      cwd: '/workspace',
+      status: 'idle',
+      messages: [],
+      createdAt: 1,
+      updatedAt: 2,
+      agentFrameworkId: 'codex',
+      providerSessionId: 'legacy-provider-session',
+      pendingHistoryReplay: { kind: 'all' }
+    }
+    const restored = normalizeSessionFile({ version: 2, session: legacy }, options)
+    expect(restored?.codexHistoryReplayDestination).toBeNull()
+    expect(normalizeSessionFile(createSessionFile(restored!), options)).toMatchObject({
+      codexHistoryReplayDestination: null,
+      pendingHistoryReplay: { kind: 'all' }
+    })
+    expect(
+      normalizeSessionFile(createSessionFile(legacy), options)?.codexHistoryReplayDestination
+    ).toBeUndefined()
+    const destination = 'a'.repeat(64)
+    expect(
+      normalizeSessionFile(
+        {
+          version: 2,
+          session: { ...legacy, codexHistoryReplayDestination: destination }
+        },
+        options
+      )?.codexHistoryReplayDestination
+    ).toBe(destination)
+  })
+
   it('loads sessions that predate persisted activities', () => {
     const session = normalizeSessionFile({
       id: 'session-1',

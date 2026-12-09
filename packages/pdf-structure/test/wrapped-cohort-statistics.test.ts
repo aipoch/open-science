@@ -2,11 +2,9 @@ import { resolve } from './paths'
 import { pathToFileURL } from 'node:url'
 import { expect, it } from 'vitest'
 import { readPdfFixture } from './read-fixture'
-const { refineTable } = await import(
-  pathToFileURL(resolve('resources/literature-pdf-table-refine.mjs')).href
-)
+const { refineTable } = await import(pathToFileURL(resolve('resources/table/refine.mjs')).href)
 const { recoverWrappedCohortStatistics } = await import(
-  pathToFileURL(resolve('resources/literature-pdf-sectional-records.mjs')).href
+  pathToFileURL(resolve('resources/table/grids/sectional-records.mjs')).href
 )
 const fixture = (kind: 'sd' | 'ci'): ReturnType<typeof readPdfFixture> =>
   readPdfFixture(resolve(`test/fixtures/source-grids/wrapped-cohort-${kind}-records.jsonl`))

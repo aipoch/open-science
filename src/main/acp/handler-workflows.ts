@@ -1,3 +1,12 @@
+import { currentSendAttempt, traceMainSendWait, withSendAttempt } from '../send-attempt-diagnostics'
+import type { AdmittedSessionResume } from './runtime-coordinator'
+import { ApplicationCommandError } from '../../shared/application-command-contract'
+import {
+  shouldPersistSessionAgentConfiguration,
+  type SessionAgentTargetResolver
+} from './session-agent-target'
+import { CodexSessionProviderMismatchError } from './session-resume-policy'
+import { parseCodexSessionProviderMismatchParameters } from '../../shared/application-command-contract'
 import { createHmac, randomBytes, randomUUID } from 'node:crypto'
 import { isDeepStrictEqual } from 'node:util'
 
@@ -7,6 +16,7 @@ import type {
   AcpCreateSessionRequest,
   AcpCreateSessionResponse,
   AcpPromptRequest,
+  AcpResetSessionContextRequest,
   AcpResumeSessionRequest,
   AcpRuntimeState,
   AcpSaveAsSkillRequest
@@ -42,17 +52,27 @@ const SAFE_RESUME_ERROR_KINDS = new Set([
   'conversation_restore_failed'
 ])
 const SAFE_RESUME_SERVICES = new Set(['session', 'provider', 'mcp', 'transport'])
+
+type ValidateAdmission = (resume: AdmittedSessionResume) => Promise<void>
+
 type AcpHandlerWorkflowRuntime = {
   getState(): AcpRuntimeState
   hasLiveSession(projectId: string, sessionId: string): boolean
   captureSessionBackend(sessionId: string): AcpBackendGenerationView | undefined
   resumeSession(request: AcpResumeSessionRequest): Promise<AcpCreateSessionResponse>
-  startPrompt(request: AcpPromptRequest): Promise<void>
+  resetSessionContext(
+    request: AcpResumeSessionRequest,
+    persistAttachment?: (
+      attached: AcpCreateSessionResponse,
+      destination: string | undefined
+    ) => Promise<void>
+  ): Promise<AcpCreateSessionResponse>
+  startPrompt(request: AcpPromptRequest, recoverDetached?: ValidateAdmission): Promise<void>
   getLatestUserPrompt(sessionId: string, promptMessageId: string): AcpPromptRequest | undefined
   startContinuation(request: AcpPromptRequest): Promise<void>
   startContinuationWhenDispatchAdmitted(
     request: AcpPromptRequest,
-    validate: () => Promise<void>,
+    validate: ValidateAdmission,
     delegatedMessageId?: string,
     onAdmissionQueued?: () => void,
     admitDispatch?: (operation: () => Promise<void>) => Promise<void>
@@ -76,6 +96,7 @@ type SessionArchiveAvailability = {
 type AcpHandlerWorkflows = {
   createSession(request: AcpCreateSessionRequest): Promise<AcpCreateSessionResponse>
   resumeSession(request: AcpResumeSessionRequest): Promise<AcpCreateSessionResponse>
+  resetSessionContext(request: AcpResetSessionContextRequest): Promise<AcpCreateSessionResponse>
   continueInterruptedTurn(request: AcpContinueInterruptedTurnRequest): Promise<AcpRuntimeState>
   saveAsSkill(request: AcpSaveAsSkillRequest): Promise<AcpRuntimeState>
   sendPrompt(request: AcpPromptRequest): Promise<AcpRuntimeState>
@@ -87,8 +108,88 @@ type InterruptedTurnSessionSource = {
   completeRuntimeAttachment?(
     projectId: string,
     sessionId: string,
-    attached: AcpCreateSessionResponse
+    attached: AcpCreateSessionResponse,
+    confirmedHistoryReplay?: { destination: string | undefined }
   ): Promise<void>
+}
+
+type PromptRecoverySource = InterruptedTurnSessionSource & {
+  sessionProjectId(sessionId: string): Promise<string | undefined>
+  resolveSessionAgentTarget: SessionAgentTargetResolver
+}
+
+const retryPreparedPrompt = (): ApplicationCommandError =>
+  new ApplicationCommandError(
+    'session-revision-conflict',
+    'The Session changed before sending. Retry to prepare the turn again.'
+  )
+
+const recoverDetachedPrompt = async (
+  source: PromptRecoverySource,
+  request: AcpPromptRequest,
+  resume: AdmittedSessionResume,
+  projectId: string | undefined,
+  interrupted = false
+): Promise<void> => {
+  const session = projectId && (await source.loadSession(projectId, request.sessionId))
+  if (
+    !session ||
+    session.id !== request.sessionId ||
+    session.projectId !== projectId ||
+    !session.agentConfiguration ||
+    !session.agentFrameworkId ||
+    !session.agentBackendId ||
+    !session.providerSessionId ||
+    session.specialistBindingPending
+  )
+    throw retryPreparedPrompt()
+  if (!interrupted) {
+    const provenance = request.provenanceContext
+    const graph = session.conversationGraph
+    if (!graph || !provenance?.promptMessageId) throw retryPreparedPrompt()
+    const context = getActiveConversationContext(graph, provenance.promptMessageId)
+    if (
+      session.promptPreparation?.promptMessageId !== provenance.promptMessageId ||
+      context.agentFrameId !== provenance.agentFrameId ||
+      context.messageBranchId !== provenance.messageBranchId ||
+      context.runtimeSegmentId !== provenance.runtimeSegmentId ||
+      (session.pendingHistoryReplay && !request.contextReset)
+    )
+      throw retryPreparedPrompt()
+  }
+  const agentTarget = await source.resolveSessionAgentTarget(session)
+  if (
+    !agentTarget ||
+    agentTarget.frameworkId !== session.agentFrameworkId ||
+    shouldPersistSessionAgentConfiguration(session.agentConfiguration, agentTarget)
+  )
+    throw retryPreparedPrompt()
+  await resume(
+    {
+      sessionId: session.id,
+      projectId: session.projectId,
+      cwd: session.cwd,
+      previousFrameworkId: session.agentFrameworkId,
+      previousBackendId: session.agentBackendId,
+      providerSessionId: session.providerSessionId,
+      providerContinuityToken: session.providerContinuityToken,
+      specialistId: session.specialistId,
+      permissionProfile: session.permissionProfile,
+      memoryEnabled: session.memoryEnabled !== false,
+      agentTarget
+    },
+    (response) => {
+      if (
+        response.contextReset ||
+        response.sessionId !== session.id ||
+        response.frameworkId !== session.agentFrameworkId ||
+        response.backendId !== session.agentBackendId ||
+        response.providerSessionId !== session.providerSessionId ||
+        response.providerContinuityToken !== session.providerContinuityToken
+      )
+        throw retryPreparedPrompt()
+    }
+  )
 }
 
 type SaveAsSkillAdmission = (sessionId: string) => void | Promise<void>
@@ -245,6 +346,20 @@ const resumeSessionHash = (sessionId: string): string =>
 
 const resumeErrorDiagnosticFields = (error: unknown): Record<string, unknown> => {
   const fields: Record<string, unknown> = diagnosticErrorFields(error)
+  if (error instanceof CodexSessionProviderMismatchError) {
+    const mismatch = parseCodexSessionProviderMismatchParameters(error.parameters)
+    const facts = error.diagnostic
+    return {
+      configuredTransport: facts?.configuredTransport,
+      codexAutoUseHttps: facts?.codexAutoUseHttps,
+      effectiveProviderId: mismatch?.currentProvider,
+      savedProviderId: mismatch?.savedProvider,
+      codexCliVersion: facts?.codexCliVersion,
+      codexAcpVersion: facts?.codexAcpVersion,
+      policyDisposition: 'authoritative',
+      policyReason: 'codex-provider-mismatch'
+    }
+  }
   if (typeof error !== 'object' || error === null) return fields
 
   const code = safeRead(error, 'code')
@@ -281,12 +396,14 @@ const createAcpHandlerWorkflows = (
   createSessionWorkflow: AcpCreateSessionWorkflow,
   taskNotifications?: PromptNotifications,
   archiveAvailability?: SessionArchiveAvailability,
-  interruptedTurnSessions?: InterruptedTurnSessionSource,
+  interruptedTurnSessions?: InterruptedTurnSessionSource | PromptRecoverySource,
   saveAsSkillAdmission?: SaveAsSkillAdmission
 ): AcpHandlerWorkflows => ({
   async createSession(request): Promise<AcpCreateSessionResponse> {
     try {
-      return await createSessionWorkflow.create(request)
+      return await withSendAttempt(request.sendAttempt, { projectId: request.projectId }, () =>
+        traceMainSendWait('create-session', () => createSessionWorkflow.create(request))
+      )
     } catch (error) {
       // Persist create failures without letting a broken diagnostic sink mask the authoritative error.
       try {
@@ -299,55 +416,74 @@ const createAcpHandlerWorkflows = (
   },
 
   async resumeSession(request): Promise<AcpCreateSessionResponse> {
-    const startedAt = Date.now()
-    const context = {
-      operationId: randomUUID(),
-      sessionHash: resumeSessionHash(request.sessionId),
-      sessionId: request.sessionId,
-      projectId: request.projectId,
-      frameworkId: request.agentTarget?.frameworkId,
-      previousFrameworkId: request.previousFrameworkId
-    }
-    logResumeDiagnostic('info', 'acp:resume-session started', context)
-
-    try {
-      const resume = async (projectId: string): Promise<AcpCreateSessionResponse> => {
-        const bound = bindResumeRequestToProject(request, projectId)
-        if (
-          interruptedTurnSessions?.prepareRuntimeResume &&
-          !runtime.hasLiveSession(projectId, request.sessionId)
-        ) {
-          await interruptedTurnSessions.prepareRuntimeResume(projectId, request.sessionId)
-        }
-        const attached = await runtime.resumeSession(bound)
-        await interruptedTurnSessions?.completeRuntimeAttachment?.(
-          projectId,
-          request.sessionId,
-          attached
-        )
-        return attached
+    return withSendAttempt(request.sendAttempt, request, async () => {
+      const startedAt = Date.now()
+      const context = {
+        ...currentSendAttempt(),
+        operationId: randomUUID(),
+        sessionHash: resumeSessionHash(request.sessionId),
+        sessionId: request.sessionId,
+        projectId: request.projectId,
+        frameworkId: request.agentTarget?.frameworkId,
+        previousFrameworkId: request.previousFrameworkId
       }
-      const result = archiveAvailability
-        ? await archiveAvailability.withSessionAvailableById(request.sessionId, resume)
-        : request.projectId
-          ? await resume(request.projectId)
-          : await runtime.resumeSession(request)
-      logResumeDiagnostic('info', 'acp:resume-session completed', {
-        ...context,
-        durationMs: Math.max(0, Date.now() - startedAt),
-        frameworkId: result.frameworkId,
-        contextReset: result.contextReset === true
-      })
-      return result
-    } catch (error) {
-      logResumeDiagnostic('error', 'acp:resume-session failed', {
-        ...context,
-        durationMs: Math.max(0, Date.now() - startedAt),
-        ...resumeErrorDiagnosticFields(error),
-        ...errorLogFields(error)
-      })
-      throw error
-    }
+      logResumeDiagnostic('info', 'acp:resume-session started', context)
+
+      try {
+        const resume = async (projectId: string): Promise<AcpCreateSessionResponse> => {
+          const bound = bindResumeRequestToProject(request, projectId)
+          if (
+            interruptedTurnSessions?.prepareRuntimeResume &&
+            !runtime.hasLiveSession(projectId, request.sessionId)
+          ) {
+            await traceMainSendWait('resume-cleanup', () =>
+              interruptedTurnSessions.prepareRuntimeResume!(projectId, request.sessionId)
+            )
+          }
+          const attached = await runtime.resumeSession(bound)
+          await interruptedTurnSessions?.completeRuntimeAttachment?.(
+            projectId,
+            request.sessionId,
+            attached
+          )
+          return attached
+        }
+        const result = archiveAvailability
+          ? await traceMainSendWait('archive-availability', () =>
+              archiveAvailability.withSessionAvailableById(request.sessionId, resume)
+            )
+          : request.projectId
+            ? await resume(request.projectId)
+            : await runtime.resumeSession(request)
+        logResumeDiagnostic('info', 'acp:resume-session completed', {
+          ...context,
+          durationMs: Math.max(0, Date.now() - startedAt),
+          frameworkId: result.frameworkId,
+          contextReset: result.contextReset === true
+        })
+        return result
+      } catch (error) {
+        logResumeDiagnostic('error', 'acp:resume-session failed', {
+          ...context,
+          durationMs: Math.max(0, Date.now() - startedAt),
+          ...resumeErrorDiagnosticFields(error),
+          ...errorLogFields(error)
+        })
+        throw error
+      }
+    })
+  },
+
+  async resetSessionContext(request): Promise<AcpCreateSessionResponse> {
+    const { persistAttachment, ...reset } = request
+    if (persistAttachment !== true) return runtime.resetSessionContext(reset)
+
+    const { projectId, sessionId } = reset
+    const complete = interruptedTurnSessions?.completeRuntimeAttachment
+    if (!projectId || !complete) throw new Error('Session attachment persistence is unavailable.')
+    return runtime.resetSessionContext(reset, (attached, destination) =>
+      complete(projectId, sessionId, attached, { destination })
+    )
   },
 
   async continueInterruptedTurn(request): Promise<AcpRuntimeState> {
@@ -368,7 +504,22 @@ const createAcpHandlerWorkflows = (
                 ) =>
                   runtime.startContinuationWhenDispatchAdmitted(
                     continuation,
-                    validate,
+                    async (resume) => {
+                      await validate()
+                      if (
+                        'resolveSessionAgentTarget' in interruptedTurnSessions &&
+                        !runtime.hasLiveSession(request.projectId, request.sessionId)
+                      ) {
+                        await recoverDetachedPrompt(
+                          interruptedTurnSessions,
+                          continuation,
+                          resume,
+                          request.projectId,
+                          true
+                        )
+                        await validate()
+                      }
+                    },
                     undefined,
                     undefined,
                     (operation) =>
@@ -461,7 +612,26 @@ const createAcpHandlerWorkflows = (
     // back only its own token, preserving any older in-flight prompt tracked for the same Session.
     const tracked = taskNotifications?.trackPrompt(request)
     try {
-      await runtime.startPrompt(request)
+      await withSendAttempt(
+        request.sendAttempt,
+        {
+          sessionId: request.sessionId,
+          promptMessageId: request.provenanceContext?.promptMessageId
+        },
+        () =>
+          traceMainSendWait('dispatch-prompt', async () => {
+            if (interruptedTurnSessions && 'resolveSessionAgentTarget' in interruptedTurnSessions) {
+              await runtime.startPrompt(request, async (resume) =>
+                recoverDetachedPrompt(
+                  interruptedTurnSessions,
+                  request,
+                  resume,
+                  await interruptedTurnSessions.sessionProjectId(request.sessionId)
+                )
+              )
+            } else await runtime.startPrompt(request)
+          })
+      )
     } catch (error) {
       if (tracked) taskNotifications?.untrackPrompt(request.sessionId, tracked)
       throw error

@@ -8,16 +8,14 @@ const { anonymousFramedForeignProcedureFigure } = await import(
   pathToFileURL(resolve('test/fixtures/framed-foreign-procedure-figure.mjs')).href
 )
 const { nativeCertifiedFigurePixelCrop, nativeCertifiedFigurePixelPngSafe } = await import(
-  pathToFileURL(resolve('resources/literature-pdf-figure-native-whole-paint-scope.mjs')).href
+  pathToFileURL(resolve('resources/figure/native/whole-paint-scope.mjs')).href
 )
 const { createNativeFigurePaintCertificate, nativeFigurePaintCertificateData } = await import(
-  pathToFileURL(resolve('resources/literature-pdf-figure-native-plot-labels.mjs')).href
+  pathToFileURL(resolve('resources/figure/native/plot-labels.mjs')).href
 )
-const { renderPdfCrop } = await import(
-  pathToFileURL(resolve('resources/literature-pdf-crop.mjs')).href
-)
+const { renderPdfCrop } = await import(pathToFileURL(resolve('resources/shared/crop.mjs')).href)
 const { nativeFramedForeignProcedureTopCrop } = await import(
-  pathToFileURL(resolve('resources/literature-pdf-figure-native-foreign-procedure-scope.mjs')).href
+  pathToFileURL(resolve('resources/figure/native/foreign-procedure-scope.mjs')).href
 )
 
 const crop = (f): ReturnType<typeof nativeCertifiedFigurePixelCrop> =>

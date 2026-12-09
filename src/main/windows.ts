@@ -1,3 +1,4 @@
+import { registerDictationWindow, isDictationWindow } from './dictation/windows'
 import { installSourcePreviewWebviews } from './source-preview-webview'
 import {
   app,
@@ -147,8 +148,31 @@ const createAppWindow = (options: BrowserWindowConstructorOptions): BrowserWindo
   const isAllowedRendererPermission = (
     requestingWebContents: WebContents | null,
     permission: string,
-    details: { isMainFrame: boolean; requestingUrl?: string }
+    details: {
+      isMainFrame: boolean
+      requestingUrl?: string
+      mediaType?: string
+      mediaTypes?: string[]
+    }
   ): boolean => {
+    if (permission === 'media') {
+      const allowed = Boolean(
+        isDictationWindow(requestingWebContents) &&
+        details.isMainFrame &&
+        details.requestingUrl &&
+        details.requestingUrl === requestingWebContents.getURL() &&
+        (details.mediaTypes
+          ? details.mediaTypes.length === 1 && details.mediaTypes[0] === 'audio'
+          : details.mediaType === 'audio')
+      )
+      if (
+        !allowed &&
+        isDictationWindow(requestingWebContents) &&
+        details.mediaTypes?.includes('audio')
+      )
+        log.warn('dictation audio permission request rejected by window policy')
+      return allowed
+    }
     if (window.isDestroyed()) return false
     if (requestingWebContents !== window.webContents) return false
     const rendererUrl = window.webContents.getURL()
@@ -330,6 +354,7 @@ const createMainWindow = (
     )
   }
   mainWindows.add(window)
+  registerDictationWindow(window.webContents)
   installSourcePreviewWebviews(window)
   if (opts) configureMainWindow(window, opts)
 
@@ -609,7 +634,14 @@ const createMainWindow = (
     createView: (opts) => new WebContentsView(opts),
     preloadPath: findOverlayPreloadEntry,
     overlayHtmlPath: findOverlayEntry,
-    registerOwner: registerFindOverlayOwner
+    registerOwner: registerFindOverlayOwner,
+    getTopInset:
+      process.platform === 'win32'
+        ? () =>
+            window.isFullScreen()
+              ? 0
+              : Math.round(WINDOWS_TITLEBAR_HEIGHT * window.webContents.getZoomFactor())
+        : undefined
   })
 
   // Intercept Cmd+W / Ctrl+W before the default menu "Close" role fires. preventDefault here also

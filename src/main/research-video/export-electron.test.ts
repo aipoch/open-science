@@ -7,7 +7,7 @@ import { checkResearchVideoHtml, renderResearchVideoMp4 } from './export-electro
 
 const electron = vi.hoisted(() => {
   const clearData = vi.fn(async () => {})
-  const loadURL = vi.fn(async () => {})
+  const loadURL = vi.fn<(url: string) => Promise<void>>(async () => {})
   const executeJavaScript = vi.fn<() => Promise<unknown>>(async () => ({
     W: 0,
     H: 0,
@@ -123,6 +123,7 @@ it('cancels queued exports and holds the shared partition until teardown complet
         )
       )
     )
+    electron.executeJavaScript.mockResolvedValueOnce(undefined)
     const firstExport = start('first', first)
     await cleaning.promise
 
@@ -143,7 +144,9 @@ it('cancels queued exports and holds the shared partition until teardown complet
     expect(electron.protocol.unhandle).toHaveBeenCalledWith('https')
 
     cleaned.resolve()
-    expect(await firstExport).toEqual(new Error('Invalid research video stage'))
+    expect(await firstExport).toEqual(
+      new Error('The research film player did not initialize. Regenerate the film and try again.')
+    )
     expect(await secondExport).toEqual(new Error('Invalid research video stage'))
     expect(electron.BrowserWindow).toHaveBeenCalledTimes(2)
     expect(electron.fromPartition).toHaveBeenCalledOnce()
@@ -338,6 +341,31 @@ it('seeks in the live player for visual defects without starting an encoder', as
   }
 })
 
+it.each([true, undefined] as const)(
+  'restricts the export CSP to the host-selected scene mode (%s)',
+  async (sceneVideo) => {
+    const root = await mkdtemp(join(tmpdir(), 'film-policy-'))
+    const htmlPath = join(root, 'player.html')
+    try {
+      await writeFile(htmlPath, '<meta name="open-science-research-video" content="1">')
+      electron.executeJavaScript.mockResolvedValueOnce(undefined)
+      await expect(
+        renderResearchVideoMp4(
+          { htmlPath, sceneVideo, encoderPath: '', probePath: '' },
+          new AbortController().signal
+        )
+      ).rejects.toThrow('did not initialize')
+      const handle = electron.protocol.handle.mock.lastCall![1]
+      const response = handle({ url: electron.loadURL.mock.lastCall![0] })
+      expect(response.status).toBe(200)
+      const csp = response.headers.get('content-security-policy')
+      expect(csp).toContain(sceneVideo ? 'connect-src data: blob:' : "connect-src 'none'")
+      expect(csp.includes('worker-src blob:')).toBe(!!sceneVideo)
+    } finally {
+      await rm(root, { recursive: true, force: true })
+    }
+  }
+)
 it.each([
   ['720p', 1, 1280, 720, 1],
   ['1080p', 1, 1920, 1080, 1],

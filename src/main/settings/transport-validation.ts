@@ -1,5 +1,6 @@
-import type { ReasoningEffort } from '../../shared/model-preference-contract'
 import { isAgentFrameworkId } from '../../shared/agent-framework-id'
+import { codexSubscriptionTransportForProvider } from '../../shared/codex-runtime'
+import { isReasoningEffort, type ReasoningEffort } from '../../shared/model-preference-contract'
 import { isPermissionProfileId, type PermissionProfileId } from '../../shared/permission-profiles'
 import type {
   AppIconVariant,
@@ -10,7 +11,8 @@ import type {
   SubagentModelConfiguration,
   VisionModelConfiguration
 } from '../../shared/settings'
-import { isAppIconVariant, isReasoningEffort } from '../../shared/settings-runtime'
+import { isAppIconVariant } from '../../shared/settings-runtime'
+import type { RestoreCodexSubscriptionTransportRequest } from '../../shared/settings-types'
 import type { CloseActionPreference } from '../../shared/window-controls'
 import { PROVIDER_RESOURCE_LIMITS } from './provider-resource-limits'
 
@@ -266,4 +268,23 @@ export {
   readShowNotificationContent,
   readSubagentModel,
   readVisionModel
+}
+
+export const readRestoreCodexSubscriptionTransport = (
+  request: unknown
+): RestoreCodexSubscriptionTransportRequest => {
+  if (
+    !request ||
+    typeof request !== 'object' ||
+    Object.keys(request).length !== 2 ||
+    !('transport' in request) ||
+    !('currentProvider' in request) ||
+    (request.transport !== 'auto' &&
+      request.transport !== 'https' &&
+      request.transport !== 'websocket') ||
+    typeof request.currentProvider !== 'string' ||
+    !codexSubscriptionTransportForProvider(request.currentProvider)
+  )
+    throw new Error('Invalid Codex subscription transport recovery request.')
+  return { transport: request.transport, currentProvider: request.currentProvider }
 }

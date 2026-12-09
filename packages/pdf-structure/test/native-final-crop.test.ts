@@ -6,7 +6,7 @@ const {
   recoverNativeClosingRuleCrop,
   recoverNativeRightFrameCrop,
   recoverNativeAssignedFrameCrop
-} = await import(pathToFileURL(resolve('resources/literature-pdf-table-refine.mjs')).href)
+} = await import(pathToFileURL(resolve('resources/table/refine.mjs')).href)
 
 const item = (
   text: string,

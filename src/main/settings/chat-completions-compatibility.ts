@@ -1,4 +1,12 @@
 import {
+  normalizeUpstreamErrorBody,
+  PROVIDER_ERROR_BODY_LIMITS,
+  providerErrorExcerpt,
+  providerRequestIdHeaders
+} from '@aipoch/providers/errors'
+import { upstreamHttpErrorBody } from '../../shared/failure/messages'
+import { resolveProviderHttpAccess } from './provider-http-access'
+import {
   observeProviderFailure,
   type ProviderFailureObserver
 } from './provider-failure-observation'
@@ -7,7 +15,9 @@ import type { ServerResponse } from 'node:http'
 import {
   DEFAULT_MAX_PROVIDER_RESPONSE_BYTES,
   readBoundedResponseText,
-  fetchProviderRequest
+  fetchProviderRequest,
+  withProviderRequestPolicy,
+  type ProviderRequestPolicy
 } from '@aipoch/providers/transport'
 import {
   ProviderLoopbackHttpHost,
@@ -29,8 +39,11 @@ type CompatibilityWire = 'messages' | 'responses'
 
 export type ChatCompletionsCompatibilityTarget = Readonly<{
   onProviderFailure?: ProviderFailureObserver
+  allowInsecureHttp?: boolean
+  isInsecureHttpAllowed?: (url: string) => Promise<boolean>
   endpoint: string
   key?: string
+  requestPolicy?: ProviderRequestPolicy
   model: string
   wire: CompatibilityWire
   maxOutputTokens?: number
@@ -99,7 +112,14 @@ export class ChatCompletionsCompatibilityBridge {
     if (this.target.key) headers.authorization = `Bearer ${this.target.key}`
     if (this.target.wire === 'messages') headers['anthropic-version'] = '2023-06-01'
     const startedAt = Date.now()
-    const upstream = await fetchProviderRequest(this.fetchImpl, this.target.endpoint, {
+    const allowInsecureHttp = await resolveProviderHttpAccess(this.target, this.target.endpoint)
+    const fetchUpstream = withProviderRequestPolicy(
+      this.fetchImpl,
+      this.target.requestPolicy,
+      this.target.key
+    )
+    const upstream = await fetchProviderRequest(fetchUpstream, this.target.endpoint, {
+      allowInsecureHttp,
       method: 'POST',
       headers,
       body: JSON.stringify(upstreamBody),
@@ -110,28 +130,51 @@ export class ChatCompletionsCompatibilityBridge {
       endpoint: this.target.wire,
       startedAt
     }
-    if (upstream.status === 401 || upstream.status === 403) {
-      await observeProviderFailure(this.target.onProviderFailure, failureTarget, upstream.status)
+    for (const [name, id] of Object.entries(providerRequestIdHeaders(upstream.headers)))
+      response.setHeader(name, id)
+    if (!upstream.ok) {
+      const errorSignal = AbortSignal.any([
+        request.signal,
+        AbortSignal.timeout(PROVIDER_ERROR_BODY_LIMITS.timeoutMs)
+      ])
+      const text = await readBoundedResponseText(
+        upstream,
+        PROVIDER_ERROR_BODY_LIMITS.maxBytes,
+        'Provider compatibility error response',
+        undefined,
+        errorSignal
+      ).catch(() => {
+        request.signal.throwIfAborted()
+        return undefined
+      })
+      await observeProviderFailure(
+        this.target.onProviderFailure,
+        failureTarget,
+        upstream.status,
+        text
+      )
+      const { reason, providerExcerpt: excerpt } = normalizeUpstreamErrorBody(
+        text ?? '',
+        upstream.status,
+        upstream.headers.get('content-type'),
+        text !== undefined,
+        providerErrorExcerpt
+      )
+      return json(
+        response,
+        upstream.status,
+        upstreamHttpErrorBody(upstream.status, reason, excerpt)
+      )
     }
     const payload = JSON.parse(
       await readBoundedResponseText(
         upstream,
         DEFAULT_MAX_PROVIDER_RESPONSE_BYTES,
-        'Provider compatibility response'
+        'Provider compatibility response',
+        undefined,
+        request.signal
       )
     ) as Json
-    if (!upstream.ok) {
-      if (upstream.status !== 401 && upstream.status !== 403) {
-        await observeProviderFailure(
-          this.target.onProviderFailure,
-          failureTarget,
-          upstream.status,
-          JSON.stringify(payload)
-        )
-      }
-      json(response, upstream.status, payload)
-      return
-    }
     const completion =
       this.target.wire === 'responses'
         ? responsesToChatCompletions(payload, requestModel)

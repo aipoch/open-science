@@ -1,6 +1,6 @@
 import { expect, it } from 'vitest'
 import { OPS } from 'pdfjs-dist/legacy/build/pdf.mjs'
-import { nativeMatrixOwners } from '../../src/reader/native-matrix-packets.js'
+import { nativeMatrixOwners } from '../../src/reader/displays/matrix-packets.js'
 
 type Request = Parameters<typeof nativeMatrixOwners>
 const literalPieces = [0, 1, 3, 4, 16, 17]

@@ -10,10 +10,7 @@ import { desktopFileInteraction } from '../desktop-interaction'
 import { runtimeMetadata } from '../runtime-metadata'
 import { publishUserFile } from '../user-file-publisher'
 import type { NativeTranslator } from '../locale/main-process-messages'
-import type { SpecialistService } from './service'
 import type { SpecialistPackageService } from '@aipoch/specialists/node'
-import type { MarketplaceService } from './marketplace/service'
-import type { SessionBindingService } from './session-binding'
 import {
   createContributionTemplateExporter,
   resolveContributionTemplateReadmePath
@@ -23,50 +20,76 @@ import {
   saveSpecialistPackageReport,
   saveSpecialistExport
 } from './package/electron-adapter'
-import type {
-  CreateSpecialistRequest,
-  DuplicateSpecialistRequest,
-  ResolveSessionSpecialistRequest
-} from '../../shared/specialist'
-import type { SpecialistExportRequest } from '@aipoch/specialists'
-import type {
-  InspectGitHubMarketplaceSourceRequest,
-  AddMarketplaceSourceRequest,
-  RemoveMarketplaceSourceRequest,
-  MarketplaceDownloadProgress
-} from '../../shared/specialist-marketplace'
+import type { SpecialistExportSaveResult } from '../../shared/specialist'
+import type { MarketplaceDownloadProgress } from '../../shared/specialist-marketplace'
 
 type Invocation = ApplicationInvocation<readonly unknown[]>
 export type SpecialistDesktopDependencies = {
-  service: Pick<SpecialistService, 'create' | 'duplicate'>
   packages: Pick<
     SpecialistPackageService,
-    'preview' | 'previewOversizedArchive' | 'dispose' | 'report' | 'previewExport' | 'export'
+    'preview' | 'previewOversizedArchive' | 'dispose' | 'report'
   >
-  marketplace: Pick<
-    MarketplaceService,
-    'inspectGitHubSource' | 'addSource' | 'removeSource' | 'dispose'
-  >
-  bindings: Pick<SessionBindingService, 'resolve'>
   translate: NativeTranslator
   reportProgress: (clientId: string, progress: MarketplaceDownloadProgress) => void
 }
 const candidate = z.object({ candidateToken: z.string().min(1) }).strict()
-const exportPreview = z
-  .object({ specialistId: z.string().min(1), includedSkillIds: z.array(z.string()).optional() })
-  .strict()
-const exportRequest = z
-  .object({
-    specialistId: z.string(),
-    expectedRevision: z.number().int(),
-    includedSkillIds: z.array(z.string())
-  })
-  .strict()
 const assertCaller = (invocation: Invocation): void => {
   requireDesktopCaller(invocation.callerContext)
   invocation.callerLease.signal.throwIfAborted()
   if (!invocation.callerLease.isCurrent())
     throw new Error('Specialist caller is no longer current.')
+}
+
+// eslint-disable-next-line @typescript-eslint/explicit-function-return-type
+const nativeFiles = (invocation: Invocation) => {
+  const files = desktopFileInteraction()
+  const publish: typeof publishUserFile = (path, write, options) => {
+    assertCaller(invocation)
+    return publishUserFile(
+      path,
+      async (temporary) => {
+        await write(temporary)
+        assertCaller(invocation)
+      },
+      {
+        ...options,
+        validateDestination: async () => {
+          await options?.validateDestination?.()
+          assertCaller(invocation)
+        }
+      }
+    )
+  }
+  return {
+    showSaveDialog: (options: Parameters<typeof files.chooseSavePath>[0]) =>
+      files.chooseSavePath(options, invocation.callerContext.clientId),
+    showOpenDialog: (options: Parameters<typeof files.chooseFiles>[0]) =>
+      files.chooseFiles(options, invocation.callerContext.clientId),
+    readFile: async (path: string) => {
+      assertCaller(invocation)
+      return readFile(path)
+    },
+    getFileSize: async (path: string) => {
+      assertCaller(invocation)
+      return (await stat(path)).size
+    },
+    writeFile: async (path: string, value: string | Uint8Array) => {
+      assertCaller(invocation)
+      await writeFile(path, value)
+    },
+    publishUserFile: publish
+  }
+}
+
+export const saveDesktopSpecialistExport = async (
+  invocation: Invocation,
+  archive: Awaited<ReturnType<SpecialistPackageService['export']>>,
+  translate: NativeTranslator
+): Promise<SpecialistExportSaveResult> => {
+  assertCaller(invocation)
+  const result = await saveSpecialistExport(nativeFiles(invocation), archive, translate)
+  assertCaller(invocation)
+  return result
 }
 
 // Caller identity is allocated by the existing application owner, shared with Web package imports.
@@ -75,85 +98,13 @@ const assertCaller = (invocation: Invocation): void => {
 // eslint-disable-next-line @typescript-eslint/explicit-function-return-type
 export function createSpecialistDesktopCommands(
   deps: SpecialistDesktopDependencies,
-  callerId: (invocation: Invocation) => number
+  withOwner: <T>(invocation: Invocation, work: (id: number) => Promise<T>) => Promise<T>
 ) {
-  // eslint-disable-next-line @typescript-eslint/explicit-function-return-type
-  const nativeFiles = (invocation: Invocation) => {
-    const files = desktopFileInteraction()
-    const publish: typeof publishUserFile = (path, write, options) => {
-      assertCaller(invocation)
-      return publishUserFile(
-        path,
-        async (temporary) => {
-          await write(temporary)
-          assertCaller(invocation)
-        },
-        {
-          ...options,
-          validateDestination: async () => {
-            await options?.validateDestination?.()
-            assertCaller(invocation)
-          }
-        }
-      )
-    }
-    return {
-      showSaveDialog: (options: Parameters<typeof files.chooseSavePath>[0]) =>
-        files.chooseSavePath(options, invocation.callerContext.clientId),
-      showOpenDialog: (options: Parameters<typeof files.chooseFiles>[0]) =>
-        files.chooseFiles(options, invocation.callerContext.clientId),
-      readFile: async (path: string) => {
-        assertCaller(invocation)
-        return readFile(path)
-      },
-      getFileSize: async (path: string) => {
-        assertCaller(invocation)
-        return (await stat(path)).size
-      },
-      writeFile: async (path: string, value: string | Uint8Array) => {
-        assertCaller(invocation)
-        await writeFile(path, value)
-      },
-      publishUserFile: publish
-    }
-  }
-  const owned = async <T>(invocation: Invocation, work: (id: number) => Promise<T>): Promise<T> => {
+  const owned: typeof withOwner = (invocation, work) => {
     assertCaller(invocation)
-    const id = callerId(invocation)
-    try {
-      const result = await work(id)
-      assertCaller(invocation)
-      return result
-    } finally {
-      if (!invocation.callerLease.isCurrent() || invocation.callerLease.signal.aborted) {
-        deps.marketplace.dispose(id)
-        deps.packages.dispose(id)
-      }
-    }
+    return withOwner(invocation, work)
   }
   return {
-    'specialist:create': (invocation: ApplicationInvocation<readonly [CreateSpecialistRequest]>) =>
-      owned(invocation, () => deps.service.create(invocation.args[0])),
-    'specialist:duplicate': (
-      invocation: ApplicationInvocation<readonly [DuplicateSpecialistRequest]>
-    ) => owned(invocation, () => deps.service.duplicate(invocation.args[0].id)),
-    'specialist:export-preview': (
-      invocation: ApplicationInvocation<
-        readonly [{ specialistId: string; includedSkillIds?: readonly string[] }]
-      >
-    ) =>
-      owned(invocation, () => {
-        const request = exportPreview.parse(invocation.args[0])
-        return deps.packages.previewExport(request.specialistId, request.includedSkillIds)
-      }),
-    'specialist:export-save': (
-      invocation: ApplicationInvocation<readonly [SpecialistExportRequest]>
-    ) =>
-      owned(invocation, async () => {
-        const archive = await deps.packages.export(exportRequest.parse(invocation.args[0]))
-        assertCaller(invocation)
-        return saveSpecialistExport(nativeFiles(invocation), archive, deps.translate)
-      }),
     'specialist:package-select': (invocation: ApplicationInvocation<readonly []>) =>
       owned(invocation, async (id) => {
         if (invocation.args.length)
@@ -162,13 +113,9 @@ export function createSpecialistDesktopCommands(
         const selected = await selectSpecialistArchive(nativeFiles(invocation), deps.translate)
         assertCaller(invocation)
         if ('cancelled' in selected) return selected
-        const preview =
-          'tooLarge' in selected
-            ? await deps.packages.previewOversizedArchive(selected.compressedBytes, id)
-            : await deps.packages.preview(selected.bytes, id)
-        if (!invocation.callerLease.isCurrent() || invocation.callerLease.signal.aborted)
-          deps.packages.dispose(id)
-        return preview
+        return 'tooLarge' in selected
+          ? deps.packages.previewOversizedArchive(selected.compressedBytes, id)
+          : deps.packages.preview(selected.bytes, id)
       }),
     'specialist:package-report-save': (
       invocation: ApplicationInvocation<readonly [{ candidateToken: string }]>
@@ -193,24 +140,7 @@ export function createSpecialistDesktopCommands(
               'utf8'
             )
         })()
-      ),
-    'specialist:resolve-session-specialist': (
-      invocation: ApplicationInvocation<readonly [ResolveSessionSpecialistRequest]>
-    ) =>
-      owned(invocation, () =>
-        deps.bindings.resolve(
-          z.object({ sessionId: z.string() }).parse(invocation.args[0]).sessionId
-        )
-      ),
-    'specialist:marketplace-source-inspect-github': (
-      invocation: ApplicationInvocation<readonly [InspectGitHubMarketplaceSourceRequest]>
-    ) => owned(invocation, (id) => deps.marketplace.inspectGitHubSource(invocation.args[0], id)),
-    'specialist:marketplace-source-add': (
-      invocation: ApplicationInvocation<readonly [AddMarketplaceSourceRequest]>
-    ) => owned(invocation, (id) => deps.marketplace.addSource(invocation.args[0], id)),
-    'specialist:marketplace-source-remove': (
-      invocation: ApplicationInvocation<readonly [RemoveMarketplaceSourceRequest]>
-    ) => owned(invocation, () => deps.marketplace.removeSource(invocation.args[0]))
+      )
   }
 }
 export type SpecialistDesktopCommands = ReturnType<typeof createSpecialistDesktopCommands>
@@ -223,15 +153,7 @@ const command = <Name extends keyof SpecialistDesktopCommands>(name: Name) =>
     Awaited<ReturnType<SpecialistDesktopCommands[Name]>>
   >(name)
 export const specialistDesktopCommandGroup = defineApplicationCommandGroup('specialist-desktop', [
-  command('specialist:create'),
-  command('specialist:duplicate'),
-  command('specialist:export-preview'),
-  command('specialist:export-save'),
   command('specialist:package-select'),
   command('specialist:package-report-save'),
-  command('specialist:export-contribution-template'),
-  command('specialist:resolve-session-specialist'),
-  command('specialist:marketplace-source-inspect-github'),
-  command('specialist:marketplace-source-add'),
-  command('specialist:marketplace-source-remove')
+  command('specialist:export-contribution-template')
 ] as const)

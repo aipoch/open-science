@@ -1,10 +1,11 @@
+import { resolvePromptCachePlacement } from '@aipoch/providers'
 import {
   resolveChatReasoningTransport,
   resolveMessagesReasoningTransport,
   resolveResponsesReasoningTransport
 } from '@aipoch/providers/protocol'
 import { resolveProviderOutputLimit } from '../settings/provider-env'
-import { preferredEndpoint } from '../../shared/settings-runtime'
+import { isTeamProvider, preferredEndpoint } from '../../shared/settings-runtime'
 import { spawn } from 'node:child_process'
 import { dirname, isAbsolute, join, resolve } from 'node:path'
 import { runtimeMetadataIfConfigured } from '../runtime-metadata'
@@ -112,17 +113,23 @@ export const harnessFramework: AgentFramework<'open-science-agent'> = {
         : undefined
     const config = harnessConfigSchema.parse({
       protocol,
+      promptCachePlacement: resolvePromptCachePlacement(
+        provider.vendorId,
+        protocol,
+        provider.model
+      ),
       endpoint: `${connection.baseUrl}/v1/${protocol === 'chat-completions' ? 'chat/completions' : protocol}`,
       token: connection.token,
       model: provider.model,
       modelIdentity: provider.agentProviderId,
+      ...(isTeamProvider(provider.type) ? { teamUsage: true } : {}),
       ...(provider.vendorId === 'minimax'
         ? {
             inputCapabilities: {
               images: provider.supportsImageInput === true,
               files: false,
               audio: false,
-              video: /^MiniMax-M3(?:$|[.-])/.test(provider.model)
+              video: provider.model === 'MiniMax-M4' || /^MiniMax-M3(?:$|[.-])/.test(provider.model)
             }
           }
         : { inputCapabilities: { images: provider.supportsImageInput === true } }),

@@ -1,7 +1,9 @@
+import { isResearchSourceError } from '@aipoch/research-sources/errors'
 import { literatureFailure } from '@aipoch/literature-discovery'
 import type { LiteratureSynthesisService } from './synthesis'
 import type { LiteratureOverviewBatch } from './overview-batch'
 import type { LiteratureOverviewService } from './overview'
+import type { LiteratureSourceSearch } from './source-search'
 import type { LiteratureCitationFormatter } from '@aipoch/literature-citations'
 import type {
   LiteratureBatchJobs,
@@ -13,6 +15,7 @@ import type {
   LiteratureReferenceResolver
 } from '@aipoch/literature-discovery'
 import {
+  LITERATURE_IMPORT_TRASHED_MATCH,
   literatureItemInputSchema,
   type LiteratureItemView
 } from '@aipoch/literature-library/contracts'
@@ -44,6 +47,8 @@ import {
 
 type LiteratureCommandServices = Readonly<{
   literatureSynthesis: Pick<LiteratureSynthesisService, 'run'>
+  literatureSourceSearch: Pick<LiteratureSourceSearch, 'run'>
+  manualLiteratureSourceSearch: Pick<LiteratureSourceSearch, 'run'>
   literatureOverviewBatch: Pick<LiteratureOverviewBatch, 'run'>
   literatureOverview: Pick<LiteratureOverviewService, 'run'>
   journalAttributes: Pick<JournalAttributes, 'run'>
@@ -89,6 +94,8 @@ type LiteratureCommandServices = Readonly<{
 
 export const createLiteratureCommandOwner = ({
   literatureSynthesis,
+  literatureSourceSearch,
+  manualLiteratureSourceSearch,
   literatureOverview,
   literatureOverviewBatch,
   journalAttributes,
@@ -110,6 +117,33 @@ export const createLiteratureCommandOwner = ({
   contentRepository
 }: LiteratureCommandServices): LiteratureCommandOwner => ({
   synthesis: (request) => literatureSynthesis.run(request),
+  searchSource: async (request, signal, access) => {
+    try {
+      const search = access === 'manual' ? manualLiteratureSourceSearch : literatureSourceSearch
+      return await search.run(request, signal)
+    } catch (error) {
+      signal?.throwIfAborted()
+      if (error instanceof Error && 'category' in error) {
+        switch (error.category) {
+          case 'connector_disabled':
+            throw new ApplicationCommandError(
+              'command-failed',
+              '[literature-source-search:disabled]'
+            )
+          case 'connector_policy_blocked':
+          case 'approval_unavailable':
+          case 'user_denied':
+            throw new ApplicationCommandError('command-failed', '[literature-source-search:denied]')
+        }
+      }
+      if (isResearchSourceError(error) && error.code === 'rate_limited')
+        throw new ApplicationCommandError(
+          'command-failed',
+          '[literature-source-search:rate-limited]'
+        )
+      throw error
+    }
+  },
   collect: async (request, signal) => {
     try {
       return await literatureCollector.run(request, signal)
@@ -320,11 +354,13 @@ export const createLiteratureCommandOwner = ({
     return {
       ...parsed,
       entries,
-      imported: await literatureCatalog.importItems(
-        items,
-        request.collectionId,
-        request.duplicatePolicy
-      )
+      imported: await literatureCatalog
+        .importItems(items, request.collectionId, request.duplicatePolicy, request.onTrashedMatch)
+        .catch((error: unknown) => {
+          if (error instanceof Error && error.message === LITERATURE_IMPORT_TRASHED_MATCH)
+            throw new ApplicationCommandError('command-failed', LITERATURE_IMPORT_TRASHED_MATCH)
+          throw error
+        })
     }
   },
   search: (request) => literatureCatalog.search(request),

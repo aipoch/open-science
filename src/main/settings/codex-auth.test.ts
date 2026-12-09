@@ -16,6 +16,7 @@ import {
   ensureCodexAuthHome,
   importCodexAuthentication,
   inspectAppOwnedCodexAuthentication,
+  publishCodexSubscription,
   projectSafeCodexProviderRoute,
   resolveEffectiveCodexSubscriptionTransport,
   type CodexAuthSession
@@ -213,7 +214,9 @@ describe('ensureCodexAuthHome', () => {
     const configPath = join(codexSubscriptionStorageDir(root), 'config.toml')
     try {
       await ensureCodexAuthHome('isolated', root, 'auto')
-      expect(await readFile(configPath, 'utf8')).toBe('cli_auth_credentials_store = "file"\n')
+      expect(await readFile(configPath, 'utf8')).toBe(
+        'cli_auth_credentials_store = "file"\nthread_unload_delay_secs = 0\n'
+      )
 
       await ensureCodexAuthHome('isolated', root, 'https')
       let configToml = await readFile(configPath, 'utf8')
@@ -227,7 +230,9 @@ describe('ensureCodexAuthHome', () => {
       expect(configToml).not.toContain('open-science-chatgpt-https')
 
       await ensureCodexAuthHome('isolated', root, 'auto')
-      expect(await readFile(configPath, 'utf8')).toBe('cli_auth_credentials_store = "file"\n')
+      expect(await readFile(configPath, 'utf8')).toBe(
+        'cli_auth_credentials_store = "file"\nthread_unload_delay_secs = 0\n'
+      )
     } finally {
       await rm(root, { recursive: true, force: true })
     }
@@ -235,7 +240,7 @@ describe('ensureCodexAuthHome', () => {
 
   it('creates the same app-owned home with file-only credentials and Auto transport for both auth modes', async () => {
     const root = await mkdtemp(join(tmpdir(), 'codex-auth-home-'))
-    const expectedConfig = autoTransportConfig()
+    const expectedConfig = 'cli_auth_credentials_store = "file"\nthread_unload_delay_secs = 0\n'
     try {
       await ensureCodexAuthHome('shared', root)
       expect(existsSync(codexSubscriptionStorageDir(root))).toBe(true)
@@ -264,6 +269,7 @@ describe('ensureCodexAuthHome', () => {
         [
           'model = "account-default"',
           'cli_auth_credentials_store = "auto"',
+          '"thread_unload_delay_secs" = 60',
           '',
           '[model_providers.local]',
           'base_url = "http://127.0.0.1:1087/v1"',
@@ -275,6 +281,8 @@ describe('ensureCodexAuthHome', () => {
       await ensureCodexAuthHome('isolated', root)
 
       const configToml = await readFile(join(home, 'config.toml'), 'utf8')
+      expect(configToml.match(/thread_unload_delay_secs/g)).toHaveLength(1)
+      expect(configToml).toContain('thread_unload_delay_secs = 0')
       expect(configToml).toContain('cli_auth_credentials_store = "file"')
       expect(configToml).not.toContain('open-science-chatgpt-')
       expect(configToml).toContain('[model_providers.local]\nbase_url = "http://127.0.0.1:1087/v1"')
@@ -359,6 +367,32 @@ describe('createCodexAuthEnvironment', () => {
 })
 
 describe('importCodexAuthentication', () => {
+  it('restores the previous login if the validated subscription cannot be saved', async () => {
+    const root = await mkdtemp(join(tmpdir(), 'codex-auth-publish-rollback-'))
+    const source = join(root, 'staged')
+    const destination = join(root, 'destination')
+    const priorAuth = storedChatGptAuth.replace('"refresh"', '"previous-refresh"')
+    const priorConfig = 'model = "account-default"\n'
+    try {
+      await mkdir(source)
+      await mkdir(destination)
+      await writeFile(join(source, 'auth.json'), storedChatGptAuth)
+      await writeFile(join(destination, 'auth.json'), priorAuth)
+      await writeFile(join(destination, 'config.toml'), priorConfig)
+
+      await expect(
+        publishCodexSubscription(source, destination, async () => {
+          expect(await readFile(join(destination, 'auth.json'), 'utf8')).toContain('"refresh"')
+          throw new Error('Provider could not be saved')
+        })
+      ).rejects.toThrow('Provider could not be saved')
+      expect(await readFile(join(destination, 'auth.json'), 'utf8')).toBe(priorAuth)
+      expect(await readFile(join(destination, 'config.toml'), 'utf8')).toBe(priorConfig)
+    } finally {
+      await rm(root, { recursive: true, force: true })
+    }
+  })
+
   it('keeps an explicitly imported safe route ahead of the transport preference', async () => {
     const root = await mkdtemp(join(tmpdir(), 'codex-auth-import-priority-'))
     const source = join(root, 'source')

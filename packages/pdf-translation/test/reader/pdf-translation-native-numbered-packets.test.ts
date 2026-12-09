@@ -1,13 +1,13 @@
 import { expect, it } from 'vitest'
 import type { PDFDocumentProxy } from 'pdfjs-dist'
 import { OPS } from 'pdfjs-dist/legacy/build/pdf.mjs'
-import { extractPdfTranslationSource } from '../../src/reader/extraction.js'
+import { extractPdfTranslationSource } from '../../src/reader/extraction/extraction.js'
 import type {
   PdfLayoutPage,
   PdfLayoutTextItem,
   PdfTranslationLayout
-} from '../../src/reader/layout.js'
-import { nativeRuledAlgorithmOwners } from '../../src/reader/ruled-algorithm-packets.js'
+} from '../../src/reader/layout/types.js'
+import { nativeRuledAlgorithmOwners } from '../../src/reader/displays/ruled-algorithm-packets.js'
 
 function algorithmDocument(fault = ''): PDFDocumentProxy {
   const text = (

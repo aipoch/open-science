@@ -1,5 +1,5 @@
 import { expect, it } from 'vitest'
-import { nativeLiteralMathCandidates as literalMathCandidates } from '../../src/reader/native-literal-math.js'
+import { nativeLiteralMathCandidates as literalMathCandidates } from '../../src/reader/displays/literal-math.js'
 type Content = Parameters<typeof literalMathCandidates>[1]
 type Item = Extract<Content['items'][number], { str: string }>
 type Unit = {

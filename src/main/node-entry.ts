@@ -11,10 +11,7 @@ import {
   closeMainAgentProcessOwnership
 } from './acp/main-agent-process-ownership'
 import { DelegatedProcessOwnership } from './delegation/process-ownership'
-import {
-  captureRuntimeWindowsProcessCleanup,
-  inspectRuntimeWindowsProcessIds
-} from './process-tree-windows'
+import { captureRuntimeWindowsProcessCleanup } from './process-tree-windows'
 import {
   createLocalServiceLifetime,
   LOCAL_SERVICE_STOP_BUDGET_MS,
@@ -104,7 +101,11 @@ import { configureSecureStorageCipher } from './secure-storage'
 import { configureCredentialStore, getCredentialStore } from './settings/credential-store-mode'
 import { resolveBootstrapConfigRoot } from './storage/config-root'
 import { resolveElectronProfile } from './storage/electron-profile'
-import { cancelMigrationForQuit, isMigrationInProgress } from './storage/migration-state'
+import {
+  cancelMigrationForQuit,
+  isMigrationInProgress,
+  isMigrationPending
+} from './storage/migration-state'
 import { parseWebModeOptions } from './web-service/options'
 
 // Packaged migration certification reads this launch's SQLite verification, and the CLI
@@ -114,6 +115,7 @@ const captureOptions =
     ? {
         mirrorToConsole: (scope: string, message: string) =>
           (scope === 'main' && message.startsWith('database runtime verified: sqlite_version=')) ||
+          (scope === 'credential-identity' && message === 'Secret Service metadata probe failed') ||
           (scope === 'node-runtime' &&
             (message === 'startup failed' || message === 'fatal local service failure'))
       }
@@ -540,7 +542,10 @@ async function main(): Promise<void> {
     startupReporter.phase('storage')
     const { prepareApplicationLocations } = await import('./storage/initialize-location')
     abortStartupIfStopping()
-    const { settingsStore, repository } = await prepareApplicationLocations(configRoot)
+    const { settingsStore, repository } = await prepareApplicationLocations(
+      configRoot,
+      process.env.OPEN_SCIENCE_RESTART_DATA_ROOT
+    )
     const launchingDesktop = process.argv.includes('--desktop')
     const existingSettings = await settingsStore.readExisting()
     abortStartupIfStopping()
@@ -696,7 +701,6 @@ async function main(): Promise<void> {
         commandNames: () => [
           'desktop:update-gate',
           'desktop:update-inspect',
-          'desktop:update-owned-processes',
           'desktop:update-abort',
           'desktop:open-session',
           'locale:snapshot',
@@ -717,8 +721,6 @@ async function main(): Promise<void> {
           if (!runtime) throw new Error('The runtime is still starting.')
           if (channel === 'desktop:update-inspect')
             return runtime.inspectDesktopUpdate(invocation.callerLease.signal)
-          if (channel === 'desktop:update-owned-processes')
-            return inspectRuntimeWindowsProcessIds(invocation.callerLease.signal)
           if (channel === 'desktop:update-gate')
             return runtime.prepareDesktopUpdate(
               z
@@ -830,7 +832,37 @@ async function main(): Promise<void> {
       {
         lifetime,
         entryPath: realpathSync(mainEntryPath),
-        launch: process.argv.includes('--desktop') ? 'desktop' : 'cli'
+        launch: process.argv.includes('--desktop') ? 'desktop' : 'cli',
+        inspectRestart: () => {
+          if (desktop?.isConnected() || desktop?.hasLifecycleController()) return 'desktop_owned'
+          if (!runtime || !web || !desktop) return 'unknown'
+          const packageOperation = runtime.packageOperationSnapshot()
+          if (isMigrationInProgress() || isMigrationPending()) return 'installation_busy'
+          if (
+            runtime.hasActivePackageTransfer() ||
+            runtime.getActiveSettingsInstallId() ||
+            ['running', 'awaiting-selection', 'cancelling'].includes(
+              packageOperation?.state ?? ''
+            ) ||
+            packageOperation?.cleanupPending
+          )
+            return 'installation_busy'
+          if (
+            runtime.hasActiveReviewerWork() ||
+            runtime.detectActiveSessions().length ||
+            web.hasRestartBlockingWork?.()
+          )
+            return 'active'
+          return 'idle'
+        },
+        holdRestartAdmission: () => {
+          const releaseCommands = runtime?.applicationCommands.holdUpdateAdmission()
+          const releaseWeb = web?.holdRestartAdmission?.()
+          return () => {
+            releaseWeb?.()
+            releaseCommands?.()
+          }
+        }
       }
     )
     abortStartupIfStopping()
@@ -898,7 +930,11 @@ async function main(): Promise<void> {
               )
             )
       },
-      canRequestDesktopCredential: () => desktop?.hasActiveDocuments() ?? false,
+      canRequestCredential: () =>
+        Boolean(
+          desktop?.hasActiveDocuments() ||
+          runtime?.permissionApprovalPresence.hasLocalCredentialClient()
+        ),
       mainEntryPath,
       settingsStore,
       localeOwner,

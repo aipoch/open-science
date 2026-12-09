@@ -6,9 +6,7 @@ const { anonymousScriptedArray } = await import(
   pathToFileURL(resolve('test/fixtures/open-axis-scripted-array.mjs')).href
 )
 const { nativePageTextPacketInventory, nativeWholeCellInkPacket, nativeTypedPlotPacketInventory } =
-  await import(
-    pathToFileURL(resolve('resources/literature-pdf-figure-native-plot-labels.mjs')).href
-  )
+  await import(pathToFileURL(resolve('resources/figure/native/plot-labels.mjs')).href)
 
 // Reuse the existing plot: three ticks and one exterior caption glyph become
 // Type3 programs; every other original font, glyph, rule and clip is retained.

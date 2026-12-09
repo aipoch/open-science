@@ -1,12 +1,18 @@
 import { z } from 'zod'
+import { isTeamUsageRecordRef } from '../../shared/team'
+import { createLogger } from '@aipoch/diagnostics/node'
+import { HARNESS_CONTEXT_BUDGET } from '../harness-acp/config'
+import { LocalContextBudgetError } from './prompt-error'
 import type { AcpProviderModelCallUsage, AcpProviderTurnAdapter } from './provider-turn-adapter'
 
+const log = createLogger('acp:harness')
 const count = z.number().int().nonnegative().max(Number.MAX_SAFE_INTEGER)
 const receipt = z
   .array(
     z.object({
       id: z.string().min(1),
       status: z.enum(['started', 'completed', 'failed', 'interrupted']),
+      teamUsageRecordRef: z.unknown().optional(),
       usage: z
         .object({
           inputTokens: count,
@@ -18,9 +24,24 @@ const receipt = z
     })
   )
   .min(1)
+const contextBudget = z.object({
+  protocol: z.enum(['chat-completions', 'messages', 'responses']),
+  contextWindow: count,
+  inputBudget: count
+})
 
 /** Host accounting consumes package receipts; it does not run another model loop. */
 export const harnessTurnAdapter: AcpProviderTurnAdapter = {
+  getPromptError: (response, providerSessionId) => {
+    if (response.stopReason !== 'max_turn_requests') return undefined
+    const budget = contextBudget.safeParse(response._meta?.[HARNESS_CONTEXT_BUDGET])
+    if (!budget.success) return undefined
+    log.warn('Built-in Agent input budget exhausted before dispatch', {
+      providerSessionId,
+      ...budget.data
+    })
+    return new LocalContextBudgetError(budget.data.protocol)
+  },
   begin: () => ({
     finalize: ({ response }) => {
       const parsed = receipt.safeParse(response._meta?.['open-science-agent/requests'])
@@ -35,6 +56,9 @@ export const harnessTurnAdapter: AcpProviderTurnAdapter = {
         if (!Number.isSafeInteger(cache) || cache > usage.inputTokens) return { modelTurnCount }
         calls.push({
           sourceInvocationId: request.id,
+          ...(isTeamUsageRecordRef(request.teamUsageRecordRef)
+            ? { teamUsageRecordRef: request.teamUsageRecordRef }
+            : {}),
           inputTokens: usage.inputTokens - cache,
           outputTokens: usage.outputTokens,
           cacheTokens: cache,

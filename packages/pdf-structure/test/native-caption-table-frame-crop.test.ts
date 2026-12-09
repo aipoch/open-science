@@ -3,7 +3,7 @@ import { resolve } from './paths'
 import { pathToFileURL } from 'node:url'
 
 const { trimTableCaptionCrop: trim } = await import(
-  pathToFileURL(resolve('resources/literature-pdf-table-geometry.mjs')).href
+  pathToFileURL(resolve('resources/table/geometry.mjs')).href
 )
 type Item = {
   text: string

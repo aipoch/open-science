@@ -1,4 +1,4 @@
-import { randomUUID } from 'node:crypto'
+import { createHash, randomUUID } from 'node:crypto'
 import type { RuntimeDiagnosticLogger } from '@aipoch/diagnostics/node'
 import type {
   NotebookProjectResources,
@@ -23,10 +23,14 @@ import {
 type MemoryProbe = { attemptedAt: number; pending: boolean; sample?: NotebookOwnedMemorySample }
 type Scope = NotebookExecutionIntentScope
 type Confirmation = { revision: string; resources: NotebookOwnedResource[] }
+export type ExternalNotebookReleaseReview = {
+  confirmation?: { activityRevision?: string; resourceIds: string[] }
+}
 type Release = {
   view: NotebookResourceRelease
   resources: NotebookOwnedResource[]
   results: Map<object, NotebookResourceCleanupResult>
+  feedback?: (view: NotebookResourceRelease) => void
 }
 type Dependencies = {
   resources: (scope: { projectId?: string; sessionId?: string }) => NotebookOwnedResource[]
@@ -35,6 +39,11 @@ type Dependencies = {
   block: (scope: Scope) => readonly NotebookExecutionContinuation[]
   decisions: (projectId: string) => readonly NotebookExecutionContinuation[]
   changed: () => void
+  recordStop?: (
+    request: ReleaseNotebookSessionResourcesRequest,
+    resources: readonly NotebookOwnedResource[],
+    view: NotebookResourceRelease
+  ) => (view: NotebookResourceRelease) => void
   blockedReason: (scope: Scope, scopeHeld?: boolean) => string | undefined
   logger: Pick<RuntimeDiagnosticLogger, 'info' | 'error'>
 }
@@ -44,6 +53,8 @@ const sampleIntervalMs = 5_000
 const keyFor = (scope: Scope): string => JSON.stringify([scope.projectId, scope.sessionId])
 const sameResource = (left: NotebookOwnedResource, right: NotebookOwnedResource): boolean =>
   left.identity === right.identity &&
+  left.parentIdentity === right.parentIdentity &&
+  left.processIdentity === right.processIdentity &&
   left.group === right.group &&
   left.projectId === right.projectId &&
   left.sessionId === right.sessionId &&
@@ -65,6 +76,7 @@ const sameSet = (
 // original owners; this module never reconstructs a resource from a pid, history or a view id.
 export class NotebookResourceReleaseOwner {
   private readonly ids = new WeakMap<object, string>()
+  private readonly emptyRevisionSeed = randomUUID()
   private readonly confirmations = new Map<string, Confirmation>()
   private readonly releases = new Map<string, Release>()
   private readonly samples = new WeakMap<object, MemoryProbe>()
@@ -92,10 +104,32 @@ export class NotebookResourceReleaseOwner {
     this.releases.set(release.view.operationId, release)
   }
 
-  private id(resource: NotebookOwnedResource): string {
-    let id = this.ids.get(resource.identity)
-    if (!id) this.ids.set(resource.identity, (id = randomUUID()))
+  private id(identity: object): string {
+    let id = this.ids.get(identity)
+    if (!id) this.ids.set(identity, (id = randomUUID()))
     return id
+  }
+
+  private activeWorkId(resource: NotebookOwnedResource): string | undefined {
+    return resource.phase === 'starting' || resource.phase === 'running'
+      ? this.id(resource.activeWorkIdentity ?? resource.identity)
+      : undefined
+  }
+
+  // Empty scopes stay queryable without creating inventory or retaining a confirmation per Session.
+  private emptyRevision(scope: Scope): string {
+    return createHash('sha256')
+      .update(JSON.stringify([this.emptyRevisionSeed, keyFor(scope)]))
+      .digest('hex')
+  }
+
+  private activityRevision(revision: string, resources: readonly NotebookOwnedResource[]): string {
+    const activity = resources
+      .map((resource) => JSON.stringify([this.id(resource.identity), this.activeWorkId(resource)]))
+      .sort()
+    return createHash('sha256')
+      .update(JSON.stringify([revision, activity]))
+      .digest('hex')
   }
 
   private memory(resource: NotebookOwnedResource, counted: Set<string>): NotebookResourceMemory {
@@ -140,8 +174,10 @@ export class NotebookResourceReleaseOwner {
   }
 
   private resource(resource: NotebookOwnedResource, counted: Set<string>): NotebookResource {
+    const activeWorkId = this.activeWorkId(resource)
     return {
-      id: this.id(resource),
+      id: this.id(resource.identity),
+      ...(activeWorkId ? { activeWorkId } : {}),
       group: resource.group,
       kind: resource.kind,
       phase: resource.phase,
@@ -167,7 +203,7 @@ export class NotebookResourceReleaseOwner {
     })
   }
 
-  async project(projectId: string): Promise<NotebookProjectResources> {
+  async project(projectId: string, sessionId?: string): Promise<NotebookProjectResources> {
     await this.sampleMemory(projectId, this.dependencies.resources({ projectId }))
     const counted = new Set<string>()
     const grouped = new Map<string, { scope: Scope; resources: NotebookOwnedResource[] }>()
@@ -184,19 +220,29 @@ export class NotebookResourceReleaseOwner {
       const [confirmedProject] = JSON.parse(key) as [string, string]
       if (confirmedProject === projectId && !grouped.has(key)) this.confirmations.delete(key)
     }
+    if (sessionId) {
+      const scope = { projectId, sessionId }
+      const key = keyFor(scope)
+      if (!grouped.has(key)) grouped.set(key, { scope, resources: [] })
+    }
     return {
       groups: [...grouped.entries()].map(([key, { scope, resources }]) => {
-        let confirmation = this.confirmations.get(key)
-        if (!confirmation || !sameSet(confirmation.resources, resources)) {
-          confirmation = { revision: randomUUID(), resources }
-          this.confirmations.set(key, confirmation)
-        }
+        let revision: string
+        if (resources.length) {
+          let confirmation = this.confirmations.get(key)
+          if (!confirmation || !sameSet(confirmation.resources, resources)) {
+            confirmation = { revision: randomUUID(), resources }
+            this.confirmations.set(key, confirmation)
+          }
+          revision = confirmation.revision
+        } else revision = this.emptyRevision(scope)
         const running = [...this.releases.values()].find(
           ({ view }) => keyFor(view) === key && view.status === 'releasing'
         )
         return {
           ...scope,
-          revision: confirmation.revision,
+          revision,
+          activityRevision: this.activityRevision(revision, resources),
           resources: resources.map((resource) => this.resource(resource, counted)),
           releaseBlockedReason: running
             ? 'release-in-progress'
@@ -255,17 +301,55 @@ export class NotebookResourceReleaseOwner {
 
   release(
     request: ReleaseNotebookSessionResourcesRequest,
-    assertCurrent: () => void
+    assertCurrent: () => void,
+    externalReview?: ExternalNotebookReleaseReview
   ): NotebookResourceRelease {
     assertCurrent()
+    if (
+      request.stopAll !== undefined &&
+      (!request.stopAll ||
+        typeof request.stopAll !== 'object' ||
+        (request.stopAll.comment !== undefined &&
+          (typeof request.stopAll.comment !== 'string' || request.stopAll.comment.length > 2000)))
+    )
+      throw new Error('Invalid Notebook stop reason.')
+    const empty = externalReview !== undefined && request.revision === this.emptyRevision(request)
+    if (empty && this.dependencies.resources(request).length)
+      throw new Error('Notebook resources changed. Refresh and confirm the current resource set.')
     const existing = [...this.releases.values()].find(
       ({ view }) => keyFor(view) === keyFor(request) && view.revision === request.revision
     )
     if (existing) return this.view(existing)
+    if (empty) {
+      if (externalReview.confirmation)
+        throw Object.assign(
+          new Error('Refresh the empty Notebook resource set before releasing.'),
+          {
+            code: 'notebook_resource_confirmation_required'
+          }
+        )
+      const now = Date.now()
+      const view: NotebookResourceRelease = {
+        projectId: request.projectId,
+        sessionId: request.sessionId,
+        revision: request.revision,
+        operationId: randomUUID(),
+        status: 'released',
+        startedAt: now,
+        finishedAt: now,
+        resources: [],
+        continuations: []
+      }
+      const release: Release = { view, resources: [], results: new Map() }
+      this.releases.set(view.operationId, release)
+      this.retainCompletedReleases()
+      return this.view(release)
+    }
     const confirmation = this.confirmations.get(keyFor(request))
     if (!confirmation || confirmation.revision !== request.revision)
       throw new Error('Notebook resources changed. Refresh and confirm the current resource set.')
-    return this.commit(request, confirmation.resources, assertCurrent).view
+    return this.commit(request, confirmation.resources, assertCurrent, undefined, externalReview)
+      .view
   }
 
   get(request: NotebookResourceReleaseRequest): NotebookResourceRelease {
@@ -280,17 +364,25 @@ export class NotebookResourceReleaseOwner {
     assertCurrent()
     const release = this.find(request)
     if (release.view.status !== 'partial') return this.view(release)
-    const resources = release.resources.filter((resource) => {
+    return this.commit(release.view, this.retryResources(release), assertCurrent, release).view
+  }
+
+  private retryResources(release: Release): NotebookOwnedResource[] {
+    return release.resources.filter((resource) => {
       const result = release.results.get(resource.identity)
       return !result?.reaped || result.projection === 'failed'
     })
-    return this.commit(release.view, resources, assertCurrent, release).view
   }
 
   private find(request: NotebookResourceReleaseRequest): Release {
     const release = this.releases.get(request.operationId)
     if (!release || keyFor(release.view) !== keyFor(request))
-      throw new Error('Notebook release operation is unavailable for this Session.')
+      throw Object.assign(
+        new Error('Notebook release operation is unavailable for this Session.'),
+        {
+          code: release ? 'notebook_release_scope_mismatch' : 'notebook_release_receipt_missing'
+        }
+      )
     return release
   }
 
@@ -298,14 +390,43 @@ export class NotebookResourceReleaseOwner {
     request: ReleaseNotebookSessionResourcesRequest,
     resources: NotebookOwnedResource[],
     assertCurrent: () => void,
-    retry?: Release
+    retry?: Release,
+    externalReview?: ExternalNotebookReleaseReview
   ): { view: NotebookResourceRelease } {
     const scope = { projectId: request.projectId, sessionId: request.sessionId }
+    if (
+      [...this.releases.values()].some(
+        ({ view }) => keyFor(view) === keyFor(scope) && view.status === 'releasing'
+      )
+    )
+      throw new Error('Notebook resource release is already in progress.')
     const releaseHold = this.dependencies.hold(scope, resources)
     let releaseWriter: (() => void) | undefined
     try {
-      if (!retry && !sameSet(resources, this.dependencies.resources(scope)))
+      const current = this.dependencies.resources(scope)
+      if (!retry && !sameSet(resources, current))
         throw new Error('Notebook resources changed. Refresh and confirm the current resource set.')
+      if (externalReview) {
+        const active = new Set(
+          current
+            .filter((resource) => this.activeWorkId(resource))
+            .map((resource) => this.id(resource.identity))
+        )
+        const confirmed = externalReview.confirmation
+        if (
+          (active.size > 0 || confirmed) &&
+          (confirmed?.activityRevision !== this.activityRevision(request.revision, current) ||
+            confirmed.resourceIds.length !== active.size ||
+            new Set(confirmed.resourceIds).size !== active.size ||
+            confirmed.resourceIds.some((id) => !active.has(id)))
+        )
+          throw Object.assign(
+            new Error('Refresh and confirm the current Notebook work before releasing.'),
+            {
+              code: 'notebook_resource_confirmation_required'
+            }
+          )
+      }
       assertCurrent()
       const reason = this.dependencies.blockedReason(scope, true)
       if (reason) throw new Error(`Notebook resources cannot be released: ${reason}`)
@@ -320,7 +441,7 @@ export class NotebookResourceReleaseOwner {
           status: 'releasing',
           startedAt: Date.now(),
           resources: resources.map((resource) => ({
-            id: this.id(resource),
+            id: this.id(resource.identity),
             group: resource.group,
             kind: resource.kind,
             laneKey: resource.laneKey,
@@ -333,10 +454,14 @@ export class NotebookResourceReleaseOwner {
         results: new Map()
       }
       release.view.status = 'releasing'
+      if (request.stopAll) {
+        release.view.phase = 'release'
+        release.feedback = this.dependencies.recordStop?.(request, resources, release.view)
+      } else if (retry && release.view.phase) release.view.phase = 'retry'
       delete release.view.finishedAt
       release.view.continuations = continuations
       for (const resource of resources) {
-        const item = release.view.resources.find(({ id }) => id === this.id(resource))!
+        const item = release.view.resources.find(({ id }) => id === this.id(resource.identity))!
         item.status = 'pending'
       }
       this.releases.set(release.view.operationId, release)
@@ -348,23 +473,17 @@ export class NotebookResourceReleaseOwner {
       })
       const writer = releaseWriter
       const operation = withDataRootWrite(async () => {
-        const drain = resources.filter(
-          (resource) =>
-            resource.group === 'operation' ||
-            resource.group === 'reproduction' ||
-            resource.group === 'batch'
-        )
-        const trees = resources.filter((resource) => !drain.includes(resource))
         const record = (outcomes: Awaited<ReturnType<typeof releaseNotebookResources>>): void => {
           for (const { resource, result } of outcomes) {
             release.results.set(resource.identity, result)
-            const item = release.view.resources.find(({ id }) => id === this.id(resource))!
+            const item = release.view.resources.find(({ id }) => id === this.id(resource.identity))!
             Object.assign(item, {
               status: result.reaped && result.projection !== 'failed' ? 'released' : 'incomplete',
               processesTerminated: result.processesTerminated,
               networkClosed: result.networkClosed,
               temporaryResourcesRemoved: result.temporaryResourcesRemoved,
               projection: result.projection,
+              environmentRecoveryRequired: result.environmentRecoveryRequired,
               error:
                 result.error instanceof Error
                   ? result.error.message
@@ -375,12 +494,64 @@ export class NotebookResourceReleaseOwner {
           }
           this.dependencies.changed()
         }
-        record(await releaseNotebookResources(drain))
-        record(await releaseNotebookResources(trees))
-        release.view.status = release.view.resources.every(({ status }) => status === 'released')
-          ? 'released'
-          : 'partial'
-        release.view.finishedAt = Date.now()
+        const attempt = async (selected: NotebookOwnedResource[]): Promise<void> => {
+          const drain = selected.filter(
+            ({ group, kind }) =>
+              group === 'operation' ||
+              group === 'reproduction' ||
+              group === 'batch' ||
+              (group === 'installer' && kind === 'environment-install')
+          )
+          record(await releaseNotebookResources(drain))
+          record(
+            await releaseNotebookResources(selected.filter((resource) => !drain.includes(resource)))
+          )
+        }
+        await attempt(resources)
+        if (retry || !request.stopAll) return
+        const retryable = this.retryResources(release)
+        if (!retryable.length) return
+        release.view.phase = 'retry'
+        this.dependencies.changed()
+        await attempt(retryable)
+
+        const live = retryable.filter((resource) => {
+          const result = release.results.get(resource.identity)
+          return (
+            !result?.reaped && result?.processesTerminated !== true && resource.hasLiveProcess?.()
+          )
+        })
+        if (!live.length) return
+        release.view.phase = 'force-close'
+        this.dependencies.changed()
+        const processes = live.filter(({ group }) => group !== 'reproduction')
+        const outcomes = await releaseNotebookResources(processes, true)
+        record(outcomes)
+
+        // An attempt can only remove its temporary directory after its original processes
+        // have exited. Revisit its cleanup within this operation's existing scope hold.
+        const parents = new Set<object>()
+        for (const { resource, result } of outcomes)
+          if (resource.parentIdentity && (result.reaped || result.processesTerminated))
+            parents.add(resource.parentIdentity)
+        const forcedAttempts = live.filter(({ group }) => group === 'reproduction')
+        if (forcedAttempts.length) record(await releaseNotebookResources(forcedAttempts, true))
+        const pendingParents = this.retryResources(release).filter(
+          (resource) => parents.has(resource.identity) && !forcedAttempts.includes(resource)
+        )
+        if (pendingParents.length) record(await releaseNotebookResources(pendingParents))
+
+        // A parent's retained cleanup can also finish a child's sandbox teardown. Refresh
+        // any outdated child result through its original handle without another force close.
+        const cleanedParents = new Set(
+          [...forcedAttempts, ...pendingParents]
+            .filter(({ identity }) => release.results.get(identity)?.reaped)
+            .map(({ identity }) => identity)
+        )
+        const pendingChildren = this.retryResources(release).filter(
+          ({ parentIdentity }) => parentIdentity && cleanedParents.has(parentIdentity)
+        )
+        if (pendingChildren.length) record(await releaseNotebookResources(pendingChildren))
       })
         .catch((error: unknown) => {
           this.dependencies.logger.error('Notebook resource release could not finish', {
@@ -388,8 +559,6 @@ export class NotebookResourceReleaseOwner {
             operationId: release.view.operationId,
             error: error instanceof Error ? error.message : String(error)
           })
-          release.view.status = 'partial'
-          release.view.finishedAt = Date.now()
           for (const item of release.view.resources)
             if (item.status === 'pending') {
               item.status = 'incomplete'
@@ -397,8 +566,13 @@ export class NotebookResourceReleaseOwner {
             }
         })
         .finally(() => {
+          release.view.status = release.view.resources.every(({ status }) => status === 'released')
+            ? 'released'
+            : 'partial'
+          release.view.finishedAt = Date.now()
           writer()
           releaseHold()
+          release.feedback?.(release.view)
           this.complete(release)
           if (release.view.status === 'released') {
             release.resources = []

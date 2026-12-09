@@ -4,8 +4,8 @@ import { getDocument } from 'pdfjs-dist/legacy/build/pdf.mjs'
 import { resolve } from './paths.js'
 import { TestCallerRegistry } from './support/callers.js'
 import { PdfTranslationWriter } from '../src/writer.js'
-import { extractPdfTranslationSource } from '../src/reader/extraction.js'
-import { pdfTranslationLayoutFragments } from '../src/reader/fragments.js'
+import { extractPdfTranslationSource } from '../src/reader/extraction/extraction.js'
+import { pdfTranslationLayoutFragments } from '../src/reader/extraction/fragments.js'
 import { verifyPdfPreservation } from './support/pdf-translation-preservation.js'
 
 it('keeps a short final row within the declared footprint or retains the complete unit', async () => {

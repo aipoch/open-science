@@ -712,9 +712,7 @@
     },
     "connector_core": {
       "sources": [
-        "packages/connector-core/src/abortable-delay.ts",
         "packages/connector-core/src/registry.ts",
-        "packages/connector-core/src/request-policy.ts",
         "packages/connector-core/src/types.ts",
         "packages/connector-core/src/engine.ts",
         "packages/connector-core/tsconfig.test.json",
@@ -1682,7 +1680,8 @@
         "src/main/database/migrations/0049-pascalcase-table-names.ts",
         "test/fixtures/application-database.ts",
         "src/main/database/migrations/0050-literature-translation.ts",
-        "src/main/database/migrations/0059-session-history.ts"
+        "src/main/database/migrations/0059-session-history.ts",
+        "src/main/database/storage-maintenance.ts"
       ],
       "layer": "host-owner",
       "sourceLayers": {
@@ -1723,6 +1722,7 @@
         "src/main/database/pascalcase-table-names-migration.test.ts",
         "src/main/database/literature-translation-migration.test.ts",
         "src/main/database/workspace-pdf-translation-migration.test.ts",
+        "src/main/database/storage-maintenance.test.ts",
         "src/preload/index.test.ts",
         "src/renderer/web/api-installer.test.ts",
         "src/shared/renderer-contract-catalog.test.ts",
@@ -1732,7 +1732,9 @@
         "@aipoch/diagnostics/node",
         "@prisma/client",
         "node:crypto",
-        "node:fs/promises"
+        "node:fs/promises",
+        "node:os",
+        "node:path"
       ]
     },
     "main_delegation": {
@@ -1845,6 +1847,7 @@
         "src/main/literature/pdf-structure/owner.ts",
         "src/main/literature/pdf-structure/reader.ts",
         "src/main/literature/pdf-structure/source.ts",
+        "src/main/literature/pdf-structure/staging.ts",
         "src/main/literature/response-page.ts",
         "src/main/literature/session-pdf-source-resolver.ts",
         "src/main/literature/transact.ts",
@@ -2164,6 +2167,7 @@
         "src/main/session-package/deletion.ts",
         "src/main/session-package/desktop.ts",
         "src/main/session-package/execution-evidence.ts",
+        "src/main/session-package/export-receipt.ts",
         "src/main/session-package/file-open.ts",
         "src/main/session-package/history-schema.ts",
         "src/main/session-package/history.ts",
@@ -2449,7 +2453,8 @@
         "src/main/storage/data-root-selection.ts",
         "src/main/storage/electron-profile.ts",
         "src/main/storage/initialize-location.ts",
-        "src/main/storage/prisma-content-references.ts"
+        "src/main/storage/prisma-content-references.ts",
+        "src/main/storage/notebook-cache-maintenance.ts"
       ],
       "layer": "host-owner",
       "sourceLayers": {},
@@ -2471,6 +2476,7 @@
         "src/main/storage/brand-location.test.ts",
         "src/main/storage/electron-profile.test.ts",
         "src/main/storage/migration-target-race.test.ts",
+        "src/main/storage/notebook-cache-maintenance.test.ts",
         "src/preload/index.test.ts",
         "src/renderer/web/api-installer.test.ts",
         "src/shared/renderer-contract-catalog.test.ts",
@@ -2522,6 +2528,8 @@
       "sources": [
         "src/main/web-service/application-event-projections.ts",
         "src/main/web-service/auth.ts",
+        "src/main/web-service/compute-password-handoff.ts",
+        "src/main/web-service/direct-notebook-execution.ts",
         "src/main/web-service/http-server.ts",
         "src/main/web-service/index.ts",
         "src/main/web-service/internal-web-event-stream.ts",
@@ -2529,7 +2537,9 @@
         "src/main/web-service/public-task-event-stream.ts",
         "src/main/web-service/state-file.ts",
         "src/main/web-service/task-api.ts",
-        "src/main/web-service/external-access-contract.ts"
+        "src/main/web-service/external-access-contract.ts",
+        "src/main/web-service/project-file-upload.ts",
+        "src/main/web-service/project-file-upload-journal.ts"
       ],
       "layer": "host-owner",
       "sourceLayers": {},
@@ -2538,6 +2548,7 @@
         "src/main/web-service/application-event-projections.test.ts",
         "src/main/web-service/artifact-download.integration.test.ts",
         "src/main/web-service/auth.test.ts",
+        "src/main/web-service/compute-password-handoff.test.ts",
         "src/main/web-service/controller.test.ts",
         "src/main/web-service/http-server.test.ts",
         "src/main/web-service/index.test.ts",
@@ -2549,7 +2560,10 @@
         "src/preload/index.test.ts",
         "src/renderer/web/api-installer.test.ts",
         "src/shared/renderer-contract-catalog.test.ts",
-        "src/main/host-layer-dependencies.architecture.test.ts"
+        "src/main/host-layer-dependencies.architecture.test.ts",
+        "src/main/web-service/project-file-upload.test.ts",
+        "src/main/web-service/project-file-upload-journal.test.ts",
+        "src/main/web-service/task-api.project-upload.test.ts"
       ],
       "externalImports": [
         "@aipoch/diagnostics/node",
@@ -3112,6 +3126,7 @@
     },
     "notebook_execution": {
       "sources": [
+        "src/main/notebook/direct-execution-approval.ts",
         "src/main/notebook/windows-runtime-catalog.json",
         "src/main/notebook/windows-runtime-components.ts",
         "src/main/notebook/windows-runtime-manager.ts",
@@ -5002,6 +5017,7 @@
         "src/renderer/src/components/FieldHelp.tsx",
         "src/renderer/src/components/FileDropOverlay.tsx",
         "src/renderer/src/components/GitHubStarBadge.tsx",
+        "src/renderer/src/components/HostPathButton.tsx",
         "src/renderer/src/components/OpenScienceLogoLoader.tsx",
         "src/renderer/src/components/OpenScienceThinkingIndicator.tsx",
         "src/renderer/src/components/diagnostic-details.tsx",
@@ -5020,6 +5036,7 @@
         "src/renderer/src/components/FieldHelp.tsx": "presentation-adapter",
         "src/renderer/src/components/FileDropOverlay.tsx": "presentation-adapter",
         "src/renderer/src/components/GitHubStarBadge.tsx": "presentation-adapter",
+        "src/renderer/src/components/HostPathButton.tsx": "presentation-adapter",
         "src/renderer/src/components/OpenScienceLogoLoader.tsx": "presentation-adapter",
         "src/renderer/src/components/OpenScienceThinkingIndicator.tsx": "presentation-adapter",
         "src/renderer/src/components/diagnostic-details.tsx": "presentation-adapter",
@@ -5908,7 +5925,8 @@
         "src/renderer/src/pages/settings/useWslSetupStatus.ts",
         "src/renderer/src/pages/settings/validation-message.ts",
         "src/renderer/src/pages/settings/ProviderTestResultCard.tsx",
-        "src/renderer/src/pages/settings/NotebookNetworkAccessEditor.tsx"
+        "src/renderer/src/pages/settings/NotebookNetworkAccessEditor.tsx",
+        "src/renderer/src/pages/settings/NotebookCacheAction.tsx"
       ],
       "layer": "presentation-runtime",
       "sourceLayers": {
@@ -5969,7 +5987,8 @@
         "src/renderer/src/pages/settings/useWslSetupStatus.ts": "presentation-adapter",
         "src/renderer/src/pages/settings/validation-message.ts": "presentation-adapter",
         "src/renderer/src/pages/settings/ProviderTestResultCard.tsx": "presentation-adapter",
-        "src/renderer/src/pages/settings/NotebookNetworkAccessEditor.tsx": "presentation-adapter"
+        "src/renderer/src/pages/settings/NotebookNetworkAccessEditor.tsx": "presentation-adapter",
+        "src/renderer/src/pages/settings/NotebookCacheAction.tsx": "presentation-adapter"
       },
       "consumerModules": [],
       "requiredTests": [
@@ -5993,6 +6012,7 @@
         "src/renderer/src/pages/settings/NetworkProxyForm.test.tsx",
         "src/renderer/src/pages/settings/NotebookNetworkDomainsForm.render.test.tsx",
         "src/renderer/src/pages/settings/NotebookNetworkProtectionBanner.render.test.tsx",
+        "src/renderer/src/pages/settings/NotebookCacheAction.render.test.tsx",
         "src/renderer/src/pages/settings/PdfParsingCacheAction.render.test.tsx",
         "src/renderer/src/pages/settings/PermissionsPanel.render.test.tsx",
         "src/renderer/src/pages/settings/ResourceTagControls.render.test.tsx",
@@ -6158,7 +6178,8 @@
         "src/renderer/src/pages/settings/specialist-skill-conflicts.ts",
         "src/renderer/src/pages/settings/use-resource-selection.ts",
         "src/renderer/src/pages/settings/useSpecialistEditorForm.ts",
-        "src/renderer/src/pages/settings/ResourceAvailability.tsx"
+        "src/renderer/src/pages/settings/ResourceAvailability.tsx",
+        "src/renderer/src/lib/download-specialist-template.ts"
       ],
       "layer": "presentation-runtime",
       "sourceLayers": {
@@ -6245,14 +6266,21 @@
         "@aipoch/connector-mcp-client/oauth-redirect",
         "@aipoch/skills/document",
         "@aipoch/specialists",
+        "@aipoch/specialists/contribution-template",
         "lucide-react",
         "motion/react",
         "radix-ui",
         "react",
         "react-i18next"
       ],
-      "resourcePaths": ["src/renderer/src/pages/settings/skill-marketplace.css"],
-      "resourceImports": ["src/renderer/src/pages/settings/skill-marketplace.css"],
+      "resourcePaths": [
+        "src/renderer/src/pages/settings/skill-marketplace.css",
+        "resources/specialists/template/v1/README.txt"
+      ],
+      "resourceImports": [
+        "src/renderer/src/pages/settings/skill-marketplace.css",
+        "resources/specialists/template/v1/README.txt"
+      ],
       "resourceTests": [
         "src/renderer/src/pages/settings/ConnectorAddForm.render.test.tsx",
         "src/renderer/src/pages/settings/ConnectorApprovalDialog.render.test.tsx",
@@ -7218,6 +7246,7 @@
         "src/renderer/src/pages/workspace/MobilePreviewSheet.tsx",
         "src/renderer/src/pages/workspace/PreviewFileSurface.tsx",
         "src/renderer/src/pages/workspace/PreviewPanel.tsx",
+        "src/renderer/src/pages/workspace/SessionArtifactsPreview.tsx",
         "src/renderer/src/pages/workspace/previews/PreviewToolContent.tsx"
       ],
       "layer": "presentation-runtime",
@@ -7226,6 +7255,7 @@
         "src/renderer/src/pages/workspace/MobilePreviewSheet.tsx": "presentation-adapter",
         "src/renderer/src/pages/workspace/PreviewFileSurface.tsx": "presentation-adapter",
         "src/renderer/src/pages/workspace/PreviewPanel.tsx": "presentation-adapter",
+        "src/renderer/src/pages/workspace/SessionArtifactsPreview.tsx": "presentation-adapter",
         "src/renderer/src/pages/workspace/previews/PreviewToolContent.tsx": "presentation-adapter"
       },
       "consumerModules": [],
@@ -7248,6 +7278,7 @@
       "externalImports": [
         "@radix-ui/react-focus-scope",
         "lucide-react",
+        "radix-ui",
         "react",
         "react-i18next",
         "react-remove-scroll"
@@ -7318,6 +7349,7 @@
         "src/renderer/src/pages/workspace/previews/usePreviewFileContent.ts",
         "src/renderer/src/pages/workspace/previews/usePreviewResourceGeneration.ts",
         "src/renderer/src/pages/workspace/previews/useUnavailablePreviewProbe.ts",
+        "src/renderer/src/pages/workspace/previews/renderers/pdf-isolated-link-label.ts",
         "src/renderer/src/pages/workspace/previews/renderers/pdf-search-text-cache.ts",
         "src/renderer/src/pages/workspace/previews/LibraryPreview.tsx",
         "src/renderer/src/pages/workspace/previews/LibraryChatButton.tsx",
@@ -7409,6 +7441,7 @@
         "src/renderer/src/pages/workspace/previews/usePreviewFileContent.ts": "presentation-adapter",
         "src/renderer/src/pages/workspace/previews/usePreviewResourceGeneration.ts": "presentation-adapter",
         "src/renderer/src/pages/workspace/previews/useUnavailablePreviewProbe.ts": "presentation-adapter",
+        "src/renderer/src/pages/workspace/previews/renderers/pdf-isolated-link-label.ts": "presentation-adapter",
         "src/renderer/src/pages/workspace/previews/renderers/pdf-search-text-cache.ts": "presentation-adapter",
         "src/renderer/src/pages/workspace/previews/LibraryPreview.tsx": "presentation-adapter",
         "src/renderer/src/pages/workspace/previews/LibraryChatButton.tsx": "presentation-adapter",
@@ -7478,6 +7511,7 @@
         "src/renderer/src/pages/workspace/previews/usePreviewFileContent.test.tsx",
         "src/renderer/src/pages/workspace/previews/useUnavailablePreviewProbe.test.tsx",
         "src/renderer/src/pages/workspace/previews/SourceWebPreview.webview.test.tsx",
+        "src/renderer/src/pages/workspace/previews/renderers/pdf-isolated-link-label.test.ts",
         "src/renderer/src/pages/workspace/previews/renderers/pdf-search-text-cache.test.ts",
         "src/renderer/src/pages/workspace/previews/LibraryPreview.test.tsx",
         "src/renderer/src/pages/workspace/previews/LibraryChatButton.test.tsx",
@@ -7642,6 +7676,7 @@
         "src/renderer/src/pages/workspace/previews/usePreviewFileContent.test.tsx",
         "src/renderer/src/pages/workspace/previews/useUnavailablePreviewProbe.test.tsx",
         "src/renderer/src/pages/workspace/previews/SourceWebPreview.webview.test.tsx",
+        "src/renderer/src/pages/workspace/previews/renderers/pdf-isolated-link-label.test.ts",
         "src/renderer/src/pages/workspace/previews/renderers/pdf-search-text-cache.test.ts",
         "src/renderer/src/pages/workspace/previews/LibraryPreview.test.tsx",
         "src/renderer/src/pages/workspace/previews/LibraryChatButton.test.tsx",
@@ -8519,7 +8554,8 @@
         "src/renderer/src/pages/workspace/artifact-environment-lock-store.ts",
         "src/renderer/src/pages/workspace/artifact-preview.tsx",
         "src/renderer/src/pages/workspace/project-artifact-download-data.ts",
-        "src/renderer/src/pages/workspace/use-artifact-save-progress.ts"
+        "src/renderer/src/pages/workspace/use-artifact-save-progress.ts",
+        "src/renderer/src/pages/workspace/browser-project-archive.ts"
       ],
       "layer": "presentation-runtime",
       "sourceLayers": {
@@ -8545,7 +8581,14 @@
         "src/renderer/src/pages/workspace/project-artifact-download-data.test.ts",
         "src/main/host-layer-dependencies.architecture.test.ts"
       ],
-      "externalImports": ["lucide-react", "papaparse", "react", "react-i18next", "zustand"]
+      "externalImports": [
+        "fflate",
+        "lucide-react",
+        "papaparse",
+        "react",
+        "react-i18next",
+        "zustand"
+      ]
     },
     "workspace_composer": {
       "sources": [
@@ -8737,6 +8780,7 @@
         "src/renderer/src/pages/workspace/NotebookPreview.tsx",
         "src/renderer/src/pages/workspace/NotebookRunEvidence.tsx",
         "src/renderer/src/pages/workspace/NotebookRecordCell.tsx",
+        "src/renderer/src/pages/workspace/NotebookRunList.tsx",
         "src/renderer/src/pages/workspace/NotebookRunOutputs.tsx",
         "src/renderer/src/pages/workspace/NotebookToolFigureOutputs.tsx",
         "src/renderer/src/pages/workspace/ProjectComputeInbox.tsx",
@@ -8756,6 +8800,7 @@
         "src/renderer/src/pages/workspace/NotebookPreview.tsx": "presentation-adapter",
         "src/renderer/src/pages/workspace/NotebookRunEvidence.tsx": "presentation-adapter",
         "src/renderer/src/pages/workspace/NotebookRecordCell.tsx": "presentation-adapter",
+        "src/renderer/src/pages/workspace/NotebookRunList.tsx": "presentation-adapter",
         "src/renderer/src/pages/workspace/NotebookRunOutputs.tsx": "presentation-adapter",
         "src/renderer/src/pages/workspace/NotebookToolFigureOutputs.tsx": "presentation-adapter",
         "src/renderer/src/pages/workspace/ProjectComputeInbox.tsx": "presentation-adapter",
@@ -8786,9 +8831,11 @@
       ],
       "externalImports": [
         "@aipoch/reproducibility/execution-context",
+        "@tanstack/react-virtual",
         "lucide-react",
         "radix-ui",
         "react",
+        "react-dom",
         "react-i18next"
       ]
     },
@@ -9550,7 +9597,12 @@
       "externalImports": []
     },
     "renderer_upload_transfer": {
-      "sources": ["src/renderer/src/lib/upload-transfer.ts"],
+      "sources": [
+        "src/renderer/src/lib/upload-transfer.ts",
+        "src/renderer/web/download-destination.ts",
+        "src/renderer/src/lib/save-browser-export.ts",
+        "src/renderer/src/pages/workspace/browser-artifact-download.ts"
+      ],
       "layer": "presentation-runtime",
       "sourceLayers": {},
       "consumerModules": [],
@@ -9560,7 +9612,8 @@
         "src/main/host-layer-dependencies.architecture.test.ts",
         "src/renderer/src/pages/workspace/WorkspacePage.image-staging.test.tsx",
         "src/renderer/web/api-installer.test.ts",
-        "src/renderer/src/stores/specialist-store.upload.test.ts"
+        "src/renderer/src/stores/specialist-store.upload.test.ts",
+        "src/renderer/src/pages/workspace/browser-artifact-download.test.ts"
       ],
       "externalImports": []
     },
@@ -10434,7 +10487,8 @@
         "src/main/connectors/molecule-artifact-adapter.ts",
         "src/main/connectors/molecule-preview-tool.ts",
         "src/main/connectors/catalog.ts",
-        "src/main/connector-reload.ts"
+        "src/main/connector-reload.ts",
+        "src/main/connectors/pubmed-search-provider.ts"
       ],
       "layer": "application-service",
       "sourceLayers": {
@@ -10742,6 +10796,7 @@
         "src/main/host-layer-dependencies.architecture.test.ts"
       ],
       "externalImports": [
+        "@aipoch/safe-file-publisher-native",
         "node:async_hooks",
         "node:crypto",
         "node:fs",
@@ -10800,7 +10855,8 @@
         "src/main/runtime-shutdown-lifetime.ts",
         "src/main/runtime-stop-confirmation.ts",
         "src/main/system-boot-identity.ts",
-        "src/main/runtime-startup-options.ts"
+        "src/main/runtime-startup-options.ts",
+        "src/main/owned-temporary-directory.ts"
       ],
       "layer": "application-service",
       "sourceLayers": {
@@ -10809,7 +10865,8 @@
         "src/main/lifecycle-settlement.ts": "runtime-state",
         "src/main/runtime-shutdown-lifetime.ts": "runtime-state",
         "src/main/runtime-stop-confirmation.ts": "host-infrastructure",
-        "src/main/system-boot-identity.ts": "host-infrastructure"
+        "src/main/system-boot-identity.ts": "host-infrastructure",
+        "src/main/owned-temporary-directory.ts": "host-infrastructure"
       },
       "consumerModules": [],
       "requiredTests": [
@@ -10820,6 +10877,7 @@
         "src/main/runtime-stop-confirmation.integration.test.ts",
         "src/main/system-boot-identity.test.ts",
         "src/main/system-boot-identity.windows.test.ts",
+        "src/main/owned-temporary-directory.test.ts",
         "src/preload/index.test.ts",
         "src/renderer/web/api-installer.test.ts",
         "src/shared/renderer-contract-catalog.test.ts",
@@ -10907,6 +10965,7 @@
         "src/main/settings/codebuddy-skill-selector-transport.ts",
         "src/main/settings/codex-transport-fallback-log.ts",
         "src/main/settings/provider-failure-observation.ts",
+        "src/main/settings/provider-http-access.ts",
         "src/main/settings/provider-loopback-http-host.ts",
         "src/main/settings/skill-selection-contract.ts",
         "src/main/settings/skill-selector-routing.ts"
@@ -10916,6 +10975,7 @@
         "src/main/settings/codebuddy-chat-request-adapter.ts": "policy",
         "src/main/settings/codex-transport-fallback-log.ts": "host-infrastructure",
         "src/main/settings/provider-failure-observation.ts": "policy",
+        "src/main/settings/provider-http-access.ts": "host-infrastructure",
         "src/main/settings/provider-loopback-http-host.ts": "host-infrastructure",
         "src/main/settings/skill-selection-contract.ts": "domain-contract",
         "src/main/settings/skill-selector-routing.ts": "policy"
@@ -11409,7 +11469,8 @@
       "sources": [
         "src/main/settings/connector-resource-limits.ts",
         "src/main/settings/device-credential-resource-limits.ts",
-        "src/main/settings/settings-resource-limits.ts"
+        "src/main/settings/settings-resource-limits.ts",
+        "src/shared/settings-resource-limits.ts"
       ],
       "consumerModules": []
     },
@@ -11597,7 +11658,9 @@
         "src/main/settings/document-shape.ts",
         "src/main/settings/provider-validation-state.ts",
         "src/main/settings/types.ts",
-        "src/shared/model-protocol-storage.ts"
+        "src/shared/model-protocol-storage.ts",
+        "src/main/settings/research-source-credentials.ts",
+        "src/shared/connector-template.ts"
       ],
       "layer": "record-codec",
       "consumerModules": [
@@ -11613,15 +11676,21 @@
         "src/main/settings/file-credential-storage.test.ts",
         "src/main/settings/connector-credential-recovery.integration.test.ts",
         "src/shared/settings.test.ts",
-        "src/main/host-layer-dependencies.architecture.test.ts"
+        "src/main/host-layer-dependencies.architecture.test.ts",
+        "src/renderer/src/pages/settings/ConnectorTemplateViews.render.test.tsx"
       ],
-      "externalImports": ["node:crypto", "node:path"],
+      "externalImports": [
+        "@aipoch/connector-mcp-client/oauth-redirect",
+        "node:crypto",
+        "node:path"
+      ],
       "sourceLayers": {
         "src/main/settings/types.ts": "record-contract",
         "src/main/settings/document-read-error.ts": "record-contract",
         "src/main/settings/credential-store-mode.ts": "bootstrap-state",
         "src/main/settings/provider-validation-state.ts": "record-contract",
-        "src/shared/model-protocol-storage.ts": "shared-contract"
+        "src/shared/model-protocol-storage.ts": "shared-contract",
+        "src/shared/connector-template.ts": "domain-contract"
       }
     },
     "settings_provider_accounts": {
@@ -11692,6 +11761,7 @@
         "src/main/harness-acp/agent.ts",
         "src/main/harness-acp/mcp.ts",
         "src/main/harness-acp/entry.ts",
+        "src/main/harness-acp/node-entry.ts",
         "src/main/harness-acp/tool-receipts.ts",
         "src/main/harness-acp/storage-cleanup.ts"
       ],
@@ -11720,6 +11790,52 @@
         "node:path",
         "node:stream"
       ]
+    },
+    "package_research_sources": {
+      "sources": [
+        "packages/research-sources/package.json",
+        "packages/research-sources/src/pubmed.ts",
+        "packages/research-sources/tsc.cjs",
+        "packages/research-sources/tsconfig.dev.json",
+        "packages/research-sources/tsconfig.json",
+        "packages/research-sources/tsconfig.test.json",
+        "packages/research-sources/vitest.config.ts",
+        "packages/research-sources/test/packed-runtime.mjs",
+        "packages/research-sources/src/errors.ts",
+        "packages/research-sources/src/http.ts",
+        "packages/research-sources/src/abortable-delay.ts",
+        "packages/research-sources/src/request-policy.ts"
+      ],
+      "layer": "package",
+      "sourceLayers": {},
+      "consumerModules": [
+        "connector_builtins",
+        "main_connectors",
+        "desktop_composition",
+        "main_literature",
+        "settings_record_contracts",
+        "connector_core"
+      ],
+      "requiredTests": [
+        "packages/research-sources/src/pubmed.test.ts",
+        "packages/connector-builtins/src/pubmed.test.ts",
+        "src/main/composition/connector-application.test.ts",
+        "src/main/composition/research-sources.test.ts",
+        "packages/research-sources/src/errors.test.ts",
+        "src/main/literature/source-search.test.ts",
+        "packages/connector-core/src/engine.test.ts",
+        "packages/connector-core/src/request-policy.test.ts"
+      ],
+      "externalImports": [
+        "@xmldom/xmldom",
+        "vitest/config",
+        "zod",
+        "node:module",
+        "typescript/lib/tsc.js"
+      ],
+      "resourcePaths": ["packages/research-sources/LICENSE", "packages/research-sources/README.md"],
+      "resourceTests": ["packages/research-sources/src/pubmed.test.ts"],
+      "literalLoaders": true
     }
   }
 }

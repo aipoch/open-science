@@ -8,6 +8,7 @@ const MESSAGE_QUEUE_ANNOUNCEMENTS = {
   restoredForEdit: 'Queued message moved to the composer for editing.',
   interrupting: 'Stopping the current run before sending the queued message.',
   steering: 'Sending the queued message into the current run.',
+  deliveryUnconfirmed: 'Could not confirm delivery. Check the conversation before sending again.',
   deferredUntilIdle: 'Queued message will send after the current run finishes.'
 } as const
 

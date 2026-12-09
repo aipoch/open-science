@@ -53,17 +53,17 @@
 
 > 이 문서는 영어 `README.md`의 번역본입니다. 내용이 다르면 [영문 원본](../../README.md)을 기준으로 합니다.
 
-### 💡 AIPOCH Open-Science v1.3.4 업데이트
+### 💡 AIPOCH Open-Science v1.4.2 업데이트
 
-_2026년 11월 22일_
+_2026년 12월 4일_
 
-- **내장 Agent 안을 들여다보기**: 프로젝트는 Agent 추적을 선택할 수 있고, 턴과 모델 요청, 도구 실행에 대한 연관된 스팬을 직접 호스팅하는 OTLP/HTTP 수신자로 내보낼 수 있으며, 캡처 수준은 직접 조절합니다.
-- **막히지 않는 Windows 업데이트**: 내장 Agent가 실행 중일 때도 앱 내 업데이트가 멈추지 않고, 안정 Windows 업데이트는 다시 작은 설치 프로그램 델타로 적용됩니다.
-- **긴 Notebook 기록도 빠르게 유지**: Run 시작과 완료, 결과 선택, 미리보기 열기가 더 이상 전체 기록을 다시 읽지 않습니다.
-- **믿을 수 있는 메모리 읽기**: Compute 요약이 이제 macOS의 활성 상태 보기와 일치하고, Windows에서는 물리 메모리와 함께 한도 대비 확정 메모리를 표시합니다.
-- **CodeBuddy 추론 수준**: 수준 선택기는 이제 선택한 CodeBuddy 모델이 실제로 지원하는 수준만 제공합니다.
+- **실행 중 에이전트 바로잡기**: "지금 보내기"로 턴이 아직 실행 중인 동안에도 내장 에이전트에 정정을 전달할 수 있어, 턴이 더 진행되기 전에 반영됩니다.
+- **새 브랜치 없이 실패한 턴 다시 시도**: 마지막 실패한 턴을 다시 시도하면 원래 대화와 메시지가 이어지고, 이전 출력과 실패 진단, 아직 보내지 않은 초안까지 그대로 남습니다.
+- **team 스킬 마켓플레이스**: team이 게시한 스킬을 살펴보고 미리 보고 설치하고 갱신할 수 있으며, 로컬 스킬은 다시 team에 공유할 수 있습니다.
+- **호출 기록의 팀 포인트**: 모델이 Team 서버를 통해 제공될 때 각 호출과 턴 전체에 사용된 포인트가 메시지 바닥글과 컨텍스트 창 대화 상자에 표시됩니다.
+- **Lab은 이제 Team**: team 기능의 이름이 탐색, 모델 선택기, 설정 전반에서 바뀝니다. 기존 서버, 케이스, 스킬은 그대로 사용할 수 있습니다.
 
-[v1.3.4 전체 릴리스 노트 보기](https://github.com/aipoch/open-science/releases/tag/v1.3.4)
+[v1.4.2 전체 릴리스 노트 보기](https://github.com/aipoch/open-science/releases/tag/v1.4.2)
 
 <a id="share-your-research"></a>
 
@@ -71,7 +71,7 @@ _2026년 11월 22일_
 
 [`.science` 패키지](https://aipoch.com/docs/guides/research-packages/)에 공유할 대화 분기, 파일 버전, Notebook 기록과 검증 자료를 담습니다. 받는 사람은 자신의 프로젝트에 패키지를 가져와 읽기 전용 기록을 열고 그림이나 표에 사용된 입력 자료를 확인할 수 있습니다. 검증 기록은 보낸 쪽에서 수행한 확인을 보여 줍니다. 데스크톱 앱에서 포크하면 편집 가능한 사본이 만들어집니다.
 
-같은 작업을 [연구 영상](https://aipoch.com/docs/guides/research-films/)으로 소개할 수 있습니다. 데스크톱 앱에서 완료된 대화 분기를 선택해 영상을 생성합니다. 설정한 모델이 세션 기록을 바탕으로 발표 내용을 구성하고 로컬 음성 엔진이 영어 내레이션을 만듭니다. 영상을 검토한 뒤 HTML 플레이어를 내려받거나 MP4로 내보냅니다. 포함된 분기에 이미 생성된 영상이 있다면 그 플레이어를 `.science` 패키지에 담을 수도 있습니다.
+같은 작업을 [연구 영상](https://aipoch.com/docs/guides/research-films/)으로 소개할 수 있습니다. 데스크톱 앱에서 완료된 대화 분기를 선택해 영상을 생성합니다. 설정한 모델이 세션 기록을 바탕으로 발표 내용을 구성하며, 영상에는 영어 내레이션이 포함됩니다. 영상을 검토한 뒤 HTML 플레이어를 내려받거나 MP4로 내보냅니다. 포함된 분기에 이미 생성된 영상이 있다면 그 플레이어를 `.science` 패키지에 담을 수도 있습니다.
 
 ## 🚀 빠른 시작
 
@@ -127,24 +127,11 @@ Windows 재설치 시 연구 데이터는 유지됩니다. 완전히 초기화�
 
 ### 2. 최초 설정 완료
 
-설정 안내에 따라 **환경 → 데이터 위치 → 에이전트 런타임 → 모델 제공업체 → Notebook 런타임** 셜서로 진행하세요.
-
-필수 환경 및 에이전트 런타임 검사를 완료하고 모델 연결을 테스트하세요. Python/R Notebook 설정은 선택 사항이며, Notebook과 데이터 위치는 나중에 설정에서 변경할 수 있습니다.
+처음 실행하면 설정 안내에 따라 모델 제공업체에 연결하세요. 데이터 저장 위치를 변경하거나 에이전트 또는 Notebook을 설정하려면 고급 설정을 여세요. 마지막으로 설정을 확인하면 앱을 사용할 수 있습니다.
 
 초기 설정을 마친 뒤에는 시스템 설정에서 화면 모양과 알림을 조정할 수 있습니다. 일반 설정에서는 앱 정보, 진단 항목, 명령줄 도구를 확인하고 수동 설치 및 업데이트 안내서를 열 수 있습니다.
 
-기존 모델 설정 탭은 **로컬 기능**으로 바뀌어 PDF 추출, OCR 언어 팩, 연구 내레이션을 관리합니다. 내레이션에는 로컬에 설치된 음성 모델이 필요합니다.
-
-<table>
-  <tr>
-    <td width="50%"><img src="../images/readme/onboarding-environment.jpg" alt="AIPOCH Open-Science의 자동 최초 실행 환경 검사"></td>
-    <td width="50%"><img src="../images/readme/onboarding-model-provider.jpg" alt="AIPOCH Open-Science 최초 실행 모델 제공업체 구성"></td>
-  </tr>
-  <tr>
-    <td align="center"><sub>호스트 호환성, 저장소 및 네트워크 검사</sub></td>
-    <td align="center"><sub>제공업체, API Key, 엔드포인트 및 모델 검증</sub></td>
-  </tr>
-</table>
+기존 모델 설정 탭은 **로컬 기능**으로 바뀌어 PDF 추출, OCR 언어 팩, 연구 내레이션을 관리합니다. 로컬 내레이션에는 로컬에 설치된 음성 모델이 필요합니다.
 
 ### 3. 연구 프로젝트 시작
 
@@ -173,26 +160,30 @@ Windows 재설치 시 연구 데이터는 유지됩니다. 완전히 초기화�
 
 AIPOCH는 논문 찾기부터 논문 내용에 대한 답변, 연구 계획 실행까지 다양한 작업에서 AIPOCH Open-Science를 평가했습니다. 아래 결과는 AIPOCH가 직접 실행한 평가에서 얻었으며, 각 점수는 특정 작업과 평가 설정에 해당합니다. 계산 결과 재현과 데이터 기반 가설 발견도 평가했습니다.
 
-| 작업                        | Benchmark              | AIPOCH Open-Science의 결과                                                                                                                             |
-| --------------------------- | ---------------------- | ------------------------------------------------------------------------------------------------------------------------------------------------------ |
-| 목표 논문 찾기              | LitQA2-FullText-Search | LitQA2-FullText-Search의 **테스트 75문항 중 68문항**에서 목표 논문이 상위 30개 결과에 포함되었습니다(**Recall@30 90.67%**, gpt-6-astra).               |
-| 문헌을 바탕으로 답변하기    | LitQA2-FullText        | 별도의 LitQA2-FullText 평가에서 Open-Science는 **75문항 중 70문항에 정답**을 제시했습니다(**정확도 93.33%**, deepseek-flash, Max 추론).                |
-| 인용을 포함한 답변 종합하기 | ScholarQA-CS2          | ScholarQA-CS2 검증 100문항에서 deepseek-v4-flash로 **종합 품질 점수 0.9289/1**을 기록했습니다. 공식 테스트 참고 결과는 다른 문항을 사용합니다.         |
-| 연구 워크플로 실행하기      | ASI-Bench              | 동일 모델을 사용한 로컬 ASI-Bench 평가에서 B4 점수는 Open-Science **59.46**, Codex **55.45**였습니다. B2 점수는 거의 같았습니다(**56.11**, **56.09**). |
-| ML·NLP 실험 재현하기        | AstaBench SUPER-Expert | DeepSeek Flash/Max로 45개 과제를 로컬 평가해 output_match/mean **46.30%**를 기록했습니다.                                                              |
-| 과학 연구 과제 수행         | TB-Science 0.1         | 70개 과제에서 GPT-6 Astra/max: 로컬 실행 210회 중 **145회 통과**(**69.05%**). 공식 순위가 아니며 개별 실행 기록은 공개되지 않았습니다.                 |
-| 생의학 데이터 분석하기      | BiomniBench-DA         | BiomniBench-DA Public 50에서 두 평가 모델의 점수는 **81.04**, **77.06**이었으며 동일 가중치 평균은 **79.05**였습니다.                                  |
-| 발표된 결과 재현            | CORE-Bench-Hard        | CORE-Bench-Hard — 로컬 평가에서 테스트 과제 37개 중 36개 정답(97.30%). 최종 집계에는 재시험이 포함됩니다.                                              |
-| 데이터에서 가설 발견        | DiscoveryBench         | DiscoveryBench — 검증 세트에서 선택한 25개 과제의 로컬 모델 평가 평균은 0.7467/1입니다.                                                                |
+| 작업                        | Benchmark                                 | AIPOCH Open-Science의 결과                                                                                                                             |
+| --------------------------- | ----------------------------------------- | ------------------------------------------------------------------------------------------------------------------------------------------------------ |
+| 목표 논문 찾기              | LitQA2-FullText-Search                    | LitQA2-FullText-Search의 **테스트 75문항 중 68문항**에서 목표 논문이 상위 30개 결과에 포함되었습니다(**Recall@30 90.67%**, gpt-6-astra).               |
+| 문헌을 바탕으로 답변하기    | LitQA2-FullText                           | 별도의 LitQA2-FullText 평가에서 Open-Science는 **75문항 중 70문항에 정답**을 제시했습니다(**정확도 93.33%**, deepseek-flash, Max 추론).                |
+| 인용을 포함한 답변 종합하기 | ScholarQA-CS2                             | ScholarQA-CS2 검증 100문항에서 deepseek-v4-flash로 **종합 품질 점수 0.9289/1**을 기록했습니다. 공식 테스트 참고 결과는 다른 문항을 사용합니다.         |
+| 연구 워크플로 실행하기      | ASI-Bench                                 | 동일 모델을 사용한 로컬 ASI-Bench 평가에서 B4 점수는 Open-Science **59.46**, Codex **55.45**였습니다. B2 점수는 거의 같았습니다(**56.11**, **56.09**). |
+| ML·NLP 실험 재현하기        | AstaBench SUPER-Expert                    | DeepSeek Flash/Max로 45개 과제를 로컬 평가해 output_match/mean **46.30%**를 기록했습니다.                                                              |
+| 과학 소프트웨어 수정        | SWE-bench Science, 119개 과제             | GPT-6 Astra를 사용한 로컬 평가에서 **119개 중 62개** 통과(**52.10%**).                                                                                 |
+| 과학 연구 과제 수행         | TB-Science 0.1                            | 70개 과제에서 GPT-6 Astra/max: 로컬 실행 210회 중 **145회 통과**(**69.05%**). 공식 순위가 아니며 개별 실행 기록은 공개되지 않았습니다.                 |
+| 생의학 데이터 분석하기      | BiomniBench-DA                            | BiomniBench-DA Public 50에서 두 평가 모델의 점수는 **81.04**, **77.06**이었으며 동일 가중치 평균은 **79.05**였습니다.                                  |
+| 발표된 결과 재현            | CORE-Bench-Hard                           | CORE-Bench-Hard — 로컬 평가에서 테스트 과제 37개 중 36개 정답(97.30%). 최종 집계에는 재시험이 포함됩니다.                                              |
+| 데이터에서 가설 발견        | DiscoveryBench                            | DiscoveryBench — 검증 세트에서 선택한 25개 과제의 로컬 모델 평가 평균은 0.7467/1입니다.                                                                |
+| 연구 논문 비교              | ArxivDIGESTables-Clean, 테스트 과제 100개 | **49.03%** (`score_tables/mean`). 대체 평가 모델을 사용한 로컬 평가.                                                                                   |
 
 <details>
 <summary>평가 범위 및 보고서</summary>
 
-**평가 범위:** 보고서는 명시된 모델과 데이터 분할을 사용한 2026년 8월부터 11월까지의 로컬·내부 실행을 다루며, 현재 릴리스를 위해 다시 실행한 결과가 아닙니다. 참고 점수는 과거 스냅샷으로 실시간 셜위가 아닙니다. 서로 다른 벤치마크 계열의 점수는 직접 비교할 수 없으며 수치 차이가 통계적 유의성을 입증하지 않습니다.
+**평가 범위:** 보고서는 명시된 모델과 데이터 분할을 사용한 2026년 8월부터 12월까지의 로컬·내부 실행을 다루며, 현재 릴리스를 위해 다시 실행한 결과가 아닙니다. 참고 점수는 과거 스냅샷으로 실시간 셜위가 아닙니다. 서로 다른 벤치마크 계열의 점수는 직접 비교할 수 없으며 수치 차이가 통계적 유의성을 입증하지 않습니다.
 
-자세한 평가 내용은 [AstaBench 및 ASI-Bench 보고서](https://aipoch.com/benchmark/open-science), [BiomniBench-DA 보고서](https://aipoch.com/blog/open-science-biomnibench-da), [TB-Science 0.1 로컬 결과](https://aipoch.com/blog/aipoch-open-science-terminal-bench-science-local-result)를 참고하세요. [SUPER-Expert 로컬 결과](https://aipoch.com/blog/aipoch-open-science-astabench-super-expert-local-result)도 참고하세요.
+자세한 평가 내용은 [AstaBench 및 ASI-Bench 보고서](https://aipoch.com/benchmark/open-science), [BiomniBench-DA 보고서](https://aipoch.com/blog/open-science-biomnibench-da), [TB-Science 0.1 로컬 결과](https://aipoch.com/blog/aipoch-open-science-terminal-bench-science-local-result)를 참고하세요. [SUPER-Expert 로컬 결과](https://aipoch.com/blog/aipoch-open-science-astabench-super-expert-local-result)도 참고하세요. [SWE-bench Science 로컬 결과](https://aipoch.com/blog/aipoch-open-science-swe-bench-science-local-result)도 참고하세요.
 
 [CORE-Bench-Hard · 재현성 평가 보고서](https://aipoch.com/blog/aipoch-open-science-core-bench-hard)
+
+[ArxivDIGESTables-Clean · 평가 보고서](https://aipoch.com/blog/aipoch-open-science-arxivdigestables-clean)
 
 </details>
 

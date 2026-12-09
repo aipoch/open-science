@@ -1,6 +1,15 @@
+import { decodeProviderModels } from '../../shared/configured-provider-model'
+import { decodeLocalProviderModels } from '../../shared/local-provider-preset'
+import { resolveOfficialModelCatalog } from '../../shared/provider-model-catalog'
+import { resolveConfiguredProviderTarget } from './manual-provider-target'
 import type { ProviderDraft } from '../../shared/settings'
 import {
+  configuredProviderConnectionKind,
+  isLocalProviderPresetId,
   isOfficialVendorId,
+  resolveLocalModelCapabilities,
+  selectConfiguredModelId,
+  supportsConfiguredProviderModelList,
   resolveVendorBaseUrl,
   resolveVendorModelApiEndpoints,
   resolveVendorChatCompletionsBaseUrl,
@@ -15,6 +24,33 @@ import { resolveCustomTokenLimits } from './provider-token-limits'
 
 export const resolveProviderDraft = (draft: ProviderDraft): ResolvedProvider => {
   if (draft.type === 'official' && isOfficialVendorId(draft.vendorId)) {
+    if (configuredProviderConnectionKind(draft.vendorId)) {
+      const configuredModels = supportsConfiguredProviderModelList(draft.vendorId)
+        ? draft.manualModels
+        : undefined
+      const manualModels = decodeProviderModels(configuredModels)
+      if (configuredModels !== undefined && !manualModels)
+        throw new Error('Enter a valid model list.')
+      const modelIds = manualModels?.map(({ id }) => id)
+      const target = resolveConfiguredProviderTarget(
+        draft.vendorId,
+        draft,
+        selectConfiguredModelId(draft.model, modelIds),
+        draft.key,
+        modelIds
+      )
+      const { contextWindow } = resolveCustomTokenLimits({
+        type: draft.type,
+        contextWindow: draft.contextWindow
+      })
+      const model = resolveOfficialModelCatalog({
+        ...draft,
+        model: target.model,
+        contextWindow,
+        manualModels
+      }).find(({ id }) => id === target.model)
+      return { ...target, contextWindow: model?.contextWindow }
+    }
     const draftModel = draft.model ?? defaultVendorModel(draft.vendorId, draft.region)
     return {
       type: 'custom',
@@ -28,23 +64,39 @@ export const resolveProviderDraft = (draft: ProviderDraft): ResolvedProvider => 
     }
   }
   const tokenLimits = draft.type === 'custom' ? resolveCustomTokenLimits(draft) : undefined
+  const isLocalProvider = draft.type === 'custom' && isLocalProviderPresetId(draft.localPresetId)
+  const localModels = isLocalProvider ? decodeLocalProviderModels(draft.localModels) : undefined
+  const localModelId = selectConfiguredModelId(
+    draft.model,
+    localModels?.map(({ id }) => id)
+  )
+  const localModel = localModels?.find(({ id }) => id === localModelId)
+  const localCapabilities = localModel
+    ? resolveLocalModelCapabilities(localModel, undefined)
+    : undefined
+  const maxOutputTokens = localCapabilities?.maxOutputTokens ?? tokenLimits?.maxOutputTokens
   return {
     type: draft.type,
     ...(draft.codexTransport === undefined ? {} : { codexTransport: draft.codexTransport }),
     baseUrl: draft.baseUrl,
-    model: draft.model,
+    model: localModel?.id ?? draft.model,
     ...(draft.type === 'custom'
       ? {
-          contextWindow: resolveCustomModelContextWindow(tokenLimits?.contextWindow),
+          contextWindow: resolveCustomModelContextWindow(
+            localCapabilities ? localCapabilities.contextWindow : tokenLimits?.contextWindow
+          ),
           ...(tokenLimits?.maxInputTokens === undefined
             ? {}
             : { maxInputTokens: tokenLimits.maxInputTokens }),
-          ...(tokenLimits?.maxOutputTokens === undefined
-            ? {}
-            : { maxOutputTokens: tokenLimits.maxOutputTokens })
+          ...(maxOutputTokens === undefined ? {} : { maxOutputTokens }),
+          ...(localCapabilities
+            ? {
+                supportsImageInput: localCapabilities.supportsImageInput === true
+              }
+            : {})
         }
       : {}),
-    key: draft.key,
+    key: isLocalProvider ? draft.key?.trim() || undefined : draft.key,
     apiEndpoints: draft.apiEndpoints ?? ['messages'],
     ...(draft.type === 'custom' ? { reasoningEffortTransport: draft.reasoningEffortTransport } : {})
   }

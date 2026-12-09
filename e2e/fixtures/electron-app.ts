@@ -7,6 +7,7 @@ import {
 import { expect, test as base, type TestInfo } from '@playwright/test'
 import { buildShellProcessEnvironment } from '@aipoch/environment'
 import { execFileSync, spawn } from 'node:child_process'
+import { once } from 'node:events'
 import {
   appendFile,
   chmod,
@@ -16,6 +17,7 @@ import {
   readFile,
   readdir,
   realpath,
+  rename,
   rm,
   writeFile
 } from 'node:fs/promises'
@@ -82,6 +84,83 @@ const windowsProcessBirthIfLive = (pid: number): string | undefined => {
 const windowsProcessIdentityMatches = (pid: number, birth: string): boolean => {
   return windowsProcessBirthIfLive(pid) === birth
 }
+// Playwright launches Electron through a shell on Windows. Capture both identities while
+// they are live so cleanup can still verify survivors after the shell exits.
+const captureWindowsElectronTree = async (
+  application: ElectronApplication,
+  child: ReturnType<ElectronApplication['process']>
+): Promise<Map<number, string>> => {
+  if (!child.pid) throw new Error('Electron E2E launcher PID is unavailable.')
+  const birth =
+    child.exitCode == null && child.signalCode == null
+      ? windowsProcessBirthIfLive(child.pid)
+      : undefined
+  const processes = await application.evaluate(({ app }) => {
+    const { createRequire } = process.getBuiltinModule('node:module')
+    const { join } = process.getBuiltinModule('node:path')
+    const binding = createRequire(join(app.getAppPath(), 'package.json'))(
+      '@aipoch/process-tree-native'
+    ) as typeof import('@aipoch/process-tree-native')
+    // Capture the fixture app's live tree from inside its root before killing the launcher.
+    const members = (): number[] => [process.pid, ...binding.windowsCurrentProcessDescendants()]
+    const births = members().map(
+      (pid) => [pid, binding.getWindowsProcessCreationTime(pid)] as const
+    )
+    const current = new Set(members())
+    if (!births[0]?.[1]) throw new Error('Could not identify the Electron process.')
+    return births.filter(
+      (entry): entry is readonly [number, string] =>
+        entry[1] !== null &&
+        current.has(entry[0]) &&
+        binding.getWindowsProcessCreationTime(entry[0]) === entry[1]
+    )
+  })
+  const owned = new Map(processes)
+  if (birth !== undefined) owned.set(child.pid, birth)
+  return owned
+}
+
+const reapWindowsElectronTree = async (owned: Map<number, string>): Promise<void> => {
+  const deadline = Date.now() + 10_000
+  // An intermediate launcher can exit before taskkill reaches every captured descendant.
+  await terminateWindowsProcessesByIdentity(new Map(owned), deadline)
+  for (;;) {
+    const observed = listWindowsProcesses()
+    const liveOwned = new Set<number>()
+    for (const [pid, birth] of owned) {
+      if (windowsProcessIdentityMatches(pid, birth)) liveOwned.add(pid)
+    }
+    const discovered = new Map<number, string>()
+    for (const { pid, ppid } of observed) {
+      if (owned.has(pid) || !liveOwned.has(ppid)) continue
+      const birth = windowsProcessBirthIfLive(pid)
+      if (birth === undefined) continue
+      const current = listWindowsProcesses().find(
+        (candidate) => candidate.pid === pid && candidate.ppid === ppid
+      )
+      if (!current) continue
+      const parentBirth = owned.get(ppid)
+      if (parentBirth === undefined || !windowsProcessIdentityMatches(ppid, parentBirth)) continue
+      if (!windowsProcessIdentityMatches(pid, birth)) continue
+      owned.set(pid, birth)
+      discovered.set(pid, birth)
+    }
+    if (discovered.size) await terminateWindowsProcessesByIdentity(discovered, deadline)
+    const remaining = observed.filter(({ pid }) => {
+      const birth = owned.get(pid)
+      return birth !== undefined && windowsProcessIdentityMatches(pid, birth)
+    })
+    if (remaining.length === 0) {
+      return
+    }
+    if (Date.now() >= deadline)
+      throw new Error(
+        `Electron E2E cleanup still observes PIDs ${remaining.map(({ pid, ppid, executablePath }) => JSON.stringify({ pid, ppid, executablePath })).join(', ')}.`
+      )
+    await new Promise((resolve) => setTimeout(resolve, 100))
+  }
+}
+
 type E2eWindowMode = 'hidden' | 'normal'
 
 const assertPackagedElectronIdentity = (
@@ -341,6 +420,11 @@ const CLEANUP_GRACEFUL_TIMEOUT_MS =
   process.platform === 'win32' ? 30_000 : process.platform === 'darwin' ? 30_000 : 10_000
 const CLEANUP_FORCED_TIMEOUT_MS =
   process.platform === 'win32' ? 30_000 : process.platform === 'darwin' ? 20_000 : 10_000
+const CLEANUP_REAP_RETRY_DELAY_MS = 100
+// POSIX process-tree termination can spend up to 4 seconds per attempt (3 seconds graceful plus
+// 1 second SIGKILL confirmation). Two attempts stay within the Linux and macOS forced-cleanup budgets;
+// Windows taskkill needs the wider retry window because its completion is asynchronous on hosted CI.
+const CLEANUP_REAP_ATTEMPTS = process.platform === 'win32' ? 5 : 2
 
 const closeElectronApplicationForCleanup = async (
   target: ElectronCleanupTarget,
@@ -388,12 +472,14 @@ type ElectronApp = {
   addCleanupAudit: (audit: () => Promise<void>) => void
   isolatedDataRoot: () => Promise<string>
   captureBrandState: () => Promise<BrandState>
+  captureProcessState: () => Promise<{ pid: number; executable: string; home: string }>
+  waitForProcessExit: () => Promise<{ code: number | null; signal: NodeJS.Signals | null }>
   restartWithBrandFixture: (
     mode: 'legacy' | 'legacy-config' | 'custom' | 'onboarding'
   ) => Promise<Page>
 
   readonly page: Page
-  openAdditionalRenderer: () => Promise<Page>
+  openAdditionalRenderer: (options?: { mouseAndTouch?: boolean }) => Promise<Page>
   readNotebookFixtureRuns: (projectId: string, sessionId: string) => Promise<NotebookRunRecord[]>
   authenticatedWebUrl: () => Promise<string>
   allowRendererConsoleError: (text: string) => void
@@ -403,7 +489,6 @@ type ElectronApp = {
     versions: Record<string, string | undefined>
     proxyDirectives: Record<string, string[]>
   }>
-  armDelegatedHandoffCleanupSabotage: (childName: string) => Promise<void>
   beginResourceProfile: (options?: RuntimeResourceProfilerOptions) => Promise<void>
   capturePersistedLocaleNativeQuitDialog: () => Promise<{
     buttons: string[]
@@ -418,6 +503,10 @@ type ElectronApp = {
     crossFramework?: boolean
     providerBaseUrl?: string
   }) => Promise<Page>
+  setNotebookMemorySample: (
+    status: 'healthy' | 'pressured' | 'unavailable',
+    delayMs?: number
+  ) => Promise<void>
   configureLiveAgent: (
     settingsPath: string,
     model: string,
@@ -427,6 +516,7 @@ type ElectronApp = {
   createTestDirectory: (name: string) => Promise<string>
   holdNextFakeSessionCreate: () => Promise<{ started: string; release: string; closed: string }>
   configureSessionPackageDialogs: (options?: { availableBytes?: number }) => Promise<string>
+  observeSensitiveExportDialog: () => Promise<JSHandle<Electron.MessageBoxOptions[]>>
   restartWithPackage: (path: string) => Promise<Page>
   emitPackageFileOpen: (path: string) => Promise<void>
   emitBrowserImport: (url: string) => Promise<void>
@@ -445,14 +535,13 @@ type ElectronApp = {
   observeNativeFileReveal: () => Promise<JSHandle<{ revealed: string[]; opened: string[] }>>
   markResourceProfilePhase: (phase: string) => Promise<void>
   pressMainWindowShortcut: (key: string, modifiers: ShortcutModifier[]) => Promise<void>
-  readFakeAgentPrompts: () => Promise<
-    readonly Readonly<{ sessionId: string; role: 'main' | 'delegate'; prompt: string }>[]
-  >
+  readFakeAgentPrompts: () => Promise<readonly Readonly<{ sessionId: string; prompt: string }>[]>
   close: (gracefulTimeoutMs?: number) => Promise<void>
   requestMainWindowClose: () => Promise<void>
   restoreDelegatedHandoffCleanup: (childName: string) => Promise<void>
   emitPreviewContextMenuAtCssPoint: (point: { x: number; y: number }) => Promise<void>
   showMainWindow: () => Promise<void>
+  ignoreNativeMouseEvents: () => Promise<void>
   restart: (options?: {
     resourceProfilePhase?: string
     gracefulTimeoutMs?: number
@@ -598,6 +687,10 @@ const launchEnvironment = (
   // CONFIG_ROOT isolates the tool cache. Preserve LOCALAPPDATA: Windows derives the native
   // AppContainer Temp drive from it, independently of the TEMP/TMP environment variables.
   if (sessionPerformanceTrace) environment.OPEN_SCIENCE_PERF_SESSION_TRACE = '1'
+  if (process.platform === 'darwin' && inheritedEnvironment.OPEN_SCIENCE_SELF_UPDATE_ACCEPTANCE) {
+    // Foundation's native updater cache must follow the fixture home alongside Node and Electron.
+    environment.CFFIXED_USER_HOME = environment.HOME
+  }
   if (fakeRemoteItRoot) {
     environment.OPEN_SCIENCE_FAKE_REMOTEIT_STATE = join(
       dirname(storageRoot),
@@ -1248,9 +1341,9 @@ class ElectronAppHarness implements ElectronApp {
     })
   }
 
-  async openAdditionalRenderer(): Promise<Page> {
+  async openAdditionalRenderer({ mouseAndTouch = false } = {}): Promise<Page> {
     const next = this.runningApplication.waitForEvent('window')
-    await this.runningApplication.evaluate(({ app }) => {
+    await this.runningApplication.evaluate(({ app }, mixedInput) => {
       const { createRequire } = process.getBuiltinModule('node:module')
       const { join, sep } = process.getBuiltinModule('node:path')
       const { realpathSync } = process.getBuiltinModule('node:fs')
@@ -1263,11 +1356,22 @@ class ElectronAppHarness implements ElectronApp {
           typeof entry.exports?.createMainWindow === 'function'
       )
       if (!module) throw new Error('Built main-window factory is not loaded.')
+      if (mixedInput) {
+        // Blink bit masks: the primary pointer is a hovering mouse; a coarse pointer is also available.
+        app.commandLine.appendSwitch(
+          'blink-settings',
+          'primaryPointerType=4,availablePointerTypes=6,primaryHoverType=2,availableHoverTypes=2'
+        )
+      }
       module.exports.createMainWindow()
-    })
+    }, mouseAndTouch)
     const page = await next
     await page.waitForFunction(() => Boolean(window.api?.databaseStartup))
     await waitForRendererReady(page)
+    if (mouseAndTouch)
+      await this.runningApplication.evaluate(({ app }) =>
+        app.commandLine.removeSwitch('blink-settings')
+      )
     return page
   }
 
@@ -1470,6 +1574,20 @@ class ElectronAppHarness implements ElectronApp {
     return path
   }
 
+  async setNotebookMemorySample(
+    status: 'healthy' | 'pressured' | 'unavailable',
+    delayMs = 0
+  ): Promise<void> {
+    if (process.platform !== 'win32' || process.env.OPEN_SCIENCE_E2E_EXECUTABLE)
+      throw new Error('Notebook memory samples can only be controlled in source Windows E2E.')
+    if (!Number.isSafeInteger(delayMs) || delayMs < 0 || delayMs > 10_000)
+      throw new Error('Invalid Notebook memory sample delay.')
+    const path = join(this.roots.storageRoot, 'e2e-notebook-memory-sample.json')
+    const next = `${path}.next`
+    await writeFile(next, JSON.stringify({ status, delayMs }), 'utf8')
+    await rename(next, path)
+  }
+
   async holdNextFakeSessionCreate(): Promise<{ started: string; release: string; closed: string }> {
     const directory = await this.createTestDirectory('session-create-gate')
     const gate = {
@@ -1523,6 +1641,21 @@ class ElectronAppHarness implements ElectronApp {
       dialog.showOpenDialog = async () => ({ canceled: false, filePaths: [archive] })
     }, archive)
     return archive
+  }
+
+  async observeSensitiveExportDialog(): Promise<JSHandle<Electron.MessageBoxOptions[]>> {
+    return this.runningApplication.evaluateHandle(({ dialog }) => {
+      const seen: Electron.MessageBoxOptions[] = []
+      const original = dialog.showMessageBox
+      dialog.showMessageBox = ((...args: unknown[]) => {
+        const options = args.at(-1) as Electron.MessageBoxOptions
+        if (!options.detail?.includes('SHA-256:')) return Reflect.apply(original, dialog, args)
+        seen.push({ ...options, signal: undefined })
+        dialog.showMessageBox = original
+        return Promise.resolve({ response: 1, checkboxChecked: false })
+      }) as typeof dialog.showMessageBox
+      return seen
+    })
   }
 
   async enableFakeRemoteIt(): Promise<Page> {
@@ -1690,6 +1823,11 @@ class ElectronAppHarness implements ElectronApp {
     }
   }
 
+  async ignoreNativeMouseEvents(): Promise<void> {
+    const window = await this.runningApplication.browserWindow(this.page)
+    await window.evaluate((window) => window.setIgnoreMouseEvents(true))
+  }
+
   async showMainWindow(): Promise<void> {
     await this.runningApplication.evaluate(({ BrowserWindow }) => {
       const mainWindow = BrowserWindow.getAllWindows()[0]
@@ -1846,33 +1984,18 @@ class ElectronAppHarness implements ElectronApp {
   }
 
   async readFakeAgentPrompts(): Promise<
-    readonly Readonly<{ sessionId: string; role: 'main' | 'delegate'; prompt: string }>[]
+    readonly Readonly<{ sessionId: string; prompt: string }>[]
   > {
     const path = join(this.roots.storageRoot, 'e2e-handoff-captures', 'provider-prompts.jsonl')
     const content = await readFile(path, 'utf8').catch(() => '')
     return content
       .split('\n')
       .filter(Boolean)
-      .map(
-        (line) =>
-          JSON.parse(line) as { sessionId: string; role: 'main' | 'delegate'; prompt: string }
-      )
-  }
-
-  async armDelegatedHandoffCleanupSabotage(childName: string): Promise<void> {
-    const captureRoot = join(this.roots.storageRoot, 'e2e-handoff-captures')
-    await mkdir(captureRoot, { recursive: true })
-    await writeFile(
-      join(captureRoot, `${Buffer.from(childName).toString('base64url')}.sabotage`),
-      '',
-      'utf8'
-    )
+      .map((line) => JSON.parse(line) as { sessionId: string; prompt: string })
   }
 
   async sabotageDelegatedHandoffCleanup(childName: string): Promise<void> {
-    const dataRoot = await this.page.evaluate(
-      async () => (await window.api.storage.getInfo()).dataRoot
-    )
+    const dataRoot = await this.isolatedDataRoot()
     const deadline = Date.now() + 10_000
     while (Date.now() < deadline) {
       const target = await this.findDelegatedHandoff(dataRoot, childName)
@@ -1884,11 +2007,7 @@ class ElectronAppHarness implements ElectronApp {
       }
       await new Promise((resolveDelay) => setTimeout(resolveDelay, 50))
     }
-    const captureRoot = join(this.roots.storageRoot, 'e2e-handoff-captures')
-    const captures = await readdir(captureRoot).catch(() => [])
-    throw new Error(
-      `Timed out validating the sabotaged handoff for ${childName} under ${dataRoot}; captures: ${captures.join(', ') || 'none'}.`
-    )
+    throw new Error(`Timed out finding the active Artifact handoff for ${childName}.`)
   }
 
   async restoreDelegatedHandoffCleanup(childName: string): Promise<void> {
@@ -1918,6 +2037,22 @@ class ElectronAppHarness implements ElectronApp {
       title: BrowserWindow.getAllWindows()[0]?.getTitle() ?? '',
       menus: Menu.getApplicationMenu()?.items.map((item) => item.label) ?? []
     }))
+  }
+
+  async captureProcessState(): Promise<{ pid: number; executable: string; home: string }> {
+    return this.runningApplication.evaluate(({ app }) => ({
+      pid: process.pid,
+      executable: process.execPath,
+      home: app.getPath('home')
+    }))
+  }
+
+  async waitForProcessExit(): Promise<{ code: number | null; signal: NodeJS.Signals | null }> {
+    const child = this.applicationProcess
+    if (!child) throw new Error('Electron application was not launched.')
+    if (child.exitCode != null || child.signalCode != null)
+      return { code: child.exitCode, signal: child.signalCode }
+    return new Promise((resolve) => child.once('exit', (code, signal) => resolve({ code, signal })))
   }
 
   async restartWithBrandFixture(
@@ -1954,94 +2089,15 @@ class ElectronAppHarness implements ElectronApp {
     if (!application) throw new Error('No Electron process is available to terminate.')
     const child = this.applicationProcess
     if (!child) throw new Error('No captured Electron child is available to terminate.')
-    if (process.platform === 'win32' && !child.pid)
-      throw new Error('Electron crash simulation has no launcher PID.')
-    const launcherBirth =
-      process.platform === 'win32' && child.pid ? windowsProcessBirthIfLive(child.pid) : undefined
-    if (
-      process.platform === 'win32' &&
-      child.pid &&
-      launcherBirth === undefined &&
-      windowsProcessIsAlive(child.pid)
-    )
-      throw new Error(
-        `Electron crash simulation cannot capture the launcher birth identity for PID ${child.pid}.`
-      )
     await this.stopElectronTrace(application)
-    const windowsProcesses =
+    const windowsTree =
       process.platform === 'win32'
-        ? await application.evaluate(({ app }) => {
-            const { createRequire } = process.getBuiltinModule('node:module')
-            const { join } = process.getBuiltinModule('node:path')
-            const binding = createRequire(join(app.getAppPath(), 'package.json'))(
-              '@aipoch/process-tree-native'
-            ) as typeof import('@aipoch/process-tree-native')
-            // Capture the fixture app's live tree from inside its root before killing the launcher.
-            const members = (): number[] => [
-              process.pid,
-              ...binding.windowsCurrentProcessDescendants()
-            ]
-            const births = members().map(
-              (pid) => [pid, binding.getWindowsProcessCreationTime(pid)] as const
-            )
-            const current = new Set(members())
-            return births.filter(
-              (entry): entry is readonly [number, string] =>
-                entry[1] !== null &&
-                current.has(entry[0]) &&
-                binding.getWindowsProcessCreationTime(entry[0]) === entry[1]
-            )
-          })
+        ? await captureWindowsElectronTree(application, child)
         : undefined
     const result = await terminateProcessTree(child, options.force ? 'SIGKILL' : undefined)
-    let reaped = result.reaped
-    // Windows termination is asynchronous even when taskkill succeeds. Playwright's child is
-    // a shell, so wait for the observed Electron descendants too before reusing the profile lock.
-    if (windowsProcesses) {
-      const owned = new Map(windowsProcesses)
-      if (child.pid && launcherBirth !== undefined) owned.set(child.pid, launcherBirth)
-      const deadline = Date.now() + 10_000
-      // An intermediate launcher can exit before taskkill reaches every captured descendant.
-      await terminateWindowsProcessesByIdentity(new Map(owned), deadline)
-      for (;;) {
-        const observed = listWindowsProcesses()
-        const liveOwned = new Set<number>()
-        for (const [pid, birth] of owned) {
-          if (windowsProcessIdentityMatches(pid, birth)) liveOwned.add(pid)
-        }
-        const discovered = new Map<number, string>()
-        for (const { pid, ppid } of observed) {
-          if (owned.has(pid) || !liveOwned.has(ppid)) continue
-          const birth = windowsProcessBirthIfLive(pid)
-          if (birth === undefined) continue
-          const current = listWindowsProcesses().find(
-            (candidate) => candidate.pid === pid && candidate.ppid === ppid
-          )
-          if (!current) continue
-          const parentBirth = owned.get(ppid)
-          if (parentBirth === undefined || !windowsProcessIdentityMatches(ppid, parentBirth))
-            continue
-          if (!windowsProcessIdentityMatches(pid, birth)) continue
-          owned.set(pid, birth)
-          discovered.set(pid, birth)
-        }
-        if (discovered.size) await terminateWindowsProcessesByIdentity(discovered, deadline)
-        const remaining = observed.filter(({ pid }) => {
-          const birth = owned.get(pid)
-          return birth !== undefined && windowsProcessIdentityMatches(pid, birth)
-        })
-        if (remaining.length === 0) {
-          reaped = true
-          break
-        }
-        if (Date.now() >= deadline)
-          throw new Error(
-            `Electron crash simulation still observes PIDs ${remaining.map(({ pid, ppid, executablePath }) => JSON.stringify({ pid, ppid, executablePath })).join(', ')}.`
-          )
-        await new Promise((resolve) => setTimeout(resolve, 100))
-      }
-    }
-    if (!reaped) throw new Error('Electron crash simulation did not reap the process tree.')
+    if (windowsTree) await reapWindowsElectronTree(windowsTree)
+    else if (!result.reaped)
+      throw new Error('Electron crash simulation did not reap the process tree.')
     this.resourceProfiler?.detach(application)
     this.application = undefined
     this.applicationProcess = undefined
@@ -2305,50 +2361,41 @@ class ElectronAppHarness implements ElectronApp {
     dataRoot: string,
     childName: string
   ): Promise<string | undefined> {
-    const attemptId = await this.page.evaluate(
-      async ({ expectedChildName }) => {
-        const loaded = await window.api.sessions.loadAll()
-        for (const session of loaded.sessions) {
-          const frame = session.conversationGraph?.frames.find(
-            (candidate) => candidate.delegateName === expectedChildName
-          )
-          const attempt = session.runtimeContext?.delegatedWork?.records
-            .find((record) => record.agentFrameId === frame?.id)
-            ?.attempts.at(-1)
-          if (attempt?.status === 'running') return attempt.id
-        }
-        return undefined
-      },
-      { expectedChildName: childName }
-    )
-    if (!attemptId) return undefined
+    const scope = await this.page.evaluate(async (name) => {
+      for (const session of (await window.api.sessions.loadAll()).sessions) {
+        const frame = session.conversationGraph?.frames.find((item) => item.delegateName === name)
+        const attempt = session.runtimeContext?.delegatedWork?.records
+          .find((record) => record.agentFrameId === frame?.id)
+          ?.attempts.at(-1)
+        if (attempt?.status === 'running')
+          return { projectId: session.projectId, sessionId: session.id, attemptId: attempt.id }
+      }
+      return undefined
+    }, childName)
+    if (!scope) return undefined
 
-    const capturePath = join(
-      this.roots.storageRoot,
-      'e2e-handoff-captures',
-      `${Buffer.from(childName).toString('base64url')}.json`
-    )
-    const captured = await readFile(capturePath, 'utf8')
-      .then((content) => JSON.parse(content) as { executionId?: string; handoffPath?: string })
-      .catch(() => undefined)
-    if (!captured?.handoffPath) return undefined
-    const handoffPath = resolve(captured.handoffPath)
-    const artifactRoot = resolve(dataRoot, 'artifacts')
-    const artifactRelative = relative(artifactRoot, handoffPath)
-    if (
-      !isAbsolute(handoffPath) ||
-      artifactRelative === '..' ||
-      artifactRelative.startsWith(`..${sep}`) ||
-      isAbsolute(artifactRelative)
-    ) {
-      throw new Error(`Captured delegated handoff escaped the E2E artifact root: ${handoffPath}`)
+    // HTTP routes keep the handoff on the host. Find the file owned by this durable Attempt.
+    const artifactRoot = join(dataRoot, 'artifacts')
+    const directory = join(artifactRoot, scope.projectId, scope.sessionId, '.execution-handoffs')
+    const directoryPath = await realpath(directory).catch((error: NodeJS.ErrnoException) => {
+      if (error.code === 'ENOENT') return undefined
+      throw error
+    })
+    if (!directoryPath) return undefined
+    const expected = join(scope.projectId, scope.sessionId, '.execution-handoffs')
+    const actual = relative(artifactRoot, directoryPath)
+    if (actual !== expected || actual.startsWith('..' + sep) || isAbsolute(actual))
+      throw new Error(`Unexpected delegated Artifact directory: ${directoryPath}`)
+    for (const file of await readdir(directoryPath, { withFileTypes: true })) {
+      if (!file.isFile() || !file.name.endsWith('.json')) continue
+      const path = join(directoryPath, file.name)
+      const content = await readFile(path, 'utf8').catch((error: NodeJS.ErrnoException) => {
+        if (error.code === 'ENOENT') return undefined
+        throw error
+      })
+      if (content && JSON.parse(content).executionId === scope.attemptId) return path
     }
-    if (captured.executionId !== attemptId) {
-      throw new Error(
-        `Captured delegated handoff execution ${captured.executionId ?? 'missing'} did not match durable Attempt ${attemptId}.`
-      )
-    }
-    return handoffPath
+    return undefined
   }
 
   async close(gracefulTimeoutMs?: number): Promise<void> {
@@ -2370,6 +2417,9 @@ class ElectronAppHarness implements ElectronApp {
     this.application = undefined
     this.applicationProcess = undefined
     this.currentPage = undefined
+    let windowsTree: Map<number, string> | undefined
+    let captureError: unknown
+    let windowsClose: Promise<void> | undefined
     let service: Awaited<ReturnType<typeof observeFixtureService>>
     try {
       await runFixtureCleanup([
@@ -2384,6 +2434,19 @@ class ElectronAppHarness implements ElectronApp {
           closeElectronApplicationForCleanup(
             {
               close: async () => {
+                if (
+                  process.platform === 'darwin' &&
+                  (child.exitCode != null || child.signalCode != null)
+                )
+                  return
+                if (process.platform === 'win32') {
+                  windowsTree = await captureWindowsElectronTree(application, child).catch(
+                    (error: unknown) => {
+                      captureError = error
+                      return undefined
+                    }
+                  )
+                }
                 if (requireGraceful && page) {
                   const readWindowId = async (): Promise<number> =>
                     (await application.browserWindow(page)).evaluate((window) => window.id)
@@ -2403,12 +2466,48 @@ class ElectronAppHarness implements ElectronApp {
                       : gracefulTimeoutMs / 2
                   )
                 }
-                await application.close()
+                const closing = application.close()
+                if (process.platform === 'win32' && service?.verified) {
+                  // Playwright waits for stdio to close. A retained background service can
+                  // outlive Desktop, so clean it up once the captured Desktop process exits.
+                  if (child.exitCode === null && child.signalCode === null)
+                    await Promise.race([closing, once(child, 'exit')])
+                  if (child.exitCode === 0) {
+                    windowsClose = closing
+                    return
+                  }
+                }
+                await closing
               },
               forceClose: async () => {
-                const result = await terminateProcessTree(child)
-                if (!result.reaped)
-                  throw new Error('Electron E2E forced close did not reap the process tree.')
+                if (requireGraceful)
+                  process.stderr.write(
+                    `Electron before forced cleanup (exitCode=${child.exitCode}, signal=${child.signalCode}, verifiedService=${Boolean(service?.verified)}).\n`
+                  )
+                if (windowsTree && child.pid) {
+                  const birth = windowsTree.get(child.pid)
+                  if (birth && windowsProcessIdentityMatches(child.pid, birth))
+                    await terminateProcessTree(child)
+                  return reapWindowsElectronTree(windowsTree)
+                }
+                if (captureError)
+                  process.stderr.write(
+                    `Electron cleanup could not capture Windows identities: ${String(captureError)}\n`
+                  )
+                for (let attempt = 0; attempt < CLEANUP_REAP_ATTEMPTS; attempt += 1) {
+                  if (
+                    process.platform === 'win32' &&
+                    (child.exitCode != null || child.signalCode != null)
+                  )
+                    throw new Error(
+                      'Electron launcher exited without a verified process-tree snapshot.'
+                    )
+                  const result = await terminateProcessTree(child)
+                  if (result.reaped) return
+                  if (attempt + 1 < CLEANUP_REAP_ATTEMPTS)
+                    await new Promise((resolve) => setTimeout(resolve, CLEANUP_REAP_RETRY_DELAY_MS))
+                }
+                throw new Error('Electron E2E forced close did not reap the process tree.')
               }
             },
             {
@@ -2417,7 +2516,11 @@ class ElectronAppHarness implements ElectronApp {
               requireGraceful
             }
           ),
-        () => cleanupObservedFixtureService(service)
+        () => cleanupObservedFixtureService(service),
+        async () => {
+          if (windowsClose && !(await settlesWithin(windowsClose, CLEANUP_FORCED_TIMEOUT_MS)))
+            throw new Error('Electron exited but Playwright did not close after service cleanup.')
+        }
       ])
     } finally {
       this.stopFlushDiagnostics?.()

@@ -1,5 +1,5 @@
 import { randomUUID } from 'node:crypto'
-import { stat as fsStat, mkdir, mkdtemp, rename, rm } from 'node:fs/promises'
+import { stat as fsStat, mkdir, rename, rm } from 'node:fs/promises'
 import { tmpdir } from 'node:os'
 import { basename, join } from 'node:path'
 import { runtimeMetadata } from '../runtime-metadata'
@@ -34,6 +34,7 @@ import { redactSensitiveText } from '@aipoch/diagnostics'
 import { withDataRootWrite } from '../storage/migration-state'
 import type { ComputeHostRepository } from './repository'
 import type { SessionCacheOwner } from './session-cache-owner'
+import { OS_TEMPORARY_PREFIXES, createOwnedTemporaryDirectory } from '../owned-temporary-directory'
 
 const CALL_COMMAND_DEFAULT_TIMEOUT_MS = 60_000
 const CALL_COMMAND_MAX_OUTPUT_BYTES = 64 * 1024
@@ -475,8 +476,13 @@ export class ComputeRemoteOperationOwner {
       throw fsError
     }
 
+    // No caller persists this file into the artifact store yet, so nothing deletes the returned
+    // directory while this host runs. Its PID-tagged name lets the next host startup reap it.
     const tempBase = this.overrideDownloadsDir ?? tmpdir()
-    const tempDir = await mkdtemp(join(tempBase, 'cs-import-'))
+    const tempDir = await createOwnedTemporaryDirectory(
+      tempBase,
+      OS_TEMPORARY_PREFIXES.computeImport
+    )
     const tempPath = join(tempDir, filename)
     try {
       await this.transferDownload(connection, remotePath, tempPath, MAX_IMPORT_BYTES)

@@ -1,3 +1,4 @@
+import { DEFAULT_AGENT_FRAMEWORK_ID } from '../../../../shared/agent-framework-id'
 import { classifyFailure } from '../../../../shared/failure/classify'
 import { i18next } from '../../i18n'
 import type { AcpStateSnapshot } from '../../../../shared/acp'
@@ -5,6 +6,7 @@ import type { AcpMessageImage } from '../../../../shared/acp-image-contract'
 import type { PermissionProfileId } from '../../../../shared/permission-profiles'
 import {
   CLAUDE_CLI_INCOMPATIBLE_MESSAGE,
+  EXPLICIT_MODEL_PROVIDER_UNAVAILABLE_MESSAGE,
   unwrapIpcErrorDetail,
   RESUME_MODEL_INCOMPATIBLE_MESSAGE,
   RESUME_RECONNECT_FAILED_MESSAGE,
@@ -22,13 +24,15 @@ import { useSessionStore } from '../../stores/session-store'
 import type { ChatMessage, ChatSession } from '../../stores/session-store-contract'
 import {
   buildWorkspaceHistoryReplay,
+  buildWorkspaceHistoryAttachmentBindings,
   resolveHistoryReplayTarget,
   type HistoryReplayDescriptor
 } from './history-preamble'
 import type { useAcpRuntime } from './useAcpRuntime'
 import {
   useWorkspaceOperationErrors,
-  reportWorkspaceOperationError
+  reportWorkspaceOperationError,
+  readCodexResumeRecovery
 } from './workspace-operation-error'
 import {
   acquireWorkspacePromptPreparation,
@@ -43,10 +47,14 @@ type WorkspacePromptPreparationRuntime = Pick<
 type HistoryReplayContext = {
   historyPreamble?: string
   historyAttachments?: UploadedAttachment[]
+  historyAttachmentBindings?: UploadedAttachment[]
   historyImages?: AcpMessageImage[]
 }
 
+import type { WorkspaceSendAttemptTrace } from './workspace-send-attempt'
+
 type PrepareExistingWorkspacePromptRequest = {
+  trace?: WorkspaceSendAttemptTrace
   isCurrent?: () => boolean
   sessionId: string
   requireExistingSession?: boolean
@@ -183,9 +191,11 @@ const sessionAgentTargetMatches = (
 const isReplayImage = (attachment: Pick<UploadedAttachment, 'name' | 'mimeType'>): boolean =>
   imageAttachmentMimeType(attachment.name, attachment.mimeType) !== undefined
 
-const hasHistoryImages = (messages: ChatMessage[]): boolean =>
+const hasHistoryImages = (messages: ChatMessage[], includeUploads = true): boolean =>
   messages.some(
-    (message) => (message.images?.length ?? 0) > 0 || message.uploads?.some(isReplayImage) === true
+    (message) =>
+      (message.images?.length ?? 0) > 0 ||
+      (includeUploads && message.uploads?.some(isReplayImage) === true)
   )
 
 const supportsReplayImages = (
@@ -194,15 +204,6 @@ const supportsReplayImages = (
   runtime.supportsImageInput === false
     ? runtime.supportsImageRelay === true
     : runtime.supportsImageInput
-
-const replayAttachmentsForModel = (
-  replay: HistoryReplayContext | undefined,
-  supportsImageInput: boolean | undefined
-): UploadedAttachment[] | undefined => {
-  if (supportsImageInput !== false) return replay?.historyAttachments
-  const attachments = replay?.historyAttachments?.filter((attachment) => !isReplayImage(attachment))
-  return attachments?.length ? attachments : undefined
-}
 
 const buildReplay = (
   messages: ChatMessage[],
@@ -230,6 +231,12 @@ const shutdownNotebookForBranchChange = async (
 const RESUME_UNKNOWN_ERROR_MESSAGE = 'Agent session resume failed: Unknown error'
 
 const getResumeFailureMessage = (error: unknown): string => {
+  const codexRecovery = readCodexResumeRecovery(error)
+  if (codexRecovery) {
+    return codexRecovery.recoverableTransport
+      ? i18next.t('This conversation uses a different connection mode')
+      : i18next.t('This conversation uses a different setup')
+  }
   const message = error instanceof Error ? error.message : String(error)
 
   const failure = classifyFailure({ origin: 'operation', code: 'resume-operation', text: message })
@@ -245,6 +252,9 @@ const getResumeFailureMessage = (error: unknown): string => {
   if (failure.reason === 'configuration/resume-unsupported') return RESUME_UNSUPPORTED_MESSAGE
   if (failure.reason === 'session/reconnect-failed') {
     return RESUME_RECONNECT_FAILED_MESSAGE
+  }
+  if (failure.reason === 'configuration/selected-provider-unavailable') {
+    return EXPLICIT_MODEL_PROVIDER_UNAVAILABLE_MESSAGE
   }
   if (failure.reason === 'configuration/model-unavailable') {
     return RESUME_MODEL_INCOMPATIBLE_MESSAGE
@@ -294,10 +304,18 @@ const prepareExistingWorkspacePrompt = async (
   const branchResetRequired = Boolean(
     request.replay.cutMessageId || currentSession?.branchContextResetRequired
   )
+  const replayFramework =
+    request.selectedRuntime.frameworkId ??
+    currentSession?.agentFrameworkId ??
+    DEFAULT_AGENT_FRAMEWORK_ID
+  const referenceOnlyFramework =
+    replayFramework === 'opencode' || replayFramework === 'open-science-agent'
   const resumeNeedsImageFiltering =
-    (selectedRuntimeChanged || selectedModelChanged || runtimeDetached) &&
     request.selectedRuntime.supportsImageInput === false &&
-    hasHistoryImages(currentSession?.messages ?? [])
+    (((selectedRuntimeChanged || selectedModelChanged) &&
+      hasHistoryImages(currentSession?.messages ?? [])) ||
+      (runtimeDetached &&
+        hasHistoryImages(currentSession?.messages ?? [], !referenceOnlyFramework)))
   const replaySupportsImageInput = supportsReplayImages(request.selectedRuntime)
   const preparationRequired = branchResetRequired || runtimeMustAdoptSession
 
@@ -353,6 +371,11 @@ const prepareExistingWorkspacePrompt = async (
     }
 
     shouldResumeSession = !agentContextResetPerformed && runtimeMustAdoptSession
+    request.trace?.record({
+      phase: 'bind-session',
+      result: 'completed',
+      detail: shouldResumeSession ? 'resume-required' : 'reuse-live'
+    })
     if (shouldResumeSession) {
       const resumeCwd = request.cwd || runtime.state.cwd
       if (!resumeCwd) {
@@ -379,11 +402,13 @@ const prepareExistingWorkspacePrompt = async (
               ...request.selectedRuntime.agentConfiguration
             }
           : undefined
-      const resumeResult = await runtime.resumeSession(
-        ...resumeArguments,
-        target,
-        currentSession?.memoryEnabled !== false
-      )
+      const identity = request.trace?.identity
+      const memoryEnabled = currentSession?.memoryEnabled !== false
+      const resume = (): ReturnType<typeof runtime.resumeSession> =>
+        identity
+          ? runtime.resumeSession(...resumeArguments, target, memoryEnabled, identity)
+          : runtime.resumeSession(...resumeArguments, target, memoryEnabled)
+      const resumeResult = await (request.trace?.wait('resume-session', resume) ?? resume())
       if (request.isCurrent?.() === false) return undefined
       contextResetFromResume = Boolean(resumeResult?.contextReset)
       useSessionStore.getState().markResumed(
@@ -449,8 +474,14 @@ const prepareExistingWorkspacePrompt = async (
   } catch (error) {
     if (request.isCurrent?.() === false) return undefined
     reportWorkspaceOperationError(sessionId, getResumeFailureMessage(error), {
+      rawError: error,
       providerTarget:
         request.selectedRuntime.agentConfiguration ?? currentSession?.agentConfiguration
+    })
+    request.trace?.record({
+      phase: 'composer-feedback',
+      result: 'completed',
+      detail: 'error-reported'
     })
     return undefined
   } finally {
@@ -496,37 +527,47 @@ const prepareExistingWorkspacePrompt = async (
   )
 
   const createReplay = (): PreparedWorkspacePromptReplay => {
-    const replay =
-      contextReset && historyMessages
-        ? buildReplay(
-            historyMessages,
-            request.replay.descriptor,
-            request.selectedRuntime.frameworkId,
-            request.projectId,
-            replaySupportsImageInput
-          )
-        : undefined
+    const frameworkId =
+      request.selectedRuntime.frameworkId ??
+      preparedSession?.agentFrameworkId ??
+      DEFAULT_AGENT_FRAMEWORK_ID
+    const referenceOnly = frameworkId === 'opencode' || frameworkId === 'open-science-agent'
     const includeResumeFallback = Boolean(request.replay.includeResumeFallback && historyMessages)
-    const fallback =
-      includeResumeFallback && historyMessages
+    const selected =
+      historyMessages && (contextReset || includeResumeFallback || referenceOnly)
         ? buildReplay(
             historyMessages,
             request.replay.descriptor,
-            request.selectedRuntime.frameworkId,
+            frameworkId,
             request.projectId,
             replaySupportsImageInput
           )
         : undefined
-
+    const replay = contextReset ? selected : undefined
+    const filteredAttachments = (
+      value: HistoryReplayContext | undefined
+    ): UploadedAttachment[] | undefined => {
+      if (replaySupportsImageInput !== false) return value?.historyAttachments
+      const attachments = referenceOnly
+        ? value?.historyAttachments
+        : value?.historyAttachments?.filter((attachment) => !isReplayImage(attachment))
+      return attachments?.length ? attachments : undefined
+    }
     return {
+      historyAttachmentBindings: referenceOnly
+        ? contextReset
+          ? selected?.historyAttachments?.filter((upload) => upload.versionId)
+          : historyMessages &&
+            buildWorkspaceHistoryAttachmentBindings(historyMessages, request.projectId)
+        : undefined,
       historyPreamble: replay?.historyPreamble,
-      historyAttachments: replayAttachmentsForModel(replay, replaySupportsImageInput),
+      historyAttachments: filteredAttachments(replay),
       historyImages: replaySupportsImageInput === false ? undefined : replay?.historyImages,
       resumeFallback: includeResumeFallback
         ? {
-            historyPreamble: fallback?.historyPreamble,
-            historyAttachments: replayAttachmentsForModel(fallback, replaySupportsImageInput),
-            historyImages: replaySupportsImageInput === false ? undefined : fallback?.historyImages
+            historyPreamble: selected?.historyPreamble,
+            historyAttachments: filteredAttachments(selected),
+            historyImages: replaySupportsImageInput === false ? undefined : selected?.historyImages
           }
         : undefined,
       contextReset

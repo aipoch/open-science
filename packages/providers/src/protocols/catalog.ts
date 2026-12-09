@@ -44,7 +44,10 @@ export type CatalogInput = {
   header?: string
 }
 export type CatalogField =
-  string | { path: string; includes: string } | { path: string; supportedKeys: true }
+  | string
+  | { path: string; includes: string }
+  | { path: string; supportedKeys: true }
+  | { anyOf: readonly CatalogField[] }
 export type CatalogMapping = Partial<
   Record<
     | 'name'
@@ -81,6 +84,7 @@ export type CatalogRequestOptions = {
   inputs?: readonly CatalogInput[]
   itemsPath?: string
   idPath?: string
+  allowEmpty?: boolean
   fields?: CatalogMapping
   pagination?: CatalogPagination
   successPath?: string

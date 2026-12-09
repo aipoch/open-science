@@ -7,8 +7,11 @@ import type {
 } from '../../shared/acp'
 import type { TaskNotificationService } from '../notifications/task-notifications'
 import type { TaskAgentPort, TaskAgentPromptRequest } from '../tasks/task-runner'
-import { notebookExecutionIntent } from '../notebook/execution-intent'
+import { notebookExecutionIntent, withNotebookUserOperation } from '../notebook/execution-intent'
+import { markTaskNotebookRuntime } from '../notebook/runtime-binding-admission'
+import { withTaskPromptOwner } from '../../shared/task-continuation'
 import type { AcpCreateSessionWorkflow } from './create-session-workflow'
+import { exactUploadVersion } from './file-reference-resolver'
 import {
   toSessionAgentConfiguration,
   type DefaultSessionAgentTargetResolver,
@@ -16,10 +19,14 @@ import {
 } from './session-agent-target'
 
 type AcpTaskAgentRuntime = {
+  listTaskQuestions?: NonNullable<TaskAgentPort['questions']>['list']
+  respondToTaskQuestion?: NonNullable<TaskAgentPort['questions']>['respond']
+  setContinuationTracker?: TaskAgentPort['setContinuationTracker']
   captureNotebookTaskIntent?(request: AcpPromptRequest): AcpPromptRequest
   assertAttachedTracingReady?(sessionId: string): Promise<void>
   getSnapshot(): { sessionIds: string[] }
   resumeSession(request: AcpResumeSessionRequest): Promise<AcpCreateSessionResponse>
+  resetSessionContext(request: AcpResumeSessionRequest): Promise<AcpCreateSessionResponse>
   setPermissionProfile(request: AcpSetPermissionProfileRequest): Promise<unknown>
   setMemoryEnabled(sessionId: string, enabled: boolean): void
   sendPrompt(request: AcpPromptRequest): Promise<unknown>
@@ -30,6 +37,11 @@ type AcpTaskAgentRuntime = {
     runtimeReviewOwner?: 'task' | 'renderer'
   ): Promise<unknown>
   cancelPrompt(request: { sessionId: string }): Promise<unknown>
+  respondSessionPlan?: NonNullable<TaskAgentPort['respondDelegatedPlan']>
+  getTaskPermissions?: TaskAgentPort['getTaskPermissions']
+  respondTaskPermission?: TaskAgentPort['respondTaskPermission']
+  restoreTaskPermission?: TaskAgentPort['restoreTaskPermission']
+  delegateInteractions?: TaskAgentPort['delegateInteractions']
 }
 
 type TaskPromptNotifications = Pick<TaskNotificationService, 'trackPrompt' | 'untrackPrompt'>
@@ -46,6 +58,14 @@ const toAcpPromptRequest = (request: TaskAgentPromptRequest): AcpPromptRequest =
   sessionId: request.sessionId,
   ...(request.otelTraces ? { [taskRunTracing]: true } : {}),
   text: request.text,
+  ...(request.uploadReferences
+    ? {
+        referencedArtifacts: request.uploadReferences.map((reference) => ({
+          ...reference,
+          [exactUploadVersion]: true
+        }))
+      }
+    : {}),
   ...(request.permissionPrompts ? { permissionPrompts: request.permissionPrompts } : {}),
   provenanceContext: request.provenanceContext,
   ...(request.turnIntent ? { turnIntent: request.turnIntent } : {}),
@@ -65,6 +85,17 @@ const createAcpTaskAgentPort = (
   resolveSessionAgentTarget?: SessionAgentTargetResolver,
   resolveDefaultSessionAgentTarget?: DefaultSessionAgentTargetResolver
 ): TaskAgentPort => ({
+  ...(runtime.listTaskQuestions && runtime.respondToTaskQuestion
+    ? {
+        questions: {
+          list: runtime.listTaskQuestions.bind(runtime),
+          respond: runtime.respondToTaskQuestion.bind(runtime)
+        }
+      }
+    : {}),
+  ...(runtime.setContinuationTracker
+    ? { setContinuationTracker: (tracker) => runtime.setContinuationTracker!(tracker) }
+    : {}),
   withSessionAvailable: (projectId, sessionId, operation) =>
     archiveAvailability
       ? archiveAvailability.withSessionAvailable(projectId, sessionId, operation)
@@ -96,7 +127,10 @@ const createAcpTaskAgentPort = (
       agentModel: request.previousModel,
       agentConfiguration: request.agentConfiguration
     })
-    const response = await runtime.resumeSession({
+    const resume = request.resetContext
+      ? runtime.resetSessionContext.bind(runtime)
+      : runtime.resumeSession.bind(runtime)
+    const response = await resume({
       ...(request.otelTraces ? { [taskRunTracing]: true } : {}),
       sessionId: request.sessionId,
       cwd: request.cwd,
@@ -105,8 +139,12 @@ const createAcpTaskAgentPort = (
       memoryEnabled: request.memoryEnabled !== false,
       previousFrameworkId: request.previousFrameworkId,
       previousBackendId: request.previousBackendId,
-      providerSessionId: request.providerSessionId,
-      providerContinuityToken: request.providerContinuityToken,
+      ...(request.resetContext
+        ? {}
+        : {
+            providerSessionId: request.providerSessionId,
+            providerContinuityToken: request.providerContinuityToken
+          }),
       ...(request.specialistId ? { specialistId: request.specialistId } : {}),
       ...(request.specialistBindingPending === true ? { specialistBindingPending: true } : {}),
       ...(agentTarget ? { agentTarget } : {})
@@ -120,10 +158,15 @@ const createAcpTaskAgentPort = (
     runtime.setPermissionProfile({ sessionId, profile }).then(() => undefined),
   setMemoryEnabled: async (sessionId, enabled) => runtime.setMemoryEnabled(sessionId, enabled),
   prompt: async (request, observer) => {
-    const prompt = toAcpPromptRequest(request)
+    const prompt = markTaskNotebookRuntime(
+      withTaskPromptOwner(toAcpPromptRequest(request), request.taskRunId),
+      request.notebookRuntime
+    )
     // TaskRunner owns this boundary after reserving the Session and accepting its exact root
     // prompt. Freeze authority before notifications, admission or Provider preparation can yield.
-    const acpRequest = runtime.captureNotebookTaskIntent?.(prompt) ?? prompt
+    const acpRequest = request.notebookContinuation
+      ? withNotebookUserOperation(prompt, request.notebookContinuation)
+      : (runtime.captureNotebookTaskIntent?.(prompt) ?? prompt)
     let tracked: ReturnType<TaskPromptNotifications['trackPrompt']> | undefined
     try {
       tracked = notifications?.trackPrompt(acpRequest)
@@ -143,7 +186,20 @@ const createAcpTaskAgentPort = (
       throw error
     }
   },
-  cancelPrompt: (sessionId) => runtime.cancelPrompt({ sessionId }).then(() => undefined)
+  cancelPrompt: (sessionId) => runtime.cancelPrompt({ sessionId }).then(() => undefined),
+  ...(runtime.delegateInteractions ? { delegateInteractions: runtime.delegateInteractions } : {}),
+  ...(runtime.respondSessionPlan
+    ? { respondDelegatedPlan: runtime.respondSessionPlan.bind(runtime) }
+    : {}),
+  ...(runtime.getTaskPermissions
+    ? { getTaskPermissions: runtime.getTaskPermissions.bind(runtime) }
+    : {}),
+  ...(runtime.respondTaskPermission
+    ? { respondTaskPermission: runtime.respondTaskPermission.bind(runtime) }
+    : {}),
+  ...(runtime.restoreTaskPermission
+    ? { restoreTaskPermission: runtime.restoreTaskPermission.bind(runtime) }
+    : {})
 })
 
 export { createAcpTaskAgentPort }

@@ -12,6 +12,26 @@ import {
   translatedPdfDatedReportFootnote,
   translatedPdfBracketedReference
 } from '../resources/link-labels.mjs'
+
+it('maps complete multi-number bracketed citation groups after translation', () => {
+  const source = 'See [13, 17, 22–24].'
+  const translation = '参见[13, 17, 22–24]。'
+  expect(translatedPdfLinkFragment(source, translation, '13, 17, 22–24', 5)).toEqual({
+    start: 3,
+    text: '13, 17, 22–24'
+  })
+  expect(
+    translatedPdfLinkFragment(
+      'See [25, 26] and [25, 26].',
+      '参见[25, 26]以及[25, 26]。',
+      '25, 26',
+      5
+    )
+  ).toEqual({
+    start: 3,
+    text: '25, 26'
+  })
+})
 import { PdfTranslationWriter } from '../src/writer.js'
 import { TestCallerRegistry } from './support/callers.js'
 
@@ -27,6 +47,31 @@ it('localizes a figure number selected together with native punctuation', () => 
   expect(translatedPdfLinkFragment(source, target + ' 见图4。', label, offset)).toBeNull()
   expect(translatedPdfLinkFragment(source, target.replace('4', '5'), label, offset)).toBeNull()
   expect(translatedPdfLinkFragment(source, target, label, offset - 1)).toBeNull()
+})
+
+it('keeps figure and supplementary panel prefixes on the corresponding references', () => {
+  const source = 'See Fig. 12A, Supplementary Fig. 12A, and Fig. 12B–D.'
+  const target = '见图12A、补充图12A和图12B–D。'
+  for (const [i, m] of [...source.matchAll(/Fig\. 12/g)].entries()) {
+    const start = [...target.matchAll(/图12/g)][i].index!
+    expect(translatedPdfLinkFragment(source, target, m[0], m.index!)).toEqual({
+      start,
+      text: '图12'
+    })
+    expect(translatedPdfLinkFragment(target, source, '图12', start)).toEqual({
+      start: m.index,
+      text: m[0]
+    })
+  }
+  for (const changed of [
+    target.replace('补充', ''),
+    target.replace('B–D', 'B–C'),
+    target.replace('图12A', '图12B'),
+    target + '另见图12B–D。',
+    '见图12B–D、补充图12A和图12A。'
+  ]) {
+    expect(translatedPdfLinkLabel(source, changed, 'Fig. 12', source.indexOf('Fig. 12'))).toBeNull()
+  }
 })
 
 it('locates a raised report footnote using its localized date and acronym', () => {
@@ -73,6 +118,26 @@ it('maps complete keyword labels through their original thesaurus action', () =>
   expect(
     translatedPdfLinkLabel(source, translation.replace('84002', '84001'), label, offset, uri)
   ).toBeNull()
+})
+
+it('binds an S-panel identifier to its ordered figure reference, not a shared prefix', () => {
+  const s = 'Figure S1A and Figure S1; see Figure S1 again.',
+    t = '见图 S1A 和图 S1；再次见图 S1。'
+  expect(translatedPdfLinkFragment(s, t, 'S1', s.lastIndexOf('S1'))).toEqual({
+    start: t.lastIndexOf('S1'),
+    text: 'S1'
+  })
+  for (const changed of ['图 S1、图 S1、图 S1A', '图 S1A、图 S1', '图 S1A、图 S1、图 S12'])
+    expect(translatedPdfLinkFragment(s, changed, 'S1', s.lastIndexOf('S1'))).toBeNull()
+})
+
+it('maps punctuation, but never reordered numbers, inside a closed citation group', () => {
+  const source = 'See [5, 36].'
+  expect(translatedPdfLinkFragment(source, '参见[5，36]。', '5, 36', 5)).toEqual({
+    start: 3,
+    text: '5，36'
+  })
+  expect(translatedPdfLinkFragment(source, '参见[36，5]。', '5, 36', 5)).toBeNull()
 })
 
 it.each(

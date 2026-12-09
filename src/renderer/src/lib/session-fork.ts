@@ -3,12 +3,11 @@ import { flushSessionPersistence } from '@/lib/session-persistence/session-persi
 import { packageOperationActive, usePackageOperationStore } from '@/stores/package-operation-store'
 import { useNavigationStore } from '@/stores/navigation-store'
 import { useSessionStore } from '@/stores/session-store'
-import { WEB_EVENT_SURFACE_ATTRIBUTE } from '../../../shared/web-event-connection'
+import { isRemoteWebSurface } from './session-package-capabilities'
 import { i18next as i18n } from '@/i18n'
 
 export const sessionForkAvailable = (): boolean =>
-  document.documentElement.getAttribute(WEB_EVENT_SURFACE_ATTRIBUTE) !== 'true' &&
-  Boolean(window.api?.sessions?.fork)
+  Boolean(window.api?.sessions?.fork) && !isRemoteWebSurface()
 
 let forking = false
 export const forkSession = async (session: { id: string; projectId: string }): Promise<void> => {
@@ -16,7 +15,10 @@ export const forkSession = async (session: { id: string; projectId: string }): P
   const previousId = usePackageOperationStore.getState().operation?.id
   const navigationRevision = useNavigationStore.getState().explicitNavigationRevision
   try {
-    if (!sessionForkAvailable()) throw new Error(i18n.t('Fork is available in the desktop app.'))
+    if (!sessionForkAvailable())
+      throw new Error(
+        i18n.t('Open this Session in the desktop app or the local Web interface to fork it.')
+      )
     if (forking || packageOperationActive(usePackageOperationStore.getState().operation)) {
       usePackageOperationStore.getState().setOpen(true)
       throw new Error(i18n.t('Wait for the current transfer to finish before forking a Session.'))

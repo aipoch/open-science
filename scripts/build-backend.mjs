@@ -9,6 +9,7 @@ import {
 } from './backend-dependencies.mjs'
 import { context } from 'esbuild'
 import { fileURLToPath } from 'node:url'
+import { existsSync } from 'node:fs'
 import { mkdir, readFile, readdir, rm, writeFile } from 'node:fs/promises'
 import { resolve, join } from 'node:path'
 import { createHash } from 'node:crypto'
@@ -67,6 +68,13 @@ export async function createBackendBuilder({
   const workers = new Map()
   const contexts = new Map()
   let metadata = []
+  const backendEntry = join(root, 'src/main/node-entry.ts')
+  // The built-in Agent runs as its own process. Its entry loads only the harness, instead of the
+  // whole backend module graph that node-entry.ts imports before dispatching runtime helpers.
+  // Keep the output name aligned with HARNESS_ENTRY_FILE in src/main/harness-acp/config.ts.
+  const harnessEntry = join(root, 'src/main/harness-acp/node-entry.ts')
+  // Every process entry registers with the installation before it runs, so updates wait for it.
+  const processEntries = new Set([backendEntry, harnessEntry])
   const buildEntry = async (entry, outfile) => {
     let builder = contexts.get(entry)
     if (!builder) {
@@ -91,7 +99,7 @@ export async function createBackendBuilder({
           ...wsl2BuildDefines(process.platform, development, process.env)
         },
         banner: {
-          js: `${entry === join(root, 'src/main/node-entry.ts') ? `(() => { const module = { exports: {} }; ${await readFile(join(root, 'packages/open-science/installation-startup.cjs'), 'utf8')} globalThis[Symbol.for('open-science.installation-bootstrap')] = module.exports.protectInstallationStartup(__filename, process.env.OPEN_SCIENCE_CONFIG_ROOT || 'bootstrap'); })();` : ''}\nconst __entryUrl = require("node:url").pathToFileURL(__filename).href;`
+          js: `${processEntries.has(entry) ? `(() => { const module = { exports: {} }; ${await readFile(join(root, 'packages/open-science/installation-startup.cjs'), 'utf8')} globalThis[Symbol.for('open-science.installation-bootstrap')] = module.exports.protectInstallationStartup(__filename, process.env.OPEN_SCIENCE_CONFIG_ROOT || 'bootstrap'); })();` : ''}\nconst __entryUrl = require("node:url").pathToFileURL(__filename).href;`
         },
         plugins: [
           {
@@ -162,7 +170,11 @@ export async function createBackendBuilder({
   const rebuild = async () => {
     workers.clear()
     metadata = []
-    await buildEntry(join(root, 'src/main/node-entry.ts'), join(out, 'index.cjs'))
+    await buildEntry(backendEntry, join(out, 'index.cjs'))
+    // Minimal build fixtures have only the backend entry; the repository always has both.
+    const harness = existsSync(harnessEntry)
+    if (harness) await buildEntry(harnessEntry, join(out, 'internal-agent.cjs'))
+    else await rm(join(out, 'internal-agent.cjs'), { force: true })
     for (const [entry, name] of workers) await buildEntry(entry, join(out, name))
     const bundledInputs = new Set(
       metadata.flatMap((meta) => Object.keys(meta.inputs).map((path) => path.replaceAll('\\', '/')))
@@ -173,7 +185,8 @@ export async function createBackendBuilder({
     for (const [entry, name] of fileWorkers) await buildEntry(entry, join(out, name))
     for (const [entry, builder] of contexts) {
       if (
-        entry !== join(root, 'src/main/node-entry.ts') &&
+        entry !== backendEntry &&
+        !(harness && entry === harnessEntry) &&
         !workers.has(entry) &&
         !fileWorkers.some(([file]) => file === entry)
       ) {

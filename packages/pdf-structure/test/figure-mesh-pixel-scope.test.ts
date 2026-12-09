@@ -4,18 +4,10 @@ import { resolve } from './paths'
 const { anonymousNativeMeshFigure } = await import(
   pathToFileURL(resolve('test/fixtures/mesh-pixel-figure.mjs')).href
 )
-const crop = await import(
-  pathToFileURL(resolve('resources/literature-pdf-figure-native-mesh-scope.mjs')).href
-)
-const packets = await import(
-  pathToFileURL(resolve('resources/literature-pdf-figure-native-plot-labels.mjs')).href
-)
-const observer = await import(
-  pathToFileURL(resolve('resources/literature-pdf-render-bounds.mjs')).href
-)
-const { renderPdfCrop } = await import(
-  pathToFileURL(resolve('resources/literature-pdf-crop.mjs')).href
-)
+const crop = await import(pathToFileURL(resolve('resources/figure/native/mesh-scope.mjs')).href)
+const packets = await import(pathToFileURL(resolve('resources/figure/native/plot-labels.mjs')).href)
+const observer = await import(pathToFileURL(resolve('resources/paint/render-bounds.mjs')).href)
+const { renderPdfCrop } = await import(pathToFileURL(resolve('resources/shared/crop.mjs')).href)
 
 it('recovers a complete anonymous native mesh Form and excludes adjacent prose from actual PNG', async () => {
   const f = await anonymousNativeMeshFigure()

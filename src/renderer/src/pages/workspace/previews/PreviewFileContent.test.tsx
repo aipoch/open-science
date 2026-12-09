@@ -557,6 +557,68 @@ describe('PreviewFileContent', () => {
     expect(document.querySelector('[role="dialog"]')).toBeNull()
   })
 
+  it('offers MP4 for a saved local Web Film before its HTML sends a playback event', async () => {
+    document.documentElement.setAttribute('data-open-science-web-events', 'true')
+    document.documentElement.setAttribute('data-open-science-web-caller-location', 'local')
+    try {
+      vi.mocked(window.api.artifacts.readPreview).mockResolvedValue({
+        content: '<main>player</main>',
+        encoding: 'utf8',
+        size: 19,
+        truncated: false
+      })
+      await renderFile(
+        createFileItem({
+          format: 'html',
+          name: 'player.html',
+          projectId: 'project-1',
+          researchFilmDuration: 46.2
+        })
+      )
+      expect(container.textContent).toContain('Render video (MP4)')
+    } finally {
+      document.documentElement.removeAttribute('data-open-science-web-events')
+      document.documentElement.removeAttribute('data-open-science-web-caller-location')
+    }
+  })
+
+  it.each([
+    ['<meta name="open-science-research-video" content="1">', true],
+    ['<title>Other HTML</title>', false]
+  ] as const)(
+    'checks the restored local Film resource before enabling export (%s)',
+    async (header, expected) => {
+      document.documentElement.setAttribute('data-open-science-web-caller-location', 'local')
+      try {
+        const data = new TextEncoder().encode(header)
+        vi.mocked(window.api.previewResources.readRange).mockResolvedValue({
+          data,
+          begin: 0,
+          end: data.length,
+          total: data.length
+        })
+        await renderFile(
+          createFileItem({
+            id: 'research-video-saved-player',
+            format: 'html',
+            source: 'local',
+            managedFileId: undefined,
+            name: 'player.html',
+            path: '/saved/output/player.html'
+          })
+        )
+        expect(window.api.previewResources.readRange).toHaveBeenCalledWith({
+          resourceId: 'resource-1',
+          begin: 0,
+          end: 4096
+        })
+        expect(container.textContent?.includes('Render video (MP4)')).toBe(expected)
+      } finally {
+        document.documentElement.removeAttribute('data-open-science-web-caller-location')
+      }
+    }
+  )
+
   it('offers video and HTML after the current player is ready, and cancels the pending video export', async () => {
     vi.mocked(window.api.artifacts.readPreview).mockResolvedValue({
       content: '<main>player</main>',
@@ -694,8 +756,9 @@ describe('PreviewFileContent', () => {
       await act(async () => button.click())
       expect(save).toHaveBeenCalledExactlyOnceWith(
         source === 'local'
-          ? { source, path: item.path, suggestedName: item.name }
+          ? { source, path: item.path, suggestedName: item.name, compactResearchFilm: true }
           : {
+              compactResearchFilm: true,
               source,
               projectId: 'project-1',
               fileId: 'file-1',
@@ -1499,6 +1562,28 @@ describe('PreviewFileContent', () => {
     expect(container.querySelector('[aria-label="Next preview page"]')).not.toBeNull()
     expect(container.querySelector('[data-testid="source-line-number"]')).not.toBeNull()
     expect(container.querySelector('[aria-label="Structure preview of large.mol"]')).toBeNull()
+  })
+
+  it.each([
+    ['open-science-preview://film/player.html', 'allow-scripts allow-same-origin'],
+    ['/preview/film/player.html', 'allow-scripts']
+  ])('embeds a published scene film in the existing panel at %s', async (url, sandbox) => {
+    vi.mocked(window.api.previewResources.acquire).mockResolvedValueOnce({
+      id: 'film',
+      url,
+      size: 300,
+      version: 1,
+      mimeType: 'text/html',
+      sceneFilmPlayer: true
+    })
+    await renderFile(createFileItem({ format: 'html', name: 'player.html' }))
+    const frame = container.querySelector('iframe')
+    expect(frame?.getAttribute('src')).toBe(url)
+    expect(frame?.getAttribute('sandbox')).toBe(sandbox)
+    expect(frame?.hasAttribute('allowfullscreen')).toBe(true)
+    expect(registerPreviewFrameSpy).toHaveBeenLastCalledWith(
+      expect.objectContaining({ frameUrl: url, enabled: true })
+    )
   })
 
   it('renders HTML from a managed stream inside a script sandbox', async () => {

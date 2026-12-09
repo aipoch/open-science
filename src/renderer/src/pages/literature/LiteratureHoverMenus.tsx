@@ -1,4 +1,4 @@
-import type { PopoverContent } from '@/components/ui/popover'
+import type { PopoverPanel } from '@/components/ui/popover'
 import { createContext, useContext, useEffect, useId, useRef, useState } from 'react'
 import type { Dispatch, ReactElement, ReactNode, SetStateAction } from 'react'
 import {
@@ -28,7 +28,7 @@ export function useLiteratureHoverMenu(disabled = false): {
     'onPointerEnter' | 'onPointerLeave' | 'onPointerDown' | 'onKeyDown'
   >
   contentProps: Pick<
-    React.ComponentProps<typeof PopoverContent>,
+    React.ComponentProps<typeof PopoverPanel>,
     | 'side'
     | 'align'
     | 'sideOffset'

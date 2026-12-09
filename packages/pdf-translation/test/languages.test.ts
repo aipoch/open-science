@@ -1,6 +1,9 @@
 import { expect, it } from 'vitest'
-import { isPdfTranslationLanguageSupported, PDF_TRANSLATION_LANGUAGES } from '../src/languages.js'
-import { PdfTranslationError, pdfTranslationFailure } from '../src/contracts.js'
+import {
+  isPdfTranslationLanguageSupported,
+  PDF_TRANSLATION_LANGUAGES
+} from '../src/translation/languages.js'
+import { PdfTranslationError, pdfTranslationFailure } from '../src/contracts/contracts.js'
 
 it.each([
   ...PDF_TRANSLATION_LANGUAGES,

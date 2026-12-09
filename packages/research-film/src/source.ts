@@ -8,20 +8,44 @@ export function assertResearchVideoPlayerSize(bytes: number): void {
 }
 
 export type ResearchVideoSessionSource = {
+  researchEvidence?: Array<{ messageId: string; title: string; text: string }>
+  materials?: Array<{ name: string; version?: number; text?: string }>
+  sessionNumber?: number
   sessionTitle: string
   project: string
   sessionApp?: import('./session-app.js').SessionAppDescription
-  messages: Array<{ i: number; id: string; role: string; md: string; artifactIds: string[] }>
+  messages: Array<{
+    i: number
+    id: string
+    role: string
+    md: string
+    artifactIds: string[]
+    workspaceVisible?: boolean
+  }>
   replay?: {
     schemaVersion: 1
     events: ReplayEvidence[]
     omissions: string[]
   }
+  scene?: {
+    title?: string
+    sceneColor?: string
+    versionNumber?: number
+    interaction?: { exhibit: string; title: string; narration: string }
+    study?: import('./visual-review.js').SceneStudy
+    exhibits?: string[]
+    layers?: string[]
+    filename: string
+    artifactId: string
+    mimeType?: string
+    size: number
+    sha256?: string
+  }
   provenance: {
     projectId: string
     sessionId: string
     branchId?: string
-    mode?: 'research-explanation' | 'operation-replay'
+    mode?: 'research-explanation' | 'operation-replay' | 'scene-video'
     sourceRevision?: number
     sessionAppSha256?: string
     sourceClaimsIndependentlyVerified: boolean

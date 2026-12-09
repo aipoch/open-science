@@ -3,13 +3,13 @@ import { pathToFileURL } from 'node:url'
 import { resolve } from './paths'
 
 const { nativeCaptionedRasterVectorStrip } = await import(
-  pathToFileURL(resolve('resources/literature-pdf-figure-native-captioned-illustration.mjs')).href
+  pathToFileURL(resolve('resources/figure/native/captioned-illustration.mjs')).href
 )
 const { nativeCaptionedVectorTableGrid } = await import(
-  pathToFileURL(resolve('resources/literature-pdf-figure-native-captioned-illustration.mjs')).href
+  pathToFileURL(resolve('resources/figure/native/captioned-illustration.mjs')).href
 )
 const { associateFigures } = await import(
-  pathToFileURL(resolve('resources/literature-pdf-association.mjs')).href
+  pathToFileURL(resolve('resources/figure/association.mjs')).href
 )
 
 function fixture(scale = 1): ReturnType<typeof JSON.parse> {

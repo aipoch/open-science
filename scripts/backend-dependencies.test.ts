@@ -22,6 +22,7 @@ import { compactDesktopPackageModules } from './desktop-package-modules.mjs'
 import { shareDesktopPdfLibPako } from './desktop-pdf-lib.mjs'
 import {
   assertBackendImports,
+  assertNoInstalledElectron,
   backendDependencyIncludes,
   createDesktopDependencyFilter,
   desktopBackendDependencies,
@@ -36,9 +37,25 @@ import {
   prismaEngineFilenames
 } from './backend-dependencies.mjs'
 
+it('distinguishes driver source from a nested installed Electron package', async () => {
+  const root = await mkdtemp(join(tmpdir(), 'archive-electron-'))
+  try {
+    const driver = join(root, 'node_modules', 'playwright-core')
+    await mkdir(join(driver, 'lib', 'server', 'electron'), { recursive: true })
+    await assertNoInstalledElectron(root)
+    const dependency = join(driver, 'node_modules', '@electron', 'remote')
+    await mkdir(dependency, { recursive: true })
+    await expect(assertNoInstalledElectron(root)).rejects.toThrow(dependency)
+  } finally {
+    await rm(root, { recursive: true, force: true })
+  }
+})
+
 it('stages dynamically loaded connector providers in the desktop backend', () => {
-  expect(desktopExternalClosure(process.cwd())).toContain('@aipoch/connector-builtins')
-  expect(desktopExternalClosure(process.cwd())).toContain('diff')
+  const external = desktopExternalClosure(process.cwd())
+  expect(external).toContain('@aipoch/connector-builtins')
+  expect(external).toContain('@modelcontextprotocol/sdk')
+  expect(external).toContain('diff')
 })
 
 it('bundles desktop JS while preserving incoming type references and ambient declarations', async () => {
@@ -317,6 +334,8 @@ describe('desktop-only dependency contents', () => {
         ['fast-uri', '3.1.9', 'benchmark/benchmark.mjs', 'lib/utils.js'],
         ['is-url', '1.2.4', '.travis.yml', 'index.js'],
         ['json-schema-traverse', '1.0.0', 'spec/fixtures/schema.js', 'index.js'],
+        ['lottie-web', '5.13.0', 'build/player/esm/lottie.min.js', 'build/player/lottie.js'],
+        ['marked', '17.0.6', 'lib/marked.umd.js.map', 'lib/marked.esm.js.map'],
         ['papaparse', '5.7.0', 'player/player.js', 'papaparse.js'],
         ['tesseract.js', '6.0.1', 'src/worker/browser/index.js', 'src/worker/node/index.js'],
         ['tesseract.js', '6.0.1', 'dist/worker.min.js', 'dist/worker.min.js.LICENSE.txt'],
@@ -327,6 +346,8 @@ describe('desktop-only dependency contents', () => {
         ['styled-exceljs', '0.21.6', 'dist/xlsx.full.min.js', 'dist/cpexcel.js'],
         ['styled-exceljs', '0.21.6', 'dist/xlsx.full.min.map', 'xlsx.js'],
         ['styled-exceljs', '0.21.6', 'dist/xlsx.extendscript.js', 'dist/xlsx.zahl.mjs'],
+        ['pdfjs-dist', '5.4.624', 'legacy/build/pdf.min.mjs', 'legacy/build/pdf.mjs'],
+        ['pdfjs-dist', '5.4.624', 'legacy/build/pdf.worker.min.mjs', 'legacy/build/pdf.worker.mjs'],
         ['@embedpdf/pdfium', '2.15.1', 'dist/index.browser.js', 'dist/pdfium.wasm'],
         ['pako', '1.0.11', 'dist/pako.js', 'lib/inflate.js'],
         ['pako', '0.2.9', 'dist/pako.min.js', 'index.js']
@@ -352,7 +373,7 @@ describe('desktop-only dependency contents', () => {
     }
   )
 
-  it('runs spreadsheet, molecule, parser, PDFium and tokenizer operations from filtered packages', async () => {
+  it('runs spreadsheet, molecule, parser, PDF and tokenizer operations from filtered packages', async () => {
     await mkdir('node_modules/.cache', { recursive: true })
     const root = await mkdtemp(join(process.cwd(), 'node_modules/.cache/desktop-variants-'))
     try {
@@ -360,6 +381,7 @@ describe('desktop-only dependency contents', () => {
         'styled-exceljs',
         'openchemlib',
         'web-tree-sitter',
+        'pdfjs-dist',
         '@embedpdf/pdfium',
         'tiktoken',
         '@anthropic-ai/tokenizer'
@@ -427,7 +449,35 @@ describe('desktop-only dependency contents', () => {
         const document = pdf.FPDF_CreateNewDocument();
         const page = pdf.FPDFPage_New(document, 0, 200, 100);
         assert.equal(pdf.FPDF_GetPageCount(document), 1);
-        pdf.FPDF_ClosePage(page); pdf.FPDF_CloseDocument(document);
+        const writer = pdf.PDFiumExt_OpenFileWriter();
+        let bytes;
+        try {
+          assert.ok(pdf.FPDF_SaveAsCopy(document, writer, 2));
+          const size = pdf.PDFiumExt_GetFileWriterSize(writer);
+          assert.ok(size > 0);
+          const pointer = pdf.pdfium.wasmExports.malloc(size);
+          try {
+            pdf.PDFiumExt_GetFileWriterData(writer, pointer, size);
+            bytes = pdf.pdfium.HEAPU8.slice(pointer, pointer + size);
+          } finally {
+            pdf.pdfium.wasmExports.free(pointer);
+          }
+        } finally {
+          pdf.PDFiumExt_CloseFileWriter(writer);
+          pdf.FPDF_ClosePage(page);
+          pdf.FPDF_CloseDocument(document);
+          pdf.FPDF_DestroyLibrary();
+        }
+        const {getDocument} = await import('pdfjs-dist/legacy/build/pdf.mjs');
+        const parsed = await getDocument({data: bytes}).promise;
+        try {
+          assert.equal(parsed.numPages, 1);
+          const parsedPage = await parsed.getPage(1);
+          assert.equal(parsedPage.getViewport({scale: 1}).width, 200);
+          assert.deepEqual((await parsedPage.getTextContent()).items, []);
+        } finally {
+          await parsed.destroy();
+        }
         for (const tokenizer of [require('tiktoken'), await import('tiktoken')]) {
           const encoder = tokenizer.get_encoding('cl100k_base');
           assert.equal(new TextDecoder().decode(encoder.decode(encoder.encode('Scientific 科学'))), 'Scientific 科学');

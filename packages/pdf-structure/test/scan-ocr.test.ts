@@ -35,7 +35,7 @@ const setup = async (mode: 'success' | 'reject' | 'hang') => {
   `
   )
   const { createScanOcr } = await import(
-    `${pathToFileURL(resolve('resources/literature-pdf-scan-ocr.mjs')).href}?test=${roots.length}-${mode}`
+    `${pathToFileURL(resolve('resources/runtime/scan-ocr.mjs')).href}?test=${roots.length}-${mode}`
   )
   return createScanOcr({ enginePath, languages: ['eng'], languageAssets: { eng: language } })
 }

@@ -10,9 +10,7 @@ const {
   nativeBoundedFigurePixelCertificateData: data,
   createNativeArrayBoundFigurePixelCertificate,
   nativeWholeCellInkPacket
-} = await import(
-  pathToFileURL(resolve('resources/literature-pdf-figure-native-plot-labels.mjs')).href
-)
+} = await import(pathToFileURL(resolve('resources/figure/native/plot-labels.mjs')).href)
 
 it('binds complete native literals while bounded clips grant no default Source authority', async () => {
   const f = await anonymousBoundedPixelProgram({ depth: 2, mode: 'figure' })

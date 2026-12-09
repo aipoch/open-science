@@ -19,7 +19,62 @@ export type {
   OfficialVendor,
   ImageGenerationProviderDefinition
 } from './providers/types'
+export { PROMPT_CACHE_PLACEMENTS, type PromptCachePlacement } from './providers/types'
+export { resolvePromptCachePlacement } from './providers/prompt-cache'
 export { getVendorModelReasoningCapability } from './providers/lookup'
+export {
+  cloudflareGatewayAcceptsModel,
+  cloudflareGatewayBase,
+  cloudflareGatewayProtocol,
+  foundryGatewayBase,
+  parseCloudflareGateway,
+  parseFoundryLocation,
+  validCloudflareAccountId,
+  validCloudflareGatewayId,
+  type CloudflareGateway
+} from './protocols/gateway-endpoints'
+export {
+  CLOUDFLARE_GATEWAY_MODELS,
+  DEFAULT_CLOUDFLARE_GATEWAY,
+  configuredProviderConnectionKind,
+  configuredProviderModelError,
+  configuredProviderPresetModels,
+  configuredProviderProtocol,
+  inferManualProviderProtocol,
+  modelAfterManualProtocolChange,
+  recoverConfiguredProviderModels,
+  resolveConfiguredProviderCatalog,
+  resolveConfiguredProviderConnection,
+  sameConfiguredProviderConnection,
+  sameProviderCredentialScope,
+  selectConfiguredModelId,
+  supportsConfiguredProviderModelList,
+  type ConfiguredProviderConnectionInput,
+  type ResolvedConfiguredProviderConnection,
+  manualProviderDefaultContextWindow,
+  manualProviderDefinition,
+  manualProviderPresetModels,
+  publishedManualProviderContextWindow,
+  resolveManualProviderConnection,
+  sameManualProviderCredentialScope,
+  type ManualProviderConnection
+} from './providers/manual-connections'
+export {
+  LOCAL_MODEL_PRESETS,
+  hasLocalModelOverrides,
+  isLocalProviderPresetId,
+  mergeLocalCatalogModels,
+  normalizeLocalModelReasoningOverrides,
+  resolveLocalModelCapabilities,
+  resolveLocalModelCatalogOptions,
+  resolveLocalModelDiscoveryUrl,
+  selectSyncedLocalModel,
+  type LocalModelOverride,
+  type LocalModelPreset,
+  type LocalProviderPresetId,
+  type ResolvedLocalModelCapabilities
+} from './providers/local-connection'
+export { resolveProviderProbePolicy } from './providers/probe-policy'
 export type {
   ModelProtocol,
   ModelReasoningEffort,

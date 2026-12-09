@@ -6,7 +6,7 @@ import { useTranslation } from 'react-i18next'
 import { TAG_NAME_MAX_LENGTH, type TagResourceRef } from '../../../../shared/tags'
 import { Button } from '@/components/ui/button'
 import { Input } from '@/components/ui/input'
-import { Popover, PopoverContent, PopoverTrigger } from '@/components/ui/popover'
+import { Popover, PopoverPanel, PopoverTrigger } from '@/components/ui/popover'
 import { Select, SelectContent, SelectItem, SelectTrigger } from '@/components/ui/select'
 import { Tooltip, TooltipContent, TooltipProvider, TooltipTrigger } from '@/components/ui/tooltip'
 import { cn } from '@/lib/utils'
@@ -239,10 +239,11 @@ const ResourceTagMenu = ({
               )}
             </PopoverTrigger>
           </TooltipTrigger>
-          <PopoverContent
+          <PopoverPanel
+            layout="custom"
             align="end"
             aria-label={t('Manage Tags')}
-            className="z-[130] w-64 max-w-[calc(100vw-1rem)] overflow-hidden border border-border bg-popover p-1 text-popover-foreground shadow-menu"
+            className="z-[130] w-64 max-w-[calc(100vw-1rem)] overflow-hidden p-1"
             onOpenAutoFocus={(event) => {
               event.preventDefault()
               inputRef.current?.focus()
@@ -358,7 +359,7 @@ const ResourceTagMenu = ({
                 description={error}
               />
             ) : null}
-          </PopoverContent>
+          </PopoverPanel>
         </Popover>
         <TooltipContent>{t('Manage Tags')}</TooltipContent>
       </Tooltip>

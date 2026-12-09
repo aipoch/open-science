@@ -3,7 +3,7 @@ import * as codeBuddyAuth from './codebuddy-auth'
 import { codeBuddyAccounts } from '../../shared/codebuddy-subscription'
 import { listAgentFrameworks } from '../agent-framework/registry'
 import {
-  LAB_PROVIDER_ID,
+  TEAM_PROVIDER_ID,
   providerValidationRoute,
   providerValidationSucceeded
 } from '../../shared/settings-runtime'
@@ -19,11 +19,12 @@ import type { ClaudeSharedAuthControllerPort, ClaudeSharedAuthStatus } from './c
 import type { XaiOAuthControllerPort } from './xai-oauth'
 import type { ValidateProviderResult } from '../../shared/settings'
 import type { ResolvedProvider } from './provider-env'
-import type { StoredSettings } from './types'
+import type { StoredProvider, StoredSettings } from './types'
 import { getAgentFramework } from '../agent-framework'
 import { codexSubscriptionStorageDir } from '../agent-framework/codex'
 import { buildConfiguredModelCatalog } from '../../shared/configured-model-catalog'
-import { buildLabProviderRecord } from './lab-provider'
+import { buildTeamProviderRecord } from './team-provider'
+import { DeviceCredentialStore } from './device-credentials'
 
 vi.mock('electron', () => ({
   net: {
@@ -55,6 +56,264 @@ const deferred = <T>(): {
 }
 
 describe('ProviderAccountsModule', () => {
+  it('tests and saves the same Foundry model when the selected deployment was removed', async () => {
+    await repository.setAgentFramework('open-science-agent')
+    const draft = {
+      type: 'official',
+      vendorId: 'microsoft-foundry',
+      manualConnection: { location: 'research', protocol: 'chat-completions' },
+      model: 'removed-deployment',
+      manualModels: [{ id: 'new-deployment' }],
+      key: 'fixture'
+    } as const
+    const fetchMock = vi.fn<typeof fetch>(async () =>
+      Response.json({ choices: [{ message: { role: 'assistant', content: 'ok' } }] })
+    )
+    vi.stubGlobal('fetch', fetchMock)
+
+    expect(await module.validateProvider({ draft })).toMatchObject({ ok: true })
+    expect(await module.validateProvider({ edit: draft })).toMatchObject({ ok: true })
+    expect(await module.saveValidatedProvider(draft)).toMatchObject({ validation: { ok: true } })
+    expect(fetchMock.mock.calls.map(([, init]) => JSON.parse(String(init?.body)).model)).toEqual([
+      'new-deployment',
+      'new-deployment',
+      'new-deployment'
+    ])
+    expect((await repository.getSettings()).providers[0].model).toBe('new-deployment')
+  })
+
+  it('updates the active model when a validated edit changes the configured model', async () => {
+    const framework = getAgentFramework('open-science-agent')
+    await repository.setAgentFramework(framework.id)
+    const original = {
+      id: 'vectrust',
+      type: 'official',
+      vendorId: 'vectrust',
+      manualConnection: { location: 'api.openai-next.com', protocol: 'chat-completions' },
+      model: 'gpt-6.2-sol',
+      key: 'fixture'
+    } as const
+    await module.upsertProvider(original)
+    await module.setActiveProvider(original.id, original.model)
+    vi.stubGlobal('fetch', async () =>
+      Response.json({ choices: [{ message: { role: 'assistant', content: 'ok' } }] })
+    )
+
+    const next = 'gpt-6.2-astra'
+    expect(
+      await module.saveValidatedProvider({
+        ...original,
+        model: next,
+        key: undefined,
+        requireExisting: true
+      })
+    ).toMatchObject({ validation: { ok: true }, providerId: original.id })
+    const {
+      providers: [stored],
+      activeModel
+    } = await repository.getSettings()
+    expect(activeModel).toBe(next)
+    expect(
+      module.resolveRuntimeTarget(
+        stored,
+        { kind: 'configured', requestedModel: activeModel },
+        framework
+      ).effectiveModel
+    ).toBe(next)
+  })
+
+  it('recovers the current Cloudflare model on load and still rejects a pinned model from the old mode', async () => {
+    const old = '@cf/openai/gpt-oss-20b'
+    await writeFile(
+      join(dir, 'settings.json'),
+      JSON.stringify({
+        version: 2,
+        activeProviderId: 'gateway',
+        activeModel: old,
+        providers: [
+          {
+            id: 'gateway',
+            type: 'official',
+            vendorId: 'cloudflare-ai-gateway',
+            name: 'Gateway',
+            cloudflare: { accountId: 'a'.repeat(32), gatewayId: 'research', mode: 'anthropic' },
+            model: old,
+            manualModels: [{ id: old }]
+          }
+        ]
+      })
+    )
+
+    const {
+      providers: [stored],
+      activeModel
+    } = await repository.getSettings()
+    const framework = getAgentFramework('claude-code')
+    expect(activeModel).toBe('claude-sonnet-5-5')
+    expect(
+      module.resolveRuntimeTarget(
+        stored,
+        { kind: 'configured', requestedModel: activeModel },
+        framework
+      ).effectiveModel
+    ).toBe(activeModel)
+    expect(() =>
+      module.resolveRuntimeTarget(stored, { kind: 'required', model: old }, framework)
+    ).toThrow(/not available/)
+  })
+
+  it('reopens cloud model rows and uses the selected model’s own limits and reasoning', async () => {
+    const request = {
+      id: 'foundry',
+      type: 'official',
+      vendorId: 'microsoft-foundry',
+      manualConnection: { location: 'research', protocol: 'chat-completions' },
+      key: 'fixture',
+      manualModels: [
+        { id: 'research-fast', displayName: 'Fast', contextWindow: 96_000 },
+        {
+          id: 'research-deep',
+          displayName: 'Deep',
+          contextWindow: 128_000,
+          reasoningEffortPreset: 'low-high'
+        }
+      ]
+    } as const
+    await module.upsertProvider(request)
+    const reopened = (await new SettingsRepository(dir).getSettings()).providers[0]
+    expect(reopened.model).toBe('research-fast')
+    expect(module.toProviderView(reopened).manualModels).toEqual(request.manualModels)
+    expect(module.toProviderView(reopened).models).toEqual(['research-fast', 'research-deep'])
+    expect(
+      module.resolveRuntimeModelCatalog(reopened, {
+        id: 'open-science-agent',
+        supportedApiTypes: ['chat-completions']
+      })
+    ).toEqual([
+      expect.objectContaining({
+        effectiveModel: 'research-fast',
+        provider: expect.objectContaining({ contextWindow: 96_000 }),
+        reasoningEffortProfile: { supported: false }
+      }),
+      expect.objectContaining({
+        effectiveModel: 'research-deep',
+        provider: expect.objectContaining({ contextWindow: 128_000 }),
+        reasoningEffortProfile: { supported: true, slots: ['low', 'high', 'high', 'high', 'high'] }
+      })
+    ])
+  })
+
+  it('uses published and deployment context windows after reopening saved providers', async () => {
+    const cloudflare = {
+      id: 'workers-ai',
+      type: 'official',
+      vendorId: 'cloudflare-ai-gateway',
+      cloudflare: { accountId: 'a'.repeat(32), gatewayId: 'research', mode: 'rest' },
+      model: '@cf/meta/llama-3.3-70b-instruct-fp8-fast',
+      key: 'test-cloudflare-key'
+    } as const
+    const foundry = {
+      id: 'foundry',
+      type: 'official',
+      vendorId: 'microsoft-foundry',
+      manualConnection: { location: 'research', protocol: 'chat-completions' },
+      model: 'deployment-opaque-id',
+      contextWindow: 96_000,
+      key: 'test-foundry-key'
+    } as const
+
+    await module.upsertProvider(cloudflare)
+    await module.upsertProvider(foundry)
+    const stored = async (id: string): Promise<StoredProvider> =>
+      (await new SettingsRepository(dir).getSettings()).providers.find((p) => p.id === id)!
+    expect(module.resolveProvider(await stored(cloudflare.id)).contextWindow).toBe(24_000)
+    const workers = await stored(cloudflare.id)
+    expect(module.resolveActiveModel(workers, '@cf/openai/gpt-oss-20b')).toBe(
+      '@cf/openai/gpt-oss-20b'
+    )
+    expect(module.resolveProvider(workers, '@cf/openai/gpt-oss-20b')).toMatchObject({
+      apiEndpoints: ['chat-completions'],
+      contextWindow: 128_000
+    })
+    expect(module.resolveProvider(await stored(foundry.id)).contextWindow).toBe(96_000)
+
+    await module.upsertProvider({
+      ...cloudflare,
+      key: undefined,
+      model: '@cf/openai/gpt-oss-120b'
+    })
+    expect(module.resolveProvider(await stored(cloudflare.id)).contextWindow).toBe(128_000)
+
+    const invalidSwitch = {
+      ...cloudflare,
+      cloudflare: { ...cloudflare.cloudflare, mode: 'anthropic' },
+      key: 'test-anthropic-key',
+      model: 'claude-sonnet-5-5',
+      manualModels: [{ id: 'claude-sonnet-5-5' }, { id: cloudflare.model }]
+    } as const
+    await expect(module.upsertProvider(invalidSwitch)).rejects.toThrow('incompatible')
+    expect((await stored(cloudflare.id)).cloudflare?.mode).toBe('rest')
+
+    await module.upsertProvider({
+      ...foundry,
+      contextWindow: undefined,
+      key: undefined,
+      name: 'Renamed'
+    })
+    expect(module.resolveProvider(await stored(foundry.id)).contextWindow).toBe(96_000)
+    await module.upsertProvider({
+      ...foundry,
+      contextWindow: undefined,
+      key: undefined,
+      model: 'another-deployment'
+    })
+    expect(module.resolveProvider(await stored(foundry.id)).contextWindow).toBeUndefined()
+  })
+
+  it('resolves Vectrust context defaults for the selected protocol and retains a saved override', async () => {
+    const provider = {
+      id: 'vectrust',
+      type: 'official',
+      vendorId: 'vectrust',
+      model: 'gpt-6.2-sol',
+      key: 'test-vectrust-key'
+    } as const
+    const location = 'api.openai-next.com'
+    const read = async (): Promise<ResolvedProvider> => {
+      const { providers } = await new SettingsRepository(dir).getSettings()
+      return module.resolveProvider(providers.find(({ id }) => id === provider.id)!)
+    }
+
+    await module.upsertProvider({
+      ...provider,
+      manualConnection: { location, protocol: 'chat-completions' }
+    })
+    expect(await read()).toMatchObject({
+      contextWindow: 1_050_000,
+      apiEndpoints: ['chat-completions']
+    })
+    await module.upsertProvider({
+      ...provider,
+      manualConnection: { location, protocol: 'responses' }
+    })
+    expect(await read()).toMatchObject({ contextWindow: 1_050_000, apiEndpoints: ['responses'] })
+    const messages = {
+      ...provider,
+      model: 'claude-sonnet-5-5',
+      manualConnection: { location, protocol: 'messages' }
+    } as const
+    await module.upsertProvider(messages)
+    expect(await read()).toMatchObject({ contextWindow: 1_000_000, apiEndpoints: ['messages'] })
+    await module.upsertProvider({ ...messages, contextWindow: 200_000 })
+    expect((await read()).contextWindow).toBe(200_000)
+    await module.upsertProvider({ ...messages, model: 'constructor' })
+    expect((await read()).contextWindow).toBe(32_768)
+    expect(await module.refreshProviderModels({ providerId: provider.id })).toMatchObject({
+      ok: false,
+      code: 'unsupported'
+    })
+  })
+
   it.each([undefined, '', '   ', 'not-a-url'])(
     'rejects local invalid base URL %s without either probe',
     async (baseUrl) => {
@@ -68,6 +327,78 @@ describe('ProviderAccountsModule', () => {
       expect(runAcpValidation).not.toHaveBeenCalled()
     }
   )
+
+  it.each([undefined, 'retired-model'])(
+    'does not probe an empty local catalog for model %s',
+    async (model) => {
+      await repository.setAgentFramework('open-science-agent')
+      const providerId = 'empty-magpie'
+      await repository.upsertProvider({
+        id: providerId,
+        type: 'custom',
+        name: 'Magpie',
+        baseUrl: 'http://127.0.0.1:3425/v1',
+        apiEndpoints: ['chat-completions'],
+        localPresetId: 'magpie',
+        localModels: [],
+        modelCatalog: { fetchedAt: 1, models: [] }
+      })
+      const http = vi.fn(async () => new Response(null, { status: 404 }))
+      vi.stubGlobal('fetch', http)
+      runAcpValidation = vi.fn(async () => ({ ok: false, category: 'network' as const }))
+      const before = await repository.getSettings()
+
+      await expect(module.validateProvider({ providerId, model })).resolves.toMatchObject({
+        ok: false,
+        category: 'model-not-found'
+      })
+      expect(http).not.toHaveBeenCalled()
+      expect(runAcpValidation).not.toHaveBeenCalled()
+      expect(await repository.getSettings()).toEqual(before)
+    }
+  )
+
+  it('clears a saved model-less failure on a successful local catalog model probe', async () => {
+    await repository.setAgentFramework('open-science-agent')
+    const providerId = 'recovered-magpie'
+    await repository.upsertProvider({
+      id: providerId,
+      type: 'custom',
+      name: 'Magpie',
+      baseUrl: 'http://127.0.0.1:3425/v1',
+      apiEndpoints: ['chat-completions'],
+      localPresetId: 'magpie',
+      model: 'available',
+      localModels: [{ id: 'available' }],
+      modelCatalog: { fetchedAt: 2, models: [{ id: 'available' }] },
+      lastValidationFailure: {
+        at: 1,
+        category: 'model-not-found',
+        target: { endpoint: 'chat-completions' }
+      }
+    })
+    vi.stubGlobal(
+      'fetch',
+      vi.fn(async () =>
+        Response.json({
+          id: 'probe',
+          object: 'chat.completion',
+          model: 'available',
+          choices: [
+            { index: 0, message: { role: 'assistant', content: 'OK' }, finish_reason: 'stop' }
+          ]
+        })
+      )
+    )
+
+    await expect(module.validateProvider({ providerId })).resolves.toMatchObject({
+      ok: true,
+      applied: true
+    })
+    const [saved] = (await new SettingsRepository(dir).getSettings()).providers
+    expect(saved.lastValidatedTarget).toMatchObject({ model: 'available' })
+    expect(saved.lastValidationFailure).toBeUndefined()
+  })
 
   it.each(listAgentFrameworks())(
     'falls back once after arbitrary HTTP failure for $id',
@@ -1371,24 +1702,84 @@ describe('ProviderAccountsModule', () => {
     }
   })
 
-  it('protects the managed Lab record from generic saves and draft validation', async () => {
-    const lab = buildLabProviderRecord('https://lab.example.com', {
+  it('atomically saves a remote HTTP provider and its shared network rule', async () => {
+    vi.stubGlobal(
+      'fetch',
+      vi.fn(async () =>
+        Response.json({
+          type: 'message',
+          role: 'assistant',
+          content: [{ type: 'text', text: 'ok' }],
+          usage: { input_tokens: 1, output_tokens: 1 }
+        })
+      )
+    )
+    const result = await module.saveValidatedProvider({
+      type: 'custom',
+      name: 'HTTP gateway',
+      baseUrl: 'http://Gateway.Example:8080/v1',
+      model: 'model',
+      key: 'key',
+      allowInsecureHttp: true
+    })
+    expect(result.providerId).toBeDefined()
+    const settings = await repository.getSettings()
+    expect(settings.notebookNetwork?.trustedPrivateDestinations).toEqual([
+      {
+        sharedWithAgent: true,
+        hostname: 'gateway.example',
+        port: 8080,
+        protocol: 'http',
+        approvedAddresses: []
+      }
+    ])
+
+    await module.deleteProvider(result.providerId!)
+    expect((await repository.getSettings()).notebookNetwork?.trustedPrivateDestinations).toEqual([
+      {
+        sharedWithAgent: true,
+        hostname: 'gateway.example',
+        port: 8080,
+        protocol: 'http',
+        approvedAddresses: []
+      }
+    ])
+  })
+
+  it('protects the managed Team record from generic saves and draft validation', async () => {
+    const team = buildTeamProviderRecord('https://lab.example.com', {
       user: { id: 'user' },
       device: { id: 'device' },
-      models: [{ id: 'research', protocol: 'openai' }]
+      models: [{ id: 'research', protocols: ['chat-completions'] }]
     })
-    await repository.upsertProvider(lab)
+    await repository.upsertProvider(team)
+    await expect(
+      module.bootstrapApiProvider({ action: 'provider-options' }, new DeviceCredentialStore(dir))
+    ).resolves.toMatchObject({
+      ok: true,
+      providerOptions: {
+        providers: [
+          {
+            id: TEAM_PROVIDER_ID,
+            name: 'team',
+            type: 'lab',
+            models: [{ id: 'team:research' }],
+            authentication: 'app-managed'
+          }
+        ]
+      }
+    })
     const before = await repository.getSettings()
     const fetchProvider = vi.fn()
     vi.stubGlobal('fetch', fetchProvider)
 
     const custom = {
-      id: LAB_PROVIDER_ID,
+      id: TEAM_PROVIDER_ID,
       type: 'custom' as const,
       baseUrl: 'https://api.example.com/v1',
       model: 'replacement'
     }
-    const managed = 'The Lab provider is managed in Settings → Lab.'
+    const managed = 'Manage the team provider in Settings → team.'
     await expect(module.upsertProvider({ type: 'lab' })).rejects.toThrow(managed)
     await expect(module.upsertProvider(custom)).rejects.toThrow(managed)
     await expect(module.saveValidatedProvider(custom)).rejects.toThrow(managed)
@@ -1398,29 +1789,33 @@ describe('ProviderAccountsModule', () => {
     expect(await repository.getSettings()).toEqual(before)
   })
 
-  it('redirects generic validation of saved or signed-out Lab to the Lab settings', async () => {
+  it('redirects generic validation of saved or signed-out Team to the Team settings', async () => {
     const fetchProvider = vi.fn()
     vi.stubGlobal('fetch', fetchProvider)
     const managed = {
       ok: false,
       category: 'unknown',
-      message: 'The Lab provider is managed in Settings → Lab.',
+      message: 'Manage the team provider in Settings → team.',
       applied: false
     }
-    await expect(module.validateProvider({ providerId: LAB_PROVIDER_ID })).resolves.toEqual(managed)
+    await expect(module.validateProvider({ providerId: TEAM_PROVIDER_ID })).resolves.toEqual(
+      managed
+    )
 
-    const lab = buildLabProviderRecord('https://lab.example.com', {
+    const team = buildTeamProviderRecord('https://lab.example.com', {
       user: { id: 'user' },
       device: { id: 'device' },
-      models: [{ id: 'lab:research', protocol: 'openai' }],
+      models: [{ id: 'lab:research', protocols: ['chat-completions'] }],
       default_model_id: 'lab:research'
     })
-    await repository.upsertProvider(lab)
-    await repository.upsertProvider({ ...lab, id: 'legacy-lab' })
+    await repository.upsertProvider(team)
+    await repository.upsertProvider({ ...team, id: 'legacy-lab' })
     const before = await repository.getSettings()
-    await expect(module.validateProvider({ providerId: LAB_PROVIDER_ID })).resolves.toEqual(managed)
+    await expect(module.validateProvider({ providerId: TEAM_PROVIDER_ID })).resolves.toEqual(
+      managed
+    )
     await expect(
-      module.validateProvider({ providerId: LAB_PROVIDER_ID, model: 'lab:lab:research' })
+      module.validateProvider({ providerId: TEAM_PROVIDER_ID, model: 'team:lab:research' })
     ).resolves.toEqual(managed)
     await expect(module.validateProvider({ providerId: 'legacy-lab' })).resolves.toEqual(managed)
     expect(fetchProvider).not.toHaveBeenCalled()
@@ -1966,7 +2361,7 @@ describe('ProviderAccountsModule', () => {
     expect((await repository.getSettings()).providers[0].codexAutoUseHttps).toBeUndefined()
   })
 
-  it('preserves learned HTTPS while an Auto preference is resaved', async () => {
+  it('clears the legacy HTTPS fallback when Auto is explicitly resaved', async () => {
     await module.upsertProvider({ type: 'codex-isolated', codexTransport: 'auto' })
     const stored = (await repository.getSettings()).providers[0]
     await repository.upsertProvider({
@@ -1981,7 +2376,9 @@ describe('ProviderAccountsModule', () => {
       requireExisting: true
     })
 
-    expect((await repository.getSettings()).providers[0].codexAutoUseHttps).toBe(true)
+    const updated = (await repository.getSettings()).providers[0]
+    expect(updated.codexTransport).toBe('auto')
+    expect(updated).not.toHaveProperty('codexAutoUseHttps')
   })
 
   it.each([

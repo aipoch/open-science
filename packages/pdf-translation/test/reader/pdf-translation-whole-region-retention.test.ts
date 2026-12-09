@@ -1,17 +1,17 @@
-import { retainPdfWholeRegionSources } from '../../src/reader/whole-region-retention.js'
+import { retainPdfWholeRegionSources } from '../../src/reader/structure/whole-region-retention.js'
 /* eslint-disable @typescript-eslint/explicit-function-return-type -- inferred test fixture types */
 import { expect, it, vi } from 'vitest'
 import { OPS } from 'pdfjs-dist/legacy/build/pdf.mjs'
 import type { PDFDocumentProxy, PDFPageProxy } from 'pdfjs-dist'
 import type { PdfStructureResult } from '@aipoch/pdf-structure/result'
-import { applyCachedPdfFigureSources } from '../../src/reader/figure-source.js'
-import { applyCachedPdfStructureSources } from '../../src/reader/structure-source.js'
-import { applyPdfContentFirstPolicy } from '../../src/reader/content-policy.js'
-import { createPdfTranslationSource } from '../../src/reader/source.js'
+import { applyCachedPdfFigureSources } from '../../src/reader/structure/figure-source.js'
+import { applyCachedPdfStructureSources } from '../../src/reader/structure/source.js'
+import { applyPdfContentFirstPolicy } from '../../src/reader/extraction/content-policy.js'
+import { createPdfTranslationSource } from '../../src/reader/extraction/source.js'
 import { createHash } from 'node:crypto'
-import { nativeAlgorithmInkRegions } from '../../src/reader/native-source-geometry.js'
+import { nativeAlgorithmInkRegions } from '../../src/reader/native/source-geometry.js'
 import { parsePdfStructureResult } from '@aipoch/pdf-structure/result'
-import type { PdfTranslationExtraction } from '../../src/reader/extraction.js'
+import type { PdfTranslationExtraction } from '../../src/reader/extraction/extraction.js'
 
 function boundedMathSetup() {
   // Reader tests consume the public Worker DTO, independently of sibling test files.

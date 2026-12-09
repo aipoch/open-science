@@ -1,6 +1,8 @@
 import { DEFAULT_AGENT_FRAMEWORK_ID } from '../../shared/agent-framework-id'
 import { createLogger, errorLogFields } from '@aipoch/diagnostics/node'
 import type { AcpPromptRequest, AcpRuntimeEventInput } from '../../shared/acp'
+import { resolveActiveConversationMessages } from '../../shared/conversation-graph'
+import type { PersistedChatSession } from '../../shared/session-persistence'
 import type {
   ActivePlanProjection,
   GeneratePlanContent,
@@ -11,6 +13,7 @@ import type {
 } from '../../shared/session-plan/contract'
 import { formatPlanProtectedContext, PlanCommandError } from '../../shared/session-plan/contract'
 import { renderAppMcpToolReferences } from '../agent-framework/app-mcp-names'
+import type { NotebookExecutionIntent } from '../notebook/execution-intent'
 import { PlanContextFileStore } from '../session-plan/plan-context-file'
 import {
   SESSION_PLAN_FILE_CHANGED_DURING_PREPARATION,
@@ -122,8 +125,10 @@ const composeAcpRuntimePlanWorkflow = (
   const pushEvent = (event: AcpRuntimeEventInput): void => session.publication.pushEvent(event)
   const withReviewIdentity = (
     sessionId: string,
-    projection: ActivePlanProjection
+    value: ActivePlanProjection
   ): ActivePlanProjection => {
+    const { externalResponse, ...projection } = value
+    void externalResponse
     const reviewRequestId = interactions.reviewRequestIdFor(sessionId, projection.artifactVersionId)
     return reviewRequestId ? { ...projection, reviewRequestId } : projection
   }
@@ -136,6 +141,9 @@ const composeAcpRuntimePlanWorkflow = (
         kind: 'plan',
         level: 'info',
         sessionId,
+        ...(projection.originatingTaskRunId && projection.originatingPromptMessageId
+          ? { promptMessageId: projection.originatingPromptMessageId }
+          : {}),
         title: 'Session Plan updated',
         planProjection: projection
       })
@@ -344,6 +352,7 @@ const composeAcpRuntimePlanWorkflow = (
           sessionId: input.sessionId,
           executionId: execution.turnToken,
           interactionId,
+          taskRunId: execution.provenanceContext?.taskRunId,
           content: input.input as GeneratePlanContent
         })
       } catch (error) {
@@ -657,7 +666,16 @@ const composeAcpRuntimePlanWorkflow = (
     Reflect.deleteProperty(response, 'deliveryCommandId')
     return response
   }
-  const respond = async (input: PlanResponseCommand): Promise<PlanResponseResult> => {
+  const respond = async (
+    input: PlanResponseCommand,
+    isAuthorizationCurrent?: () => boolean
+  ): Promise<PlanResponseResult> => {
+    if (input.source !== undefined && !isAuthorizationCurrent?.()) {
+      throw new PlanCommandError(
+        'interaction-mismatch',
+        'The external Plan authorization is no longer current.'
+      )
+    }
     if (!service) {
       throw new PlanCommandError(
         'plan-unavailable',
@@ -690,6 +708,27 @@ const composeAcpRuntimePlanWorkflow = (
     const current = await service.getProjection(input.projectId, input.sessionId)
     if (!current) throw new Error('The Session has no active Plan.')
     await assertVisibleToDurableBranch(input.projectId, input.sessionId, current)
+    const beforeExternalCommit =
+      input.source === undefined
+        ? undefined
+        : (record?: PersistedChatSession): void => {
+            const graph = record?.conversationGraph
+            const frame = graph?.frames.find(({ id }) => id === graph.activeFrameId)
+            if (
+              !isAuthorizationCurrent?.() ||
+              !graph ||
+              record?.packageOrigin ||
+              frame?.activeBranchId !== input.expectedBranchId ||
+              !resolveActiveConversationMessages(graph).some(
+                ({ id }) => id === current.originatingPromptMessageId
+              )
+            ) {
+              throw new PlanCommandError(
+                'interaction-mismatch',
+                'The active Message Branch or Plan response authorization changed before commit.'
+              )
+            }
+          }
     if (detachedFeedback) {
       const interactionId = current.originatingPromptMessageId
       if (!interactionId) {
@@ -732,6 +771,24 @@ const composeAcpRuntimePlanWorkflow = (
             )
           }
         : undefined
+    const sessionScope = { projectId: input.projectId, sessionId: input.sessionId }
+    let feedbackIntent: NotebookExecutionIntent | undefined
+    const captureFeedbackOrigin = (record?: PersistedChatSession): void => {
+      beforeFeedbackPersist?.()
+      const origin = current.originatingPromptMessageId
+      const graph = record?.conversationGraph
+      if (!origin || !graph || !options.notebook?.resolveExecutionIntent) return
+      const branchId = graph.frames.find(({ id }) => id === graph.activeFrameId)?.activeBranchId
+      if (!branchId || !resolveActiveConversationMessages(graph).some(({ id }) => id === origin))
+        return
+      const scope = { ...sessionScope, messageBranchId: branchId }
+      const intent = options.notebook.resolveExecutionIntent(scope, origin)
+      if (
+        intent?.scope.messageBranchId === branchId &&
+        options.notebook.currentExecutionIntent?.(scope) === intent
+      )
+        feedbackIntent = intent
+    }
     const beforeDecisionCommit =
       input.decision !== undefined && approvalInteractionId
         ? (): boolean =>
@@ -745,8 +802,9 @@ const composeAcpRuntimePlanWorkflow = (
       result = await service.respond({
         ...input,
         interactionIsLive,
+        ...(beforeExternalCommit ? { decisionSource: input.source, beforeExternalCommit } : {}),
         ...(beforeDecisionCommit ? { beforeDecisionCommit } : {}),
-        ...(beforeFeedbackPersist ? { beforeFeedbackPersist } : {})
+        ...(input.decision === undefined ? { beforeFeedbackPersist: captureFeedbackOrigin } : {})
       })
     } catch (error) {
       if (detachedFeedback) {
@@ -760,8 +818,25 @@ const composeAcpRuntimePlanWorkflow = (
       retriedAfterDecisionDetach = true
       result = await service.respond({
         ...input,
-        interactionIsLive: false
+        interactionIsLive: false,
+        ...(beforeExternalCommit ? { decisionSource: input.source, beforeExternalCommit } : {})
       })
+    }
+    if (
+      'message' in result &&
+      feedbackIntent &&
+      result.message.responseToMessageId === current.originatingPromptMessageId &&
+      options.notebook?.currentExecutionIntent?.(sessionScope) === feedbackIntent
+    ) {
+      options.notebook?.rememberExecutionIntent?.(
+        {
+          ...sessionScope,
+          messageBranchId: feedbackIntent.scope.messageBranchId,
+          restrictToMessageBranch: true
+        },
+        result.message.id,
+        feedbackIntent
+      )
     }
     if ('projection' in result) {
       await attachPlanReference(result, input.projectId, input.sessionId)
@@ -819,7 +894,7 @@ const composeAcpRuntimePlanWorkflow = (
         sessionId: input.sessionId,
         artifactVersionId: result.projection.artifactVersionId,
         revision: handedOffProjection.revision,
-        source: 'human-button',
+        source: input.source ?? 'human-button',
         decision: result.projection.approval,
         changed: result.changed
       })
@@ -912,7 +987,7 @@ const composeAcpRuntimePlanWorkflow = (
       sessionId: input.sessionId,
       artifactVersionId: result.artifactVersionId,
       revision: current.revision,
-      source: 'human-feedback'
+      source: input.source ?? 'human-feedback'
     })
     return handedOffFeedback
   }

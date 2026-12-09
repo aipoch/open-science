@@ -1,3 +1,5 @@
+import { readSendAttemptEvent, type SendAttemptEvent } from './send-attempt-diagnostics'
+
 export const RENDERER_FAILURE_CHANNEL = 'diagnostics:renderer-failure'
 
 export const RENDERER_FAILURE_SOURCES = [
@@ -55,6 +57,9 @@ export const SESSION_WRITE_FAILURE_CODES = [
   'session-size-limit',
   'session-revision-conflict',
   'session-save-unconfirmed',
+  'payload-write-unconfirmed',
+  'payload-caller-released',
+  'payload-expired',
   'command-failed',
   'invalid-command-result',
   'invalid-command-arguments',
@@ -63,6 +68,7 @@ export const SESSION_WRITE_FAILURE_CODES = [
 ] as const
 
 export const SESSION_WRITE_RECOVERY_EVENTS = [
+  'send-timeout',
   'retained',
   'reconcile-started',
   'reconcile-unconfirmed',
@@ -78,10 +84,19 @@ export const SESSION_WRITE_RECOVERY_EVENTS = [
   'forgotten'
 ] as const
 
+export const SESSION_SEND_STORAGE_OPERATIONS = [
+  'save-session',
+  'flush-before-send',
+  'prepare-prompt',
+  'flush-before-dispatch'
+] as const
+export type SessionSendStorageOperation = (typeof SESSION_SEND_STORAGE_OPERATIONS)[number]
+
 export const SESSION_WRITE_RECOVERY_REASONS = [
   'save-acknowledged',
   'authority-confirmed',
   'intent-mismatch',
+  'prompt-rollback-required',
   'session-missing',
   'manifest-mismatch',
   'read-failed',
@@ -94,6 +109,8 @@ export const SESSION_WRITE_RECOVERY_REASONS = [
 
 export type RendererSessionWriteRecoveryDiagnostics = Readonly<{
   event: (typeof SESSION_WRITE_RECOVERY_EVENTS)[number]
+  operation?: SessionSendStorageOperation
+  promptMessageId?: string
   reason?: (typeof SESSION_WRITE_RECOVERY_REASONS)[number]
   state?: 'checking' | 'failed'
   notice?: 'checking' | 'attention' | 'size-limit' | 'hidden'
@@ -118,6 +135,8 @@ const isRendererSessionWriteRecoveryDiagnostics = (
     Object.keys(record).every((key) =>
       [
         'event',
+        'operation',
+        'promptMessageId',
         'reason',
         'state',
         'notice',
@@ -131,6 +150,11 @@ const isRendererSessionWriteRecoveryDiagnostics = (
       ].includes(key)
     ) &&
     isOneOf(SESSION_WRITE_RECOVERY_EVENTS, record.event) &&
+    (record.operation === undefined ||
+      isOneOf(SESSION_SEND_STORAGE_OPERATIONS, record.operation)) &&
+    (record.promptMessageId === undefined ||
+      (typeof record.promptMessageId === 'string' &&
+        /^[a-zA-Z0-9_-]{1,128}$/.test(record.promptMessageId))) &&
     (record.reason === undefined || isOneOf(SESSION_WRITE_RECOVERY_REASONS, record.reason)) &&
     (record.state === undefined || isOneOf(['checking', 'failed'], record.state)) &&
     (record.notice === undefined ||
@@ -191,7 +215,31 @@ export type RendererFailureReport = {
   context?: RendererFailureContext
   fingerprint?: string
   sessionWrite?: RendererSessionWriteDiagnostics
+  sendAttempt?: SendAttemptEvent
 }
+
+export const SESSION_RECOVERY_LOG_MESSAGES = {
+  'history-read-recovered': 'session history read recovered',
+  'prompt-rollback-confirmed': 'prompt preparation rollback confirmed'
+} as const
+
+export type RendererSessionRecoveryReport = Readonly<{
+  recoveryEvent: keyof typeof SESSION_RECOVERY_LOG_MESSAGES
+  sessionId: string
+  epoch: number
+}>
+
+export type RendererDiagnosticsReport = RendererFailureReport | RendererSessionRecoveryReport
+
+export const isRendererSessionRecoveryReport = (
+  value: Record<string, unknown>
+): value is RendererSessionRecoveryReport =>
+  Object.keys(value).length === 3 &&
+  typeof value.recoveryEvent === 'string' &&
+  Object.hasOwn(SESSION_RECOVERY_LOG_MESSAGES, value.recoveryEvent) &&
+  typeof value.sessionId === 'string' &&
+  /^[a-zA-Z0-9_-]{1,128}$/.test(value.sessionId) &&
+  isNonNegativeInteger(value.epoch)
 
 const isOneOf = <Value extends string>(values: readonly Value[], value: unknown): value is Value =>
   typeof value === 'string' && values.includes(value as Value)
@@ -204,9 +252,15 @@ export const isRendererFailureReport = (value: unknown): value is RendererFailur
   if (
     keys.some(
       (key) =>
-        !['source', 'surface', 'errorCategory', 'context', 'fingerprint', 'sessionWrite'].includes(
-          key
-        )
+        ![
+          'source',
+          'surface',
+          'errorCategory',
+          'context',
+          'fingerprint',
+          'sessionWrite',
+          'sendAttempt'
+        ].includes(key)
     )
   ) {
     return false
@@ -220,6 +274,7 @@ export const isRendererFailureReport = (value: unknown): value is RendererFailur
     isOneOf(RENDERER_FAILURE_SURFACES, record.surface) &&
     isOneOf(RENDERER_ERROR_CATEGORIES, record.errorCategory) &&
     (record.context === undefined || isOneOf(RENDERER_FAILURE_CONTEXTS, record.context)) &&
+    (record.sendAttempt === undefined || !!readSendAttemptEvent(record.sendAttempt)) &&
     (record.sessionWrite === undefined || isRendererSessionWriteDiagnostics(record.sessionWrite)) &&
     (record.fingerprint === undefined ||
       (typeof record.fingerprint === 'string' && /^[a-f0-9]{8,64}$/.test(record.fingerprint)))

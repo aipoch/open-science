@@ -2,7 +2,7 @@ import { expect, it } from 'vitest'
 import { pathToFileURL } from 'node:url'
 import { resolve } from './paths'
 const { recoverPriorPageTableCaption } = await import(
-  pathToFileURL(resolve('resources/literature-pdf-table-group.mjs')).href
+  pathToFileURL(resolve('resources/table/group.mjs')).href
 )
 type Page = {
   pageNumber: number
@@ -137,10 +137,10 @@ it('rejects a missing native cut, competing prior title, nonterminal prose, or c
 })
 import { OPS } from 'pdfjs-dist/legacy/build/pdf.mjs'
 const { tableTextToken } = await import(
-  pathToFileURL(resolve('resources/literature-pdf-orientation.mjs')).href
+  pathToFileURL(resolve('resources/shared/orientation.mjs')).href
 )
 const { collectTableRules } = await import(
-  pathToFileURL(resolve('resources/literature-pdf-graphics.mjs')).href
+  pathToFileURL(resolve('resources/paint/graphics.mjs')).href
 )
 
 const narrowRecords = (narrative = false): ReturnType<typeof JSON.parse> => {

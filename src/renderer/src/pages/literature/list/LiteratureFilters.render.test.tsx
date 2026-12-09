@@ -2,6 +2,7 @@
 import { useState } from 'react'
 import { act, cleanup, fireEvent, render, screen, waitFor } from '@testing-library/react'
 import { afterEach, expect, it, vi } from 'vitest'
+import { Popover } from '@/components/ui/popover'
 import { LiteratureFilters } from './LiteratureFilters'
 import { useLiteratureYearFilter } from './useLiteratureYearFilter'
 import type { JournalAttributeFilter, JournalDataset } from '@aipoch/journal-catalog/contracts'
@@ -40,35 +41,37 @@ function Harness({
   const [tagId, setTagId] = useState('all')
   const yearFilter = useLiteratureYearFilter(() => {})
   return (
-    <LiteratureFilters
-      headingId="filters-heading"
-      tagId={tagId}
-      onTagChange={setTagId}
-      itemType={itemType}
-      onItemTypeChange={setItemType}
-      itemTypeLabels={{ journalArticle: 'Journal article' } as Record<LiteratureItemType, string>}
-      hasPdf={hasPdf}
-      onHasPdfChange={setHasPdf}
-      readingStatus={readingStatus}
-      onReadingStatusChange={setReadingStatus}
-      yearFilter={yearFilter}
-      datasets={availableDatasets}
-      journalFilters={externalFilters ?? filters}
-      onJournalFiltersChange={(next) => {
-        change(next)
-        setFilters(next)
-      }}
-      onFilterChange={() => {}}
-      onClear={() => {
-        setFilters([])
-        change([])
-        yearFilter.clear()
-        setItemType('all')
-        setHasPdf('all')
-        setReadingStatus('all')
-        setTagId('all')
-      }}
-    />
+    <Popover open>
+      <LiteratureFilters
+        headingId="filters-heading"
+        tagId={tagId}
+        onTagChange={setTagId}
+        itemType={itemType}
+        onItemTypeChange={setItemType}
+        itemTypeLabels={{ journalArticle: 'Journal article' } as Record<LiteratureItemType, string>}
+        hasPdf={hasPdf}
+        onHasPdfChange={setHasPdf}
+        readingStatus={readingStatus}
+        onReadingStatusChange={setReadingStatus}
+        yearFilter={yearFilter}
+        datasets={availableDatasets}
+        journalFilters={externalFilters ?? filters}
+        onJournalFiltersChange={(next) => {
+          change(next)
+          setFilters(next)
+        }}
+        onFilterChange={() => {}}
+        onClear={() => {
+          setFilters([])
+          change([])
+          yearFilter.clear()
+          setItemType('all')
+          setHasPdf('all')
+          setReadingStatus('all')
+          setTagId('all')
+        }}
+      />
+    </Popover>
   )
 }
 it('searches dynamic fields, restricts operators by type and commits the latest edit on close', async () => {

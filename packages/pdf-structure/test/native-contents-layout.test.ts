@@ -3,7 +3,7 @@ import { resolve } from './paths'
 import { pathToFileURL } from 'node:url'
 
 const { hasTableEvidence } = await import(
-  pathToFileURL(resolve('resources/literature-pdf-table-evidence.mjs')).href
+  pathToFileURL(resolve('resources/table/evidence.mjs')).href
 )
 type Token = { text: string; rect: number[]; height: number; baseline: number; horizontal: boolean }
 const item = (text: string, x: number, y: number, width: number): Token => ({

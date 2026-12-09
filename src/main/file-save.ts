@@ -1,3 +1,5 @@
+import { assertResearchVideoPlayerSize } from '@aipoch/research-film/contracts'
+import { compactResearchFilmHtml } from './research-video/shareable-html'
 import { desktopFileInteraction } from './desktop-interaction'
 import { runtimeMetadata } from './runtime-metadata'
 import { callerContextForEvent, requireDesktopCaller } from './caller-context'
@@ -7,7 +9,7 @@ import { Zip, ZipDeflate } from 'fflate'
 
 import { ipcMainHandle } from './ipc-handler-registry'
 import { constants } from 'node:fs'
-import { copyFile, mkdtemp, open, rm, writeFile, type FileHandle } from 'node:fs/promises'
+import { copyFile, open, readFile, stat, rm, writeFile, type FileHandle } from 'node:fs/promises'
 import { tmpdir } from 'node:os'
 import { basename, extname, join } from 'node:path'
 import { pipeline } from 'node:stream/promises'
@@ -29,6 +31,7 @@ import type {
 import { englishNativeTranslator, type NativeTranslator } from './locale/main-process-messages'
 import { toErrorMessage } from './error-message'
 import { publishUserFile } from './user-file-publisher'
+import { OS_TEMPORARY_PREFIXES, createOwnedTemporaryDirectory } from './owned-temporary-directory'
 
 type RegisterFileSaveHandlersOptions = {
   resolveManagedFilePath?: (
@@ -109,6 +112,7 @@ const assertSaveManagedFileRequest: (
       source !== 'compute-output' &&
       source !== 'literature' &&
       source !== 'local') ||
+    (candidate.compactResearchFilm !== undefined && candidate.compactResearchFilm !== true) ||
     typeof candidate.suggestedName !== 'string'
   ) {
     throw new Error('Invalid managed file save request.')
@@ -768,11 +772,23 @@ export const createFileSaveCommands = (
               })
           : pathManagedFile!
         try {
-          await publish(filePath, (temporaryPath) => managedFile.copyTo(temporaryPath), {
-            ...(managedFile.assertCanCopyTo
-              ? { validateDestination: () => managedFile.assertCanCopyTo!(filePath) }
-              : {})
-          })
+          await publish(
+            filePath,
+            async (temporaryPath) => {
+              await managedFile.copyTo(temporaryPath)
+              if (request.compactResearchFilm) {
+                assertResearchVideoPlayerSize((await stat(temporaryPath)).size)
+                const html = await readFile(temporaryPath)
+                const compact = await compactResearchFilmHtml(html, invocation.callerLease.signal)
+                if (compact !== html) await writeFile(temporaryPath, compact)
+              }
+            },
+            {
+              ...(managedFile.assertCanCopyTo
+                ? { validateDestination: () => managedFile.assertCanCopyTo!(filePath) }
+                : {})
+            }
+          )
           return { saved: true, filePath }
         } finally {
           if (versionedRequest) await managedFile.close()
@@ -937,7 +953,7 @@ export const createFileSaveCommands = (
           limits: options.projectArtifactExportLimits ?? PROJECT_ARTIFACT_EXPORT_LIMITS,
           createTemporaryRoot:
             options.createProjectArtifactTemporaryRoot ??
-            (() => mkdtemp(join(tmpdir(), 'open-science-project-export-')))
+            (() => createOwnedTemporaryDirectory(tmpdir(), OS_TEMPORARY_PREFIXES.projectExport))
         })
         return {
           saved: true,

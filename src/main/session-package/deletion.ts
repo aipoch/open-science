@@ -7,6 +7,7 @@ import {
   sessionPackageRequestSchema,
   type SessionPackageReceipt
 } from '../../shared/session-package'
+import { isEnvironmentManifestStorageKey } from '../notebook/repository'
 import { SessionProjectionRepository } from '../session-persistence/projection'
 import { SessionRepository } from '../session-persistence/repository'
 import { SessionJournalStore } from '../session-persistence/journal'
@@ -86,6 +87,8 @@ export class SessionPackageDeletion {
     }
     add('artifacts', session.projectId, session.id)
     for (const file of receipt.files) {
+      // Notebook environment manifests are shared across Sessions by checksum.
+      if (isEnvironmentManifestStorageKey(file.localStorageKey)) continue
       const [kind, projectId, sessionId] = file.localStorageKey.split('/')
       if (
         kind === 'execution-file-evidence' &&
@@ -349,8 +352,13 @@ export class SessionPackageDeletion {
         signal.throwIfAborted()
         const project = entry.name
         await assertPackageSourcePath(root, project)
-        // This is navigation state, not a Project directory or research authority.
-        if (rootName === 'sessions' && project === 'manifest.json' && entry.isFile()) continue
+        // Navigation and lookup indexes contain no research history.
+        if (
+          rootName === 'sessions' &&
+          ['manifest.json', 'session-locator.json'].includes(project) &&
+          entry.isFile()
+        )
+          continue
         if (!entry.isDirectory()) return undefined
         const directory = join(root, project)
         const names = (await readdir(directory)).sort()

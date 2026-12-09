@@ -20,8 +20,15 @@ import type { ShellRuntimeBinding } from '../../shared/notebook'
 import { resolveFileTextBudget } from '../../shared/history-preamble'
 import type { NotebookPromptInput } from '../../shared/notebook'
 import { hasCurrentPageIntent, hasFullDocumentIntent } from '../../shared/pdf-preparation-scope'
-import { imageAttachmentMimeType, type UploadedAttachment } from '../../shared/uploads'
+import {
+  formatUploadedFilesManifest,
+  getUploadedAttachmentName,
+  imageAttachmentMimeType,
+  usesUploadReferences,
+  type UploadedAttachment
+} from '../../shared/uploads'
 import type { ResolvedAgentBackend, SkillSelectorUsageObservation } from '../agent-framework/types'
+import type { TeamTurnBilling } from '../../shared/team'
 import { HARNESS_USER_TEXT_RANGE } from '../harness-acp/config'
 import type { NotebookHandoffContext } from '../notebook/session-read-model'
 import type { AcpBackendGenerationView } from './backend-generation-owner'
@@ -53,6 +60,9 @@ type NotebookTurnInputs = Readonly<{
   promptMessageId: string
   uploads: UploadedAttachment[]
   references: FileReference[]
+  optionalHistoricalUploadVersionIds?: string[]
+  versionDistinctUploadPaths?: boolean
+  materializeOnly?: boolean
 }>
 type AcpPromptPreparationOwnerOptions = Readonly<{
   shellRuntimeBindingFor?: (sessionId: string) => ShellRuntimeBinding | undefined
@@ -122,6 +132,7 @@ type AcpPromptPreparationInput = Readonly<{
   skillImportEnabled: boolean
   skillImportTurnToken: string
   turnSkill: TurnSkillHandle
+  omitMainScopeGuidance?: () => boolean
   protectedContext?: string
   selectedComputeHostIds?: readonly string[]
   turnPromptReminders?: readonly string[]
@@ -131,6 +142,7 @@ type AcpPromptPreparationInput = Readonly<{
   contextEstimateInput: SessionEstimateInput
   selectedContextWindow?: number
   onSkillImportAttachmentEligible?: (attachmentUri: string) => void
+  onTeamTurnBilling?: (billing: TeamTurnBilling) => void
 }>
 type CancelledPreparedPromptHandle = Readonly<{
   status: 'cancelled'
@@ -163,19 +175,68 @@ const appendNotebookInputPrompt = (
   content: string | ContentBlock[],
   inputs: readonly NotebookPromptInput[]
 ): string | ContentBlock[] => {
-  if (inputs.length === 0) return content
+  if (!inputs.length) return content
   const guidance: ContentBlock = {
     type: 'text',
     text: [
       '<open_science_notebook_inputs>',
       JSON.stringify(inputs),
-      '</open_science_notebook_inputs>',
-      'These exact input Versions already exist relative to the Notebook working directory. When Notebook or shell code reads an attached file, ignore the attachment resource URI, path, and basename; use only the exact notebookPath shown above, including its inputs/ prefix. Do not copy inputs to /tmp or embed absolute file URIs in Notebook cells.'
+      '</open_science_notebook_inputs>'
     ].join('\n')
   }
   return typeof content === 'string'
     ? [{ type: 'text', text: content }, guidance]
     : [...content, guidance]
+}
+
+const appendUploadReferenceManifest = (
+  content: string | ContentBlock[],
+  uploads: readonly UploadedAttachment[],
+  inputs: readonly NotebookPromptInput[] = [],
+  historyCount = 0
+): string | ContentBlock[] => {
+  if (!uploads.length) return content
+  const paths = new Map(
+    inputs
+      .filter((input) => input.sourceKind === 'upload-version')
+      .map((input) => [input.inputFileVersionId, input.notebookPath])
+  )
+  const imageNumbers = new Map<number, number>()
+  let imageCount = 0
+  const prompt =
+    typeof content === 'string'
+      ? content
+      : content.map((block) => {
+          if (block.type !== 'image') return block
+          imageCount += 1
+          const { _meta, ...image } = block
+          const { 'open-science/upload-image-index': uploadIndex, ...metadata } = _meta ?? {}
+          if (typeof uploadIndex !== 'number') return block
+          imageNumbers.set(uploadIndex, imageCount)
+          return Object.keys(metadata).length ? { ...image, _meta: metadata } : image
+        })
+  const entries = uploads.map((upload, index) => {
+    const notebookPath = upload.versionId ? paths.get(upload.versionId) : undefined
+    const imageNumber = index >= historyCount ? imageNumbers.get(index) : undefined
+    return {
+      name: getUploadedAttachmentName(upload),
+      ...(imageNumber !== undefined ? { imageNumber } : {}),
+      ...(notebookPath ? { notebookPath } : {})
+    }
+  })
+  const manifest = formatUploadedFilesManifest(
+    historyCount > 0 && historyCount < entries.length
+      ? { history: entries.slice(0, historyCount), current: entries.slice(historyCount) }
+      : entries
+  )
+  if (typeof prompt === 'string') return prompt ? `${prompt}\n\n${manifest}` : manifest
+
+  // Keep the task and manifest in one ACP text block. Providers flatten text blocks differently.
+  const [first, ...rest] = prompt
+  if (first?.type === 'text') {
+    return [{ ...first, text: first.text ? `${first.text}\n\n${manifest}` : manifest }, ...rest]
+  }
+  return [...prompt, { type: 'text', text: manifest }]
 }
 
 const isPdfUpload = (upload: UploadedAttachment): boolean =>
@@ -261,10 +322,12 @@ class AcpPromptPreparationOwner {
       const requestText = this.options.presentation.continuationText(input.request)
       const computeExecutionTargetReminder =
         this.options.presentation.computeExecutionTargetReminder(input.selectedComputeHostIds ?? [])
-      const observeSelectorUsage = ({
-        usage,
-        sourceInvocationId
-      }: SkillSelectorUsageObservation): void => {
+      const observeSelectorUsage = (observation: SkillSelectorUsageObservation): void => {
+        if (observation.teamBilling) {
+          input.onTeamTurnBilling?.(observation.teamBilling)
+          return
+        }
+        const { usage, sourceInvocationId } = observation
         const contextUsedTokens = usage.inputTokens + usage.cacheTokens
         preDispatchModelCalls.push({
           ...usage,
@@ -308,7 +371,9 @@ class AcpPromptPreparationOwner {
                     appSessionId: input.request.sessionId,
                     projectId: input.projectId,
                     currentImages: input.request.currentImages,
-                    currentUploads: input.request.attachments ?? [],
+                    currentUploads: usesUploadReferences(input.backend.framework.id)
+                      ? []
+                      : (input.request.attachments ?? []),
                     signal
                   }),
                 usageContext: { projectId: context.projectId, sessionId: context.sessionId },
@@ -360,6 +425,7 @@ class AcpPromptPreparationOwner {
           .filter((segment): segment is string => Boolean(segment))
           .join('\n\n'),
         promptText: requestText,
+        omitMainScopeGuidance: input.omitMainScopeGuidance,
         codex: {
           home: input.backend.adapter.codexHome,
           bridgeSkillsAvailable: input.bridgeSkillsAvailable,
@@ -469,7 +535,10 @@ class AcpPromptPreparationOwner {
       const skillImportAttachmentPaths = new Set<string>()
       const references = [...(input.request.referencedArtifacts ?? [])]
       const requestedHistoryUploads = input.request.historyAttachments ?? []
-      const historyUploads = filterUnlinkedPdfHistory(requestedHistoryUploads, references)
+      const referenceOnlyUploads = usesUploadReferences(input.backend.framework.id)
+      const historyUploads = referenceOnlyUploads
+        ? requestedHistoryUploads
+        : filterUnlinkedPdfHistory(requestedHistoryUploads, references)
       if (historyUploads.length < requestedHistoryUploads.length) {
         log.info('Unlinked PDF history replay attachments filtered', {
           sessionId: input.request.sessionId,
@@ -553,9 +622,13 @@ class AcpPromptPreparationOwner {
         connectionGeneration: input.connectionGeneration,
         text: promptText,
         readingIntentText: input.request.text,
+        uploadReferencesOnly: referenceOnlyUploads,
+        nativeCurrentUploadImages:
+          referenceOnlyUploads && input.backend.context.supportsImageInput === true,
         historyImages: input.request.historyImages ?? [],
         currentImages: input.request.currentImages ?? [],
         historyUploads,
+        pinUploadVersions: referenceOnlyUploads,
         currentUploads: input.request.attachments ?? [],
         references,
         codexSkillInputs,
@@ -595,32 +668,74 @@ class AcpPromptPreparationOwner {
         : prepared.content
       if (await cancelled()) return cancelPrepared()
 
-      if (this.options.notebook?.registerTurnInputs && prepared.turnInputs) {
-        const notebookInputs = await this.options.notebook.registerTurnInputs({
+      let notebookInputs: readonly NotebookPromptInput[] = []
+      const bindingUploads = input.request.historyAttachmentBindings ?? []
+      const currentVersionIds = new Set(
+        (input.request.attachments ?? []).map((upload) => upload.versionId)
+      )
+      const historicalUploads = referenceOnlyUploads
+        ? [
+            ...new Map(
+              [...bindingUploads, ...historyUploads]
+                .filter((upload) => upload.versionId && !currentVersionIds.has(upload.versionId))
+                .map((upload) => [upload.versionId, upload])
+            ).values()
+          ]
+        : []
+      const historicalIds = new Set(historicalUploads.map((upload) => upload.versionId))
+      const currentUploads = (prepared.turnInputs?.uploads ?? []).filter(
+        (upload) => !historicalIds.has(upload.versionId)
+      )
+      const registerTurnInputs = this.options.notebook?.registerTurnInputs
+      if (registerTurnInputs) {
+        const registration = {
           projectId: input.projectId,
           appSessionId: input.request.sessionId,
           promptMessageId:
             input.request.provenanceContext?.promptMessageId ??
             input.fallbackPromptMessageId ??
-            `prompt-unbound-${input.request.sessionId}-${input.skillImportTurnToken}`,
-          uploads: prepared.turnInputs.uploads,
-          references: prepared.turnInputs.references
-        })
-        if (notebookInputs) {
-          providerContent = appendNotebookInputPrompt(providerContent, notebookInputs)
+            `prompt-unbound-${input.request.sessionId}-${input.skillImportTurnToken}`
         }
-        if (await cancelled()) return cancelPrepared()
+        if (historicalUploads.length) {
+          notebookInputs =
+            (await registerTurnInputs({
+              ...registration,
+              uploads: historicalUploads,
+              references: [],
+              optionalHistoricalUploadVersionIds: historicalUploads.flatMap((upload) =>
+                upload.versionId ? [upload.versionId] : []
+              ),
+              versionDistinctUploadPaths: true,
+              materializeOnly: true
+            })) ?? []
+          if (await cancelled()) return cancelPrepared()
+        }
+        if (currentUploads.length || prepared.turnInputs?.references.length) {
+          const currentInputs = await registerTurnInputs({
+            ...registration,
+            uploads: currentUploads,
+            references: prepared.turnInputs?.references ?? [],
+            ...(referenceOnlyUploads ? { versionDistinctUploadPaths: true } : {})
+          })
+          notebookInputs = [...notebookInputs, ...(currentInputs ?? [])]
+          if (await cancelled()) return cancelPrepared()
+        }
+        const visibleVersions = new Set([
+          ...(prepared.turnInputs?.uploads ?? []).map((upload) => upload.versionId),
+          ...(prepared.turnInputs?.references ?? []).flatMap((reference) =>
+            reference.source === 'linked-folder' ? [] : [reference.versionId]
+          )
+        ])
+        const otherInputs = notebookInputs.filter(
+          (item) =>
+            visibleVersions.has(item.inputFileVersionId) &&
+            (item.sourceKind !== 'upload-version' ||
+              !prepared.uploadReferences?.some(
+                (upload) => upload.versionId === item.inputFileVersionId
+              ))
+        )
+        providerContent = appendNotebookInputPrompt(providerContent, otherInputs)
       }
-
-      contextTurn = this.options.contextUsage.beginTurn(input.request.sessionId)
-      const contextEstimateCurrent = await this.recordContextEstimate(
-        input,
-        providerContent,
-        promptPrefix,
-        codexSkillInputs
-      )
-      if (!contextEstimateCurrent) return cancelPrepared()
-      if (await cancelled()) return cancelPrepared()
 
       // Mark the exact user-authored suffix of the composed text. Omit the marker if an
       // adapter rewrote the block or if the user's text no longer has a verified range.
@@ -651,6 +766,24 @@ class AcpPromptPreparationOwner {
           ]
         }
       }
+
+      if (prepared.uploadReferences)
+        providerContent = appendUploadReferenceManifest(
+          providerContent,
+          prepared.uploadReferences,
+          notebookInputs,
+          historyUploads.length
+        )
+
+      contextTurn = this.options.contextUsage.beginTurn(input.request.sessionId)
+      const contextEstimateCurrent = await this.recordContextEstimate(
+        input,
+        providerContent,
+        promptPrefix,
+        codexSkillInputs
+      )
+      if (!contextEstimateCurrent) return cancelPrepared()
+      if (await cancelled()) return cancelPrepared()
 
       let transferred = false
       return Object.freeze({
@@ -718,7 +851,7 @@ class AcpPromptPreparationOwner {
   }
 }
 
-export { AcpPromptPreparationOwner, appendNotebookInputPrompt }
+export { AcpPromptPreparationOwner, appendNotebookInputPrompt, appendUploadReferenceManifest }
 export type {
   AcpPromptPreparationInput,
   AcpPromptPreparationOwnerOptions,

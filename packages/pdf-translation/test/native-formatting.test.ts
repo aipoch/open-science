@@ -16,8 +16,8 @@ import { PdfTranslationWriter } from '../src/writer.js'
 import { TestCallerRegistry } from './support/callers.js'
 import { verifyPdfUnits } from './support/pdf-translation-native-verification.js'
 import { verifyPdfPreservation } from './support/pdf-translation-preservation.js'
-import { createPdfTranslationSource } from '../src/reader/source.js'
-import { pdfTranslationLayoutFragments } from '../src/reader/fragments.js'
+import { createPdfTranslationSource } from '../src/reader/extraction/source.js'
+import { pdfTranslationLayoutFragments } from '../src/reader/extraction/fragments.js'
 import { pathToFileURL } from 'node:url'
 
 it.each([

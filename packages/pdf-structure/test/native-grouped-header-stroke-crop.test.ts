@@ -7,20 +7,20 @@ import * as fontkit from 'fontkit'
 import { createCanvas } from '@napi-rs/canvas'
 import { PDFDocument, PDFName } from 'pdf-lib'
 import { getDocument } from 'pdfjs-dist/legacy/build/pdf.mjs'
-import { collectGraphicsBounds, collectTableRules } from '../resources/literature-pdf-graphics.mjs'
+import { collectGraphicsBounds, collectTableRules } from '../resources/paint/graphics.mjs'
 import {
   recordPaintedOperationBounds,
   captureNativeFigureRenderContext,
   matchNativeFigureRenderContext
-} from '../resources/literature-pdf-render-bounds.mjs'
-import { tableTextToken } from '../resources/literature-pdf-orientation.mjs'
+} from '../resources/paint/render-bounds.mjs'
+import { tableTextToken } from '../resources/shared/orientation.mjs'
 import {
   refineNativeTableBoundaryInk,
   getNativeOwnedGlyphOverhangCropProof,
   validateNativeOwnedGlyphOverhangCropPng
-} from '../resources/literature-pdf-native-table-boundary-ink.mjs'
-import { recoverOwnedTableCrop } from '../resources/literature-pdf-table-geometry.mjs'
-import { reviewNativeTableSources } from '../resources/literature-pdf-table-source-integrity.mjs'
+} from '../resources/table/crop/native-table-boundary-ink.mjs'
+import { recoverOwnedTableCrop } from '../resources/table/geometry.mjs'
+import { reviewNativeTableSources } from '../resources/table/source-integrity.mjs'
 type Fixture = ReturnType<typeof JSON.parse>
 
 // Invented grouped-header PDF; bundled redistributable Liberation font only.

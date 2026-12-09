@@ -6,7 +6,7 @@ import { useTranslation } from 'react-i18next'
 import type { ProjectFileItem } from '../../../../shared/project-files'
 import type { SessionPdfContextSource } from '../../../../shared/session-persistence'
 import { ErrorNotice } from '@/components/error-notice'
-import { Popover, PopoverContent, PopoverTrigger } from '@/components/ui/popover'
+import { Popover, PopoverPanel, PopoverTrigger } from '@/components/ui/popover'
 
 import { ExtensionPreservingFileName } from './ExtensionPreservingFileName'
 import { fuzzyScore } from './composer/fuzzy-match'
@@ -199,11 +199,13 @@ export const ReadingContextPicker = ({
       }}
     >
       <PopoverTrigger asChild>{children}</PopoverTrigger>
-      <PopoverContent
+      <PopoverPanel
+        aria-label={t('Search PDFs')}
         side="top"
         align="start"
         sideOffset={8}
-        className="w-80 rounded-xl border border-border-200 bg-bg-000 p-1.5 text-text-100 shadow-md"
+        className="w-80"
+        bodyClassName="p-1.5"
       >
         {!atLimit ? (
           <>
@@ -328,7 +330,7 @@ export const ReadingContextPicker = ({
             })}
           </ul>
         )}
-      </PopoverContent>
+      </PopoverPanel>
     </Popover>
   )
 }

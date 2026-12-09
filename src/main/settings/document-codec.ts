@@ -1,3 +1,8 @@
+import {
+  configuredProviderConnectionKind,
+  selectConfiguredModelId,
+  selectSyncedLocalModel
+} from '@aipoch/providers'
 import { computePythonSelectionSchema } from '../../shared/compute-python-runtime'
 import { isAbsolute } from 'node:path'
 import { classificationSettingsSchema } from './classification-config'
@@ -5,11 +10,13 @@ import { classificationSettingsSchema } from './classification-config'
 import type { GrantedLocalRoot } from '../../shared/local-fs'
 import { isAgentFrameworkId } from '../../shared/agent-framework-id'
 import { isLanguagePreference } from '../../shared/locale'
+import { isReasoningEffort } from '../../shared/model-preference-contract'
 import { normalizeNetworkProxySettings } from '../../shared/network-proxy'
 import type { NotebookLanguage } from '../../shared/notebook-language-contract'
 import { normalizeNotebookNetworkSettings } from '../../shared/notebook-network'
 import type { RuntimeEnablement } from '../../shared/notebook-runtime'
 import { isPermissionProfileId } from '../../shared/permission-profiles'
+import { availableOfficialModelIds } from '../../shared/provider-model-catalog'
 import type { ProjectFilesFilterPreference } from '../../shared/settings'
 import type {
   SessionDetailsModelConfiguration,
@@ -25,7 +32,6 @@ import {
   isClaudeSubscriptionProviderId,
   isCodexSubscriptionProvider,
   isCodexSubscriptionProviderId,
-  isReasoningEffort,
   SETTINGS_FILE_VERSION
 } from '../../shared/settings-runtime'
 import { isRecord } from '../value-guards'
@@ -292,10 +298,29 @@ const sanitizeSettings = (value: unknown): StoredSettings => {
       : legacyActiveProviderId
   if (claude) settings.claude = claude
   if (codex) settings.codex = codex
-  if (activeProviderId && providers.some((provider) => provider.id === activeProviderId)) {
-    settings.activeProviderId = activeProviderId
-    const activeProvider = providers.find((provider) => provider.id === activeProviderId)
-    const activeModel = asString(value.activeModel) ?? activeProvider?.model
+  const activeProvider = providers.find((provider) => provider.id === activeProviderId)
+  if (activeProvider) {
+    settings.activeProviderId = activeProvider.id
+    const savedActiveModel = asString(value.activeModel)
+    let activeModel = savedActiveModel ?? activeProvider.model
+    if (activeProvider.type === 'custom' && activeProvider.localModels) {
+      const availableIds = activeProvider.localModels.map(({ id }) => id)
+      if (!savedActiveModel || !availableIds.includes(savedActiveModel)) {
+        const syncedIds =
+          activeProvider.modelCatalog?.models.map(({ id }) => id) ?? activeProvider.fetchedModels
+        activeModel =
+          selectSyncedLocalModel(activeProvider.model, availableIds, syncedIds) ??
+          selectConfiguredModelId(activeProvider.model, availableIds)
+      }
+    } else if (
+      activeProvider.type === 'official' &&
+      configuredProviderConnectionKind(activeProvider.vendorId)
+    ) {
+      // Recover the current settings selection from the catalog. Runtime checks session pins separately.
+      const availableIds = availableOfficialModelIds(activeProvider)
+      if (!activeModel || !availableIds.includes(activeModel))
+        activeModel = selectConfiguredModelId(activeProvider.model, availableIds)
+    }
     if (activeModel) settings.activeModel = activeModel
   }
 

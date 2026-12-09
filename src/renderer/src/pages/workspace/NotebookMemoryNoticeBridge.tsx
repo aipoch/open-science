@@ -20,11 +20,9 @@ import {
   recordNotebookMemoryCheck,
   useNotebookMemoryNoticeStore
 } from '@/stores/notebook-memory-notice-store'
-import {
-  createProjectComputePreviewItem,
-  usePreviewWorkbenchStore
-} from '@/stores/preview-workbench-store'
+import type { ComputeResourceTarget } from '@/stores/preview-workbench-contract'
 import type { NotebookMemoryRejectedEvent } from '../../../../shared/notebook-memory'
+import { WEB_CALLER_LOCATION_ATTRIBUTE } from '../../../../shared/web-caller-location'
 
 type MemoryReading = NotebookMemoryRejectedEvent['memory']
 
@@ -171,11 +169,11 @@ function MemoryCheckDetails({
 
 export const NotebookMemoryNoticeBridge = ({
   projectId,
-  canManage = true,
+  onManage,
   onContinue
 }: {
   projectId?: string
-  canManage?: boolean
+  onManage?: (target: ComputeResourceTarget | undefined, onOpened: () => void) => void
   onContinue?: (event: NotebookMemoryRejectedEvent) => void | Promise<void>
 }): React.JSX.Element => {
   const { t } = useTranslation()
@@ -253,11 +251,15 @@ export const NotebookMemoryNoticeBridge = ({
       'platform-unavailable',
       'execution-domain-unavailable'
     ].includes(memory.reason)
-  const manageDisabled = !canManage || Boolean(rejection && rejection.projectId !== projectId)
+  const isRemote = document.documentElement.getAttribute(WEB_CALLER_LOCATION_ATTRIBUTE) === 'remote'
+  const projectMismatch = Boolean(rejection && rejection.projectId !== projectId)
+  const manageDisabled = !onManage || (isRemote && projectMismatch)
   const manage = (): void => {
-    if (manageDisabled) return
-    dismissNotebookMemoryRejection()
-    usePreviewWorkbenchStore.getState().upsertAndActivateItem(createProjectComputePreviewItem())
+    if (!rejection || !onManage || manageDisabled) return
+    onManage(isRemote ? undefined : rejection, () => {
+      if (useNotebookMemoryNoticeStore.getState().rejection === rejection)
+        dismissNotebookMemoryRejection()
+    })
   }
   const retry = async (): Promise<void> => {
     if (!rejection || retrying.current || !noticeOwner) return
@@ -266,13 +268,7 @@ export const NotebookMemoryNoticeBridge = ({
       await retryTerminal()
       return
     }
-    if (
-      terminalRejection ||
-      !onContinue ||
-      (!reproductionRejection && !rejection.refusalId) ||
-      rejection.projectId !== projectId
-    )
-      return
+    if (!reproductionRejection || !onContinue || rejection.projectId !== projectId) return
     retrying.current = true
     setBusy(true)
     try {
@@ -320,9 +316,15 @@ export const NotebookMemoryNoticeBridge = ({
               <ErrorNotice
                 inline
                 tone="amber"
-                description={t(
-                  'This code did not run. Choose whether to retry or manage Notebook resources.'
-                )}
+                description={
+                  terminalRejection || reproductionRejection
+                    ? t(
+                        'This code did not run. Choose whether to retry or manage Notebook resources.'
+                      )
+                    : t(
+                        'Manage Notebook resources or send a new message in the affected conversation when ready.'
+                      )
+                }
               >
                 {rejection && (
                   <MemoryCheckDetails trigger={rejection.memory} latest={latestCheck} />
@@ -356,7 +358,7 @@ export const NotebookMemoryNoticeBridge = ({
                   {t('Return to the same active Notebook terminal to retry its current contents.')}
                 </p>
               ) : null}
-              {rejection && rejection.projectId !== projectId ? (
+              {isRemote && projectMismatch ? (
                 <p className="mt-3 text-sm text-text-200">
                   {t('Open the affected project to retry or manage its Notebook resources.')}
                 </p>
@@ -372,16 +374,14 @@ export const NotebookMemoryNoticeBridge = ({
               <Button variant="secondary" disabled={manageDisabled || busy} onClick={manage}>
                 {t('Manage Notebook resources')}
               </Button>
-              {rejection ? (
+              {rejection && (terminalRejection || reproductionRejection) ? (
                 <Button
                   aria-busy={busy || undefined}
                   disabled={
                     busy ||
                     (terminalRejection
                       ? !retryTerminal
-                      : (!reproductionRejection && !rejection.refusalId) ||
-                        rejection.projectId !== projectId ||
-                        !onContinue)
+                      : rejection.projectId !== projectId || !onContinue)
                   }
                   onClick={() => void retry()}
                 >

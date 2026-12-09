@@ -99,6 +99,7 @@ const createDependencies = (): HostApplicationCommandDependencies => ({
     readThumbnail: vi.fn(),
     clearCache: vi.fn(async () => ({ removedBytes: 0, retainedEntries: 0 }))
   },
+  dictation: { prepare: vi.fn(), transcribe: vi.fn(), cancel: vi.fn() },
   localModels: {
     getSnapshot: vi.fn(),
     install: vi.fn(),
@@ -213,6 +214,11 @@ const createDependencies = (): HostApplicationCommandDependencies => ({
     migrate: vi.fn(async () => ({ ok: true as const, cleanupPending: false })),
     setDataRootAndRelaunch: vi.fn(async () => ({ ok: true as const })),
     cancelMigrate: vi.fn(() => undefined),
+    clearNotebookCache: vi.fn(async () => ({
+      ok: true as const,
+      removedBytes: 0,
+      retainedEntries: 0
+    })),
     commitAndRelaunch: vi.fn(async () => ({ ok: true as const, cleanupPending: false })),
     discardMigratedCopy: vi.fn(async () => ({ ok: true as const })),
     dismissLegacyMovePrompt: vi.fn(async () => undefined)
@@ -255,7 +261,7 @@ const commandByName = (name: string): ApplicationCommand<string, readonly unknow
 }
 
 describe('Host application commands', () => {
-  it('defines the exact 88 desktop request channels in their existing capability groups', () => {
+  it('defines the desktop request channels in their existing capability groups', () => {
     const expected = RENDERER_CONTRACT_GROUPS.filter(({ capability }) =>
       HOST_CAPABILITIES.includes(capability as (typeof HOST_CAPABILITIES)[number])
     ).map(({ capability, contracts }) => {
@@ -264,7 +270,8 @@ describe('Host application commands', () => {
           ({ kind, surfaceInstallation }) =>
             kind === 'method' &&
             (surfaceInstallation.localWeb === 'web-rpc' ||
-              (capability === 'remote-access' && surfaceInstallation.electron === 'preload'))
+              (['remote-access', 'local-models'].includes(capability) &&
+                surfaceInstallation.electron === 'preload'))
         )
         .map(({ channel }) => channel)
         .filter((channel): channel is string => channel !== null)
@@ -303,7 +310,7 @@ describe('Host application commands', () => {
       .find(({ capability }) => capability === 'notifications')!
       .channels.push('notifications:get-desktop-availability', 'notifications:send-test')
     for (const group of expected) group.channels.sort()
-    expect(expected.flatMap(({ channels }) => channels)).toHaveLength(88)
+    expect(expected.flatMap(({ channels }) => channels)).toHaveLength(92)
     expect(
       hostApplicationCommandGroups.map(({ name, commands }) => ({
         capability: name,
@@ -319,7 +326,7 @@ describe('Host application commands', () => {
       {} as HostApplicationCommandDependencies
     )
 
-    expect(router.dispatcher.commandNames()).toHaveLength(88)
+    expect(router.dispatcher.commandNames()).toHaveLength(92)
     installation.uninstall()
     expect(router.dispatcher.commandNames()).toEqual([])
   })
@@ -466,6 +473,10 @@ describe('Host application commands', () => {
     )
     await router.dispatcher.invoke(hostApplicationCommands.storage.cancelMigrate, invocation([]))
     await router.dispatcher.invoke(
+      hostApplicationCommands.storage.clearNotebookCache,
+      invocation([])
+    )
+    await router.dispatcher.invoke(
       hostApplicationCommands.storage.commitAndRelaunch,
       invocation([parent])
     )
@@ -527,10 +538,24 @@ describe('Host application commands', () => {
       hostApplicationCommands.network.checkConnectivity,
       invocation([])
     )
+    const remote = createWebCallerContext('remote-browser', { location: 'remote' })
     for (const [name, command] of Object.entries(hostApplicationCommands.localModels)) {
       await router.dispatcher.invoke(
         command,
-        invocation(name === 'setOcrLanguages' ? [['eng']] : [])
+        invocation(
+          name === 'transcribe'
+            ? ['clip', 'AA==']
+            : name === 'prepareTranscription'
+              ? ['clip', 'fr']
+              : name === 'cancelTranscription'
+                ? ['clip']
+                : name === 'setOcrLanguages'
+                  ? [['eng']]
+                  : [],
+          ['transcribe', 'prepareTranscription', 'cancelTranscription'].includes(name)
+            ? undefined
+            : remote
+        )
       )
     }
     await router.dispatcher.invoke(
@@ -597,19 +622,22 @@ describe('Host application commands', () => {
     }
     await router.dispatcher.invoke(
       hostApplicationCommands.pdfStructure.readCached,
-      invocation([{ attachmentVersionId: 'version-1', page: 1 }])
+      invocation([{ attachmentVersionId: 'version-1', page: 1 }], remote)
     )
-    const parseInvocation = invocation([pdfRequest] as const)
+    const parseInvocation = invocation([pdfRequest] as const, remote)
     await router.dispatcher.invoke(hostApplicationCommands.pdfStructure.parse, parseInvocation)
     await router.dispatcher.invoke(
       hostApplicationCommands.pdfStructure.cancel,
-      invocation(['00000000-0000-4000-8000-000000000001'])
+      invocation(['00000000-0000-4000-8000-000000000001'], remote)
     )
     await router.dispatcher.invoke(
       hostApplicationCommands.pdfStructure.readThumbnail,
-      invocation([imageRequest])
+      invocation([imageRequest], remote)
     )
-    await router.dispatcher.invoke(hostApplicationCommands.pdfStructure.clearCache, invocation([]))
+    await router.dispatcher.invoke(
+      hostApplicationCommands.pdfStructure.clearCache,
+      invocation([], remote)
+    )
     expect(dependencies.pdfStructure.parse).toHaveBeenCalledWith(
       pdfRequest,
       parseInvocation.callerContext,
@@ -677,19 +705,6 @@ describe('Host application commands', () => {
     const previewRequest = { path: '/data/result.txt', encoding: 'utf8' as const }
     const parent = { parent: '/target' }
     const argsByChannel: Readonly<Record<string, readonly unknown[]>> = {
-      'pdf-structure:read-cached': [{ attachmentVersionId: 'v1', page: 1 }],
-      'pdf-structure:parse': [
-        { attachmentVersionId: 'v1', page: 1, requestId: '00000000-0000-4000-8000-000000000001' }
-      ],
-      'pdf-structure:cancel': ['00000000-0000-4000-8000-000000000001'],
-      'pdf-structure:read-thumbnail': [
-        {
-          attachmentVersionId: 'v1',
-          page: 1,
-          extractionId: '00000000-0000-4000-8000-000000000001',
-          thumbnailId: 'image-1'
-        }
-      ],
       'storage:accept-missing-data-root': [],
       'storage:ack-data-root-handoff-flush': [{ requestId: 'flush-1', status: 'completed' }],
       'local-fs:grant-root': [{ path: '/data', access: 'ro' }],
@@ -719,7 +734,7 @@ describe('Host application commands', () => {
         .filter((channel): channel is string => channel !== null)
     )
 
-    expect(localOnlyChannels).toHaveLength(45)
+    expect(localOnlyChannels).toHaveLength(36)
     for (const channel of localOnlyChannels) {
       await expect(
         router.dispatcher.invoke(
@@ -733,6 +748,35 @@ describe('Host application commands', () => {
     expect(
       ownerMethods.filter(vi.isMockFunction).every((method) => method.mock.calls.length === 0)
     ).toBe(true)
+  })
+
+  it('validates Notebook cache clearing arguments and typed refusals at the command boundary', async () => {
+    const dependencies = createDependencies()
+    vi.mocked(dependencies.storage.clearNotebookCache).mockResolvedValueOnce({
+      ok: false,
+      reason: 'notebook-active'
+    } as never)
+    const router = createApplicationCommandRouter()
+    registerHostApplicationCommands(router.registrar, dependencies)
+
+    await expect(
+      router.dispatcher.invoke(hostApplicationCommands.storage.clearNotebookCache, invocation([]))
+    ).resolves.toEqual({ ok: false, reason: 'notebook-active' })
+    await expect(
+      router.dispatcher.invoke(
+        hostApplicationCommands.storage.clearNotebookCache,
+        invocation(['/outside'] as never)
+      )
+    ).rejects.toThrow()
+    vi.mocked(dependencies.storage.clearNotebookCache).mockResolvedValueOnce({
+      ok: true,
+      removedBytes: -1,
+      retainedEntries: 0
+    } as never)
+    await expect(
+      router.dispatcher.invoke(hostApplicationCommands.storage.clearNotebookCache, invocation([]))
+    ).rejects.toThrow()
+    expect(dependencies.storage.clearNotebookCache).toHaveBeenCalledTimes(2)
   })
 
   it('rejects every logs command from a remote Web caller before entering the owner', async () => {
@@ -1046,21 +1090,36 @@ describe('Host application commands', () => {
   })
 })
 
-it('requires desktop authority for completion handoff and forwards the unchanged scoped request', async () => {
+it('limits session handoff history and actions to local humans and keeps retry internals off Web', async () => {
   const dependencies = createDependencies()
+  const record = { envelope: { value: 'private tool output' } }
+  dependencies.completionHandoff.retry = vi.fn(async () => record)
   const router = createApplicationCommandRouter()
   registerHostApplicationCommands(router.registrar, dependencies)
+  const { retry, cancel, getEvents } = hostApplicationCommands.completionHandoff
   const request = { id: 'handoff', sessionId: 'session' }
-  const channels = hostApplicationCommands.completionHandoff
-  for (const command of [channels.retry, channels.cancel]) {
+  for (const context of [
+    createWebCallerContext('remote', { location: 'remote' }),
+    createWebCallerContext('automated', { actionOrigin: 'automation' })
+  ]) {
     await expect(
-      router.dispatcher.invoke(command, invocation([request], createWebCallerContext('web')))
-    ).rejects.toThrow('desktop app')
-    await router.dispatcher.invoke(command, invocation([request]))
+      router.dispatcher.invoke(getEvents, invocation(['session'], context))
+    ).rejects.toThrow('local human')
+    for (const command of [retry, cancel]) {
+      await expect(
+        router.dispatcher.invoke(command, invocation([request], context))
+      ).rejects.toThrow('local human')
+    }
   }
+  const local = createWebCallerContext('local')
+  await expect(
+    router.dispatcher.invoke(retry, invocation([request], local))
+  ).resolves.toBeUndefined()
+  await router.dispatcher.invoke(cancel, invocation([request], local))
+  await router.dispatcher.invoke(getEvents, invocation(['session'], local))
   expect(dependencies.completionHandoff.retry).toHaveBeenCalledExactlyOnceWith(request)
   expect(dependencies.completionHandoff.cancel).toHaveBeenCalledExactlyOnceWith(request)
-  await router.dispatcher.invoke(channels.getEvents, invocation(['session']))
   expect(dependencies.completionHandoff.getEvents).toHaveBeenCalledExactlyOnceWith('session')
+  await expect(router.dispatcher.invoke(retry, invocation([request]))).resolves.toBe(record)
   router.dispose()
 })

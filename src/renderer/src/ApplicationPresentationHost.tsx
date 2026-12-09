@@ -25,6 +25,7 @@ import { SessionPersistenceAlert } from '@/components/SessionPersistenceAlert'
 import { Button } from '@/components/ui/button'
 import { ConfirmActionDialog } from '@/components/ui/confirm-action-dialog'
 import { StorageCleanupToast } from '@/components/StorageCleanupToast'
+import { isLocalWebSurface } from '@/lib/session-package-capabilities'
 import { WebEventRecoveryDialog } from '@/components/WebEventRecoveryDialog'
 import { useApplicationEventBindings } from '@/hooks/useApplicationEventBindings'
 import { useApplicationStartup } from '@/hooks/useApplicationStartup'
@@ -205,20 +206,39 @@ const ApplicationPresentationContent = ({
   if (startup.settings.startupView === 'onboarding') {
     return (
       <>
+        {/* Render the real landing page immediately, but keep it inactive until setup closes. */}
+        <div inert aria-hidden="true">
+          <HomePage
+            isActive={false}
+            canDeleteProjects={false}
+            hasCompleteSessionCatalog={sessions.hasCompleteSessionCatalog}
+            catalogRecovery={sessions.catalogRecovery}
+            onOpenGlobalSearch={events.globalSearch.open}
+          />
+        </div>
         <EnvStatusBanner
           ui={startup.environment.ui}
           onRetry={startup.environment.retry}
           statusError={startup.environment.statusError}
         />
-        <Suspense
-          fallback={
-            <main className="flex min-h-svh items-center justify-center bg-background text-foreground">
-              <OpenScienceLogoLoader />
-            </main>
-          }
-        >
-          <OnboardingWizard loadStorageInfo={startup.storageRecovery.loadInfo} />
-        </Suspense>
+        <div className="fixed inset-0 z-40 overflow-y-auto">
+          <Suspense
+            fallback={
+              <main className="flex min-h-svh items-center justify-center bg-transparent text-foreground">
+                <OpenScienceLogoLoader />
+              </main>
+            }
+          >
+            <OnboardingWizard loadStorageInfo={startup.storageRecovery.loadInfo} showWelcome />
+          </Suspense>
+        </div>
+        {isLocalWebSurface() && sessions.isHydrated && (
+          <WebEventRecoveryDialog
+            deferInitialConnection
+            active={events.webEventConnectionPhase !== 'live'}
+            phase={events.webEventConnectionPhase}
+          />
+        )}
       </>
     )
   }

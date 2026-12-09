@@ -1,6 +1,7 @@
+import { createHash } from 'node:crypto'
 import { z } from 'zod'
 import { createReadStream, createWriteStream, type ReadStream } from 'node:fs'
-import { lstat, mkdir, open, stat } from 'node:fs/promises'
+import { lstat, mkdir, open, rm, stat } from 'node:fs/promises'
 import { dirname, join } from 'node:path'
 import { finished, pipeline } from 'node:stream/promises'
 import { createGzip } from 'node:zlib'
@@ -18,12 +19,22 @@ import { assertRegularStoragePath as assertPackageSourcePath } from '../artifact
 import { digestFileWithinBudget } from '../bounded-file-io'
 import { pacedFileTransform } from '../file-io-pacing'
 import { assertPackageCapacity, packageCapacityChecker, packageDiskReserveBytes } from './capacity'
-import { createPackageContentVerifier } from './materialize'
+import { createPackageContentVerifier, fileIdentity } from './materialize'
 
 // Keep this diagnostic stable across the inspection worker's error-message boundary.
 export const PACKAGE_REQUIRES_UPDATE = 'Session package requires a newer version of Open Science.'
+export const PACKAGE_DOT_SLASH_MEMBER = 'Session package archive members must not start with "./".'
+const safeArchiveMemberName = (name: string): string | undefined =>
+  /^\.\/[A-Za-z0-9][A-Za-z0-9._/-]{0,255}$/.test(name) &&
+  !name.split('/').some((segment) => segment === '..')
+    ? name
+    : undefined
+const archiveMemberNameDiagnostic = (name: string): string =>
+  safeArchiveMemberName(name) ?? '<unsafe archive member name; re-export the package>'
 export const isInvalidPackageArchive = (error: unknown): boolean =>
-  error instanceof Error && 'tarCode' in error && error.tarCode === 'TAR_BAD_ARCHIVE'
+  error instanceof Error &&
+  (('tarCode' in error && error.tarCode === 'TAR_BAD_ARCHIVE') ||
+    ('code' in error && error.code === 'Z_BUF_ERROR'))
 const compatibilityHeaderSchema = z.object({
   format: z.literal('open-science-session'),
   schemaVersion: z.number().int().positive(),
@@ -45,6 +56,31 @@ const MAX_MANIFEST_BYTES = 8 * 1024 ** 2
 const MAX_ENTRIES = 10004
 const ENTRY_PATH =
   /^(manifest\.json|session\.json|records\.json|ro-crate-metadata\.json|README\.md|objects\/[a-f0-9]{64})$/
+const GZIP_HEADER_BYTES = 10
+const GZIP_COMMENT = Buffer.from(
+  'AIPOCH Open-Science session package. Guide: https://github.com/aipoch/open-science/blob/main/README.md#open-a-science-package-with-an-agent\0',
+  'latin1'
+)
+
+async function* withPackageGzipComment(chunks: AsyncIterable<Buffer>): AsyncGenerator<Buffer> {
+  // Node's gzip stream emits a fixed header without optional fields. FCOMMENT is a
+  // null-terminated field after that header and leaves the compressed bytes and trailer intact.
+  const header = Buffer.alloc(GZIP_HEADER_BYTES + GZIP_COMMENT.length)
+  GZIP_COMMENT.copy(header, GZIP_HEADER_BYTES)
+  let headerBytes = 0
+  for await (const chunk of chunks) {
+    if (headerBytes < GZIP_HEADER_BYTES) {
+      const copied = chunk.copy(header, headerBytes, 0, GZIP_HEADER_BYTES - headerBytes)
+      headerBytes += copied
+      if (headerBytes < GZIP_HEADER_BYTES) continue
+      header[3] |= 0x10
+      yield header
+      if (copied < chunk.length) yield chunk.subarray(copied)
+    } else {
+      yield chunk
+    }
+  }
+}
 
 export { assertPackageSourcePath }
 
@@ -54,10 +90,23 @@ export const fileChecksum = async (path: string, signal?: AbortSignal): Promise<
 export const readPackageJson = async (path: string): Promise<unknown> =>
   JSON.parse(await readFileWithinLimit(path, PACKAGE_MAX_JSON_BYTES)) as unknown
 
+export type VerifiedArchive = {
+  checksum: string
+  files: Map<string, { identity: string; checksum: string }>
+}
+
+export type ArchiveInput = {
+  path: string
+  onChunk: (chunk: Buffer) => void
+  finish: () => Promise<void>
+}
 export const writePackageArchive = async (
   directory: string,
   path: string,
-  signal?: AbortSignal
+  signal?: AbortSignal,
+  onProgress?: (progress: PackageProgress) => void,
+  inputs?: ReadonlyMap<string, ArchiveInput>,
+  onDigest?: (digest: { sizeBytes: number; checksum: string }) => void
 ): Promise<void> => {
   const manifest = sessionPackageManifestSchema.parse(
     await readPackageJson(join(directory, 'manifest.json'))
@@ -122,8 +171,18 @@ export const writePackageArchive = async (
     Math.floor(tarBytes / 4096) +
     Math.floor(tarBytes / 16384) +
     Math.floor(tarBytes / 33554432) +
-    25
+    25 +
+    GZIP_COMMENT.length
   await assertPackageCapacity(dirname(path), archiveBound)
+  const totalBytes = entries.reduce((sum, entry) => sum + entry.sizeBytes, 0)
+  let completedBytes = 0
+  onProgress?.({ phase: 'compressing', completedBytes, totalBytes })
+  const archiveHash = onDigest && createHash('sha256')
+  const compressed = pacedFileTransform(
+    signal,
+    1,
+    archiveHash ? (chunk) => archiveHash.update(chunk) : undefined
+  )
   let source: ReadStream | undefined
   try {
     await pipeline(
@@ -132,7 +191,9 @@ export const writePackageArchive = async (
       async function* ({ signal: streamSignal } = { signal }): AsyncGenerator<Buffer> {
         for (const entry of entries) {
           streamSignal?.throwIfAborted()
-          const file = join(directory, entry.path)
+          const direct = inputs?.get(entry.path)
+          const hash = direct && createHash('sha256')
+          const file = direct?.path ?? join(directory, entry.path)
           const metadata = await lstat(file)
           streamSignal?.throwIfAborted()
           if (!metadata.isFile() || metadata.size !== entry.sizeBytes)
@@ -144,10 +205,19 @@ export const writePackageArchive = async (
             bytes += chunk.byteLength
             if (bytes > metadata.size)
               throw new Error('Package source file changed during compression.')
+            hash?.update(chunk)
+            direct?.onChunk(chunk)
             yield chunk
+            completedBytes += chunk.byteLength
+            onProgress?.({ phase: 'compressing', completedBytes, totalBytes })
           }
           if (bytes !== metadata.size)
             throw new Error('Package source file changed during compression.')
+          if (direct) {
+            if (hash!.digest('hex') !== entry.checksum)
+              throw new Error('Session package content metadata mismatch.')
+            await direct.finish()
+          }
           const padding = (512 - (bytes % 512)) % 512
           if (padding) yield Buffer.alloc(padding)
         }
@@ -156,7 +226,8 @@ export const writePackageArchive = async (
       pacedFileTransform(signal),
       // Asynchronous zlib work keeps compression off the main event loop.
       createGzip({ level: 1, windowBits: 15, memLevel: 8 }),
-      pacedFileTransform(signal),
+      withPackageGzipComment,
+      compressed,
       createWriteStream(path, { flags: 'wx' }),
       { signal }
     )
@@ -168,8 +239,9 @@ export const writePackageArchive = async (
       await finished(source, { cleanup: true }).catch(() => undefined)
     }
   }
-  if ((await stat(path)).size > PACKAGE_MAX_BYTES)
-    throw new Error('Session package exceeds the archive limit.')
+  const sizeBytes = (await stat(path)).size
+  if (sizeBytes > PACKAGE_MAX_BYTES) throw new Error('Session package exceeds the archive limit.')
+  if (archiveHash) onDigest!({ sizeBytes, checksum: archiveHash.digest('hex') })
 }
 
 // Extraction only creates fixed ASCII names in a freshly allocated private directory. Source
@@ -179,18 +251,23 @@ export const readPackageArchive = async (
   path: string,
   directory: string,
   signal?: AbortSignal,
-  onProgress?: (progress: PackageProgress) => void
+  onProgress?: (progress: PackageProgress) => void,
+  onVerified?: (result: VerifiedArchive) => void
 ): Promise<SessionPackageManifest> => {
   const input = await open(path, 'r')
+  const extractedFiles = new Set<string>()
+  let completed = false
   try {
     const metadata = await input.stat()
     if (!metadata.isFile() || metadata.size > PACKAGE_MAX_BYTES)
       throw new Error('Session package exceeds the archive limit.')
     await mkdir(directory, { recursive: true, mode: 0o700 })
     const checkCapacity = await packageCapacityChecker(directory, packageDiskReserveBytes)
+    const digests = new Map<string, string>()
     const entries = new Set<string>()
     let total = 0
     let unknownEntries = false
+    let dotSlashMember: string | undefined
     let invalid: Error | undefined
     const controller = new AbortController()
     const abort = (): void => controller.abort(signal?.reason)
@@ -236,6 +313,7 @@ export const readPackageArchive = async (
           // Never extract unknown entries. Read the manifest before choosing an incompatibility
           // diagnostic, including archives whose future metadata precedes manifest.json.
           unknownEntries = true
+          if (name.startsWith('./')) dotSlashMember ??= archiveMemberNameDiagnostic(name)
           return false
         }
         return true
@@ -254,12 +332,20 @@ export const readPackageArchive = async (
             }
             await mkdir(dirname(file), { recursive: true, mode: 0o700 })
             controller.signal.throwIfAborted()
+            const existing = await lstat(file).catch((error: NodeJS.ErrnoException) => {
+              if (error.code === 'ENOENT') return undefined
+              throw error
+            })
+            if (!existing) extractedFiles.add(file)
+            const hash = createHash('sha256')
+            const paced = pacedFileTransform(controller.signal, 1, (chunk) => hash.update(chunk))
             await pipeline(
               entry as unknown as NodeJS.ReadableStream,
-              pacedFileTransform(controller.signal),
+              paced,
               createWriteStream(file, { flags: 'wx', mode: 0o600 }),
               { signal: controller.signal }
             )
+            digests.set(entry.path, hash.digest('hex'))
             if (entry.path === 'manifest.json')
               assertPackageCompatibility(
                 JSON.parse(await readFileWithinLimit(file, MAX_MANIFEST_BYTES))
@@ -271,9 +357,11 @@ export const readPackageArchive = async (
           })
       }
     })
+    const compressedHash = onVerified && createHash('sha256')
     let readBytes = 0
     const source = input.createReadStream({ highWaterMark: 64 * 1024 })
     source.on('data', (chunk) => {
+      compressedHash?.update(chunk)
       readBytes += Buffer.byteLength(chunk)
       onProgress?.({
         phase: 'validating',
@@ -301,10 +389,36 @@ export const readPackageArchive = async (
     } finally {
       signal?.removeEventListener('abort', abort)
     }
+    if (dotSlashMember) throw new Error(`${PACKAGE_DOT_SLASH_MEMBER} Member: ${dotSlashMember}`)
     if (unknownEntries)
       throw new Error('Session package contains an unsafe, duplicate or oversized entry.')
-    return await validatePackageDirectory(directory, signal, entries, onProgress)
+    const after = await stat(path)
+    if (
+      after.dev !== metadata.dev ||
+      after.ino !== metadata.ino ||
+      after.size !== metadata.size ||
+      after.mtimeMs !== metadata.mtimeMs ||
+      after.ctimeMs !== metadata.ctimeMs
+    )
+      throw new Error('Session package changed during import.')
+    const files: VerifiedArchive['files'] = new Map()
+    const manifest = await validatePackageDirectory(
+      directory,
+      signal,
+      entries,
+      onProgress,
+      undefined,
+      digests,
+      onVerified ? files : undefined
+    )
+    if (compressedHash) onVerified!({ checksum: compressedHash.digest('hex'), files })
+    completed = true
+    return manifest
   } finally {
+    if (!completed)
+      await Promise.all(
+        [...extractedFiles].map((file) => rm(file, { force: true }).catch(() => undefined))
+      )
     await input.close()
   }
 }
@@ -314,7 +428,10 @@ export const validatePackageDirectory = async (
   signal?: AbortSignal,
   entries?: Set<string>,
   onProgress?: (progress: PackageProgress) => void,
-  omittedStorageKeys: ReadonlySet<string> = new Set()
+  omittedStorageKeys: ReadonlySet<string> = new Set(),
+  extractedDigests?: ReadonlyMap<string, string>,
+  files?: VerifiedArchive['files'],
+  unavailableObjects?: Set<string>
 ): Promise<SessionPackageManifest> => {
   const rawManifest: unknown = JSON.parse(
     await readFileWithinLimit(join(directory, 'manifest.json'), MAX_MANIFEST_BYTES)
@@ -371,15 +488,35 @@ export const validatePackageDirectory = async (
     // never omit content, and a shared object still needs verification for its other aliases.
     if (entry.storageKey && omittedStorageKeys.has(entry.storageKey)) continue
     const file = join(directory, entry.path)
-    await assertPackageSourcePath(directory, entry.path)
-    const details = await lstat(file)
+    // Only forwarding a previously verified import may defer a missing or damaged object.
+    // Metadata, links, special files, and incoming archives always use strict validation.
+    const recoverable = unavailableObjects && entry.storageKey && entry.path.startsWith('objects/')
+    let details
+    try {
+      await assertPackageSourcePath(directory, entry.path)
+      details = await lstat(file, { bigint: true })
+    } catch (error) {
+      if (!recoverable || (error as NodeJS.ErrnoException).code !== 'ENOENT') throw error
+      unavailableObjects.add(entry.path)
+      continue
+    }
     if (
       !details.isFile() ||
-      details.size !== entry.sizeBytes ||
-      (await verifyContent(file, entry.sizeBytes, signal)).checksum !== entry.checksum
+      details.size !== BigInt(entry.sizeBytes) ||
+      (extractedDigests?.get(entry.path) ??
+        (await verifyContent(file, entry.sizeBytes, signal)).checksum) !== entry.checksum
     ) {
-      throw new Error('Session package content checksum or size mismatch.')
+      if (recoverable && details.isFile() && details.size <= BigInt(PACKAGE_MAX_FILE_BYTES)) {
+        unavailableObjects.add(entry.path)
+        continue
+      }
+      // The inspection worker already preserves this archive classification across processes.
+      throw Object.assign(new Error('Session package content checksum or size mismatch.'), {
+        tarCode: 'TAR_BAD_ARCHIVE'
+      })
     }
+    if (entry.storageKey?.startsWith('uploads/'))
+      files?.set(entry.path, { identity: fileIdentity(details), checksum: entry.checksum })
     onProgress?.({
       phase: 'validating',
       importStage: 'verify-archive',

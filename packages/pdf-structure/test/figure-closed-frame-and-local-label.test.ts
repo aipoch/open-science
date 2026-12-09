@@ -5,16 +5,19 @@ import { readPdfFixture } from './read-fixture'
 import { OPS } from 'pdfjs-dist/legacy/build/pdf.mjs'
 
 const { associateFigures, associateUncaptionedRasterFigure, associateTableCaptions } = await import(
-  pathToFileURL(resolve('resources/literature-pdf-association.mjs')).href
+  pathToFileURL(resolve('resources/figure/association.mjs')).href
 )
-const { captionKind, findCaptionCandidates } = await import(
-  pathToFileURL(resolve('resources/literature-pdf-caption-group.mjs')).href
+const { findCaptionCandidates } = await import(
+  pathToFileURL(resolve('resources/caption/group.mjs')).href
+)
+const { captionKind } = await import(
+  pathToFileURL(resolve('resources/shared/caption-kind.mjs')).href
 )
 const { collectClosedFigureFrames, collectTableRules, excludeRepeatedMarginContent } = await import(
-  pathToFileURL(resolve('resources/literature-pdf-graphics.mjs')).href
+  pathToFileURL(resolve('resources/paint/graphics.mjs')).href
 )
 const { closedCaptionFigureFrame, closedFrameCompositeEvidence } = await import(
-  pathToFileURL(resolve('resources/literature-pdf-figure-connectivity.mjs')).href
+  pathToFileURL(resolve('resources/paint/connectivity.mjs')).href
 )
 const fixture = (name: string): ReturnType<typeof readPdfFixture> =>
   readPdfFixture(resolve(`test/fixtures/${name}.jsonl`))

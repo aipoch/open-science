@@ -2,9 +2,7 @@ import { readPdfFixture } from './read-fixture'
 import { resolve } from './paths'
 import { pathToFileURL } from 'node:url'
 import { expect, it } from 'vitest'
-const { refineTable } = await import(
-  pathToFileURL(resolve('resources/literature-pdf-table-refine.mjs')).href
-)
+const { refineTable } = await import(pathToFileURL(resolve('resources/table/refine.mjs')).href)
 const load = (name: string): ReturnType<typeof JSON.parse> =>
   readPdfFixture(resolve(`test/fixtures/source-grids/${name}.jsonl`))
 const parse = (x: ReturnType<typeof load>): ReturnType<typeof refineTable> =>
@@ -77,7 +75,7 @@ it('separates a ruled baseline parent from visit headers and keeps independent t
 })
 it('associates an isolated centered table number with the larger prose title above the column headers', async () => {
   const { findCaptionCandidates } = await import(
-    pathToFileURL(resolve('resources/literature-pdf-caption-group.mjs')).href
+    pathToFileURL(resolve('resources/caption/group.mjs')).href
   )
   const x = load('centered-title-before-headers')
   const captions = findCaptionCandidates([x.page], new Map([[x.page.pageNumber, x.rules]]))
@@ -108,7 +106,7 @@ it.each(['no-caption', 'missing-arm', 'missing-value', 'extra-comparison-value']
   'rejects incomplete repeated comparison evidence: %s',
   async (condition) => {
     const { recoverRepeatedComparisonGrid } = await import(
-      pathToFileURL(resolve('resources/literature-pdf-wrapped-summary-grid.mjs')).href
+      pathToFileURL(resolve('resources/table/grids/wrapped-summary-grid.mjs')).href
     )
     const x = load('repeated-comparisons-continuation')
     if (condition === 'no-caption') x.captions = []
@@ -142,7 +140,7 @@ it.each(['no-caption', 'missing-deviation'])(
   'rejects an unsupported currency summary: %s',
   async (condition) => {
     const { recoverCurrencySummaryGrid } = await import(
-      pathToFileURL(resolve('resources/literature-pdf-wrapped-summary-grid.mjs')).href
+      pathToFileURL(resolve('resources/table/grids/wrapped-summary-grid.mjs')).href
     )
     const x = load('currency-deviations')
     if (condition === 'no-caption') x.captions = []
@@ -154,7 +152,7 @@ it.each(['no-rule', 'partial-border'])(
   'does not infer closed category spans from %s',
   async (condition) => {
     const { recoverRuledHeaderGrid } = await import(
-      pathToFileURL(resolve('resources/literature-pdf-ruled-stub-grid.mjs')).href
+      pathToFileURL(resolve('resources/table/grids/ruled-stub-grid.mjs')).href
     )
     const x = load('closed-category-shared-p-value')
     if (condition === 'no-rule') x.rules = []
@@ -171,7 +169,7 @@ it.each(['no-rule', 'partial-border'])(
 )
 it('retains the complete long treatment note once the final source border is recovered', async () => {
   const { associateTableNotes } = await import(
-    pathToFileURL(resolve('resources/literature-pdf-table-notes.mjs')).href
+    pathToFileURL(resolve('resources/table/notes/associate.mjs')).href
   )
   const x = load('closed-treatment-note'),
     notes = associateTableNotes(x.page, x.tables, x.rules)[0]
@@ -181,7 +179,7 @@ it('retains the complete long treatment note once the final source border is rec
 })
 it('does not use a centered number as evidence when its supporting header rule is missing', async () => {
   const { findCaptionCandidates } = await import(
-    pathToFileURL(resolve('resources/literature-pdf-caption-group.mjs')).href
+    pathToFileURL(resolve('resources/caption/group.mjs')).href
   )
   const x = load('centered-title-before-headers')
   const captions = findCaptionCandidates([x.page], new Map())
@@ -196,7 +194,7 @@ it('does not split the assessment header without its native parent underline', (
 })
 it('does not recover a closed grid by cutting off a retained final record', async () => {
   const { recoverRuledHeaderGrid } = await import(
-    pathToFileURL(resolve('resources/literature-pdf-ruled-stub-grid.mjs')).href
+    pathToFileURL(resolve('resources/table/grids/ruled-stub-grid.mjs')).href
   )
   const x = load('closed-treatment-records')
   const bottom = Math.max(
