@@ -6,6 +6,7 @@
 - **첨부 파일은 참조로 전달됩니다.** 첨부한 파일은 이제 매 턴마다 다시 전송되지 않습니다. 모델은 첨부 파일의 순서가 있는 목록을 받고, 모델이 읽을 수 있는 이미지는 비전 처리를 위해 네이티브로 전송되며, 첨부한 시점의 정확한 버전이 모델이 읽는 버전입니다 — 나중에 파일을 수정하더라도 마찬가지입니다. (#4965)
 - **더 빠르고 더 작은 앱.** 이제 앱을 열 때 시작 경로에서 데이터베이스 스키마 전체를 단계별로 다시 검사하지 않고, 같은 구성이 필요한 위임 작업들은 각자 하나씩이 아니라 하나의 내장 에이전트를 공유하며, 데스크톱 설치 용량도 줄어듭니다. (#4964, #4956, #4929)
 - **가져오기가 목적지를 묻습니다.** `.science` 패키지를 프리셋 프로젝트 없이 가져올 때 기존 프로젝트를 고르거나 새로 만들 수 있고, 요약을 확인한 뒤 승인할 수 있습니다. 진행 상황 오버레이는 진행 중인 가져오기를 잃지 않고 닫았다가 다시 열 수 있습니다. (#4945)
+- **파일이 패키지와 함께 이동합니다.** 이제 연구 패키지는 고른 파일을 담을 수 있습니다 — 각각에는 카테고리, 파일을 가져올 폴더, Markdown 설명이 붙습니다 — 이 파일들은 가져오기, 다시 내보내기, 포크를 통해 패키지와 함께 도착합니다. (#4874)
 
 ## ⚠️ 범위와 안전
 
@@ -23,6 +24,7 @@
 - 로컬 브라우저 인터페이스는 커넥터 자격 증명 요청과 Team 로그인을 처리하며, 대화·Notebook·아티팩트·재현성 내보내기를 직접 고른 목적지로 내려받을 수 있고, 그 목적지에서 쓰기에 실패하면 알려 줍니다. (#4924)
 - 에이전트는 세션 필름을 시작하고, 살펴보고, 취소하고, 내보낼 수 있습니다. 명령줄은 `open-science session film generate`, `status`, `cancel`, `export`를 제공하고, SDK는 대응하는 호출을, MCP 서버는 `generate_session_film`, `get_session_film`, `cancel_session_film`, `export_session_film`을 제공합니다. 전달된 파일은 기록되기 전에 길이와 체크섬이 검사됩니다. (#4958)
 - 이제 연구 영상을 스크립트나 외부 에이전트에서 이전과 동일한 세 가지 모드로 준비할 수 있고, 내보내기는 HTML 플레이어와 MP4 비디오를 모두 받습니다. (#4958)
+- 패키지는 보충 첨부 파일을 담습니다. 내보내기 대화상자는 선택적 파일, 각 파일의 카테고리, 파일을 가져올 폴더, Markdown 설명을 받고, 긴 설명은 페이지 편집기로 작성합니다. 첨부 파일은 저장 목적지를 고르기 전에 확정되고, 중단된 확정은 복구되며, 보관된 바이트는 검사됩니다. 첨부 파일은 가져오기, 다시 내보내기, 포크를 통해 패키지와 함께 이동하고, 프로젝트는 자신의 패키지 첨부 파일을 걸러 내고, 하나를 읽기 전용으로 미리 보고, 하나를 대화에 추가할 수 있습니다. (#4874)
 
 ## 🔧 개선 사항
 
@@ -53,6 +55,8 @@
 - 연구 영상은 테두리가 있는 차트 뒤에 검은 사각형을 더 이상 그리지 않으며, 긴 수식이나 긴 라벨은 가로·세로 어느 방향에서도 카드 안에 남습니다. (#4962)
 - 좁은 창에서도 모델 선택기, 마이크, **보내기**가 서로 다른 줄로 줄바꿈되지 않습니다. (#4974)
 - 패키지를 프리셋 프로젝트 없이 가져올 때 더 이상 그대로 진행되지 않습니다. 목적지를 고르고, 요약을 확인하고, 가져오기를 승인할 수 있습니다. 진행 상황 오버레이는 닫았다 다시 열 수 있고, 프로젝트를 고르는 동안에도 로컬 브라우저 가져오기가 타임아웃되지 않습니다. (#4945)
+- 붙여넣은 `.science` 패키지는 이제 일반 파일로 첨부되는 대신 가져와집니다. 끌어다 놓기와 붙여넣기는 같은 경로를 따르고, 파일 시스템 경로가 없는 클립보드 파일은 관리되는 업로드 경계를 통해 준비되며, 일반 파일 붙여넣기는 여전히 첨부 파일이 됩니다. (#4977)
+- 읽을 수 없는 이미지 하나가 이제 턴 전체를 취소하지 않습니다. 그 이미지는 파일 이름을 밝히는 알림으로 대체되고, 다른 첨부 파일은 여전히 모델에 닿으며, 에이전트에는 어떤 파일을 교체하면 되는지 알려 달라고 요청됩니다. 첨부 파일 칩에는 새로 고쳐도 남아 있는 경고 표시가 붙습니다. (#4979)
 
 ## 🙏 감사의 말
 
@@ -62,7 +66,8 @@
 - 업로드를 참조로 전송하는 방식, 목적지를 묻는 세션 패키지 가져오기, Notebook 매니페스트를 공유하는 포크 삭제를 기여해 주신 [@wen2zhou](https://github.com/wen2zhou) 님께 감사드립니다 ([#4965](https://github.com/aipoch/open-science/pull/4965), [#4945](https://github.com/aipoch/open-science/pull/4945), [#4938](https://github.com/aipoch/open-science/pull/4938)).
 - 스트리밍되는 Grok OAuth 응답과 큰 이미지와 재시작을 견디는 Codex 브리지를 기여해 주신 [@liguohhh](https://github.com/liguohhh) 님께 감사드립니다 ([#4951](https://github.com/aipoch/open-science/pull/4951), [#4978](https://github.com/aipoch/open-science/pull/4978)).
 - 홈 화면의 높이 제한된 프로젝트 목록과 그와 일치하는 프로젝트 전환기를 기여해 주신 [@cyj1116](https://github.com/cyj1116) 님께 감사드립니다 ([#4940](https://github.com/aipoch/open-science/pull/4940), [#4949](https://github.com/aipoch/open-science/pull/4949), [#4959](https://github.com/aipoch/open-science/pull/4959)).
-- 콜드 스타트를 줄여 주는 묶음 단위 스키마 검증, 전문 PDF를 첨부하는 오픈 액세스 대체 경로, 게시를 기다리는 업로드 미리 보기를 기여해 주신 [@BobbyLin7](https://github.com/BobbyLin7) 님께 감사드립니다 ([#4964](https://github.com/aipoch/open-science/pull/4964), [#4950](https://github.com/aipoch/open-science/pull/4950), [#4944](https://github.com/aipoch/open-science/pull/4944)).
+- 콜드 스타트를 줄여 주는 묶음 단위 스키마 검증, 전문 PDF를 첨부하는 오픈 액세스 대체 경로, 게시를 기다리는 업로드 미리 보기, 가져와지는 붙여넣은 패키지, 읽을 수 없는 이미지가 있어도 계속되는 턴을 기여해 주신 [@BobbyLin7](https://github.com/BobbyLin7) 님께 감사드립니다 ([#4964](https://github.com/aipoch/open-science/pull/4964), [#4950](https://github.com/aipoch/open-science/pull/4950), [#4944](https://github.com/aipoch/open-science/pull/4944), [#4977](https://github.com/aipoch/open-science/pull/4977), [#4979](https://github.com/aipoch/open-science/pull/4979)).
 - 기준 프리셋을 재현하는 연구 영상을 기여해 주신 [@EC-cyber258](https://github.com/EC-cyber258) 님께 감사드립니다 ([#4962](https://github.com/aipoch/open-science/pull/4962)).
 - Windows 명령줄과 MCP의 패키지 가져오기 및 Notebook 작업 흐름을 기여해 주신 [@guch96](https://github.com/guch96) 님께 감사드립니다 ([#4960](https://github.com/aipoch/open-science/pull/4960)).
 - SWE-bench Science 결과를 기여해 주신 [@daanveer-tech](https://github.com/daanveer-tech) 님께 감사드립니다 ([#4943](https://github.com/aipoch/open-science/pull/4943)).
+- 패키지가 담을 수 있는 보충 첨부 파일과 그에 대한 프로젝트 보기를 기여해 주신 [@roxi3906](https://github.com/roxi3906) 님께 감사드립니다 ([#4874](https://github.com/aipoch/open-science/pull/4874)).

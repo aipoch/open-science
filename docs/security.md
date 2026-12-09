@@ -168,6 +168,13 @@ collected — the searches it ran, the sources it linked, the excerpts its provi
 the text it fetched. That material leaves the machine with the package. Credentials, runtime
 cursors, and presentation handles stay excluded.
 
+A research package can also carry supplemental attachments: the files chosen at export, each with a
+category, a folder to draw them from, and a Markdown description. Those files travel with the
+package through an import, a re-export, and a fork, so they leave the machine with the package and
+reach whoever receives it. A pasted `.science` package is imported rather than attached, and a
+clipboard file that has no filesystem path is staged through the managed upload boundary before the
+import reads it.
+
 Enabling Agent tracing for a project exports trace spans for the built-in Agent's turns, model
 requests, and tool executions to an OTLP/HTTP receiver configured in the app's launch settings or
 environment file — the app provides no receiver of its own. Generic collectors and Langfuse

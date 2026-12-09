@@ -6,6 +6,7 @@
 - **Attached files travel by reference.** A file you attach is no longer sent again with every turn. The model receives an ordered list of the attached files, images the model can read are sent natively for vision, and the exact version you attached is the version the model reads — even if you edit the file afterwards. (#4965)
 - **A faster and smaller app.** Opening the app no longer re-checks the whole database schema step by step on the launch path, delegated tasks that need the same setup share one built-in Agent instead of one each, and the desktop installer carries less. (#4964, #4956, #4929)
 - **An import asks where it should go.** Importing a `.science` package without a preset project lets you choose an existing project or create one, review a summary and confirm. The progress overlay can be closed and reopened without losing the import in progress. (#4945)
+- **Files travel with the package.** A research package can now carry the files you choose — each with a category, drawn from a folder, and described in Markdown — and they arrive with the package through an import, a re-export, and a fork. (#4874)
 
 ## ⚠️ Scope & Safety
 
@@ -23,6 +24,7 @@
 - The local browser interface handles connector credential prompts and Team sign-in, and it can download conversation, Notebook, artifact and reproducibility exports to the destination you pick, reporting a write failure at that destination. (#4924)
 - Agents can start, inspect, cancel and export a session film. The command line offers `open-science session film generate`, `status`, `cancel` and `export`, the SDK offers the matching calls, and the MCP server exposes `generate_session_film`, `get_session_film`, `cancel_session_film` and `export_session_film`. The delivered file is checked for length and checksum before it is written. (#4958)
 - A research film can now be prepared from a script or an external agent, in the same three modes as before, and the export accepts both the HTML player and the MP4 video. (#4958)
+- A package carries supplemental attachments. The export dialog takes optional files, a category for each, a folder to draw them from, and a Markdown description, with a paged editor for a long description. The attachments are committed before you choose the save destination, an interrupted commit is recovered, the archived bytes are checked, and the attachments travel with the package through an import, a re-export, and a fork. A project can filter its package attachments, preview one read-only, and copy one into a chat. (#4874)
 
 ## 🔧 Improvements
 
@@ -53,6 +55,8 @@
 - A research film no longer draws a black rectangle behind a bordered chart, and a long formula or a long label stays inside its card in both orientations. (#4962)
 - A narrow window no longer wraps the model picker, the microphone and **Send** onto separate lines. (#4974)
 - Importing a package into a project without a preset no longer runs straight through: the destination can be chosen, the summary reviewed, and the import confirmed. The progress overlay can be closed and reopened, and a local browser import no longer times out while you are still choosing a project. (#4945)
+- A pasted `.science` package is now imported instead of being attached as an ordinary file. A drop and a paste take the same route, a clipboard file without a filesystem path is staged through the managed upload boundary, and an ordinary file paste still becomes an attachment. (#4977)
+- One unreadable image no longer cancels the whole turn. The image is replaced with a notice that names the file, the other attachments still reach the model, and the agent is asked to tell you which file to replace. The attachment chip carries a warning marker that survives a reload. (#4979)
 
 ## 🙏 Acknowledgements
 
@@ -62,7 +66,8 @@
 - Thanks to [@wen2zhou](https://github.com/wen2zhou) for sending uploads by reference, for the session package import that asks for a destination, and for deleting forks with a shared Notebook manifest ([#4965](https://github.com/aipoch/open-science/pull/4965), [#4945](https://github.com/aipoch/open-science/pull/4945), [#4938](https://github.com/aipoch/open-science/pull/4938)).
 - Thanks to [@liguohhh](https://github.com/liguohhh) for the streaming Grok OAuth responses and the Codex bridge that survives large images and a restart ([#4951](https://github.com/aipoch/open-science/pull/4951), [#4978](https://github.com/aipoch/open-science/pull/4978)).
 - Thanks to [@cyj1116](https://github.com/cyj1116) for the bounded project list on Home and the project switcher that matches it ([#4940](https://github.com/aipoch/open-science/pull/4940), [#4949](https://github.com/aipoch/open-science/pull/4949), [#4959](https://github.com/aipoch/open-science/pull/4959)).
-- Thanks to [@BobbyLin7](https://github.com/BobbyLin7) for the batched schema verification that shortens cold start, for the open-access fallback that attaches a full-text PDF, and for the upload preview that waits for publication ([#4964](https://github.com/aipoch/open-science/pull/4964), [#4950](https://github.com/aipoch/open-science/pull/4950), [#4944](https://github.com/aipoch/open-science/pull/4944)).
+- Thanks to [@BobbyLin7](https://github.com/BobbyLin7) for the batched schema verification that shortens cold start, for the open-access fallback that attaches a full-text PDF, for the upload preview that waits for publication, for the pasted package that imports, and for the turn that survives an unreadable image ([#4964](https://github.com/aipoch/open-science/pull/4964), [#4950](https://github.com/aipoch/open-science/pull/4950), [#4944](https://github.com/aipoch/open-science/pull/4944), [#4977](https://github.com/aipoch/open-science/pull/4977), [#4979](https://github.com/aipoch/open-science/pull/4979)).
 - Thanks to [@EC-cyber258](https://github.com/EC-cyber258) for the research film that reproduces the reference preset ([#4962](https://github.com/aipoch/open-science/pull/4962)).
 - Thanks to [@guch96](https://github.com/guch96) for the Windows command line and MCP package import and Notebook workflows ([#4960](https://github.com/aipoch/open-science/pull/4960)).
 - Thanks to [@daanveer-tech](https://github.com/daanveer-tech) for the SWE-bench Science result ([#4943](https://github.com/aipoch/open-science/pull/4943)).
+- Thanks to [@roxi3906](https://github.com/roxi3906) for the supplemental attachments a package can carry and the project view of them ([#4874](https://github.com/aipoch/open-science/pull/4874)).

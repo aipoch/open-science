@@ -146,18 +146,25 @@ this review. Release-specific changes belong in the [release notes](../release-n
 ## An imported session package is material, not authority
 
 - **Scope / status:** Agent-driven `.science` package import, fork and export through the command
-  line and MCP, reviewed against the **v1.4.3** sources on **2026-12-09**; documented boundary.
+  line and MCP, the supplemental attachments a package can carry, and a package pasted from the
+  clipboard, reviewed against the **v1.4.3** sources on **2026-12-09**; documented boundary.
 - **Trigger and impact:** An agent can now import a package into a profile on your request. The
   package text is research material: receiving it does not authorize installing software, signing
   in, forking, running code, exporting data, or uploading files. The imported session is read-only,
   and continuing the work needs a fork you approve. An import without a preset project now asks for
   a destination project first, so the place a package lands is chosen before anything is written.
-  The import copies no provider, model, API key, or OAuth session into the receiving profile, and an
-  installation that predates a package feature may not read it.
+  A package can also carry supplemental attachments — the files chosen at export, each with a
+  category and a Markdown description — and those files are material too. They travel with the
+  package through an import, a re-export, and a fork, so a fork carries them onward to whoever
+  receives it. A package pasted from the clipboard is imported rather than attached, so it arrives
+  the same way a dropped package does. The import copies no provider, model, API key, or OAuth
+  session into the receiving profile, and an installation that predates a package feature may not
+  read it.
 - **Precautions:** Check a package's origin before handing it to an agent, keep the sending
   installation's provider and credentials out of the receiving profile, approve a fork before the
-  agent continues the work, check the destination project the import asks for, and check the
-  compatibility policy when a package is meant for an older installation.
+  agent continues the work, check the destination project the import asks for, review the
+  attachments a package carries before passing it on, and check the compatibility policy when a
+  package is meant for an older installation.
 - **Details:** [Public interfaces](compatibility.md#public-interfaces) and the
   [v1.4.3 release notes](../release-notes/1.4.3/en.md).
 

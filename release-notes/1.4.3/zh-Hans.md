@@ -6,6 +6,7 @@
 - **附件以引用的方式传递。** 你附加的文件不再每一轮都重新发送。模型会收到一份按顺序排列的附件清单，模型能够读取的图片会以原生方式发送以供视觉理解，而你附加的确切版本就是模型读取的版本——即使你之后又编辑了该文件。(#4965)
 - **更快、更轻量的应用。** 启动应用时不再在启动路径上逐表重复检查整个数据库模式，需要相同设置的委派任务共用一个内置智能体而不是各自一个，桌面安装包的体积也更小了。(#4964, #4956, #4929)
 - **导入时会询问导入到哪里。** 导入没有预设项目的 `.science` 包时，你可以选择已有项目或新建一个，查看摘要并确认。进度浮层可以关闭后再次打开，而不会丢失正在进行的导入。(#4945)
+- **文件随包一起流转。** 研究包现在可以携带你选择的文件——每个文件都带有一个分类、从某个文件夹中选取，并以 Markdown 描述——它们会随包通过导入、重新导出和创建副本一同抵达。(#4874)
 
 ## ⚠️ 范围与安全
 
@@ -23,6 +24,7 @@
 - 本地浏览器界面可以处理连接器凭据提示和团队登录，并能把对话、Notebook、产物与可复现性导出下载到你选择的位置，并在该位置报告写入失败。(#4924)
 - 智能体可以启动、查看、取消和导出会话影片。命令行提供 `open-science session film generate`、`status`、`cancel` 和 `export`，SDK 提供对应的调用，MCP 服务器公开 `generate_session_film`、`get_session_film`、`cancel_session_film` 和 `export_session_film`。交付的文件在写入之前会校验长度与校验和。(#4958)
 - 研究影片现在可以从脚本或外部智能体生成，模式与此前相同，仍是三种，导出同时接受 HTML 播放器和 MP4 视频。(#4958)
+- 包可以携带补充附件。导出对话框接受可选的文件、每个文件一个分类（也可以归入未分类）、一个用于选取文件的上传文件夹，以及一段 Markdown 描述，并为较长的描述提供分页编辑器。附件会在你选择保存位置之前提交，中断的提交会被恢复，归档后的字节会被校验，附件会随包通过导入、重新导出和创建副本一同抵达。项目可以筛选其研究包附件、以只读方式预览其中一个，并把其中一个添加到对话中。(#4874)
 
 ## 🔧 改进
 
@@ -53,6 +55,8 @@
 - 研究影片不再在带边框的图表后面绘制黑色矩形，长公式或长标签在横竖两种方向下都会留在自己的卡片内。(#4962)
 - 窄窗口不再把模型选择器、麦克风和**发送**挤到不同的行上。(#4974)
 - 把包导入没有预设的项目时不再直接一掠而过：你可以选择目标位置、审阅摘要并确认导入。进度浮层可以关闭后再次打开，本地浏览器导入也不会在你仍在选择项目时超时。(#4945)
+- 粘贴的 `.science` 包现在会被导入，而不是作为普通文件附加。拖放和粘贴走同一条路径，剪贴板中缺少文件系统路径的文件会通过受管理的上传边界暂存，而普通文件的粘贴仍然会成为附件。(#4977)
+- 一张无法读取的图片不再取消整个轮次。该图片会被替换为一条指明文件名的提示，其他附件仍会送达模型，并会请智能体告诉你应该替换哪个文件。附件卡片带有警告标记，重新加载后依然保留。(#4979)
 
 ## 🙏 致谢
 
@@ -62,7 +66,8 @@
 - 感谢 [@wen2zhou](https://github.com/wen2zhou) 贡献按引用发送上传文件、会询问导入目标的会话包导入，以及删除共用 Notebook 清单的副本（[#4965](https://github.com/aipoch/open-science/pull/4965)、[#4945](https://github.com/aipoch/open-science/pull/4945)、[#4938](https://github.com/aipoch/open-science/pull/4938)）。
 - 感谢 [@liguohhh](https://github.com/liguohhh) 贡献 Grok OAuth 的流式响应，以及能经受大图和重启考验的 Codex 桥接（[#4951](https://github.com/aipoch/open-science/pull/4951)、[#4978](https://github.com/aipoch/open-science/pull/4978)）。
 - 感谢 [@cyj1116](https://github.com/cyj1116) 贡献主目录上高度受限的项目列表，以及与之匹配的项目切换器（[#4940](https://github.com/aipoch/open-science/pull/4940)、[#4949](https://github.com/aipoch/open-science/pull/4949)、[#4959](https://github.com/aipoch/open-science/pull/4959)）。
-- 感谢 [@BobbyLin7](https://github.com/BobbyLin7) 贡献缩短冷启动的批量模式校验、附加全文 PDF 的开放获取回退方案，以及等待发布完成的附件预览（[#4964](https://github.com/aipoch/open-science/pull/4964)、[#4950](https://github.com/aipoch/open-science/pull/4950)、[#4944](https://github.com/aipoch/open-science/pull/4944)）。
+- 感谢 [@BobbyLin7](https://github.com/BobbyLin7) 贡献缩短冷启动的批量模式校验、附加全文 PDF 的开放获取回退方案、等待发布完成的附件预览、可以导入的粘贴包，以及不受无法读取的图片影响的轮次（[#4964](https://github.com/aipoch/open-science/pull/4964)、[#4950](https://github.com/aipoch/open-science/pull/4950)、[#4944](https://github.com/aipoch/open-science/pull/4944)、[#4977](https://github.com/aipoch/open-science/pull/4977)、[#4979](https://github.com/aipoch/open-science/pull/4979)）。
 - 感谢 [@EC-cyber258](https://github.com/EC-cyber258) 贡献还原参考预设的研究影片（[#4962](https://github.com/aipoch/open-science/pull/4962)）。
 - 感谢 [@guch96](https://github.com/guch96) 贡献 Windows 命令行与 MCP 的包导入和 Notebook 工作流（[#4960](https://github.com/aipoch/open-science/pull/4960)）。
 - 感谢 [@daanveer-tech](https://github.com/daanveer-tech) 贡献 SWE-bench Science 的成绩（[#4943](https://github.com/aipoch/open-science/pull/4943)）。
+- 感谢 [@roxi3906](https://github.com/roxi3906) 贡献包可以携带的补充附件及其项目视图（[#4874](https://github.com/aipoch/open-science/pull/4874)）。
