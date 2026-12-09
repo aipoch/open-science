@@ -776,10 +776,22 @@ const composeAcpRuntimePromptOwners = (
           base.sessionCapabilities.mcpServersFor(appSessionId),
           signal
         )
+        const promptMessageId = request.provenanceContext?.promptMessageId
+        const releaseNotebookRoute =
+          options.mcpHttpHost?.openCodeNotebookRoute && promptMessageId
+            ? base.sessionCapabilities.bindOpenCodeNotebookTurn(
+                appSessionId,
+                providerSessionId,
+                promptMessageId
+              )
+            : undefined
         // Delivery-only denials still let the provider read and explain the result. The
         // cancellation loop is for a grant that was stopped after execution was authorized.
         if (!intent || intent.refusalScope === 'turn' || !credential)
-          return releaseDesktop ?? (() => undefined)
+          return () => {
+            releaseDesktop?.()
+            releaseNotebookRoute?.()
+          }
         const isCurrent = (): boolean => {
           if (
             signal.aborted ||
@@ -794,15 +806,6 @@ const composeAcpRuntimePromptOwners = (
             return false
           }
         }
-        const promptMessageId = request.provenanceContext?.promptMessageId
-        const releaseNotebookRoute =
-          options.mcpHttpHost?.openCodeNotebookRoute && promptMessageId
-            ? base.sessionCapabilities.bindOpenCodeNotebookTurn(
-                appSessionId,
-                providerSessionId,
-                promptMessageId
-              )
-            : undefined
         let stopObservation: (() => void) | undefined
         const release = intent.observeViolations(credential, () => {
           if (!isCurrent()) return
