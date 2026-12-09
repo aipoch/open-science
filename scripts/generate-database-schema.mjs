@@ -28,7 +28,10 @@ const assertRuntimeDdlLocality = (files) => {
     'src/main/database/sqlite-schema-migrations.ts',
     // Self-versioned standalone schema: the literature full-text index applies
     // these statements transactionally and versions them via PRAGMA user_version.
-    'src/main/literature/full-text-index-schema.ts'
+    'src/main/literature/full-text-index-schema.ts',
+    // Self-versioned standalone schema: the Codex bridge reasoning cache keeps
+    // its checkpoint table on its own sqlite file, outside the managed databases.
+    'src/main/settings/reasoning-replay-schema.ts'
   ])
   for (const file of files) {
     if (
