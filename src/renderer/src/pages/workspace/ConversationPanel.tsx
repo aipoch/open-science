@@ -3774,7 +3774,7 @@ const ConversationPanel = ({
                             />
 
                             {/* Reserve the icon width when wrapping; grow only as wide as the picker. */}
-                            <div className="flex min-w-0 max-w-max flex-[1_1_3.75rem] justify-end empty:hidden">
+                            <div className="flex min-w-0 max-w-max flex-[1_1_2rem] justify-end empty:hidden">
                               <ComposerModelPicker
                                 configuration={modelConfiguration}
                                 unavailable={modelUnavailable}
