@@ -123,6 +123,9 @@ type RuntimeSessionOwnerDependencies = {
   ): Promise<PersistedChatSession>
   finalizeArtifacts(request: { claimId: string; messageId: string }): Promise<ArtifactFile[]>
   onCommitted?(session: PersistedChatSession): void
+  // Publishes a Main-owned Session snapshot that has no corresponding provider event, such as the
+  // durable unreadable-image marker, so the active renderer projects it immediately.
+  publishSessionUpdated?(session: PersistedChatSession): void
   onTerminalCommitExhausted?(
     scope: RuntimeSessionTurnScope,
     event: AcpRuntimeEvent,
@@ -784,7 +787,7 @@ export class RuntimeSessionOwner {
         )
       }
     }
-    await this.dependencies.mutateSession(scope, (latest) => ({
+    const committed = await this.dependencies.mutateSession(scope, (latest) => ({
       ...latest,
       messages: latest.messages.map(markMessage),
       ...(latest.conversationGraph
@@ -796,6 +799,7 @@ export class RuntimeSessionOwner {
           }
         : {})
     }))
+    this.publishSessionUpdated(committed)
   }
 
   async begin(
@@ -1648,6 +1652,14 @@ export class RuntimeSessionOwner {
         // Logging cannot change the rejection or discard the batch retained for retry.
       }
       throw error
+    }
+  }
+
+  private publishSessionUpdated(session: PersistedChatSession): void {
+    try {
+      this.dependencies.publishSessionUpdated?.(session)
+    } catch {
+      // Publication is observational and cannot erase a durable marker.
     }
   }
 

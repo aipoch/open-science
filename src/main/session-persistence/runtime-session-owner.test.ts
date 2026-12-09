@@ -222,17 +222,27 @@ const harness = (initial = [session()]) => {
       fileUrl: 'artifact://version-1'
     })
   ])
+  const publishSessionUpdated = vi.fn()
   const owner = new RuntimeSessionOwner({
     loadSession: async (turn) => structuredClone(sessions.get(turn.sessionId)),
     mutateSession,
     finalizeArtifacts,
+    publishSessionUpdated,
     scheduleFlush: (flush) => {
       scheduled.push(flush)
       return () => undefined
     },
     now: () => 10
   })
-  return { owner, sessions, scheduled, mutateSession, finalizeArtifacts, changes }
+  return {
+    owner,
+    sessions,
+    scheduled,
+    mutateSession,
+    finalizeArtifacts,
+    publishSessionUpdated,
+    changes
+  }
 }
 
 describe('Runtime owner business changes', () => {
@@ -571,7 +581,7 @@ describe('RuntimeSessionOwner', () => {
       runtimeSegmentId: turn.runtimeSegmentId,
       uploads: [broken]
     })
-    const { owner, sessions, mutateSession } = harness([initial])
+    const { owner, sessions, mutateSession, publishSessionUpdated } = harness([initial])
 
     await owner.markPromptUploadsUnreadable({
       projectId: turn.projectId,
@@ -591,6 +601,9 @@ describe('RuntimeSessionOwner', () => {
     expect(durable.messages[2]!.uploads).toEqual([broken])
     expect(durable.conversationGraph!.messages[2]!.uploads).toEqual([broken])
     expect(mutateSession).toHaveBeenCalledOnce()
+    // The active renderer receives the Main-owned marker without waiting for a reload.
+    expect(publishSessionUpdated).toHaveBeenCalledOnce()
+    expect(publishSessionUpdated).toHaveBeenCalledWith(durable)
 
     await owner.markPromptUploadsUnreadable({
       projectId: turn.projectId,
@@ -599,6 +612,7 @@ describe('RuntimeSessionOwner', () => {
       uploads: []
     })
     expect(mutateSession).toHaveBeenCalledOnce()
+    expect(publishSessionUpdated).toHaveBeenCalledOnce()
   })
 
   it('does not queue private thought chunks for durable runtime persistence', async () => {
