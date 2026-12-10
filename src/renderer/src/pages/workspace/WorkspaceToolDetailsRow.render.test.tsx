@@ -1361,6 +1361,42 @@ describe('WorkspaceToolDetailsRow', () => {
     expect(container.querySelectorAll('li')).toHaveLength(6)
   })
 
+  it('renders a directory result that no longer carries the internal record revision', async () => {
+    const activity = createActivity({
+      providerToolName: 'mcp__open-science-notebook__list_authorized_directories',
+      rawOutput: {
+        directories: [
+          {
+            name: 'Research',
+            path: '/Users/test/Research',
+            access: 'rw',
+            grantedAt: '2026-10-26T01:42:00.000Z'
+          }
+        ]
+      }
+    })
+    root = createRoot(container)
+    await act(async () => {
+      await i18next.changeLanguage('zh-Hans')
+      root.render(
+        <WorkspaceToolDetailsRow
+          activity={activity}
+          details={buildToolActivityDetails(activity, i18next.t)!}
+          isExpanded
+          onToggle={vi.fn()}
+        />
+      )
+    })
+    expect(container.textContent).toContain('列出已授权目录')
+    expect(container.textContent).toContain('1 个目录')
+    expect(container.textContent).toContain('/Users/test/Research')
+    expect(container.querySelectorAll('li')).toHaveLength(1)
+    expect(container.querySelector('[data-testid="tool-code-block"]')).toBeNull()
+    await act(async () => {
+      await i18next.changeLanguage('en')
+    })
+  })
+
   it('renders a localized memory action without exposing its MCP identity', async () => {
     const saveActivity = createActivity({
       providerToolName: 'mcp__open-science-notebook__remember_memory',

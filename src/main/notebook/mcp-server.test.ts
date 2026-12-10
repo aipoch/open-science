@@ -3003,6 +3003,21 @@ describe('notebook control tool results', () => {
     }
   })
 
+  it('projects directory discovery without the internal record revision', () => {
+    const tool = NOTEBOOK_RPC_TOOLS.find(
+      (candidate) => candidate.name === 'list_authorized_directories'
+    )!
+    const directories = [
+      {
+        path: '/Users/test/Research',
+        name: 'Research',
+        access: 'ro' as const,
+        grantedAt: '2026-10-21T00:00:00.000Z'
+      }
+    ]
+    expect(tool.mapResult?.({ revision: 'revision-1', directories }, {})).toEqual({ directories })
+  })
+
   it('pages selectable runtimes without making omitted runtime IDs undiscoverable', () => {
     const compact = compactListRuntimesResult(
       {
