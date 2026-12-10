@@ -4722,6 +4722,46 @@ describe('workspace composer controller', () => {
       act(() => root.unmount())
     }
   })
+
+  it('persists transfer removal when asynchronous transfer cancellation finishes after the debounce window', async () => {
+    vi.useFakeTimers()
+    try {
+      configureComposerDraftStorage('scope')
+      const stageDeferred = deferred<UploadedAttachment>()
+      const abortDeferred = deferred<void>()
+      const customUploads = uploads(vi.fn(() => stageDeferred.promise))
+      customUploads.abortTransfer = vi.fn(() => abortDeferred.promise)
+
+      const hook = renderController(customUploads)
+      mounted.push(hook)
+
+      act(() =>
+        hook.result.current.actions.stageFiles([
+          new File(['data'], 'slow-cancel.txt', { type: 'text/plain' })
+        ])
+      )
+      expect(hook.result.current.view.transfers).toHaveLength(1)
+
+      act(() => hook.result.current.actions.cancelTransfer(hook.result.current.view.transfers[0]))
+
+      // Initial debounce flushes while abortTransfer is still pending (transfer persisted as cancelling).
+      act(() => vi.advanceTimersByTime(400))
+      expect(sessionStorage.getItem('open-science-composer-drafts-v1')).toContain('slow-cancel.txt')
+
+      // Switch drafts before abortTransfer resolves to also exercise parked-draft persistence.
+      hook.selectDraft('session-b')
+
+      abortDeferred.resolve(undefined)
+      await flushAsyncWork()
+
+      act(() => vi.advanceTimersByTime(400))
+      expect(sessionStorage.getItem('open-science-composer-drafts-v1') ?? '').not.toContain(
+        'slow-cancel.txt'
+      )
+    } finally {
+      vi.useRealTimers()
+    }
+  })
 })
 
 it('appends Library references to the restored target draft, preserves undo, and rejects stale targets', () => {
