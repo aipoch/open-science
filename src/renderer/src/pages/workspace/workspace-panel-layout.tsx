@@ -20,6 +20,7 @@ import type { PanelImperativeHandle, PanelSize } from 'react-resizable-panels'
 
 import { ResizablePanel, ResizablePanelGroup } from '@/components/ui/resizable'
 import { VerticalResizeHandle } from '@/components/ui/vertical-resize-handle'
+import { cn } from '@/lib/utils'
 import { useMediaQuery } from '@/hooks/useMediaQuery'
 
 import { MobilePreviewSheet } from './MobilePreviewSheet'
@@ -727,7 +728,7 @@ const WorkspacePanelLayout = ({
     <button
       type="button"
       ref={restoreRef}
-      className={`grid size-7 shrink-0 place-items-center rounded-md text-text-300 hover:bg-bg-200 ${bothCollapsed ? 'mr-1' : 'absolute right-2 top-0 z-40'}`}
+      className={`grid size-7 shrink-0 place-items-center rounded-md text-text-300 hover:bg-bg-200 ${bothCollapsed ? 'ml-[10px] mr-1' : 'absolute right-2 top-0 z-40'}`}
       aria-label={t('Expand conversation panel')}
       aria-controls="main-content"
       aria-expanded={false}
@@ -806,7 +807,12 @@ const WorkspacePanelLayout = ({
           resizeTargetMinimumSize={{ coarse: 20, fine: 20 }}
           aria-hidden={isMobile && mobileSidebar.isOpen ? true : undefined}
           inert={isMobile && mobileSidebar.isOpen ? true : undefined}
-          className={`has-[>[data-separator=active]]:cursor-grabbing! [&:has(>[data-separator=active])_[data-resize-cursor]]:cursor-grabbing! ${isMobile ? 'min-w-0 flex-1' : '-mr-[10px] min-w-0 flex-1'}`}
+          disabled={bothCollapsed}
+          className={cn(
+            'min-w-0 flex-1 has-[>[data-separator=active]]:cursor-grabbing! [&:has(>[data-separator=active])_[data-resize-cursor]]:cursor-grabbing!',
+            !isMobile && '-mr-[10px]',
+            bothCollapsed && '-ml-[10px] [&>[data-separator]]:hidden'
+          )}
         >
           {!isMobile ? (
             <>
