@@ -334,3 +334,52 @@ window.__lab.ready = true;
   )
   expect((await stage()).scene).toBeUndefined()
 })
+
+it.each(['linear', 'fork', 'branched'])(
+  'stages a verified manual edit only for an unambiguous %s history',
+  async (kind) => {
+    const { root, session } = await fixture()
+    const linked = session.artifacts![1]
+    Object.assign(linked, { name: 'observatory.html', artifactId: 'scene', versionId: 'pin' })
+    session.conversationGraph = createLinearConversationGraph({
+      sessionId: session.id,
+      messages: session.messages,
+      createdAt: 0,
+      updatedAt: 0
+    })
+    if (kind === 'fork') session.forkHeadMessageId = 'v1'
+    if (kind === 'branched') {
+      const main = session.conversationGraph.branches[0]
+      session.conversationGraph.branches.push({ ...main, id: 'sibling' })
+    }
+    const source = researchVideoSessionSource(session, {
+      projectId: 'p',
+      sessionId: 's',
+      mode: 'scene-video'
+    })
+    const row = {
+      id: 'scene',
+      source: 'artifact' as const,
+      name: linked.name!,
+      storageKey: 'artifacts/p/s/v2',
+      size: 50
+    }
+    await writeFile(linked.path, '<meta name="open-science-film" content="scene-v1">')
+    const result = await stageSceneVideoSource(
+      source,
+      session,
+      root,
+      undefined,
+      new AbortController().signal,
+      async (_session, refs) => {
+        expect(!!refs.find((ref) => ref.id === 'scene')?.followSceneEdits).toBe(kind === 'linear')
+        return [
+          { ...row, versionId: 'unrelated', editedFromVersionId: 'other-pin' },
+          { ...row, versionId: 'edit', editedFromVersionId: 'pin' },
+          { ...row, versionId: 'pin' }
+        ]
+      }
+    )
+    expect(result.scene?.artifactId).toBe(kind === 'linear' ? 'edit' : 'pin')
+  }
+)

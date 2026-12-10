@@ -102,6 +102,10 @@ From the repository, `npm run check:packages -- --packages=research-film` also b
 
 `scene-video` uses the selected Session branch. The author selects exhibits and narrates findings from the conversation. The desktop can stage a linked offline HTML scene that implements the tour messages, calls `attachSceneTour`, draws a canvas from an absolute time and camera pose, or exposes one of the supported laboratory viewer interfaces. The player applies each shot to the original camera and native controls. Sessions without a supported scene use an illustrated reconstruction. Model input includes the exhibit names and Session text. The source HTML stays local and is embedded in the finished player and its source archive.
 
+The opening workspace starts at the first visible user or agent message on that branch and scrolls forward in conversation order. The ending holds the beginning of the latest message in view with earlier messages above it when available. Both views use the saved conversation. During exhibit changes, the camera shifts to make room for an evidence panel as it fades in and returns smoothly as it fades out.
+
+For a native close-up with identifiable static geometry, the player compares the source view with nearby camera positions. It measures the subject’s visible spread, takes account of one-sided surfaces and registered spherical obstacles, and changes direction when another view scores at least 20% better. It reuses that direction throughout the shot and on seeks. Screen stations, textured labels and explicitly authored camera tracks keep their source framing.
+
 Kokoro generates scene narration with the `af_heart` voice at 1.2×. When a spoken line takes longer than its shot, the engine extends playback and maps the camera and scene actions back to the authored timeline. The desktop seeks through each shot before publication. The existing MP4 exporter renders the landscape player at the selected Film resolution.
 
 ## Narration CDN publication

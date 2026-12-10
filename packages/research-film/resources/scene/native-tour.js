@@ -79,18 +79,30 @@ window.attachNativeFilmTour = ({
       top:calc(var(--film-top) + var(--film-height) * .09)!important;
       bottom:auto!important; max-height:calc(var(--film-height) * .66); overflow:hidden;
     }
-    #panel #panel-head {min-height:0; padding:5px 8px; font-size:clamp(12px,1.4vw,18px)}
+    #panel #panel-head {min-height:0; flex:none; padding:5px 8px; font-size:16px}
+    #panel :is(#panel-head,#panel-body),.film-room .browser .win > * {zoom:var(--film-content-scale,1)}
     #panel #panel-head button {display:none}
     #panel #panel-body {min-height:0; padding:6px; overflow-wrap:anywhere}
     #panel-body[data-film-control] > :not([data-film-keep]) {display:none!important}
-    #panel-body[data-film-control] .read {grid-template-columns:repeat(2,minmax(0,1fr));gap:4px}
+    #panel-body[data-film-control] .read {grid-template-columns:repeat(auto-fit,minmax(104px,1fr));gap:4px;margin:4px 0}
+    #panel-body[data-film-control] canvas.chart {height:168px;margin:4px 0}
+    #panel-body[data-film-control] img {max-height:205px;object-fit:contain}
+    #panel-body[data-film-control] [data-film-result] > details:nth-of-type(n+5) {display:none}
+    [data-film-record-count],[data-film-quote] {margin:3px 0;font-size:12px}
     #panel-body[data-film-control] :is(.read > div,.tabs button) {min-width:0;padding:3px 5px}
     #panel-body[data-film-control] label {margin:1px 0}
+    #panel #panel-body[data-film-control] > * {animation:none!important}
+    #panel-body[data-film-control] .read b {font-size:13px;line-height:1.2}
+    #panel-body[data-film-control] .read > div {line-height:1.25}
+    #panel:not(.closed), #overlay.open, .overlay:not(.hidden) {
+      opacity:var(--film-panel-opacity,1)!important;
+      transition:none!important;
+    }
     .film-room #overlay {
       left: auto !important; width: calc(var(--film-width) * .37) !important;
       bottom:auto !important; height:calc(var(--film-height) * .66) !important;
       top: calc(var(--film-top) + var(--film-height) * .09) !important;
-      overflow:hidden; border-radius:8px; opacity:var(--film-panel-opacity,1);
+      overflow:hidden; border-radius:8px;
     }
     .film-room #pbody {padding:6px; min-width:0}
     .film-room #overlay :is(.grid2,.grid3,.split) {grid-template-columns:minmax(0,1fr);gap:6px}
@@ -107,6 +119,11 @@ window.attachNativeFilmTour = ({
     [data-film-compare] #overlay .seg button {padding:3px 5px; font-size:clamp(10px,1vw,14px)}
     [data-film-compare] #overlay .molstage {flex:1; min-width:0; min-height:0; gap:4px}
     [data-film-compare] #overlay :is(.mol,.molcell) {min-width:0; min-height:0}
+    [data-film-compare] #overlay .molcell .mol {width:100%;aspect-ratio:1;flex:none}
+    [data-film-compare] #overlay .molstage:has(.molcell) {display:grid;grid-template-columns:repeat(2,minmax(0,1fr));align-content:start}
+    [data-film-compare] #overlay .molcell {display:grid;grid-row:span 2;grid-template-rows:subgrid}
+    [data-film-compare] #overlay .molstage canvas {width:100%!important;height:100%!important}
+    [data-film-compare] #overlay:has(.molcell) {height:auto!important;max-height:calc(var(--film-height) * .66)}
     [data-film-compare] #overlay .celltitle {font-size:clamp(9px,.9vw,13px); overflow-wrap:anywhere}
     [data-film-reading-parent] > :not([data-film-reading-content],thead,caption) {display:none!important}
     [data-film-reading-content] {min-width:0; overflow-wrap:anywhere}
@@ -128,11 +145,22 @@ window.attachNativeFilmTour = ({
     .film-room .browser .tree {width:100%;max-height:36%;padding:0}
     .film-room .browser :is(.tree-h,.tree-i,.tab,.filehead) {padding:2px 5px}
     .film-room .browser .main {min-height:0}
+    .film-room .browser:has(.view table) :is(.tree,.fh-sha,.filehead button,.filehead .note) {display:none}
+    .film-room .browser [data-film-record] {display:grid;grid-template-columns:repeat(2,minmax(0,1fr));gap:5px 12px;margin:6px}
+    .film-room .browser [data-film-record] div {min-width:0;overflow-wrap:anywhere}
+    .film-room .browser [data-film-record] dt {font:12px/1.25 sans-serif;opacity:.85}
+    .film-room .browser [data-film-record] dd {margin:2px 0;font:13px/1.25 monospace}
+    .film-room .browser [data-film-row] {margin:8px 6px 2px;font-size:12px}
+    .film-room .browser .view table[data-film-wide] {display:none}
+    .film-room .overlay.browser:has([data-film-record]),.film-room .browser:has([data-film-record]) .win {height:auto;max-height:calc(var(--film-height) * .66)}
   `
   document.head.append(css)
   function framePanels(viewport) {
-    if (!viewport || (viewportWidth === viewport.width && viewportHeight === viewport.height))
-      return
+    if (!viewport) return
+    // Match the same composition at panel, desktop and export sizes.
+    const width = document.documentElement.clientWidth * viewport.width
+    document.documentElement.style.setProperty('--film-content-scale', Math.min(width / 1280, 3))
+    if (viewportWidth === viewport.width && viewportHeight === viewport.height) return
     if (room) document.documentElement.classList.add('film-room')
     viewportWidth = viewport.width
     viewportHeight = viewport.height
@@ -230,13 +258,22 @@ window.attachNativeFilmTour = ({
     }
     shownExcerpt = undefined
   }
-  function revealExcerpt(excerpt, readingOnly) {
+  function revealExcerpt(excerpt, readingOnly, observation) {
     if (!excerpt || shownExcerpt === excerpt) return
     const contains = (node) =>
       node?.getClientRects().length && node.innerText?.replace(/\s+/g, ' ').trim().includes(excerpt)
     const body = panel()
     let node = body
-    if (!contains(node)) throw Error('The selected passage is unavailable in the source panel.')
+    if (!contains(node)) {
+      // An inspected value or list entry can disappear when the real control
+      // runs. Its live result is already in view. Reading-only shots still
+      // require their exact passage, and the verifier checks action reversibility.
+      if (!readingOnly && observation && body?.getClientRects().length) {
+        shownExcerpt = excerpt
+        return
+      }
+      throw Error('The selected passage is unavailable in the source panel.')
+    }
     let child
     while ((child = Array.from(node.children).find(contains))) node = child
     if (readingOnly) {
@@ -248,24 +285,130 @@ window.attachNativeFilmTour = ({
         }
       }
     }
-    node.scrollIntoView({ block: 'nearest', inline: 'nearest', behavior: 'instant' })
+    if (!body.hasAttribute('data-film-control'))
+      node.scrollIntoView({ block: 'nearest', inline: 'nearest', behavior: 'instant' })
     shownExcerpt = excerpt
   }
-  let actionExhibit, framedControl
-  function frameControl(element, result) {
+  let actionExhibit, framedControl, framedExcerpt
+  const graphic = 'canvas,img,svg,figure'
+  function frameControl(element, result, excerpt) {
     const body = element.closest('#panel-body')
     if (!body || !body.contains(result)) return
     // Keep the source control, its label and the result it actually updates.
+    const explanatoryQuote =
+      excerpt &&
+      Array.from(body.children).some(
+        (node) => node.matches('p:not([id]),blockquote') && text(node).includes(excerpt)
+      )
     body.setAttribute('data-film-control', '')
+    result.setAttribute('data-film-result', '')
+    const neighbors = [result.previousElementSibling, result.nextElementSibling]
     for (const node of body.children) {
       const keep =
         node.contains(element) ||
         node.contains(result) ||
+        (neighbors.includes(node) && node.matches(graphic)) ||
         (node.tagName === 'LABEL' &&
           (node.nextElementSibling === element || node.control === element))
       node.toggleAttribute('data-film-keep', keep)
     }
+    if (explanatoryQuote && !body.innerText.replace(/\s+/g, ' ').includes(excerpt)) {
+      const quote = document.createElement('p')
+      quote.setAttribute('data-film-quote', '')
+      quote.setAttribute('data-film-keep', '')
+      quote.textContent = excerpt
+      body.append(quote)
+    }
     body.scrollTop = 0
+  }
+  function frameRecords() {
+    const result = document.querySelector('[data-film-result]')
+    const records = result?.querySelectorAll(':scope > details')
+    if (records?.length || result?.nextElementSibling?.hasAttribute('data-film-record-count')) {
+      let count = result.nextElementSibling
+      if (records.length <= 4) {
+        if (count?.hasAttribute('data-film-record-count')) count.remove()
+      } else {
+        if (!count?.hasAttribute('data-film-record-count')) {
+          count = document.createElement('div')
+          count.setAttribute('data-film-record-count', '')
+          count.setAttribute('data-film-keep', '')
+          result.after(count)
+        }
+        count.textContent = '1–4 / ' + records.length
+      }
+    }
+    // A wide source table needs a readable record with all its column labels and values.
+    const view = document.querySelector('.overlay.browser:not(.hidden) .view')
+    const table = view?.querySelector('table')
+    if (
+      !table ||
+      table.hasAttribute('data-film-wide') ||
+      (table.getBoundingClientRect().width <= view.getBoundingClientRect().width - 8 &&
+        table.getBoundingClientRect().height <= view.getBoundingClientRect().height - 8)
+    )
+      return
+    const headers = table.rows[0],
+      values = table.querySelector('tr[aria-selected="true"],tr.hl') ?? table.rows[1]
+    if (!headers?.querySelector('th') || !values || headers.cells.length !== values.cells.length)
+      return
+    const record = document.createElement('dl')
+    record.setAttribute('data-film-record', '')
+    for (const [i, cell] of Array.from(values.cells).entries()) {
+      const field = document.createElement('div')
+      const label = document.createElement('dt'),
+        value = document.createElement('dd')
+      label.textContent = headers.cells[i].textContent
+      value.textContent = cell.textContent
+      field.append(label, value)
+      record.append(field)
+    }
+    table.setAttribute('data-film-wide', '')
+    const caption = document.createElement('p')
+    caption.setAttribute('data-film-row', '')
+    caption.textContent = 'Row ' + values.rowIndex + ' of ' + (table.rows.length - 1)
+    table.after(caption, record)
+  }
+  // Check the photographed graphic or passage against every scrolling/clipping ancestor.
+  function panelLayoutIssue(overlay) {
+    const targets = overlay.querySelectorAll(
+      '#panel-head,[data-film-keep],[data-film-keep] :is(canvas,img,svg),[data-film-reading-content]:not(:has([data-film-reading-content])),.molstage :is(canvas,.celltitle),[data-film-record] > div,.view table:not([data-film-wide])'
+    )
+    for (const node of targets) {
+      if (
+        node.hasAttribute('data-film-keep') &&
+        node.matches(graphic) &&
+        (!node.checkVisibility() || !node.clientWidth || !node.clientHeight)
+      )
+        return 'The selected graphic has no visible area'
+      if (!node.checkVisibility() || !node.getClientRects().length) continue
+      const ownStyle = getComputedStyle(node)
+      if (
+        !node.matches('input,select,textarea') &&
+        ((ownStyle.overflowX !== 'visible' && node.scrollWidth > node.clientWidth + 2) ||
+          (ownStyle.overflowY !== 'visible' && node.scrollHeight > node.clientHeight + 2))
+      )
+        return 'Clipped content in ' + node.localName
+      const box = node.getBoundingClientRect()
+      for (let parent = node.parentElement; parent; parent = parent.parentElement) {
+        const bounds = parent.getBoundingClientRect(),
+          style = getComputedStyle(parent)
+        if (
+          (style.overflowX !== 'visible' &&
+            (box.left < bounds.left - 2 || box.right > bounds.right + 2)) ||
+          (style.overflowY !== 'visible' &&
+            (box.top < bounds.top - 2 || box.bottom > bounds.bottom + 2))
+        ) {
+          return (
+            'Clipped ' +
+            (node.getAttribute('aria-label') || node.localName) +
+            ' inside ' +
+            (parent.id || parent.className || parent.localName)
+          )
+        }
+        if (parent === overlay) break
+      }
+    }
   }
   function controls(key) {
     const list = []
@@ -276,7 +419,7 @@ window.attachNativeFilmTour = ({
         id,
         label,
         run,
-        frame: () => frameControl(element, result),
+        frame: (excerpt) => frameControl(element, result, excerpt),
         surface: inPanel(element) || inPanel(result) ? 'panel' : 'scene'
       })
     }
@@ -508,8 +651,7 @@ window.attachNativeFilmTour = ({
         sampleWorld?.(0, 0)
       })
       framePanels(frame.viewport)
-      if (room)
-        document.documentElement.style.setProperty('--film-panel-opacity', frame.panelOpacity ?? 1)
+      document.documentElement.style.setProperty('--film-panel-opacity', frame.panelOpacity ?? 1)
       const selected = frame.exhibit
       const next = frame.showPanel ? selected : null
       const nextReadingOnly = !frame.demonstrate
@@ -520,22 +662,25 @@ window.attachNativeFilmTour = ({
       actionExhibit = selected
       document.documentElement.toggleAttribute(
         'data-film-compare',
-        !!(room && next && frame.action === 'compare' && !frame.panelExcerpt)
+        !!(room && next && frame.action === 'compare')
       )
       show(next)
       if (frame.demonstrate && frame.action && !actions.has(frame.action))
         for (const control of controls(selected)) actions.set(control.id, control)
-      const current =
-        opened && !frame.panelExcerpt && frame.demonstrate ? actions.get(frame.action) : null
-      if (current !== framedControl) {
+      const current = opened && frame.demonstrate ? actions.get(frame.action) : null
+      if (current !== framedControl || frame.panelExcerpt !== framedExcerpt) {
         const body = document.querySelector('#panel-body[data-film-control]')
         if (body) {
           body.removeAttribute('data-film-control')
+          body.querySelector('[data-film-quote]')?.remove()
+          body.querySelector('[data-film-record-count]')?.remove()
+          body.querySelector('[data-film-result]')?.removeAttribute('data-film-result')
           for (const node of body.querySelectorAll('[data-film-keep]'))
             node.removeAttribute('data-film-keep')
         }
-        current?.frame()
+        current?.frame(frame.panelExcerpt)
         framedControl = current
+        framedExcerpt = frame.panelExcerpt
       }
       if (frame.demonstrate && frame.action && !actions.has(frame.action))
         throw Error('The observed control is missing.')
@@ -557,7 +702,8 @@ window.attachNativeFilmTour = ({
           projectFigure(departing.exhibit, 1)
         else clearProjection()
       }
-      if (opened) revealExcerpt(frame.panelExcerpt, readingOnly)
+      if (opened) revealExcerpt(frame.panelExcerpt, readingOnly, observation)
+      if (opened && frame.demonstrate) frameRecords()
       const { from, to, progress } = frame.cameraMove
       const focus =
         Number(Boolean(from.exhibit)) * (1 - progress) + Number(Boolean(to.exhibit)) * progress
@@ -568,6 +714,8 @@ window.attachNativeFilmTour = ({
           '#panel:not(.closed),#overlay.open,.overlay:not(.hidden)'
         )
         framing.panelVisible = !!overlay?.getClientRects().length
+        if (opened && framing.panelVisible && frame.panelOpacity >= 0.99)
+          framing.panelLayoutIssue = panelLayoutIssue(overlay)
       }
       send({ kind: 'tour-painted', seq: frame.seq, points: {}, observation, framing })
     } catch (error) {

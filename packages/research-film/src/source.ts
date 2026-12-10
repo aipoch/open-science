@@ -21,6 +21,7 @@ export type ResearchVideoSessionSource = {
     md: string
     artifactIds: string[]
     workspaceVisible?: boolean
+    workspaceAttachments?: string[]
   }>
   replay?: {
     schemaVersion: 1

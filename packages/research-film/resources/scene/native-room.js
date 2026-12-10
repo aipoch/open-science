@@ -138,7 +138,7 @@ function nativeFilmRoom(scene, renderer, entries, displays, stations, sourceRoom
       if (!owner.boundingBox) owner.computeBoundingBox()
       if (owner.boundingBox) box.union(owner.boundingBox.clone().applyMatrix4(node.matrixWorld))
     })
-    if (!box.isEmpty()) objects.set(key, { box, normal: facing ?? entry.normal })
+    if (!box.isEmpty()) objects.set(key, { box, normal: facing ?? entry.normal, pedestal })
   }
   function cutaway(eye, background) {
     const smooth = (value, min, max) => {
@@ -265,5 +265,19 @@ function nativeFilmRoom(scene, renderer, entries, displays, stations, sourceRoom
       maxY = Math.max(...ys)
     return { x: (minX + maxX) / 2, y: (minY + maxY) / 2, width: maxX - minX, height: maxY - minY }
   }
-  return { overview, station, travel, cutaway, projectedRoom }
+  // A free-standing, unlabelled exhibit can be viewed from within the room. Preserve
+  // the source's viewing side for a station with a screen or an assigned normal.
+  function detail(key) {
+    const object = objects.get(key)
+    return object && !object.normal && !screens.has(key) ? object.pedestal : undefined
+  }
+  return {
+    overview,
+    station,
+    travel,
+    cutaway,
+    projectedRoom,
+    detail,
+    containsEye: (eye) => shell.containsPoint(eye)
+  }
 }

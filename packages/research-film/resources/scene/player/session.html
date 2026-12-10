@@ -18,6 +18,27 @@
         padding: 12px 16px;
         background: var(--bg-200);
       }
+      /* Sent messages use the same collapsed first view as the desktop workspace. */
+      [data-chat-mode='session'] [data-film-role='user'] p {
+        max-height: 12.5lh;
+        overflow: hidden;
+      }
+      [data-chat-mode='session'] [data-overflows]::after {
+        content: '…\A Show more';
+        white-space: pre-line;
+        display: block;
+        margin-top: 4px;
+        color: var(--text-200);
+        font-size: 13px;
+        line-height: 20px;
+      }
+      .film-attachment {
+        display: block;
+        width: fit-content;
+        border: 1px solid var(--border-100);
+        border-radius: 8px;
+        padding: 4px 8px;
+      }
       [data-film-role] p,
       [data-film-role] ul,
       [data-film-role] ol {
@@ -25,7 +46,12 @@
       }
       [data-opening] main {
         display: flex;
+        height: 100vh;
         overflow: hidden;
+      }
+      [data-film-role='user'] > .agent-markdown {
+        font-size: inherit;
+        line-height: inherit;
       }
       [data-opening] #left-panel {
         flex: 0 0 25% !important;
@@ -848,6 +874,7 @@
                     <div
                       role="region"
                       aria-label="Conversation"
+                      data-chat-mode="@@CHAT_MODE@@"
                       tabindex="0"
                       data-slot="message-scroller-viewport"
                       class="scrollbar-auto-hide scrollbar-message size-full min-h-0 min-w-0 scroll-fade-b scrollbar-gutter-stable overflow-y-auto overscroll-contain data-autoscrolling:scrollbar-thumb-transparent data-autoscrolling:scrollbar-track-transparent"
@@ -1657,11 +1684,33 @@
       function chatReadingBounds(chat) {
         const top = chat.getBoundingClientRect().top - chat.scrollTop
         const last = chat.querySelector('[data-film-role]:last-child > div')
-        const reply = chat.querySelector('[data-film-role="assistant"]')
+        const reply = chat.querySelector('[data-film-role="assistant"]:last-child')
         return {
           end: last ? last.getBoundingClientRect().bottom - top : 0,
           reply: reply ? reply.getBoundingClientRect().top - top : 0
         }
+      }
+
+      function reportChat(event, chat, room) {
+        const rows = [...chat.querySelectorAll('[data-film-role]')]
+        const viewport = chat.getBoundingClientRect()
+        const visible = (row) =>
+          row &&
+          row.getBoundingClientRect().bottom > viewport.top + 1 &&
+          row.getBoundingClientRect().top < viewport.bottom - 1
+        const lastTop = rows.at(-1)?.getBoundingClientRect().top
+        event.ports[0]?.postMessage({
+          firstVisible: Boolean(visible(rows[0])),
+          previousVisible: Boolean(visible(rows.at(-2))),
+          lastStartVisible: lastTop >= viewport.top - 1 && lastTop < viewport.bottom,
+          ids: rows.map((row) => row.dataset.messageId),
+          hasAnswer: rows.some((row) => row.dataset.filmRole === 'assistant'),
+          fillsWindow:
+            chat.clientHeight > 0 &&
+            document.body.firstElementChild.clientHeight >= innerHeight - 1,
+          top: chat.scrollTop,
+          room
+        })
       }
 
       function startOpening() {
@@ -1671,15 +1720,24 @@
         document.body.replaceChildren(panel)
         document.body.inert = true
         const chat = panel.querySelector('.scrollbar-message')
+        chat.scrollTop = 0
         let room = 0
+        let lastHeight = 0
         function measure() {
-          panel.style.height = innerHeight + 'px'
           const { end } = chatReadingBounds(chat)
-          if (!end) return
-          const reserve = Math.min(180, Math.max(0, end - 160), end * 0.25)
-          const excess = Math.max(0, chat.clientHeight - (end - reserve))
-          panel.style.height = Math.max(1, Math.floor(innerHeight - excess)) + 'px'
-          room = Math.max(0, Math.min(180, Math.min(end, chat.scrollHeight) - chat.clientHeight))
+          if (!chat.clientHeight || !end) return
+          const line = parseFloat(
+            getComputedStyle(chat.querySelector('[data-film-role] > div')).lineHeight
+          )
+          // Frame the conversation at the workspace's normal text size. Keep at least two lines
+          // in view and reserve a little genuine content for the opening scroll.
+          const visible = Math.max(2 * line, end - Math.min(160, end * 0.25))
+          const height = Math.ceil(chat.getBoundingClientRect().top + visible)
+          if (height !== lastHeight) {
+            lastHeight = height
+            parent.postMessage({ kind: 'opening-layout', height }, '*')
+          }
+          room = Math.max(0, Math.min(end, chat.scrollHeight) - chat.clientHeight)
         }
         measure()
         window.addEventListener('resize', measure)
@@ -1689,12 +1747,7 @@
           const { kind, progress, travel } = event.data
           if (kind === 'opening-scroll' && Number.isFinite(progress) && Number.isFinite(travel))
             chat.scrollTo({ top: Math.min(room, travel) * progress, behavior: 'instant' })
-          if (kind === 'read-opening-scroll')
-            event.ports[0]?.postMessage({
-              hasAnswer: !!chat.querySelector('[data-film-role="assistant"]'),
-              top: chat.scrollTop,
-              room
-            })
+          if (kind === 'read-session-chat') reportChat(event, chat, room)
         })
         parent.postMessage({ kind: 'opening-ready' }, '*')
       }
@@ -1703,7 +1756,24 @@
         const scene = document.getElementById('world')
         const aperture = document.getElementById('labAperture')
         const chat = document.querySelector('[data-slot="message-scroller-viewport"]')
-        if (chat) {
+        if (chat?.dataset.chatMode === 'session') {
+          const log = chat.querySelector('[role="log"]')
+          const showLatest = () => {
+            const last = log.lastElementChild
+            if (!last || !chat.clientHeight) return
+            // Keep the newest turn in context. A long final reply shows its beginning
+            // beside the preceding turns instead of filling the pane with its tail.
+            const lastTop =
+              last.getBoundingClientRect().top - chat.getBoundingClientRect().top + chat.scrollTop
+            const context = last.previousElementSibling ? chat.clientHeight / 2 : 0
+            chat.scrollTop = Math.max(0, lastTop - context)
+          }
+          showLatest()
+          document.fonts.ready.then(showLatest)
+          const observer = new ResizeObserver(showLatest)
+          observer.observe(log)
+          observer.observe(chat)
+        } else if (chat) {
           const bounds = chatReadingBounds(chat)
           chat.scrollTop = Math.max(
             0,
@@ -1718,6 +1788,8 @@
           const message = event.data
           if (!message) return
           if (event.source === parent) {
+            if (message.kind === 'read-session-chat')
+              reportChat(event, chat, chat.scrollHeight - chat.clientHeight)
             if (
               message.kind === 'load-scene' &&
               !scene.hasAttribute('srcdoc') &&
@@ -1751,6 +1823,18 @@
         })
         parent.postMessage({ kind: 'workspace-ready' }, '*')
       }
+      const sentMessages = document.querySelectorAll(
+        "[data-chat-mode='session'] [data-film-role='user'] p"
+      )
+      const sentMessageObserver = new ResizeObserver((entries) => {
+        for (const { target } of entries) {
+          target.parentElement.toggleAttribute(
+            'data-overflows',
+            target.scrollHeight > target.clientHeight + 1
+          )
+        }
+      })
+      for (const message of sentMessages) sentMessageObserver.observe(message)
       if (document.documentElement.hasAttribute('data-opening')) startOpening()
       else startWorkspace()
 

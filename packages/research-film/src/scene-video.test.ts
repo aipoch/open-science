@@ -5,7 +5,7 @@ import {
   inspectSceneAdapter,
   sceneCover
 } from './scene-adapter.js'
-import { sceneSessionExchange } from './scene-session.js'
+import { sceneSessionExchange, sceneSessionRows } from './scene-session.js'
 import {
   authorResearchFilmSource,
   createResearchFilmAuthor,
@@ -27,6 +27,37 @@ import {
 } from './scene-video.js'
 
 const roots: string[] = []
+it('chooses the detail view from the shape, viewing space and foreground exhibits', async () => {
+  const script = await readFile(
+    join(researchFilmResources().sceneDirectory, 'native-camera.js'),
+    'utf8'
+  )
+  type Point = { x: number; y: number; z: number }
+  const orbit = runInNewContext(script + '\nfilmDetailOrbit') as (
+    points: Point[],
+    blockers: (Point & { radius: number })[],
+    distance: number,
+    pitch: number,
+    accepts?: (x: number, y: number, z: number) => boolean
+  ) => number[] | null
+  const sheet = [-1, 0, 1].flatMap((x) => [-1, 0, 1].map((y) => ({ x, y, z: 0 })))
+  const edgeOn = sheet.map(({ x, y }) => ({ x: 0, y, z: x }))
+  expect(orbit(sheet, [], 8, 0)).toBeNull()
+  for (const side of [-1, 1]) {
+    const turned = sheet.map(({ x, y }) => ({ x: 0.5 * x, y, z: -side * 0.866 * x }))
+    expect(Math.sign(orbit(turned, [], 8, 0)![0]!)).toBe(side)
+  }
+  const reversed = sheet.map((p) => ({ ...p, facing: { x: 0, y: 0, z: -1 } }))
+  expect(orbit(reversed, [], 8, 0)?.[2]).toBeLessThan(-0.7)
+  expect(orbit(edgeOn, [], 8, 0, (x) => x > 0)?.[0]).toBeGreaterThan(0.7)
+  expect(orbit(edgeOn, [], 8, 0, (x) => x < 0)?.[0]).toBeLessThan(-0.7)
+  expect(orbit(edgeOn, [], 8, 0, () => false)).toBeNull()
+  // A foreground sphere hides the default view. Orbit to reveal the same sheet.
+  const moved = orbit(sheet, [{ x: -0.35, y: 0, z: 3, radius: 1.5 }], 8, 0)
+  expect(moved?.[0]).toBeGreaterThan(0)
+  expect(orbit([{ x: 0, y: 0, z: 0 }], [], 8, 0)).toBeNull()
+})
+
 it('recognizes an unnamed room shell by its footprint and exhibit heights', async () => {
   const script = await readFile(
     join(researchFilmResources().sceneDirectory, 'native-room.js'),
@@ -587,6 +618,36 @@ it('shows the actual question paired with the selected answer, with inert format
   expect(markup).not.toMatch(/file:\/\/\/private|<img|data-film-role="user"/)
 })
 
+it('renders visible turns in order, including upload-only messages and a final human reply', () => {
+  const messages = [
+    ...glacierSession.messages,
+    {
+      i: 6,
+      id: 'upload',
+      role: 'user',
+      md: '',
+      workspaceAttachments: ['Map & key.png'],
+      artifactIds: []
+    },
+    { i: 7, id: 'sys', role: 'system', md: 'Control data', artifactIds: [] },
+    {
+      i: 8,
+      id: 'last',
+      role: 'user',
+      md: '**Please** keep the formatting I typed.',
+      artifactIds: []
+    }
+  ]
+  const source = { ...glacierSession, messages }
+  const rows = sceneSessionRows(source)
+  expect(rows.map((row) => row.id)).toEqual(['m0', 'm1', 'm2', 'm4', 'm5', 'upload', 'last'])
+  const html = sceneSessionExchange(source, undefined, rows)
+  expect(html).toContain('Map &amp; key.png')
+  expect(html).toContain('**Please** keep the formatting I typed.')
+  expect(html).toContain('The two fronts retreat together. See map.')
+  expect(html).not.toMatch(/Internal application event|Control data|file:\/\/|<img/)
+})
+
 it('distinguishes scene actions, native panel controls, and evidence that needs a reading panel', () => {
   const excerpt = {
     messageId: glacierSession.messages[4]!.id,
@@ -635,21 +696,8 @@ it('distinguishes scene actions, native panel controls, and evidence that needs 
   }
   const build = (p: unknown): ReturnType<typeof buildExhibitTour> =>
     buildExhibitTour(p, ['front'], undefined, source)
-  const short = {
-    ...source,
-    messages: source.messages.map((m) =>
-      m.id === excerpt.messageId ? { ...m, md: '已生成。' } : m
-    )
-  }
-  expect(
-    buildExhibitTour(
-      { ...plan, excerpt: { messageId: excerpt.messageId, text: '已生成。' } },
-      ['front'],
-      undefined,
-      short
-    ).excerpt?.text
-  ).toBe('已生成。')
   const result = build(plan)
+  expect(result).not.toHaveProperty('excerpt')
   expect(result.shots[1]).not.toHaveProperty('panelExcerpt')
   expect(result.shots[2]).toMatchObject({ actionSurface: 'scene', demonstrate: true })
   expect(result.shots[3]).toMatchObject({ actionSurface: 'panel', demonstrate: true })
@@ -780,6 +828,7 @@ it.each([
       return JSON.stringify({
         ...tour,
         title: 'An editorial headline',
+        excerpt: { messageId: 'invented', text: 'A model-chosen passage' },
         shots: [
           { ...tour.shots[0], treatment: correction ? 'open' : treatment },
           { ...tour.shots[0], at: 8, treatment: 'close' }
@@ -803,6 +852,8 @@ it.each([
     })
     expect(generate).toHaveBeenCalledTimes(2)
     expect(film.sceneTour?.titleLines).toEqual(['Ice studio'])
+    expect(film.sceneTour?.workspaceChat).toBe('session')
+    expect(film.sceneTour?.excerpt).toBeUndefined()
   }
 )
 
