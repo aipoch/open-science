@@ -134,14 +134,25 @@ describe('marketplace store', () => {
     }
     useMarketplaceStore.setState({ snapshot: value })
     const stale = deferred<MarketplaceSnapshot>()
-    setListMarketplaceApi(vi.fn().mockReturnValue(stale.promise))
+    const ownRefresh = deferred<MarketplaceSnapshot>()
+    setListMarketplaceApi(
+      vi.fn().mockReturnValueOnce(ownRefresh.promise).mockReturnValueOnce(stale.promise)
+    )
+    const first = state().refresh()
     const pending = state().refresh()
+    ownRefresh.resolve(value)
+    await first
     state().recordInstallation('github-example', 'example', '1.0.0')
-    stale.resolve(value)
+    expect(state().isRefreshing).toBe(true)
+    stale.resolve({
+      ...value,
+      specialists: [{ ...value.specialists[0], summary: 'Fresh metadata' }]
+    })
     await pending
     expect(state().snapshot?.specialists[0]).toMatchObject({
       installedVersion: '1.0.0',
-      updateAvailable: false
+      updateAvailable: false,
+      summary: 'Fresh metadata'
     })
     expect(state().isRefreshing).toBe(false)
   })

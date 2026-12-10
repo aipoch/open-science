@@ -26,6 +26,9 @@ type MarketplaceStoreActions = {
 type MarketplaceStore = MarketplaceStoreData & MarketplaceStoreActions
 
 let latestRefreshRequest = 0
+let pendingInstallReceipts: Map<string, string> | undefined
+const receiptKey = (sourceId: string, specialistId: string): string =>
+  JSON.stringify([sourceId, specialistId])
 
 export const useMarketplaceStore = create<MarketplaceStore>((set) => ({
   snapshot: undefined,
@@ -34,10 +37,9 @@ export const useMarketplaceStore = create<MarketplaceStore>((set) => ({
   integrityFailed: false,
 
   recordInstallation: (sourceId, specialistId, version) => {
-    // A successful mutation is newer than any list request already in flight.
-    latestRefreshRequest += 1
+    // Overlay receipts on in-flight responses without discarding their newer catalog metadata.
+    pendingInstallReceipts?.set(receiptKey(sourceId, specialistId), version)
     set((state) => ({
-      isRefreshing: false,
       snapshot: state.snapshot
         ? {
             ...state.snapshot,
@@ -58,6 +60,8 @@ export const useMarketplaceStore = create<MarketplaceStore>((set) => ({
       set({ isRefreshing: false, lastRefreshFailed: true, integrityFailed: false })
       return
     }
+    const receipts = new Map<string, string>()
+    pendingInstallReceipts = receipts
     const requestId = ++latestRefreshRequest
     set({ isRefreshing: true, lastRefreshFailed: false })
     try {
@@ -66,7 +70,20 @@ export const useMarketplaceStore = create<MarketplaceStore>((set) => ({
         ? await window.api.specialist.listMarketplace({ forceRefresh: true })
         : await window.api.specialist.listMarketplace()
       if (requestId !== latestRefreshRequest) return
-      set({ snapshot, isRefreshing: false, lastRefreshFailed: false, integrityFailed: false })
+      set({
+        snapshot: {
+          ...snapshot,
+          specialists: snapshot.specialists.map((item) => {
+            const version = receipts.get(receiptKey(item.sourceId, item.id))
+            return version
+              ? { ...item, installedVersion: version, updateAvailable: item.version !== version }
+              : item
+          })
+        },
+        isRefreshing: false,
+        lastRefreshFailed: false,
+        integrityFailed: false
+      })
     } catch (error) {
       if (requestId !== latestRefreshRequest) return
       // Keep any existing snapshot: stale content stays on screen and the view shows a
@@ -77,6 +94,8 @@ export const useMarketplaceStore = create<MarketplaceStore>((set) => ({
         integrityFailed:
           error instanceof Error && error.message.includes(MARKETPLACE_DOCUMENT_INTEGRITY_CODE)
       })
+    } finally {
+      if (pendingInstallReceipts === receipts) pendingInstallReceipts = undefined
     }
   }
 }))
@@ -84,6 +103,7 @@ export const useMarketplaceStore = create<MarketplaceStore>((set) => ({
 // Exposed for tests: the store is module-level state, so each case pins it back to pristine data.
 export const resetMarketplaceStoreForTests = (): void => {
   latestRefreshRequest += 1
+  pendingInstallReceipts = undefined
   useMarketplaceStore.setState({
     snapshot: undefined,
     isRefreshing: false,
