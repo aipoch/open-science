@@ -693,6 +693,36 @@ describe('Specialist Marketplace settings', () => {
     expect(onNavigate).toHaveBeenCalledWith({ kind: 'edit', id: 'example-specialist' })
   })
 
+  it('dismisses the uninstall preview with Escape without opening confirmation', async () => {
+    window.api.specialist.listMarketplace = vi.fn().mockResolvedValue({
+      ...snapshot,
+      specialists: [{ ...snapshot.specialists[0], installedVersion: '1.0.0' }]
+    })
+    useSpecialistStore.setState({
+      items: [
+        { id: 'example-specialist', kind: 'custom', origin: 'marketplace' } as SpecialistListItem
+      ]
+    })
+    const onUninstall = vi.fn()
+    await act(async () =>
+      root.render(
+        <SpecialistMarketplace
+          view={{ kind: 'marketplace' }}
+          onNavigate={vi.fn()}
+          onUninstall={onUninstall}
+        />
+      )
+    )
+    const button = container.querySelector<HTMLButtonElement>('.skill-marketplace-install-action')!
+    await act(async () => fireEvent.pointerEnter(button))
+    expect(button.getAttribute('data-installed')).toBe('false')
+    const escape = new KeyboardEvent('keydown', { key: 'Escape', bubbles: true, cancelable: true })
+    await act(async () => button.dispatchEvent(escape))
+    expect(escape.defaultPrevented).toBe(true)
+    expect(button.getAttribute('data-installed')).toBe('true')
+    expect(onUninstall).not.toHaveBeenCalled()
+  })
+
   it.each([false, true])(
     'uses the live receipt when stale details reopen (auto install: %s)',
     async (installRequested) => {

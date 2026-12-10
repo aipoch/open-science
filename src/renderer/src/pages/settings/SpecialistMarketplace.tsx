@@ -171,6 +171,12 @@ const MarketplaceCardAction = ({
         if (event.currentTarget.matches(':focus-visible')) setUninstallPreview(true)
       }}
       onBlur={() => setUninstallPreview(false)}
+      onKeyDown={(event) => {
+        if (event.key !== 'Escape' || !uninstallPreview) return
+        event.preventDefault()
+        event.stopPropagation()
+        setUninstallPreview(false)
+      }}
       onClick={() => {
         if (activeInstall) navigate(false)
         else if (canUninstall) onUninstall?.(item.id)
