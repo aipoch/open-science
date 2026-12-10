@@ -211,6 +211,19 @@ export function LiteratureSourceSearchDialog({
 }): React.JSX.Element {
   const { t } = useTranslation()
   const { api } = useLiteratureHost()
+  const [menuTopPadding, setMenuTopPadding] = useState(8)
+  useLayoutEffect(() => {
+    const root = document.documentElement
+    const updatePadding = (): void => {
+      const titlebarHeight =
+        parseFloat(getComputedStyle(root).getPropertyValue('--windows-titlebar-height')) || 0
+      setMenuTopPadding(Math.max(0, titlebarHeight) + 8)
+    }
+    updatePadding()
+    const observer = new MutationObserver(updatePadding)
+    observer.observe(root, { attributes: true, attributeFilter: ['data-windows-titlebar'] })
+    return () => observer.disconnect()
+  }, [])
   const id = useId()
   const [source, setSource] = useState<Source>('pubmed')
   const [query, setQuery] = useState('')
@@ -800,6 +813,12 @@ export function LiteratureSourceSearchDialog({
               <DropdownMenuContent
                 side="top"
                 align="start"
+                collisionPadding={{
+                  top: menuTopPadding,
+                  right: 8,
+                  bottom: 8,
+                  left: 8
+                }}
                 className="w-72"
                 aria-label={t('Import to')}
               >
