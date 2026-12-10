@@ -2,6 +2,7 @@ import {
   PackageAttachmentSelection,
   type PackageAttachmentSize
 } from './PackageAttachmentSelection'
+import type { PackageIntroductionEditorMemory } from './package-attachment-draft-save'
 import type { PackageAttachmentDraft } from '../../../shared/package-attachment'
 import { PackageWebOmissions } from './PackageWebOmissions'
 import { InlineNotice } from '@/components/ui/inline-notice'
@@ -130,6 +131,7 @@ export const PackageFileSelection = ({
   files,
   operationId,
   attachmentDraft,
+  introductionMemory,
   summary,
   defaultTitle,
   canUploadToTeam = false,
@@ -144,6 +146,7 @@ export const PackageFileSelection = ({
 }: {
   operationId?: string
   attachmentDraft?: PackageAttachmentDraft
+  introductionMemory?: PackageIntroductionEditorMemory
   files: PackageSelectableFile[]
   summary?: PackageSelectionSummary
   defaultTitle?: string
@@ -955,6 +958,7 @@ export const PackageFileSelection = ({
               key={operationId}
               onSize={onAttachmentSizeChange}
               saved={attachmentDraft}
+              introductionMemory={introductionMemory}
               onBusy={(busy, unsaved) => {
                 setAttachmentBusy(busy)
                 onAttachmentBusyChange?.(busy || unsaved)

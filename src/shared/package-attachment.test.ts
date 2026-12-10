@@ -2,6 +2,9 @@ import { describe, expect, it } from 'vitest'
 import {
   PACKAGE_NOTE_FILENAME,
   formatPackageNoteLink,
+  getPackageIntroduction,
+  getPackageIntroductionFormat,
+  isPackageIntroductionFilename,
   isPackageAttachmentName,
   packageAttachmentDraftNames,
   packageAttachmentIndexSchema,
@@ -32,6 +35,38 @@ const index = {
 }
 
 describe('portable package attachments', () => {
+  it('selects only the indexed introduction format and reserves both filenames', () => {
+    const md = { ...file, id: 'att_md', name: 'introduction.md' }
+    const html = { ...file, id: 'att_html', name: 'introduction.html' }
+    const both = { ...index, files: [file, md, html] }
+    expect(getPackageIntroductionFormat(both)).toBe('md')
+    expect(getPackageIntroduction(packageAttachmentIndexSchema.parse(both))).toEqual(md)
+    expect(
+      getPackageIntroduction(
+        packageAttachmentIndexSchema.parse({ ...both, introductionFormat: 'html' })
+      )
+    ).toEqual(html)
+    expect(
+      getPackageIntroduction({ ...both, introductionFormat: 'html', files: [md] })
+    ).toBeUndefined()
+    expect(getPackageIntroduction({ ...both, files: [html] })).toBeUndefined()
+    for (const introductionFormat of ['pdf', null]) {
+      expect(packageAttachmentIndexSchema.safeParse({ ...both, introductionFormat }).success).toBe(
+        false
+      )
+    }
+    expect(isPackageIntroductionFilename('INTRODUCTION.HTML')).toBe(true)
+    expect(isPackageAttachmentName('INTRODUCTION.HTML')).toBe(false)
+    const legacy = { ...both, files: [md, { ...html, name: 'Introduction.HTML' }] }
+    expect(getPackageIntroduction(packageAttachmentIndexSchema.parse(legacy))).toEqual(md)
+    expect(
+      packageAttachmentIndexSchema.safeParse({ ...legacy, introductionFormat: 'html' }).success
+    ).toBe(false)
+    expect(resolvePackageNoteLink(both, 'attachment/测量.csv')).toEqual({ file })
+    expect(resolvePackageNoteLink(both, './attachment/introduction.html')).toBeUndefined()
+    expect(resolvePackageNoteLink(both, './other/测量.csv')).toBeUndefined()
+  })
+
   it('requires archive filenames in NFC and permits an empty description page', () => {
     expect(isPackageAttachmentName('Cafe\u0301.txt')).toBe(false)
     expect(isPackageAttachmentName('Café.txt')).toBe(true)

@@ -69,7 +69,7 @@ const group: PackageAttachmentGroup = {
   }
 }
 const content = [
-  formatPackageNoteLink('Data', packageNoteFileDestination(file.name)),
+  formatPackageNoteLink('Data', './attachment/' + packageNoteFileDestination(file.name).slice(2)),
   formatPackageNoteLink('Tools', packageNoteResourceDestination(connector)),
   '[External](https://example.test)',
   '[Script](javascript:alert%281%29)',
@@ -164,5 +164,84 @@ describe('Package note preview', () => {
         expect.objectContaining({ toolKind: 'package-resource', packageResource: connector })
       ])
     )
+  })
+
+  it('pins an inline Markdown image to the indexed attachment and releases it', async () => {
+    const image = {
+      ...note,
+      id: 'att_plot',
+      name: 'Data [1].png',
+      mimeType: 'image/png',
+      sha256: 'c'.repeat(64)
+    }
+    const url = 'open-science-preview://fixture/plot'
+    const acquire = vi.fn().mockResolvedValue({
+      id: 'plot-preview',
+      url,
+      mimeType: 'image/png',
+      size: image.size,
+      expiresAt: Date.now() + 1000
+    })
+    const release = vi.fn().mockResolvedValue(undefined)
+    const readRange = vi.fn().mockResolvedValue({
+      begin: 0,
+      end: image.size,
+      total: image.size,
+      data: new Uint8Array(image.size)
+    })
+    const createObjectURL = vi.spyOn(URL, 'createObjectURL').mockReturnValue('blob:fixture/plot')
+    const revokeObjectURL = vi.spyOn(URL, 'revokeObjectURL').mockImplementation(() => {})
+    Object.assign(window.api, {
+      previewResources: { acquire, release, readRange },
+      packageAttachments: {
+        list: vi
+          .fn()
+          .mockResolvedValue([{ ...group, index: { ...group.index, files: [note, image] } }]),
+        read
+      }
+    })
+    const markdown = [
+      '# Station summary',
+      '![Verified chart](./attachment/Data%20%5B1%5D.png)',
+      '![Outside chart](https://example.test/external.png)',
+      '[Go to station summary](#station-summary)'
+    ].join('\n\n')
+    read.mockResolvedValueOnce({
+      content: markdown,
+      encoding: 'utf8',
+      size: markdown.length,
+      truncated: false
+    })
+    await render(open(note))
+    expect(getByRole(container, 'img', { name: 'Verified chart' }).getAttribute('src')).toBe(
+      'blob:fixture/plot'
+    )
+    expect(createObjectURL).toHaveBeenCalledTimes(1)
+    expect(readRange).toHaveBeenCalledExactlyOnceWith({
+      resourceId: 'plot-preview',
+      begin: 0,
+      end: image.size
+    })
+    expect(acquire).toHaveBeenCalledExactlyOnceWith(
+      expect.objectContaining({
+        projectId: group.index.projectId,
+        sessionId: group.index.sessionId,
+        path: packageAttachmentPreviewPath(image.id, image.sha256)
+      })
+    )
+    expect(container.querySelector('img[src="https://example.test/external.png"]')).toBeNull()
+    await act(async () =>
+      getByRole(container, 'button', { name: /Load media from example\.test/ }).click()
+    )
+    expect(getByRole(container, 'img', { name: 'Outside chart' }).getAttribute('src')).toBe(
+      'https://example.test/external.png'
+    )
+    await act(async () => getByRole(container, 'link', { name: 'Go to station summary' }).click())
+    expect(document.activeElement).toBe(
+      getByRole(container, 'heading', { name: 'Station summary' })
+    )
+    await act(async () => root.render(null))
+    expect(release).toHaveBeenCalledExactlyOnceWith({ resourceId: 'plot-preview' })
+    expect(revokeObjectURL).toHaveBeenCalledExactlyOnceWith('blob:fixture/plot')
   })
 })

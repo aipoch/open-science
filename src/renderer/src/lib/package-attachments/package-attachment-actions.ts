@@ -1,5 +1,7 @@
 import {
-  PACKAGE_NOTE_FILENAME,
+  getPackageIntroduction,
+  getPackageIntroductionFormat,
+  isPackageIntroductionFilename,
   packageAttachmentPreviewPath,
   packageResourceKey,
   type PackageAttachmentGroup,
@@ -16,7 +18,8 @@ export function openPackageAttachment(
 ): void {
   const { projectId, sessionId } = group.index
   const workbench = usePreviewWorkbenchStore.getState()
-  const isPackageNote = file.name === PACKAGE_NOTE_FILENAME
+  const isPackageNote = getPackageIntroduction(group.index)?.id === file.id
+  if (!isPackageNote && isPackageIntroductionFilename(file.name)) return
   workbench.upsertAndActivateItem({
     ...createPreviewFileItem({
       projectId,
@@ -28,7 +31,10 @@ export function openPackageAttachment(
       mimeType: file.mimeType,
       size: file.size
     }),
-    isPackageNote
+    isPackageNote,
+    ...(isPackageNote
+      ? { format: getPackageIntroductionFormat(group.index) === 'html' ? 'html' : 'markdown' }
+      : {})
   })
   workbench.openPanel()
 }

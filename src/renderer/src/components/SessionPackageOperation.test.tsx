@@ -481,7 +481,7 @@ it('keeps the attachment editor independent of file customization and preserves 
   expect(packageOperation).toHaveBeenCalledWith({
     action: 'update-attachment-draft',
     operationId: operation.id,
-    draft: expect.objectContaining({ markdown: '**Methods**' })
+    draft: expect.objectContaining({ introductionFormat: 'md', introduction: '**Methods**' })
   })
 })
 
@@ -517,13 +517,69 @@ it('keeps export unavailable until the latest attachment note has been saved', a
   ])
   expect(packageOperation).toHaveBeenLastCalledWith(
     expect.objectContaining({
-      draft: expect.objectContaining({ markdown: 'Final text to export' })
+      draft: expect.objectContaining({
+        introductionFormat: 'md',
+        introduction: 'Final text to export'
+      })
     })
   )
   await act(async () => saving.resolve(operation))
   expect(submit.disabled).toBe(false)
   await act(async () => submit.click())
   expect(packageOperation).toHaveBeenLastCalledWith(expect.objectContaining({ action: 'select' }))
+})
+
+it('restores both format drafts when the same export returns to package selection', async () => {
+  const operation: PackageOperationSnapshot = {
+    ...snapshot,
+    summary: {
+      metadataBytes: 0,
+      retainedFiles: [],
+      packageAttachments: { index: null, readOnly: false }
+    }
+  }
+  let saved = operation.packageAttachmentDraft
+  const packageOperation = vi.fn(async (request: PackageOperationRequest) => {
+    if (request.action === 'update-attachment-draft') saved = request.draft
+    return operation
+  })
+  vi.stubGlobal('api', {
+    sessions: { packageOperation, onPackageOperation: () => () => undefined }
+  })
+  usePackageOperationStore.getState().receive(operation)
+  await act(async () => root.render(<SessionPackageOperation />))
+  const selectFormat = async (name: string): Promise<void> => {
+    await act(async () => getByRole(document.body, 'radio', { name }).click())
+  }
+  const editor = (name: string): HTMLTextAreaElement =>
+    getByRole(document.body, 'textbox', { name }) as HTMLTextAreaElement
+  await act(async () => button('Attachments').click())
+  await act(async () =>
+    fireEvent.change(editor('introduction.md'), { target: { value: '# Markdown draft' } })
+  )
+  await selectFormat('HTML')
+  await act(async () =>
+    fireEvent.change(editor('introduction.html'), { target: { value: '<p>HTML draft</p>' } })
+  )
+  await act(async () =>
+    usePackageOperationStore.getState().receive({
+      ...operation,
+      state: 'running',
+      progress: { phase: 'saving' }
+    })
+  )
+  expect(queryByRole(document.body, 'textbox', { name: 'introduction.html' })).toBeNull()
+  await act(async () =>
+    usePackageOperationStore.getState().receive({
+      ...operation,
+      packageAttachmentDraft: saved,
+      error: 'Export destination unavailable.'
+    })
+  )
+  await act(async () => button('Attachments').click())
+  expect(editor('introduction.html').value).toBe('<p>HTML draft</p>')
+  await selectFormat('Markdown')
+  expect(editor('introduction.md').value).toBe('# Markdown draft')
 })
 
 it('keeps punctuation in clickable note mentions and honors an escaped @', async () => {
@@ -682,7 +738,7 @@ it('inserts selected attachments and resources at the note caret', async () => {
   expect(packageOperation).toHaveBeenCalledWith({
     action: 'update-attachment-draft',
     operationId: operation.id,
-    draft: expect.objectContaining({ markdown: text + ' after.' })
+    draft: expect.objectContaining({ introductionFormat: 'md', introduction: text + ' after.' })
   })
 
   await act(async () =>

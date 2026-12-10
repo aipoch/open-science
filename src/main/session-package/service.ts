@@ -1,7 +1,8 @@
 import { PackageAttachmentStore } from './package-attachment-store'
 import {
   snapshotPackageAttachments,
-  copyPackageAttachmentContents
+  copyPackageAttachmentContents,
+  type PreparedAttachmentSnapshot
 } from './package-attachment-snapshot'
 import {
   hasExtendedPackageAttachmentCapacity,
@@ -337,6 +338,7 @@ type PackageOptions = {
 type PackageExportOptions = {
   resolveWebPolicy?: WebPolicyResolver
   archiveDestination?: () => string
+  attachmentSnapshot?: () => PreparedAttachmentSnapshot | undefined
   onArchiveDigest?: (digest: { sizeBytes: number; checksum: string }) => void
   // Internal fixture/consumer policy; no application command accepts it.
   allowSensitiveContent?: boolean
@@ -1625,7 +1627,8 @@ export class SessionPackageService {
             request,
             staging,
             selection.excludedAttachmentResourceKeys,
-            forwarded.source
+            forwarded.source,
+            options.attachmentSnapshot?.()
           )
           forwarded.requiredFeatures = forwarded.requiredFeatures?.filter(
             (feature) =>
@@ -2229,7 +2232,9 @@ export class SessionPackageService {
           this.options.storageRoot,
           request,
           directory,
-          selection.excludedAttachmentResourceKeys
+          selection.excludedAttachmentResourceKeys,
+          request,
+          options.attachmentSnapshot?.()
         )
         if (attachmentIndex && !options.consumeSnapshot)
           await checkAttachmentSnapshot(directory, attachmentIndex, webProjection)

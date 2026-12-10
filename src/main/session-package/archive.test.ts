@@ -1,4 +1,5 @@
 import {
+  readArchivePackageAttachments,
   readPackageArchive,
   validatePackageDirectory,
   writePackageArchive,
@@ -28,6 +29,92 @@ import { sha256 } from '../artifacts/provenance-canonical'
 import { packageDiskReserveBytes } from './capacity'
 
 const directories: string[] = []
+
+it('checks both legacy introduction files before projecting the selected one and rejects dual-file writes', async () => {
+  const root = await mkdtemp(join(tmpdir(), 'package-introductions-'))
+  directories.push(root)
+  const attachment = join(root, 'attachment')
+  await mkdir(attachment)
+  const identity = { projectId: 'p', sessionId: 's' }
+  const inventory = await Promise.all(
+    [
+      ['README.md', 'readme'],
+      ['session.json', 'session'],
+      ['records.json', 'records']
+    ].map(async ([path, kind]) => {
+      await writeFile(join(root, path), '{}')
+      return { path, kind, sizeBytes: 2, checksum: sha256('{}') }
+    })
+  )
+  await writeFile(
+    join(root, 'manifest.json'),
+    JSON.stringify({
+      format: 'open-science-session',
+      schemaVersion: 1,
+      createdAt: 1,
+      requiredFeatures: ['attachment'],
+      source: { ...identity, title: 'Example', projectName: 'Research' },
+      inventory,
+      excludedFiles: [],
+      omissions: []
+    })
+  )
+  const files = await Promise.all(
+    ['md', 'html'].map(async (extension) => {
+      const name = `introduction.${extension}`
+      const body = `content ${extension}`
+      await writeFile(join(attachment, name), body)
+      return {
+        id: `att_${extension}`,
+        name,
+        originalName: name,
+        categoryId: null,
+        size: Buffer.byteLength(body),
+        sha256: sha256(body),
+        mimeType: 'text/plain',
+        addedAt: new Date(0).toISOString()
+      }
+    })
+  )
+  const index = { schemaVersion: 1, ...identity, revision: 1, categories: [], files }
+  const indexPath = join(attachment, 'attachment.json')
+  await writeFile(indexPath, JSON.stringify(index))
+  const archive = join(root, 'legacy.science')
+  await expect(writePackageArchive(root, archive)).rejects.toThrow(/introduction/i)
+  await c({ file: archive, gzip: true, cwd: root }, [
+    'manifest.json',
+    ...inventory.map(({ path }) => path),
+    'attachment/attachment.json',
+    ...files.map(({ name }) => 'attachment/' + name)
+  ])
+  const extracted = join(root, 'extracted')
+  await readPackageArchive(archive, extracted)
+  await expect(readArchivePackageAttachments(extracted)).resolves.toMatchObject({
+    files: [files[0]]
+  })
+  await writeFile(indexPath, JSON.stringify({ ...index, introductionFormat: 'html' }))
+  await expect(validatePackageDirectory(root)).resolves.toBeDefined()
+  await expect(readArchivePackageAttachments(root)).resolves.toMatchObject({
+    introductionFormat: 'html',
+    files: [files[1]]
+  })
+  await writeFile(join(attachment, files[0].name), 'content XX')
+  await expect(validatePackageDirectory(root)).rejects.toThrow(/checksum or size mismatch/)
+  await rm(join(attachment, files[0].name))
+  await rm(join(attachment, files[1].name))
+  await writeFile(join(attachment, files[0].name), 'content md')
+  await writeFile(
+    indexPath,
+    JSON.stringify({ ...index, introductionFormat: 'html', files: [files[0]] })
+  )
+  await expect(validatePackageDirectory(root)).resolves.toBeDefined()
+  await expect(readArchivePackageAttachments(root)).resolves.toMatchObject({
+    introductionFormat: 'html',
+    files: []
+  })
+  await writeFile(indexPath, JSON.stringify({ ...index, introductionFormat: 'html' }))
+  await expect(validatePackageDirectory(root)).rejects.toThrow(/incomplete/)
+})
 
 it('bounds selected log records, their views and expanded generations when reading one activity', async () => {
   const root = await mkdtemp(join(tmpdir(), 'evidence-budget-'))

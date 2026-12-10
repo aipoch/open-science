@@ -1,5 +1,5 @@
 import { execFile } from 'node:child_process'
-import { createHash } from 'node:crypto'
+import { createHash, randomUUID } from 'node:crypto'
 import {
   copyFile,
   cp,
@@ -17,10 +17,16 @@ import { Client } from '@modelcontextprotocol/sdk/client/index.js'
 import { StdioClientTransport } from '@modelcontextprotocol/sdk/client/stdio.js'
 import { flushLogs, getLogFilePath, initLogger } from '@aipoch/diagnostics/node'
 import { create as createTar, extract as extractTar } from 'tar'
+import { PDFDocument } from 'pdf-lib'
 import { expect, it, vi } from 'vitest'
 import { configureTestRuntimeMetadata } from '../../../test/runtime-metadata'
 import type { ResolveArtifactVersionDescriptorsRequest } from '../../shared/artifacts'
 import { createLinearConversationGraph } from '../../shared/conversation-graph'
+import {
+  getPackageIntroduction,
+  packageNoteFileDestination,
+  resolvePackageNoteLink
+} from '../../shared/package-attachment'
 import type { PackageOperationRequest } from '../../shared/session-package'
 import type { LoadSessionRequest, PersistedChatSession } from '../../shared/session-persistence'
 import { createApplicationCommandRouter } from '../application-command-router'
@@ -37,10 +43,16 @@ import { NotebookExecutionIntentOwner } from '../notebook/execution-intent'
 import { SessionRepository } from '../session-persistence/repository'
 import { initDataRoot } from '../storage-root'
 import { FileTaskRunJournal } from '../tasks/task-run-journal'
+import {
+  beginPackageAttachmentTransfers,
+  discardPackageAttachmentTransfers,
+  recordPackageAttachmentTransfer
+} from '../uploads/package-attachment-pending'
 import { startWebHttpServer } from '../web-service/http-server'
 import { HeadlessTaskApi } from '../web-service/task-api'
 import { SessionPackageDesktop } from './desktop'
 import { SessionPackageService } from './service'
+import { readArchivePackageAttachments, readPackageArchive } from './archive'
 
 const cli = resolve('packages/open-science/cli.mjs')
 const exec = promisify(execFile)
@@ -1115,6 +1127,145 @@ it('transfers attachment bytes and categories through the Core MCP stdio tools',
         const { path } = await service.packageAttachments.locate(identity, index!.files[0].id)
         expect(await readFile(path, 'utf8')).toBe('Study notes')
       }
+    },
+    { mcpGroup: 'core' }
+  )
+}, 30_000)
+
+it('preserves HTML introductions and attached resources through real CLI and Core MCP stdio', async () => {
+  await withPackageService(
+    async ({ root, sdk, callCli, service }) => {
+      const operationId = randomUUID()
+      const pngName = '研究 图.png'
+      const pdfName = 'research report.pdf'
+      const html = `<!doctype html><html lang="en"><body><h1>Study notes</h1><img alt="Study figure" src="${packageNoteFileDestination(pngName)}"><p><a href="${packageNoteFileDestination(pdfName)}">Read the report</a></p></body></html>`
+      const png = Buffer.from(
+        'iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAIAAACQd1PeAAAACXBIWXMAAAPoAAAD6AG1e1JrAAAADElEQVQImWP4//8/AAX+Av5Y8msOAAAAAElFTkSuQmCC',
+        'base64'
+      )
+      const report = await PDFDocument.create()
+      report.addPage().drawText('Study report')
+      const pdf = await report.save()
+      beginPackageAttachmentTransfers(operationId)
+      try {
+        const files = await Promise.all(
+          [
+            { name: pngName, bytes: png, mimeType: 'image/png' },
+            { name: pdfName, bytes: pdf, mimeType: 'application/pdf' }
+          ].map(async ({ name, bytes, mimeType }) => {
+            const pendingId = randomUUID()
+            const path = join(root, pendingId)
+            await writeFile(path, bytes)
+            const size = bytes.byteLength
+            await recordPackageAttachmentTransfer(`pkg-${operationId}-${randomUUID()}`, {
+              id: pendingId,
+              sessionId: '.pending',
+              path,
+              name,
+              originalName: name,
+              size,
+              mimeType
+            })
+            return { pendingId, originalName: name, size, categoryId: null }
+          })
+        )
+        await service.packageAttachments.commit(source, operationId, {
+          baseRevision: 0,
+          categories: [],
+          files,
+          introductionFormat: 'html',
+          introduction: html
+        })
+      } finally {
+        await discardPackageAttachmentTransfers(operationId)
+      }
+      const destinationPath = join(root, 'html.science')
+      const cli = JSON.parse(
+        (await callCli('export_session', { ...source, destinationPath })).stdout
+      )
+      expect(cli.result).toMatchObject({ completionStatus: 'completed' })
+      await expect(service.inspect(destinationPath)).resolves.toMatchObject({
+        packageAttachments: { hasReadme: true, count: 3 }
+      })
+      const extracted = join(root, 'html-source')
+      await readPackageArchive(destinationPath, extracted)
+      const index = await readArchivePackageAttachments(extracted)
+      const note = getPackageIntroduction(index)!
+      expect(note).toMatchObject({ name: 'introduction.html', mimeType: 'text/html' })
+      const originalFiles = [
+        'manifest.json',
+        'session.json',
+        'records.json',
+        'README.md',
+        'attachment/attachment.json',
+        ...index.files.map(({ name }) => 'attachment/' + name)
+      ]
+      const legacyName = 'introduction.md'
+      const legacyBytes = 'Unselected legacy Markdown'
+      await writeFile(join(extracted, 'attachment', legacyName), legacyBytes)
+      await writeFile(
+        join(extracted, 'attachment', 'attachment.json'),
+        JSON.stringify({
+          ...index,
+          files: [
+            ...index.files,
+            {
+              ...note,
+              id: 'att_legacy',
+              name: legacyName,
+              originalName: legacyName,
+              size: Buffer.byteLength(legacyBytes),
+              sha256: createHash('sha256').update(legacyBytes).digest('hex'),
+              mimeType: 'text/markdown'
+            }
+          ]
+        })
+      )
+      // Preserve the archive's actual file inventory while constructing a historical double-file input.
+      const manifest = JSON.parse(await readFile(join(extracted, 'manifest.json'), 'utf8')) as {
+        inventory: { path: string }[]
+      }
+      const legacy = join(root, 'html-with-legacy-md.science')
+      await createTar({ file: legacy, gzip: true, cwd: extracted }, [
+        ...new Set([...originalFiles, ...manifest.inventory.map(({ path }) => path)]),
+        'attachment/' + legacyName
+      ])
+      const original = await readFile(legacy)
+      const call = async (name: string, args: Record<string, unknown>): Promise<typeof source> => {
+        const response = await sdk.callTool({ name, arguments: args })
+        expect(response.isError, `${name}: ${JSON.stringify(content(response))}`).not.toBe(true)
+        return (content(response).result as { session: typeof source }).session
+      }
+      const imported = await call('import_session', {
+        sourcePath: legacy,
+        targetProjectId: source.projectId
+      })
+      const importedIdentity = { projectId: imported.projectId, sessionId: imported.sessionId }
+      const forwarded = join(root, 'html-forwarded.science')
+      await call('export_session', { ...importedIdentity, destinationPath: forwarded })
+      const forked = await call('fork_session', importedIdentity)
+      for (const { projectId, sessionId } of [imported, forked]) {
+        const selection = await service.packageAttachments.selection({ projectId, sessionId }, true)
+        expect(selection).toMatchObject({
+          index: { introductionFormat: 'html', files: index.files },
+          introduction: html
+        })
+        expect(
+          resolvePackageNoteLink(selection.index!, packageNoteFileDestination(pngName))
+        ).toMatchObject({
+          file: { name: pngName, size: png.length }
+        })
+      }
+      const newExtracted = join(root, 'forwarded-extracted')
+      await readPackageArchive(forwarded, newExtracted)
+      expect((await readArchivePackageAttachments(newExtracted)).files).toEqual(index.files)
+      expect((await readdir(join(newExtracted, 'attachment'))).sort()).toEqual(
+        ['attachment.json', 'introduction.html', pdfName, pngName].sort()
+      )
+      expect(await readFile(join(newExtracted, 'attachment', 'introduction.html'), 'utf8')).toBe(
+        html
+      )
+      expect(await readFile(legacy)).toEqual(original)
     },
     { mcpGroup: 'core' }
   )

@@ -24,7 +24,9 @@
     "src/renderer/src/components/session-package-import-menu-model.test.ts",
     "src/renderer/src/components/session-package-import-menu-model.ts",
     "src/renderer/src/components/PackageWebOmissions.tsx",
-    "src/renderer/src/lib/package-attachment-description.ts"
+    "src/renderer/src/lib/package-attachment-description.ts",
+    "src/renderer/src/components/PackageIntroductionHtml.tsx",
+    "src/renderer/src/components/PackageIntroductionImage.tsx"
   ],
   "interfacePaths": [
     "src/renderer/src/components/PackageAttachmentResizeHandle.tsx",

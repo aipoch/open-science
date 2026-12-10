@@ -1,15 +1,31 @@
 import { afterAll, afterEach, expect, it, vi } from 'vitest'
 import { dialog } from 'electron'
+import { randomUUID } from 'node:crypto'
 import { spawn } from 'node:child_process'
 import { once } from 'node:events'
 import { basename, dirname, extname, join } from 'node:path'
 import { tmpdir } from 'node:os'
 import { mkdtemp, readFile, rename, rm, stat, utimes, writeFile } from 'node:fs/promises'
 import { englishNativeTranslator } from '../locale/main-process-messages'
-import type { SessionPackagePreview, SessionPackageRequest } from '../../shared/session-package'
+import { teamCaseDetailSchema } from '../../shared/team-cases'
+import type {
+  PackageSelectionSummary,
+  SessionPackagePreview,
+  SessionPackageRequest
+} from '../../shared/session-package'
+import {
+  PACKAGE_NOTE_PAGE_BYTES,
+  packageAttachmentDraftFromIndex
+} from '../../shared/package-attachment'
 import { SessionPackageDesktop } from './desktop'
+import { PackageAttachmentStore } from './package-attachment-store'
+import {
+  snapshotPackageAttachments,
+  type PreparedAttachmentSnapshot
+} from './package-attachment-snapshot'
 import { PackageSensitiveContentError, buildSensitiveContentEvidence } from './sensitive-content'
 import type { SessionPackageService } from './service'
+import { recordPackageAttachmentTransfer } from '../uploads/package-attachment-pending'
 
 const testTemporaryRoot = await vi.hoisted(async () => {
   const { mkdtemp } = await import('node:fs/promises')
@@ -36,12 +52,13 @@ await (
 
 type ExportToOptions = {
   archiveDestination?: () => string
+  attachmentSnapshot?: () => PreparedAttachmentSnapshot | undefined
   onSensitiveContent?: (finding: PackageSensitiveContentError) => void
   signal: AbortSignal
   selectFiles?: (
     files: unknown[],
     signal: AbortSignal,
-    summary: { retainedFiles: never[]; metadataBytes: number },
+    summary: PackageSelectionSummary,
     title: string
   ) => Promise<unknown>
 }
@@ -119,6 +136,251 @@ afterEach(async () => {
       .map((directory) => rm(directory, { force: true, recursive: true }))
   )
 })
+
+it('pages HTML, keeps a staged replacement after dialog cancellation, and rebases it after a concurrent save', async () => {
+  const root = await createTemporaryDirectory()
+  const store = new PackageAttachmentStore(root)
+  const html = '<p>' + 'a'.repeat(PACKAGE_NOTE_PAGE_BYTES - 4) + '猫' + '</p>'
+  await store.commit(request, 'setup', {
+    baseRevision: 0,
+    categories: [],
+    files: [],
+    introductionFormat: 'html',
+    introduction: html
+  })
+  const previous = await store.read(request)
+  const exportTo: ExportTo = async (_request, archive, options) => {
+    await options.selectFiles!(
+      [],
+      options.signal,
+      {
+        retainedFiles: [],
+        metadataBytes: 0,
+        packageAttachments: await store.selection(request, false)
+      },
+      'HTML export'
+    )
+    return writeArchive(archive)
+  }
+  const desktop = new SessionPackageDesktop({
+    service: {
+      exportTo,
+      packageAttachments: store,
+      options: {}
+    } as unknown as SessionPackageService,
+    translate: englishNativeTranslator,
+    withDataRootWrite: (work) => work(),
+    afterImport: async () => undefined
+  })
+  vi.mocked(dialog.showSaveDialog)
+    .mockResolvedValueOnce({ canceled: true, filePath: '' })
+    .mockResolvedValueOnce({ canceled: false, filePath: join(root, 'target.science') })
+  const exporting = desktop.export(request)
+  try {
+    await vi.waitFor(() => expect(desktop.operations.snapshot?.state).toBe('awaiting-selection'))
+    const operationId = desktop.operations.snapshot!.id
+    const first = await desktop.respond({
+      action: 'read-attachment-note-page',
+      operationId,
+      offset: 0,
+      introductionFormat: 'html'
+    })
+    expect(first?.packageNotePage).toMatchObject({
+      text: html.slice(0, -4),
+      end: PACKAGE_NOTE_PAGE_BYTES + 2
+    })
+    await expect(
+      desktop.respond({
+        action: 'read-attachment-note-page',
+        operationId,
+        offset: first?.packageNotePage?.end ?? 0,
+        introductionFormat: 'html'
+      })
+    ).resolves.toMatchObject({ packageNotePage: { text: '</p>' } })
+    const pendingId = randomUUID()
+    const pendingPath = join(root, 'replacement.md')
+    const replacement = 'Replacement'
+    await writeFile(pendingPath, replacement)
+    await recordPackageAttachmentTransfer(`pkg-${operationId}-${randomUUID()}`, {
+      id: pendingId,
+      sessionId: '.pending',
+      path: pendingPath,
+      name: 'introduction.md',
+      originalName: 'introduction.md',
+      size: replacement.length
+    })
+    const draft = packageAttachmentDraftFromIndex(previous)
+    draft.files.push({
+      pendingId,
+      originalName: 'introduction.md',
+      size: replacement.length,
+      categoryId: null
+    })
+    await desktop.respond({
+      action: 'update-attachment-draft',
+      operationId,
+      draft: { ...draft, introductionFormat: 'md' }
+    })
+    await desktop.respond({ action: 'select', operationId, excludedStorageKeys: [] })
+    await vi.waitFor(() => {
+      expect(dialog.showSaveDialog).toHaveBeenCalledOnce()
+      expect(desktop.operations.snapshot).toMatchObject({
+        state: 'awaiting-selection',
+        packageAttachmentDraft: {
+          introductionFormat: 'md',
+          files: expect.arrayContaining([expect.objectContaining({ pendingId })])
+        }
+      })
+    })
+    expect(await store.read(request)).toEqual(previous)
+    expect(await readFile(pendingPath, 'utf8')).toBe(replacement)
+    await store.commit(request, 'concurrent', {
+      ...packageAttachmentDraftFromIndex(previous),
+      introductionFormat: 'md',
+      introduction: 'Concurrent'
+    })
+    const fresh = (await store.read(request))!
+    await desktop.respond({ action: 'select', operationId, excludedStorageKeys: [] })
+    await vi.waitFor(() =>
+      expect(desktop.operations.snapshot).toMatchObject({
+        state: 'awaiting-selection',
+        error: expect.stringMatching(/attachments changed/),
+        packageAttachmentDraft: {
+          baseRevision: fresh.revision,
+          files: [expect.objectContaining({ id: fresh.files[0].id, pendingId })]
+        }
+      })
+    )
+    await desktop.respond({ action: 'cancel', operationId })
+    await expect(exporting).resolves.toEqual({ saved: false })
+    expect(await store.read(request)).toEqual(fresh)
+    await expect(readFile(pendingPath)).rejects.toMatchObject({ code: 'ENOENT' })
+  } finally {
+    await desktop.close()
+    await exporting
+  }
+})
+
+it.each(['disk', 'team', 'post-upload publication'] as const)(
+  'preserves the saved introduction after a failure at %s',
+  async (failure) => {
+    const root = await createTemporaryDirectory()
+    const store = new PackageAttachmentStore(root)
+    await store.commit(request, 'setup', {
+      baseRevision: 0,
+      categories: [],
+      files: [],
+      markdown: 'Saved Markdown'
+    })
+    const previous = await store.read(request)
+    const teamDelivery = failure !== 'disk'
+    const retryPublication = failure === 'post-upload publication'
+    const uploadTeamCase = vi.fn(async () => {
+      if (!retryPublication) throw new Error('Test upload failure')
+      return teamCaseDetailSchema.parse({
+        id: 'case-1',
+        name: 'Research',
+        code: 'C1',
+        size_bytes: 1,
+        sha256: 'a'.repeat(64),
+        created_at: new Date(0).toISOString(),
+        owner: { id: 'owner' },
+        summary: {
+          schema_version: 1,
+          file_count: 1,
+          total_bytes: 1,
+          excluded_files: 0,
+          omission_count: 0
+        }
+      })
+    })
+    const exportTo: ExportTo = async (_request, archive, options) => {
+      await options.selectFiles!(
+        [],
+        options.signal,
+        {
+          retainedFiles: [],
+          metadataBytes: 0,
+          packageAttachments: await store.selection(request, false)
+        },
+        'HTML export'
+      )
+      expect(await store.read(request)).toEqual(previous)
+      const prepared = options.attachmentSnapshot!()
+      const snapshot = join(root, 'snapshot')
+      await snapshotPackageAttachments(root, request, snapshot, [], request, prepared)
+      expect(await readFile(join(snapshot, 'attachment/introduction.html'), 'utf8')).toBe(
+        '<p>Draft</p>'
+      )
+      if (!teamDelivery) throw Object.assign(new Error('disk full'), { code: 'ENOSPC' })
+      return writeArchive(archive)
+    }
+    let attempts = 0
+    const desktop = new SessionPackageDesktop({
+      service: {
+        exportTo,
+        packageAttachments: store,
+        options: {}
+      } as unknown as SessionPackageService,
+      translate: englishNativeTranslator,
+      withDataRootWrite: async (work) => {
+        if (++attempts === 2 && retryPublication) throw new Error('Test local publication failure')
+        return work()
+      },
+      afterImport: async () => undefined,
+      uploadTeamCase
+    })
+    vi.mocked(dialog.showSaveDialog).mockResolvedValue({
+      canceled: false,
+      filePath: join(root, 'target.science')
+    })
+    const exporting = desktop.export(request)
+    try {
+      await vi.waitFor(() => expect(desktop.operations.snapshot?.state).toBe('awaiting-selection'))
+      const operationId = desktop.operations.snapshot!.id
+      await desktop.respond({
+        action: 'update-attachment-draft',
+        operationId,
+        draft: {
+          ...packageAttachmentDraftFromIndex(previous),
+          introductionFormat: 'html',
+          introduction: '<p>Draft</p>'
+        }
+      })
+      await desktop.respond({
+        action: 'select',
+        operationId,
+        excludedStorageKeys: [],
+        ...(teamDelivery
+          ? { destination: 'org-case', orgCase: { name: 'Research', description: '' } }
+          : {})
+      })
+      if (retryPublication) {
+        await expect(exporting).resolves.toMatchObject({
+          saved: true,
+          uploadedCase: { id: 'case-1' }
+        })
+        expect(desktop.operations.snapshot?.cleanupPending).toBe(true)
+      } else await expect(exporting).rejects.toThrow()
+      expect(uploadTeamCase).toHaveBeenCalledTimes(teamDelivery ? 1 : 0)
+      expect(await store.read(request)).toEqual(previous)
+      expect((await store.selection(request, false)).introduction).toBe('Saved Markdown')
+      if (retryPublication) {
+        await expect(
+          desktop.respond({ action: 'retry-cleanup', operationId })
+        ).resolves.toMatchObject({
+          state: 'succeeded',
+          cleanupPending: false
+        })
+        expect((await store.selection(request, false)).introduction).toBe('<p>Draft</p>')
+        expect(uploadTeamCase).toHaveBeenCalledOnce()
+      }
+    } finally {
+      await desktop.close()
+      await exporting.catch(() => undefined)
+    }
+  }
+)
 
 it('stages the .science download for stageDownload callers without a native dialog', async () => {
   const exportTo = vi.fn(

@@ -317,7 +317,8 @@
     "src/renderer/src/pages/workspace/previews/renderers/pdf-formula-prefix.test.ts",
     "src/renderer/src/pages/workspace/previews/renderers/pdf-formula-prefix.ts",
     "src/renderer/src/pages/workspace/previews/renderers/pdf-printed-url-hit.test.ts",
-    "src/renderer/src/pages/workspace/previews/renderers/pdf-printed-url-hit.ts"
+    "src/renderer/src/pages/workspace/previews/renderers/pdf-printed-url-hit.ts",
+    "src/renderer/src/pages/workspace/previews/renderers/PackageIntroductionHtmlPreview.tsx"
   ],
   "interfacePaths": [
     "src/renderer/src/pages/workspace/previews/PreviewFallback.tsx",

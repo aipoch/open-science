@@ -1,7 +1,7 @@
 import { SessionExportBlockedError, type SessionExportBlocker } from '../archive/availability-error'
 import { validateResearchFilms } from './research-films'
 import { validatePackageLiteratureSession } from './literature'
-import { PACKAGE_NOTE_FILENAME } from '../../shared/package-attachment'
+import { getPackageIntroduction } from '../../shared/package-attachment'
 import { join } from 'node:path'
 import { decodeSessionFile, type PersistedChatSession } from '../../shared/session-persistence'
 import { hasCurrentRunningDelegatedAttempt } from '../../shared/delegated-work-projection'
@@ -115,11 +115,12 @@ export const inspectSessionPackage = async (
   onProgress?.({ phase: 'validating', importStage: 'validate-preview', stageProgress: 1 })
   const result = preview(manifest, session, records.webEvidence?.omissions)
   if (manifest.requiredFeatures?.includes('attachment')) {
-    const { files, resourceReferences } = await readArchivePackageAttachments(directory)
+    const index = await readArchivePackageAttachments(directory)
+    const { files, resourceReferences } = index
     result.packageAttachments = {
       count: files.length + (resourceReferences?.length ?? 0),
       size: files.reduce((total, file) => total + file.size, 0),
-      hasReadme: files.some((file) => file.name === PACKAGE_NOTE_FILENAME)
+      hasReadme: Boolean(getPackageIntroduction(index))
     }
   }
   return result

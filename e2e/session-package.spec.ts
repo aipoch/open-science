@@ -1197,6 +1197,114 @@ test('resizes the centered export dialog and retains the size while editing atta
   )
 })
 
+test('switches introduction formats and saves only the selected HTML draft', async ({
+  app
+}, testInfo) => {
+  const first = await app.completeOnboarding()
+  const projectId = await first.evaluate(
+    async () => (await window.api.projects.create({ name: 'Introduction formats' })).id
+  )
+  const identity = { projectId, sessionId: 'introduction-formats' }
+  const page = await app.restartWithSessionFixture({
+    id: identity.sessionId,
+    projectId,
+    title: 'Introduction formats',
+    cwd: '',
+    status: 'idle',
+    messages: [],
+    createdAt: 1,
+    updatedAt: 1
+  })
+  const archive = await app.configureSessionPackageDialogs()
+  await app.isolatedDataRoot()
+  await page.setViewportSize({ width: 1200, height: 800 })
+  const start = async (): Promise<void> => {
+    await page.evaluate((id) => void window.api.sessions.exportPackage(id), identity)
+    await dialog.getByRole('button', { name: 'Attachments', exact: true }).click()
+  }
+  const dialog = page.getByRole('dialog', { name: 'Export Session package', exact: true })
+  await start()
+  const markdown = dialog.getByRole('radio', { name: 'Markdown', exact: true })
+  const html = dialog.getByRole('radio', { name: 'HTML', exact: true })
+  const mdEditor = dialog.getByRole('textbox', { name: 'introduction.md', exact: true })
+  const htmlEditor = dialog.getByRole('textbox', { name: 'introduction.html', exact: true })
+  await expect(markdown).toBeChecked()
+  await markdown.focus()
+  await page.keyboard.press('ArrowRight')
+  await expect(html).toBeFocused()
+  await expect(page.getByRole('tooltip')).toContainText('introduction.html')
+  await mdEditor.fill('# Methods draft')
+  await html.click()
+  await expect(htmlEditor).toHaveValue('')
+  await expect(dialog.getByText(/without an introduction/)).toBeVisible()
+
+  const uploadFiles = page.waitForEvent('filechooser')
+  await dialog.getByRole('button', { name: 'Upload files', exact: true }).click()
+  await (
+    await uploadFiles
+  ).setFiles({
+    name: 'figure & chart.png',
+    mimeType: 'image/png',
+    buffer: Buffer.from(
+      'iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAIAAACQd1PeAAAADElEQVR4nGM4VZQEAAOoAZ81a14WAAAAAElFTkSuQmCC',
+      'base64'
+    )
+  })
+  await expect(dialog.getByText('figure & chart.png', { exact: true })).toBeVisible()
+
+  const chooseHtml = page.waitForEvent('filechooser')
+  await dialog
+    .getByRole('button', {
+      name: 'Choose a local .html file to replace the contents of introduction.html'
+    })
+    .click()
+  const picker = await chooseHtml
+  expect(await picker.element().getAttribute('accept')).toBe('.html')
+  const htmlDraft = '<h1>Methods for readers</h1>'
+  await picker.setFiles({
+    name: 'methods.html',
+    mimeType: 'text/html',
+    buffer: Buffer.from(htmlDraft)
+  })
+  await expect(htmlEditor).toHaveValue(htmlDraft)
+  await htmlEditor.focus()
+  await htmlEditor.evaluate((field: HTMLTextAreaElement) =>
+    field.setSelectionRange(field.value.length, field.value.length)
+  )
+  await htmlEditor.pressSequentially(' @fig')
+  const image = dialog.getByRole('option', { name: /Insert attachment image/ })
+  await expect(image).toBeVisible()
+  await image.click()
+  const withImage = `${htmlDraft} <img src="./figure%20%26%20chart.png" alt="figure &amp; chart.png">`
+  await expect(htmlEditor).toHaveValue(withImage)
+  await dialog.getByRole('radio', { name: 'Preview', exact: true }).click()
+  await expect(dialog.getByRole('heading', { name: 'Methods for readers' })).toBeVisible()
+  const inlineImage = dialog.getByRole('img', { name: 'figure & chart.png', exact: true })
+  await expect(inlineImage).toBeVisible()
+  await expect(inlineImage).toHaveJSProperty('naturalWidth', 1)
+  await dialog.getByRole('radio', { name: 'Source', exact: true }).click()
+  await markdown.click()
+  await expect(mdEditor).toHaveValue('# Methods draft')
+  await html.click()
+  await expect(htmlEditor).toHaveValue(withImage)
+
+  await dialog.getByRole('button', { name: 'Choose save location…', exact: true }).click()
+  await expect(dialog.getByText('Session package exported', { exact: true })).toBeVisible()
+  const unpacked = testInfo.outputPath('html-introduction-export')
+  await readPackageArchive(archive, unpacked)
+  const root = join(unpacked, 'attachment')
+  const index = JSON.parse(
+    await readFile(join(root, 'attachment.json'), 'utf8')
+  ) as PackageAttachmentIndex
+  expect(index.introductionFormat).toBe('html')
+  expect(await readdir(root)).not.toContain('introduction.md')
+  expect(await readFile(join(root, 'introduction.html'), 'utf8')).toBe(withImage)
+  await dialog.getByRole('button', { name: 'Close', exact: true }).click()
+  await start()
+  await expect(html).toBeChecked()
+  await expect(htmlEditor).toHaveValue(withImage)
+})
+
 test('commits supplemental files and Markdown only after confirming the package selection', async ({
   app
 }, testInfo) => {
