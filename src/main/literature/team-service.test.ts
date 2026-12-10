@@ -928,4 +928,139 @@ describe('Team literature service', () => {
     ).resolves.toMatchObject({ ok: true, data: { instant: true } })
     expect(fetch).toHaveBeenCalledTimes(1)
   })
+
+  it('prunes unreferenced cached blobs after attachment and permanent-item deletion while keeping shared blobs', async () => {
+    const sharedBytes = '%PDF-1.4 shared-pdf'
+    const uniqueBytes = '%PDF-1.4 unique-pdf'
+    const itemOnlyBytes = '%PDF-1.4 item-only-pdf'
+    const sharedAttachment = { ...attachmentFor(sharedBytes), id: 'att-shared' }
+    const uniqueAttachment = { ...attachmentFor(uniqueBytes), id: 'att-unique' }
+    const itemOnlyAttachment = { ...attachmentFor(itemOnlyBytes), id: 'att-item-only' }
+    const baseFirst = detail()
+    const firstItem = {
+      ...baseFirst,
+      item: { ...baseFirst.item, id: 'item-1' },
+      attachments: [sharedAttachment, uniqueAttachment]
+    }
+    const baseSecond = detail()
+    const secondItem = {
+      ...baseSecond,
+      item: { ...baseSecond.item, id: 'item-2' },
+      attachments: [sharedAttachment, itemOnlyAttachment]
+    }
+    const items = new Map([
+      [firstItem.item.id, firstItem],
+      [secondItem.item.id, secondItem]
+    ])
+    const downloadPayloads = new Map([
+      ['att-shared', sharedBytes],
+      ['att-unique', uniqueBytes],
+      ['att-item-only', itemOnlyBytes]
+    ])
+    const fetch: typeof globalThis.fetch = async (url, init) => {
+      const parsed = new URL(String(url))
+      if (parsed.pathname.endsWith('/summary')) {
+        return json({
+          quota_bytes: 1024,
+          used_bytes: 0,
+          max_attachment_bytes: 1024,
+          active_item_count: items.size,
+          trash_item_count: 0,
+          collections: [],
+          journal_datasets: [],
+          citation_styles: []
+        })
+      }
+      if (parsed.pathname.endsWith('/items') && (!init?.method || init.method === 'GET')) {
+        const status = parsed.searchParams.get('status') ?? 'active'
+        const list = status === 'active' ? [...items.values()] : []
+        return json({ items: list, total: list.length, page: 1, page_size: 100 })
+      }
+      if (parsed.pathname.endsWith('/downloads')) {
+        const id = parsed.searchParams.get('id') ?? ''
+        const bytes = downloadPayloads.get(id)!
+        return json({
+          ...asset(bytes),
+          url: `https://storage.invalid/${id}`,
+          expires_at: timestamp,
+          filename: `${id}.pdf`
+        })
+      }
+      const itemMatch = parsed.pathname.match(/\/items\/([^/]+)$/)
+      if (itemMatch && (!init?.method || init.method === 'GET')) {
+        const found = items.get(itemMatch[1])
+        return found ? json(found) : json({ error: { code: 'ITEM_NOT_FOUND' } }, 404)
+      }
+      if (itemMatch && init?.method === 'DELETE') {
+        items.delete(itemMatch[1])
+        return json({})
+      }
+      const delAssetMatch = parsed.pathname.match(/\/assets\/attachment\/([^/]+)$/)
+      if (delAssetMatch && init?.method === 'DELETE') {
+        for (const entry of items.values()) {
+          entry.attachments = entry.attachments.filter(({ id }) => id !== delAssetMatch[1])
+        }
+        return json({})
+      }
+      throw new Error(`Unexpected request: ${init?.method ?? 'GET'} ${parsed.pathname}`)
+    }
+    const download: typeof globalThis.fetch = async (url) => {
+      const id = new URL(String(url)).pathname.slice(1)
+      return new Response(downloadPayloads.get(id)!, { status: 200 })
+    }
+    const { root, service } = await fixture(fetch, download)
+    const blobDir = join(
+      root,
+      'team-literature',
+      buildTeamLiteratureScopeKey(serverUrl, org),
+      'blobs'
+    )
+
+    // Cache all three blobs locally.
+    await expect(
+      service.execute({
+        action: 'ensureAttachmentCached',
+        itemId: 'item-1',
+        attachmentId: 'att-shared'
+      })
+    ).resolves.toMatchObject({ ok: true })
+    await expect(
+      service.execute({
+        action: 'ensureAttachmentCached',
+        itemId: 'item-1',
+        attachmentId: 'att-unique'
+      })
+    ).resolves.toMatchObject({ ok: true })
+    await expect(
+      service.execute({
+        action: 'ensureAttachmentCached',
+        itemId: 'item-2',
+        attachmentId: 'att-item-only'
+      })
+    ).resolves.toMatchObject({ ok: true })
+    expect((await readdir(blobDir)).sort()).toEqual(
+      [sharedAttachment.sha256, uniqueAttachment.sha256, itemOnlyAttachment.sha256].sort()
+    )
+
+    // Deleting the unique attachment removes only its blob; shared and item-2 blobs remain.
+    await expect(
+      service.execute({ action: 'deleteAttachment', attachmentId: 'att-unique' })
+    ).resolves.toMatchObject({ ok: true })
+    expect((await readdir(blobDir)).sort()).toEqual(
+      [sharedAttachment.sha256, itemOnlyAttachment.sha256].sort()
+    )
+
+    // Permanently deleting item-2 removes itemOnlyAttachment's blob while keeping sharedAttachment's
+    // blob because item-1 still references it.
+    await expect(
+      service.execute({ action: 'delete', itemId: 'item-2', permanent: true })
+    ).resolves.toMatchObject({ ok: true })
+    expect(await readdir(blobDir)).toEqual([sharedAttachment.sha256])
+
+    // Permanently deleting item-1 removes the last reference and clears the shared blob too.
+    await expect(
+      service.execute({ action: 'delete', itemId: 'item-1', permanent: true })
+    ).resolves.toMatchObject({ ok: true })
+    expect(await readdir(blobDir)).toEqual([])
+  })
 })

@@ -317,6 +317,7 @@ export const journalAttributeSchema = z
     kind: z.enum(JOURNAL_FIELD_KINDS),
     value: text,
     source: z.string(),
+    displaySource: z.string().optional(),
     year: z.number(),
     colors: z.record(z.string(), tagColorKeySchema)
   })

@@ -1126,7 +1126,7 @@ export type LiteratureSearchPage = {
 export type CitationStyle = {
   id: string
   title: string
-  source: 'built-in' | 'custom'
+  source: 'built-in' | 'team' | 'custom'
   summary?: string
   rights?: string
 }

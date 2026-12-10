@@ -1501,6 +1501,9 @@ export class JournalAttributes {
                 value: values[field.id],
                 colors: field.colors,
                 source: dataset.source,
+                ...(dataset.displaySource !== undefined
+                  ? { displaySource: dataset.displaySource }
+                  : {}),
                 year: dataset.year
               }))
           })

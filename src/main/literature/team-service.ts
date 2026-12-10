@@ -296,6 +296,7 @@ export class TeamLiteratureService {
             await db.teamLiteratureLocalLink.deleteMany({
               where: { teamScopeKey: run.teamScopeKey, remoteItemId: request.itemId }
             })
+            await this.pruneUnreferencedBlobs(run)
           }
           return result
         })
@@ -304,9 +305,14 @@ export class TeamLiteratureService {
       case 'uploadAttachment':
         return this.locked(run, 'items', () => this.uploadFile(request, run))
       case 'deleteAttachment':
-        return this.locked(run, 'items', () =>
-          this.api({ action: 'deleteAsset', kind: 'attachment', id: request.attachmentId }, run)
-        )
+        return this.locked(run, 'items', async () => {
+          const result = await this.api(
+            { action: 'deleteAsset', kind: 'attachment', id: request.attachmentId },
+            run
+          )
+          await this.pruneUnreferencedBlobs(run)
+          return result
+        })
       case 'ensureAttachmentCached': {
         const remote = await this.api({ action: 'get', itemId: request.itemId }, run)
         const attachment = remote.attachments.find(({ id }) => id === request.attachmentId)
@@ -341,12 +347,14 @@ export class TeamLiteratureService {
             },
             run
           )
-          if (journal)
+          if (journal) {
             await this.deps.journalAttributes.removeTeamDatasets(
               run.teamScopeKey,
               [request.remoteDatasetId],
               run.signal
             )
+            await this.pruneUnreferencedBlobs(run)
+          }
           return result
         })
     }
@@ -651,6 +659,60 @@ export class TeamLiteratureService {
     })
   }
 
+  // 删除附件、永久删除条目或移除期刊包后，对照远端全部仍被引用的资源清理孤立的本地 blob 缓存。
+  private async pruneUnreferencedBlobs(run: Run): Promise<void> {
+    const directory = join(run.root, 'blobs')
+    const entries = await readdir(directory, { withFileTypes: true }).catch(
+      (error: NodeJS.ErrnoException) => {
+        if (error.code === 'ENOENT') return []
+        throw error
+      }
+    )
+    const cachedHashes = entries
+      .filter((entry) => entry.isFile() && /^[a-f0-9]{64}$/u.test(entry.name))
+      .map((entry) => entry.name)
+    if (cachedHashes.length === 0) return
+
+    const referenced = new Set<string>()
+    const maxPagesPerStatus = 50
+    try {
+      const summary = await this.api({ action: 'summary' }, run)
+      for (const dataset of summary.journal_datasets) referenced.add(dataset.sha256)
+      for (const status of ['active', 'deleted'] as const) {
+        let seen = 0
+        for (let pageNumber = 1; pageNumber <= maxPagesPerStatus; pageNumber++) {
+          const result = await this.api(
+            { action: 'list', query: { status, page: pageNumber, pageSize: 100 } },
+            run
+          )
+          for (const detail of result.items) {
+            for (const attachment of detail.attachments) referenced.add(attachment.sha256)
+          }
+          seen += result.items.length
+          if (seen >= result.total) break
+          if (result.items.length === 0 || pageNumber === maxPagesPerStatus) {
+            // 远端列表未能完整遍历时保守跳过清理，避免误删其他条目仍引用的缓存。
+            return
+          }
+        }
+      }
+    } catch (error) {
+      if (run.signal.aborted) return
+      log.warn('Skipped team blob cache reconciliation after deletion', {
+        orgId: run.orgId,
+        error: error instanceof Error ? error.message : String(error)
+      })
+      return
+    }
+
+    for (const hash of cachedHashes) {
+      if (referenced.has(hash) || run.signal.aborted) continue
+      await this.locked(run, 'blob:' + hash, () =>
+        rm(join(directory, hash), { force: true })
+      ).catch(() => undefined)
+    }
+  }
+
   private async materialize(
     request: Request<'materializeToLocal'>,
     run: Run
@@ -812,6 +874,7 @@ export class TeamLiteratureService {
       links.filter(({ remoteId }) => !remoteIds.has(remoteId)).map(({ remoteId }) => remoteId),
       run.signal
     )
+    if (journalsRemoved > 0) await this.pruneUnreferencedBlobs(run)
     const directory = join(run.root, 'styles')
     const live = new Set(styles.map(({ sha256 }) => sha256 + '.csl'))
     for (const style of styles) {

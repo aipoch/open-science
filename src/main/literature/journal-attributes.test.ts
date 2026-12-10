@@ -742,6 +742,15 @@ it('shows local and current Team datasets and isolates cached rows and journal i
     displaySource: definition.source,
     count: 1
   })
+  const resolved = await service.run({
+    action: 'resolve',
+    identities: [{ name: 'Imaginary Team Journal', aliases: [], issns: [], externalIds: [] }]
+  })
+  expect(resolved.matches?.[0]?.attributes[0]).toMatchObject({
+    source: 'team:aaaaaaaa:' + definition.source,
+    displaySource: definition.source,
+    year: definition.year
+  })
   expect((await active()).map(({ scope }) => scope).sort()).toEqual(['local', 'team'])
   await expect(
     service.run({
