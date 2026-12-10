@@ -1552,72 +1552,95 @@ test('adapts the case library to wide windows and fills the viewport before wait
   await page.screenshot({ path: info.outputPath('case-library-narrow.png') })
 })
 
-test('keeps loaded homepage cases behind a one-row viewport and loads later batches on scroll', async ({
+test('keeps homepage cases directly below projects on tall viewports and fills the viewport before waiting for scroll', async ({
   page
 }) => {
-  // Tall enough that the short project list leaves free space, so the gallery can pin.
+  const many = Array.from({ length: 19 }, (_, index) => ({
+    ...catalog[index % catalog.length],
+    name: `case-${index + 1}`,
+    title: `Research example ${index + 1}`
+  }))
+  await page.route('**/usecases/manifest.json', (route) => route.fulfill({ json: many }))
   await page.setViewportSize({ width: 1100, height: 900 })
-  await page.goto('/home-use-cases.html')
+  await page.goto('/home-use-cases.html?long')
   const section = page.getByRole('region', { name: 'Use Cases', exact: true })
   const cards = section.getByRole('article')
-  await expect(cards).toHaveCount(6)
-  const projects = page.getByRole('region', { name: 'Projects', exact: true })
-  const sessions = page.getByRole('region', { name: 'Recent sessions', exact: true })
-  const projectBottom = (await projects.boundingBox())!.y + (await projects.boundingBox())!.height
-  const sessionBottom = (await sessions.boundingBox())!.y + (await sessions.boundingBox())!.height
-  const heading = await section
-    .getByRole('heading', { name: 'Use Cases', exact: true })
-    .boundingBox()
-  expect(heading!.y).toBeGreaterThanOrEqual(Math.max(projectBottom, sessionBottom))
-  const rowBreak = await cards.evaluateAll((elements) => {
-    const tops = elements.map((element) => element.getBoundingClientRect().y)
-    const firstTop = tops[0]
-    const secondRow = tops.findIndex((top) => top > firstTop + 1)
-    return { firstTop, secondRow, columns: secondRow > 0 ? secondRow : tops.length }
-  })
-  expect(rowBreak.columns).toBe(3)
-  expect(rowBreak.secondRow).toBe(3)
-  const scroll = page.locator('[data-home-scroll]')
-  const secondRowPeek = async (): Promise<number> => {
-    const scrollBounds = (await scroll.boundingBox())!
-    const secondBounds = (await cards.nth(rowBreak.secondRow).boundingBox())!
-    return scrollBounds.y + scrollBounds.height - secondBounds.y
+  await expect(cards.first()).toBeVisible()
+  const measureGap = async (): Promise<{
+    gap: number
+    paddingTop: string
+    marginTop: number
+  }> => {
+    const projects = page.getByRole('region', { name: 'Projects', exact: true })
+    const sessions = page.getByRole('region', { name: 'Recent sessions', exact: true })
+    const projectBox = (await projects.boundingBox())!
+    const sessionBox = (await sessions.boundingBox())!
+    const headingBox = (await section
+      .getByRole('heading', { name: 'Use Cases', exact: true })
+      .boundingBox())!
+    const styles = await section.evaluate((element) => ({
+      paddingTop: element.style.paddingTop,
+      marginTop: Number.parseFloat(getComputedStyle(element).marginTop)
+    }))
+    return {
+      gap:
+        headingBox.y - Math.max(projectBox.y + projectBox.height, sessionBox.y + sessionBox.height),
+      ...styles
+    }
   }
-  // Half of the next row stays in view so the fold shows that more cases are loaded below.
-  const peek = await secondRowPeek()
-  const secondHeight = (await cards.nth(rowBreak.secondRow).boundingBox())!.height
-  expect(peek).toBeGreaterThan(secondHeight * 0.4)
-  expect(peek).toBeLessThan(secondHeight * 0.6)
+  const normalLayout = await measureGap()
+  expect(normalLayout.gap).toBeGreaterThanOrEqual(24)
+  expect(normalLayout.gap).toBeLessThanOrEqual(56)
+  expect(normalLayout.paddingTop).toBe('')
+  expect(normalLayout.marginTop).toBeLessThanOrEqual(32)
+
+  // Enlarging or maximizing the window must keep the gallery anchored below Projects instead of
+  // opening a white gap, and automatically fill the taller viewport with more cases.
+  await page.setViewportSize({ width: 1920, height: 1440 })
+  const scroll = page.locator('[data-home-scroll]')
+  await expect
+    .poll(() => scroll.evaluate((element) => element.scrollHeight > element.clientHeight))
+    .toBe(true)
+  await expect.poll(() => cards.count()).toBeGreaterThan(6)
+  const loaded = await cards.count()
+  expect(loaded).toBeLessThan(19)
+  const tallLayout = await measureGap()
+  expect(tallLayout.gap).toBeGreaterThanOrEqual(24)
+  expect(tallLayout.gap).toBeLessThanOrEqual(56)
+  expect(Math.abs(tallLayout.gap - normalLayout.gap)).toBeLessThanOrEqual(2)
+  expect(tallLayout.paddingTop).toBe('')
+  expect(tallLayout.marginTop).toBeLessThanOrEqual(32)
   await expect(cards.first()).toBeInViewport({ ratio: 1 })
-  const firstTop = (await cards.first().boundingBox())!.y
+  const jump = page
+    .locator('[data-home-navigation]')
+    .getByRole('button', { name: 'Use Cases', exact: true })
+  // The first row stays visible, so section jump dots remain hidden.
+  await expect(jump).toBeHidden()
+
+  // Scrolling down and returning to the top preserves the compact spacing without jumping.
   await scroll.evaluate((element) => {
-    element.scrollTop += 24
+    element.scrollTop = 24
     element.dispatchEvent(new Event('scroll'))
   })
   await expect.poll(() => scroll.evaluate((element) => element.scrollTop)).toBeGreaterThan(0)
-  await page.waitForTimeout(100)
-  const scrolledFirst = (await cards.first().boundingBox())!
-  const scrollTop = await scroll.evaluate((element) => element.scrollTop)
-  expect(Math.abs(firstTop - scrolledFirst.y - scrollTop)).toBeLessThanOrEqual(2)
   await scroll.evaluate((element) => {
     element.scrollTop = 0
     element.dispatchEvent(new Event('scroll'))
   })
   await expect.poll(() => scroll.evaluate((element) => element.scrollTop)).toBe(0)
-  // Returning to the top must keep the same half-row peek instead of jumping the gallery.
-  const peekedAgain = await secondRowPeek()
-  expect(peekedAgain).toBeGreaterThan(secondHeight * 0.4)
-  expect(peekedAgain).toBeLessThan(secondHeight * 0.6)
-  const jump = page
-    .locator('[data-home-navigation]')
-    .getByRole('button', { name: 'Use Cases', exact: true })
-  // The first row is still fully on screen, so the section dots stay hidden.
-  await expect(jump).toBeHidden()
-  await page.locator('[data-home-scroll]').evaluate((element) => {
+  const returnedLayout = await measureGap()
+  expect(Math.abs(returnedLayout.gap - tallLayout.gap)).toBeLessThanOrEqual(2)
+
+  await scroll.evaluate((element) => {
     element.scrollTop = element.scrollHeight
     element.dispatchEvent(new Event('scroll'))
   })
-  await expect(cards).toHaveCount(7)
+  const afterFirstScroll = Math.min(loaded + 6, 19)
+  await expect(cards).toHaveCount(afterFirstScroll)
+  if (afterFirstScroll < 19) {
+    await cards.last().scrollIntoViewIfNeeded()
+    await expect(cards).toHaveCount(19)
+  }
 })
 
 test('reflows the case library within the project panel without losing filters or overflowing', async ({

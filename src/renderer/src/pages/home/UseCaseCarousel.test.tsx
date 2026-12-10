@@ -15,7 +15,6 @@ import { usePreviewWorkbenchStore } from '@/stores/preview-workbench-store'
 let container: HTMLDivElement
 let root: Root
 let intersect: (isIntersecting: boolean) => void
-let resize: (width: number) => void
 const items = Array.from({ length: 7 }, (_, index) => ({
   name: `case-${index + 1}`,
   title: `Case ${index + 1}`,
@@ -43,13 +42,6 @@ beforeEach(() => {
   vi.stubGlobal(
     'ResizeObserver',
     class {
-      constructor(callback: ResizeObserverCallback) {
-        resize = (width) =>
-          callback(
-            [{ contentRect: { width } } as ResizeObserverEntry],
-            this as unknown as ResizeObserver
-          )
-      }
       observe = vi.fn()
       disconnect = vi.fn()
     }
@@ -113,8 +105,6 @@ it('renders the first six home cards immediately while keeping later rows in the
   vi.mocked(window.api.sessions.useCaseCatalog).mockResolvedValue(parseUseCases(catalog))
   await render()
   const ui = within(container)
-  expect(ui.getAllByRole('article')).toHaveLength(6)
-  await act(async () => resize(900))
   expect(ui.getAllByRole('article')).toHaveLength(6)
   await act(async () => intersect(true))
   expect(ui.getAllByRole('article')).toHaveLength(12)
@@ -225,61 +215,40 @@ it('lazily opens official attachments, handles note links in the same dialog and
   expect(usePreviewWorkbenchStore.getState()).toBe(workspacePreview)
 })
 
-it('pins the home gallery before paint and keeps the offset after scrolling away and back', async () => {
+it('keeps the home gallery directly below projects without viewport-bottom padding and fills tall viewports', async () => {
+  const catalog = Array.from({ length: 19 }, (_, index) => ({
+    ...items[0],
+    name: `case-${index + 1}`,
+    title: `Case ${index + 1}`
+  }))
+  vi.mocked(window.api.sessions.useCaseCatalog).mockResolvedValue(parseUseCases(catalog))
   const scroll = document.createElement('div')
   scroll.setAttribute('data-home-scroll', '')
   Object.defineProperty(scroll, 'scrollTop', { configurable: true, value: 0, writable: true })
-  Object.defineProperty(scroll, 'clientHeight', { configurable: true, value: 700 })
-  const viewport = {
-    top: 0,
-    bottom: 700,
-    left: 0,
-    right: 1000,
-    width: 1000,
-    height: 700
-  } as DOMRect
-  const originalRect = HTMLElement.prototype.getBoundingClientRect
-  HTMLElement.prototype.getBoundingClientRect = function getBoundingClientRect() {
-    if (this === scroll) return viewport
-    if (this instanceof HTMLElement && this.tagName === 'ARTICLE') {
-      const pin = Number.parseFloat(this.closest('section')?.style.paddingTop || '') || 0
-      const bottom = 500 + pin
-      return {
-        top: bottom - 180,
-        bottom,
-        left: 0,
-        right: 300,
-        width: 300,
-        height: 180
-      } as DOMRect
-    }
-    return { ...viewport, top: 0, bottom: 120, height: 120, width: 1000, right: 1000 } as DOMRect
-  }
+  Object.defineProperty(scroll, 'clientHeight', { configurable: true, value: 1400 })
+  Object.defineProperty(scroll, 'scrollHeight', { configurable: true, value: 1600 })
   document.body.append(scroll)
   scroll.append(container)
   try {
     await render()
+    const ui = within(container)
     const section = container.querySelector('section')
     expect(section).toBeTruthy()
-    // useLayoutEffect writes padding before the test observes the DOM, so there is no mid-page flash.
-    expect(section!.style.paddingTop).toBe('200px')
+    expect(section!.classList.contains('mt-auto')).toBe(false)
+    expect(section!.classList.contains('mt-7')).toBe(true)
+    expect(section!.classList.contains('sm:mt-8')).toBe(true)
+    expect(section!.style.paddingTop).toBe('')
+    expect(ui.getAllByRole('article')).toHaveLength(6)
+
+    // In a tall viewport at scrollTop = 0, sentinel intersection appends immediately without
+    // double-appending when a scroll event arrives before the next batch re-observes.
     await act(async () => {
-      resize(900)
-      await new Promise((resolve) => requestAnimationFrame(() => resolve(undefined)))
-    })
-    expect(section!.style.paddingTop).toBe('200px')
-    // Returning to the top remeasures after layout and keeps the same one-row pin.
-    Object.defineProperty(scroll, 'scrollHeight', { configurable: true, value: 2000 })
-    await act(async () => {
-      Object.defineProperty(scroll, 'scrollTop', { configurable: true, value: 240, writable: true })
+      intersect(true)
+      Object.defineProperty(scroll, 'scrollTop', { configurable: true, value: 200, writable: true })
       scroll.dispatchEvent(new Event('scroll'))
-      Object.defineProperty(scroll, 'scrollTop', { configurable: true, value: 0, writable: true })
-      scroll.dispatchEvent(new Event('scroll'))
-      await new Promise((resolve) => requestAnimationFrame(() => resolve(undefined)))
     })
-    expect(section!.style.paddingTop).toBe('200px')
+    expect(ui.getAllByRole('article')).toHaveLength(12)
   } finally {
-    HTMLElement.prototype.getBoundingClientRect = originalRect
     scroll.remove()
   }
 })
@@ -544,7 +513,6 @@ it('prefetches only a settled hover and shares that request with the opened deta
   )
   try {
     await render()
-    await act(async () => resize(900))
     const cards = within(container).getAllByRole('article')
     await act(async () => {
       fireEvent.mouseOver(cards[0])
