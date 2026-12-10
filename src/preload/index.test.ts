@@ -334,6 +334,10 @@ describe('preload bridge — public surface inventory', () => {
       'bookmarks.resolvePdfSource',
       'bookmarks.updateNote',
       'cancelArtifactSave',
+      'caseAttachments.close',
+      'caseAttachments.open',
+      'caseAttachments.progress',
+      'caseAttachments.read',
       'cli.getStatus',
       'cli.install',
       'cli.uninstall',
@@ -441,6 +445,7 @@ describe('preload bridge — public surface inventory', () => {
       'literature.publicationCheck',
       'literature.related',
       'literature.search',
+      'literature.searchSource',
       'literature.sources',
       'literature.studySnapshot',
       'literature.supplementAttachment',
@@ -460,10 +465,13 @@ describe('preload bridge — public surface inventory', () => {
       'localFs.reveal',
       'localFs.setGrantedRootAccess',
       'localModels.cancel',
+      'localModels.cancelTranscription',
       'localModels.getSnapshot',
       'localModels.install',
+      'localModels.prepareTranscription',
       'localModels.remove',
       'localModels.setOcrLanguages',
+      'localModels.transcribe',
       'locale.initialize',
       'locale.onChanged',
       'locale.setPreference',
@@ -543,6 +551,12 @@ describe('preload bridge — public surface inventory', () => {
       'officePreview.onState',
       'officePreview.open',
       'officePreview.reportState',
+      'packageAttachments.cancelDroppedPaths',
+      'packageAttachments.delete',
+      'packageAttachments.expandDroppedPaths',
+      'packageAttachments.list',
+      'packageAttachments.read',
+      'packageAttachments.stageForChat',
       'packagePresentation.cancelTransfer',
       'packagePresentation.getState',
       'packagePresentation.onStateChanged',
@@ -1010,6 +1024,7 @@ describe('preload bridge — public surface inventory', () => {
       'window.closeFind',
       'window.findInPage',
       'window.isFullScreen',
+      'window.microphoneAccess',
       'window.onCloseActivePane',
       'window.onCloseConfirmDismiss',
       'window.onCloseConfirmRequest',
@@ -1023,6 +1038,7 @@ describe('preload bridge — public surface inventory', () => {
       'window.onWindowFindQuery',
       'window.onWindowFindRefreshDone',
       'window.openConnectMobile',
+      'window.openMicrophoneSettings',
       'window.refreshWindowFind',
       'window.sendCloseConfirmResponse',
       'window.setZoomFactor',
@@ -1168,7 +1184,12 @@ describe('preload bridge — core renderer contract catalog', () => {
     for (const contract of requestContracts) {
       invokeMock.mockClear()
       getPathForFileMock.mockReturnValue('/data/catalog.csv')
-      const args = contract.publicPath === 'uploads.stageLocalFile' ? [localFile, {}] : []
+      const args =
+        contract.publicPath === 'uploads.stageLocalFile'
+          ? [localFile, {}]
+          : contract.publicPath === 'packageAttachments.expandDroppedPaths'
+            ? [[localFile], 'd4f45196-6602-4358-ab3d-eb258ec85bcc']
+            : []
 
       await getApiCallable(contract.publicPath)(...args)
 

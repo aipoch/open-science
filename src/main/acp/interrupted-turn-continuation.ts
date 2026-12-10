@@ -25,6 +25,7 @@ import {
   type PersistedChatSession
 } from '../../shared/session-persistence'
 import { toRuntimeUploadedAttachment } from '../../shared/uploads'
+import { notebookUserOperation, withNotebookUserOperation } from '../notebook/execution-intent'
 import type { TaskNotificationService } from '../notifications/task-notifications'
 
 const INTERRUPTED_TURN_CONTINUATION_PROMPT =
@@ -272,7 +273,7 @@ const buildContinuationRequest = (
         : prompt.uploads?.map((upload) => toRuntimeUploadedAttachment(upload, session.projectId))
   const retainedPromptImages = contextReset && !resendOriginal ? undefined : prompt.images
 
-  return {
+  const continuationRequest: AcpPromptRequest = {
     sessionId: request.sessionId,
     text: preparedAnnotations.promptText,
     memoryEnabled: session.memoryEnabled !== false,
@@ -312,6 +313,13 @@ const buildContinuationRequest = (
           : {}),
     ...(contextReset ? { contextReset: true } : {})
   }
+  const operation = resendOriginal ? notebookUserOperation(request) : undefined
+  return operation
+    ? withNotebookUserOperation(continuationRequest, {
+        ...operation,
+        retryNotStartedPrompt: true
+      })
+    : continuationRequest
 }
 
 // Continues one durable interrupted turn through the app-owned prompt path. The renderer supplies

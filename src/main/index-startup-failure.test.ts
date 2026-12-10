@@ -183,6 +183,7 @@ vi.mock('./window-shortcuts', () => ({
   installWindowShortcuts: vi.fn()
 }))
 vi.mock('./window-ipc', () => ({
+  registerMicrophoneIpcHandlers: vi.fn(),
   registerWindowCloseIpcHandler: vi.fn(),
   registerWindowZoomIpcHandler: vi.fn()
 }))

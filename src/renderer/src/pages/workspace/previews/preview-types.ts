@@ -20,6 +20,7 @@ export type PreviewFileRendererProps = {
   onImageEditorVersionChange?: (item: PreviewFileItem | undefined) => void
   onImageEditActionChange?: (action: PreviewImageEditAction | undefined) => void
   readOnly?: boolean
+  onOpenPackageNoteLink?: (destination: string) => boolean
   presentation?: 'reader' | 'search'
   annotationVersionId?: string
   annotationBlockedByHistoricalVersion?: boolean

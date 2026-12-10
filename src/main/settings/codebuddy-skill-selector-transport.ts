@@ -28,7 +28,12 @@ export type ProviderResponsesToChatCompletionsBridgePort = Pick<
   | 'setModelTarget'
   | 'setTarget'
 > &
-  Partial<Pick<ResponsesToChatCompletionsBridge, 'registerMcpSession' | 'unregisterMcpSession'>>
+  Partial<
+    Pick<
+      ResponsesToChatCompletionsBridge,
+      'registerMcpSession' | 'unregisterMcpSession' | 'canResumeReasoning'
+    >
+  >
 
 export function createCodeBuddySkillSelectorTransport(input: {
   activeTarget: ProviderRuntimeTarget

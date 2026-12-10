@@ -83,12 +83,20 @@
           )
         : eyebrow(p.eyebrow),
       note = p.note ? rich('pill-note', p.note) : null
-    put(box, el('title-stack', eb, head, note))
+    const context = p.context
+      ? el(
+          'trend',
+          el('trend-tag', h('i'), p.context.label || 'In the news'),
+          rich('trend-text', p.context.text)
+        )
+      : null
+    put(box, el('title-stack', eb, context, head, note))
     AFTER_FONTS.push(() => fitText(head, ctx.tall ? 960 : 1600, ctx.tall ? 700 : 520))
     return (t) => {
       // the opening's title is in by about 0.75 s (fast); section titles take their time
       const [d0, st, dur] = p.fast ? [0.05, 0.12, 0.4] : [0.1, 0.25, 0.65]
       if (eb) show(eb, seg(t, p.t_in, p.t_in + (p.fast ? 0.3 : 0.45)))
+      if (context) show(context, seg(t, p.t_in + 0.08, p.t_in + 0.45, ease.outBack), 14, 0.96)
       lines.forEach((s, i) =>
         show(s, seg(t, p.t_in + d0 + i * st, p.t_in + d0 + dur + i * st, ease.outBack), 36)
       )

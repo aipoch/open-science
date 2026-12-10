@@ -1090,6 +1090,30 @@ class SettingsRepository {
     })
   }
 
+  async activateCodeBuddyAccount(
+    id: string,
+    resolveModel: (provider: StoredProvider) => string | undefined
+  ): Promise<StoredSettings> {
+    return this.mutate((settings) => {
+      const provider = settings.providers.find((candidate) => candidate.id === id)
+      if (
+        !settings.codebuddyPath ||
+        provider?.type !== 'codebuddy-subscription' ||
+        provider.disconnectedAt !== undefined ||
+        provider.lastValidatedAt === undefined ||
+        provider.lastValidationFailure !== undefined
+      ) {
+        throw new Error('The CodeBuddy account or runtime is no longer ready.')
+      }
+      return {
+        ...settings,
+        agentFrameworkId: 'codebuddy',
+        activeProviderId: provider.id,
+        activeModel: resolveModel(provider)
+      }
+    })
+  }
+
   async setClaudeInfo(claude: ClaudeInfo): Promise<StoredSettings> {
     return this.mutate((settings) => ({ ...settings, claude }))
   }

@@ -2029,6 +2029,7 @@ class LiteratureCatalog {
     inputs: readonly LiteratureItemInput[],
     collectionId?: string,
     duplicatePolicy: LiteratureDuplicatePolicy = 'reuse',
+    onTrashedMatch?: 'reject',
     onImported?: (
       transaction: Prisma.TransactionClient,
       result: LiteratureRecordImportReceipt
@@ -2038,7 +2039,12 @@ class LiteratureCatalog {
     return this.commit(
       client,
       async (tx) => {
-        const result = await this.domain(tx).importItems(inputs, collectionId, duplicatePolicy)
+        const result = await this.domain(tx).importItems(
+          inputs,
+          collectionId,
+          duplicatePolicy,
+          onTrashedMatch
+        )
         await onImported?.(tx, result)
         return result
       },
@@ -2055,11 +2061,17 @@ class LiteratureCatalog {
     sources: readonly LiteratureSourceInput[],
     onLinked: (transaction: Prisma.TransactionClient, itemId: string) => Promise<void>
   ): Promise<LiteratureRecordImportReceipt> {
-    return this.importItems([item], undefined, 'separate', async (transaction, { itemIds }) => {
-      const [itemId] = itemIds
-      for (const source of sources) await this.attachSource(transaction, { itemId, source })
-      await onLinked(transaction, itemId)
-    })
+    return this.importItems(
+      [item],
+      undefined,
+      'separate',
+      undefined,
+      async (transaction, { itemIds }) => {
+        const [itemId] = itemIds
+        for (const source of sources) await this.attachSource(transaction, { itemId, source })
+        await onLinked(transaction, itemId)
+      }
+    )
   }
 
   // Read-only identity analysis uses the same resolver as the committing transaction.

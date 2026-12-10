@@ -89,6 +89,7 @@ import type { GoToTranscriptIntent, ReviewWithChecks } from '../../../../shared/
 import { isHumanUserMessage } from '../../../../shared/session-persistence'
 import { sessionUsageMessages } from '../../../../shared/session-usage'
 import { EmptyConversationBanner } from './EmptyConversationBanner'
+import { PackageAttachmentBanner } from './PackageAttachmentBanner'
 import { HandoffLifecycleStatus } from './HandoffLifecycleStatus'
 import { HistoricalTurnOutcome, type TurnOutcomeActions } from './TurnOutcomeNotice'
 import { WorkspaceActivityGroup } from './WorkspaceActivityGroup'
@@ -2252,7 +2253,7 @@ const WorkspaceMessageScrollerImpl = ({
 
       usePreviewWorkbenchStore
         .getState()
-        .upsertAndActivateItem(createProjectMarketplacePreviewItem(skillId))
+        .upsertAndActivateItem(createProjectMarketplacePreviewItem({ resource: 'skills', skillId }))
     },
     [showMentionNotice]
   )
@@ -2428,7 +2429,20 @@ const WorkspaceMessageScrollerImpl = ({
             onChange={onScrollFollowingChange}
             onScrollStateChange={handleScrollStateChange}
           />
-          <MessageScroller className="relative min-h-0 flex-1 bg-bg-10">
+          <MessageScroller
+            className={cn(
+              'relative min-h-0 flex-1 bg-bg-10 pt-[var(--package-attachment-heading-space,0px)]',
+              // A focused overlay control must not scroll the shell containing the transcript.
+              activeSession?.packageOrigin && 'overflow-clip'
+            )}
+          >
+            {activeSession?.packageOrigin && (
+              <PackageAttachmentBanner
+                key={JSON.stringify([activeSession.projectId, activeSession.id])}
+                projectId={activeSession.projectId}
+                sessionId={activeSession.id}
+              />
+            )}
             <AnnotationMessageReveal
               target={
                 annotationScrollTarget?.sessionId === currentSessionId
@@ -2460,7 +2474,7 @@ const WorkspaceMessageScrollerImpl = ({
             />
             <div
               aria-hidden="true"
-              className="pointer-events-none absolute inset-x-0 top-0 z-10 h-6 bg-gradient-to-b from-bg-10 to-bg-10/0"
+              className="pointer-events-none absolute inset-x-0 top-[var(--package-attachment-heading-space,0px)] z-10 h-6 bg-gradient-to-b from-bg-10 to-bg-10/0"
             />
             {showEmptyConversationBanner ? (
               <EmptyConversationBanner

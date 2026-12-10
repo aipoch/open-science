@@ -7,11 +7,13 @@ import {
   type LibraryImportStore
 } from '../src/index.js'
 import {
+  LITERATURE_IMPORT_TRASHED_MATCH,
   literatureCatalogCommandSchema,
   literatureCatalogReceiptSchema,
   literatureCatalogSearchRequestSchema,
   literatureItemInputSchema,
   literatureItemViewSchema,
+  literatureRecordImportResultSchema,
   type LiteratureCatalogCommand
 } from '../src/contracts.js'
 import { describe, expect, it, vi } from 'vitest'
@@ -170,6 +172,7 @@ describe('independent library transactions', () => {
     const preview = await db.run((tx) => tx.inspectImportItems(inputs, []))
     expect(preview.map((p) => p.status)).toEqual(['warning', 'existing'])
     expect(preview[1].existingItemId).toBeUndefined()
+    expect(preview.every((entry) => entry.existingItemInTrash === undefined)).toBe(true)
     expect(db.state.items.size).toBe(0)
     expect(await db.run((tx) => tx.importItems(inputs))).toMatchObject({
       createdCount: 1,
@@ -211,6 +214,75 @@ describe('independent library transactions', () => {
     })
     expect(db.state.items.get(id)!.deletedAt).toBeUndefined()
   })
+  it('previews Trash identity state through repeated aliases and clears it after restoration', async () => {
+    const db = memoryLibrary(),
+      id = await imported(db)
+    await db.run((tx) =>
+      tx.setItemLifecycle({ kind: 'set-item-lifecycle', itemIds: [id], state: 'deleted' })
+    )
+    const pmid = { scheme: 'pmid' as const, value: '12345', isPrimary: false }
+    const inputs = [
+      { ...paper(), identifiers: [...paper().identifiers, pmid] },
+      { ...paper(), identifiers: [pmid] }
+    ]
+    const entries = await db.run((tx) => tx.inspectImportItems(inputs, []))
+    expect(entries).toHaveLength(2)
+    for (const entry of entries)
+      expect(entry).toMatchObject({
+        status: 'existing',
+        existingItemId: id,
+        existingItemInTrash: true
+      })
+    const result = {
+      format: 'items',
+      items: inputs,
+      entries,
+      errors: [],
+      truncated: false,
+      scannedEntries: inputs.length
+    }
+    expect(literatureRecordImportResultSchema.parse(result).entries).toEqual(entries)
+    const legacyEntries = entries.map((entry) => {
+      const legacy = { ...entry }
+      delete legacy.existingItemInTrash
+      return legacy
+    })
+    expect(
+      literatureRecordImportResultSchema.parse({ ...result, entries: legacyEntries }).entries
+    ).toEqual(legacyEntries)
+    expect(db.state.items.get(id)!.deletedAt).toBeDefined()
+    expect(db.state.items.get(id)!.item.identifiers).toEqual(paper().identifiers)
+    expect(await db.run((tx) => tx.importItems(inputs))).toMatchObject({
+      itemIds: [id],
+      createdCount: 0,
+      reusedCount: 2
+    })
+    const restored = await db.run((tx) => tx.inspectImportItems(inputs, []))
+    expect(restored.map(({ existingItemId }) => existingItemId)).toEqual([id, id])
+    expect(restored.every((entry) => entry.existingItemInTrash === undefined)).toBe(true)
+  })
+  it.each(['reuse', 'fill-missing', 'separate'] as const)(
+    'rejects a batch before any writes when a Trash identity is found with policy %s',
+    async (policy) => {
+      const db = memoryLibrary(),
+        id = await imported(db)
+      await db.run((tx) =>
+        tx.setItemLifecycle({ kind: 'set-item-lifecycle', itemIds: [id], state: 'deleted' })
+      )
+      const writes = [
+        vi.spyOn(db.store, 'createItem'),
+        vi.spyOn(db.store, 'restoreItem'),
+        vi.spyOn(db.store, 'replaceMetadata'),
+        vi.spyOn(db.store, 'linkCollection')
+      ]
+      await expect(
+        db.run((tx) => tx.importItems([paper('10.1234/new'), paper()], undefined, policy, 'reject'))
+      ).rejects.toThrow(LITERATURE_IMPORT_TRASHED_MATCH)
+      for (const write of writes) expect(write).not.toHaveBeenCalled()
+      expect(db.state.items.size).toBe(1)
+      expect(db.state.items.get(id)!.deletedAt).toBeDefined()
+    }
+  )
   it('classifies incomplete and invalid import records without persistence', async () => {
     const db = memoryLibrary()
     const result = await db.run((tx) =>

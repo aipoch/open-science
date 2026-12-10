@@ -927,8 +927,12 @@ describe('Skill Marketplace', () => {
             ?.hasAttribute('open')
         ).toBe(false)
       const action = container.querySelector('.skill-marketplace-install-action')!
+      const label = action.querySelector('.resource-installed-action-label')
+      expect(label?.getAttribute('data-installed-label')).toBe('Installed')
+      expect(label?.getAttribute('data-uninstall-label')).toBe('Uninstall')
       expect(action.textContent).toBe('Installed')
       await pointer(action, 'pointerover')
+      expect(action.querySelector('.resource-installed-action-label')).toBe(label)
       expect(action.textContent).toBe('Uninstall')
       await pointer(action, 'pointerout')
       expect(action.textContent).toBe('Installed')

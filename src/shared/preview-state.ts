@@ -26,6 +26,7 @@ export type PersistedPreviewFileItem = {
   path: string
   format: string
   name: string
+  isPackageNote?: boolean
   mimeType?: string
   size?: number
   mtimeMs?: number
@@ -163,6 +164,9 @@ const sanitizePreviewFileItem = (
   const originSession = sanitizeOriginSession(value.originSession)
 
   if (source) item.source = source
+  if (source === 'packageAttachment' && typeof value.isPackageNote === 'boolean') {
+    item.isPackageNote = value.isPackageNote
+  }
   if (mimeType) item.mimeType = mimeType
   if (size !== undefined) item.size = size
   if (mtimeMs !== undefined) item.mtimeMs = mtimeMs

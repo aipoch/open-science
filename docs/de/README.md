@@ -53,23 +53,23 @@
 
 > Dieses Dokument ist eine Übersetzung der englischen `README.md`. Bei Abweichungen ist die [englische Version](../../README.md) maßgeblich.
 
-### 💡 AIPOCH Open-Science v1.4.2 — Neuerungen
+### 💡 AIPOCH Open-Science v1.4.3 — Neuerungen
 
-_4. Dezember 2026_
+_9. Dezember 2026_
 
-- **Den Agenten während der Ausführung korrigieren**: „Jetzt senden" übergibt einen Nachtrag an den integrierten Agenten, während eine Interaktion noch läuft, sodass eine Korrektur ankommt, bevor die Interaktion weiterläuft.
-- **Fehlgeschlagene Interaktion ohne neuen Branch erneut versuchen**: Ein erneuter Versuch der letzten fehlgeschlagenen Interaktion setzt die ursprüngliche Unterhaltung und Nachricht fort und behält die bisherigen Ausgaben, die Fehlerdiagnose und den nicht gesendeten Entwurf.
-- **Ein Fähigkeiten-Marktplatz für Ihr Team**: Die von Ihrem Team veröffentlichten Fähigkeiten lassen sich ansehen, in der Vorschau prüfen, installieren und aktualisieren; lokale Fähigkeiten lassen sich zurück an Ihr Team teilen.
-- **Teampunkte im Aufrufverlauf**: Wird ein Modell von einem Team-Server bereitgestellt, zeigen die Nachrichtenfußzeile und der Dialog zum Kontextfenster die Punkte, die jeder Aufruf und die gesamte Interaktion verbraucht haben.
-- **Lab heißt jetzt Team**: Die Funktion Team ist in Navigation, Modellauswahl und Einstellungen umbenannt; bestehende Server, Fälle und Fähigkeiten funktionieren weiterhin.
+- **Offline diktieren**: Auf macOS und Windows sitzt neben „Jetzt senden" ein Mikrofon. Die Sprach-Engine und ihr Modell werden einmal heruntergeladen, danach wird Ihre Aufnahme auf Ihrem eigenen Rechner erkannt — die Wörter bleiben in der Unterhaltung, in der Sie begonnen haben.
+- **PubMed durchsuchen und importieren**: Durchsuchen Sie PubMed aus der Literaturbibliothek, prüfen Sie die Treffer und importieren Sie die gewünschten Papiere in eine Sammlung.
+- **Recherche im Browser**: Die lokale Weboberfläche bietet nun Fähigkeiten, Spezialisten, die Team-Anmeldung, Übergaben und Downloads — also die Abläufe, die zuvor den Desktop erforderten.
+- **Dateien werden per Verweis übertragen**: Ein Anhang wird nicht bei jeder Interaktion erneut gesendet, und das Modell liest genau die Version, die Sie angehängt haben.
+- **Eine schnellere, kleinere App**: Ein schnellerer Start, eine gemeinsame Laufzeitumgebung für delegierte Aufgaben mit gleicher Einrichtung und ein kleineres Installationspaket.
 
-[Vollständige Versionshinweise v1.4.2](https://github.com/aipoch/open-science/releases/tag/v1.4.2)
+[Vollständige Versionshinweise v1.4.3](https://github.com/aipoch/open-science/releases/tag/v1.4.3)
 
 <a id="share-your-research"></a>
 
 ## Ein Forschungsprotokoll zum Teilen, ein Film zum Anschauen
 
-Geben Sie mit einem [`.science`-Paket](https://aipoch.com/docs/guides/research-packages/) ausgewählte Gesprächszweige, Dateiversionen, Notebook-Protokolle und Prüfnachweise weiter. Andere können das Paket in ihr Projekt importieren und im schreibgeschützten Protokoll eine Abbildung oder Tabelle bis zu den Eingabedaten zurückverfolgen. Die Nachweise dokumentieren die Prüfungen des Absenders. Ein Fork in der Desktop-App erstellt eine bearbeitbare Kopie.
+Geben Sie mit einem [`.science`-Paket](https://aipoch.com/docs/guides/research-packages/) ausgewählte Gesprächszweige, Dateiversionen, Notebook-Protokolle und Prüfnachweise weiter. Sie können auch ergänzende Dateien beifügen. Andere können das Paket in ihr Projekt importieren und im schreibgeschützten Protokoll eine Abbildung oder Tabelle bis zu den Eingabedaten zurückverfolgen. Die Nachweise dokumentieren die Prüfungen des Absenders. Ein Fork in der Desktop-App erstellt eine bearbeitbare Kopie.
 
 Erstellen Sie aus einem abgeschlossenen Gesprächszweig in der Desktop-App einen [Forschungsfilm](https://aipoch.com/docs/guides/research-films/). Das konfigurierte Modell erstellt die Präsentation anhand des Sitzungsprotokolls. Der Film enthält einen englischen Kommentar. Prüfen Sie den Film und laden Sie den HTML-Player herunter oder exportieren Sie eine MP4-Datei. Ein `.science`-Paket kann auch den Player eines bereits erstellten Films aus einem enthaltenen Zweig mitführen.
 
@@ -147,7 +147,7 @@ Der bisherige Einstellungsreiter „Modell“ heißt jetzt **Lokale Funktionen**
 
 | Aufgabe                   | Vorgehen                                                                                                                                                                    |
 | ------------------------- | --------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
-| Literatur prüfen          | Quellen aus Zotero importieren, Arbeiten nach eigenen Kriterien auswählen und Aussagen im Original-PDF prüfen.                                                              |
+| Literatur prüfen          | Quellen aus Zotero importieren oder in PubMed suchen und importieren. Arbeiten nach eigenen Kriterien auswählen und Aussagen im Original-PDF prüfen.                        |
 | Daten analysieren         | Python oder R im Notebook ausführen und Tabellen und Abbildungen neben den Ausgangsdateien prüfen.                                                                          |
 | Ergebnisse nachvollziehen | In der Provenienzansicht Eingaben, Code und Verlauf einer Dateiversion prüfen. Sind Rezept, Eingaben und Laufzeitumgebung vorhanden, lässt sich die Berechnung wiederholen. |
 | Ergebnisse weitergeben    | Mit einem [`.science`-Paket](#share-your-research) die Schritte und Dateiversionen hinter einem Ergebnis zugänglich machen.                                                 |

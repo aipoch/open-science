@@ -368,9 +368,7 @@ const registerSettingsIpcHandlers = ({
   )
   ipcMainHandle('settings:codebuddy-account', (_event, request) => {
     const result = workflows.runtime.codeBuddyAccount(request)
-    return request?.action === 'login' ||
-      request?.action === 'logout' ||
-      request?.action === 'refresh'
+    return request?.action !== 'status' && request?.action !== 'cancel'
       ? snapshotCommits.projectAfter(result)
       : result
   })

@@ -264,6 +264,7 @@ type WorkspaceComposerControllerInput = {
   }
   canStageAttachments: boolean
   supportsImageInput: boolean | undefined
+  uploadReferencesEnabled?: boolean
   uploads: ComposerUploadApi
   onSessionSizeLimit?: (sessionId: string) => void
 }
@@ -387,6 +388,7 @@ const useWorkspaceComposerController = ({
   historyPolicy,
   canStageAttachments,
   supportsImageInput,
+  uploadReferencesEnabled,
   uploads,
   onSessionSizeLimit
 }: WorkspaceComposerControllerInput): WorkspaceComposerController => {
@@ -409,8 +411,14 @@ const useWorkspaceComposerController = ({
   )
   const retryMessage = t('Upload interrupted or unavailable. Remove it and select the file again.')
   const projectIdRef = useRef(activeProjectId ?? 'default-project')
-  const { draftsRef, versionsRef, deletedDraftKeysRef, clearDraftRef, restoreFailedSendRef } =
-    useWorkspaceComposerDrafts()
+  const {
+    draftsRef,
+    versionsRef,
+    deletedDraftKeysRef,
+    clearDraftRef,
+    restoreFailedSendRef,
+    dictation
+  } = useWorkspaceComposerDrafts()
   // Read the parked memory snapshot once at mount; subsequent edits use live controller state.
   const [initialDraft] = useState(
     // eslint-disable-next-line react-hooks/refs
@@ -584,6 +592,7 @@ const useWorkspaceComposerController = ({
   }, [])
 
   const uploadController = useWorkspaceComposerUploadController({
+    attachmentTarget: activeSession,
     initialDraft,
     activeDraftKeyRef,
     docRef,
@@ -596,6 +605,7 @@ const useWorkspaceComposerController = ({
     requestCaret,
     canStageAttachments,
     supportsImageInput,
+    uploadReferencesEnabled,
     uploads,
     readingContextSourcesRef,
     restoreReadingContextSources,
@@ -1661,10 +1671,20 @@ const useWorkspaceComposerController = ({
     },
     [setAdmissionProjectionState]
   )
+  useLayoutEffect(() => {
+    if (activeDraftKeyRef.current !== currentDraftKey || docRef.current !== doc) return
+    const undo = dictation.parkedUndo.get(doc)
+    if (!undo) return
+    dictation.parkedUndo.delete(doc)
+    captureUndo(currentDraftKey, undo.caret, undo.before)
+    clearPastedTextUndo(currentDraftKey)
+  }, [doc, currentDraftKey, dictation, captureUndo, clearPastedTextUndo])
+
   const clearDraftHere = useCallback(
     (draftKey: string, expectedVersion?: number): boolean => {
       const currentVersion = versionsRef.current[draftKey] ?? 0
       if (expectedVersion !== undefined && currentVersion !== expectedVersion) return false
+      dictation.reset(draftKey)
       clearHistory(draftKey)
       clearPastedTextUndo(draftKey)
       clearUndo(draftKey)
@@ -1689,6 +1709,7 @@ const useWorkspaceComposerController = ({
     [
       draftsRef,
       versionsRef,
+      dictation,
       clearActiveAttachments,
       clearHistory,
       clearPastedTextUndo,
@@ -2102,6 +2123,7 @@ const useWorkspaceComposerController = ({
       settleSessionDeletion: (draftKey, deleted): void => {
         settleSessionDeletion(draftKey, deleted)
         if (!deleted) return
+        dictation.reset(draftKey, true)
         removeComposerDrafts(draftProjectsRef.current[draftKey] ?? projectIdRef.current, draftKey)
         delete draftsRef.current[draftKey]
         delete versionsRef.current[draftKey]

@@ -175,10 +175,28 @@ it.each(outcomes)(
               id: 'hook',
               role: 'hook',
               msg: 1,
+              lines: [
+                { caption: 'Is the evidence clear?' },
+                { caption: 'An Open-Science agent checks the result.' }
+              ],
+              panels: [
+                {
+                  type: 'title',
+                  text: 'Is the **evidence**|clear?',
+                  context: { label: 'Session', text: 'Explain the evidence.' },
+                  note: 'An Open-Science agent checks the result'
+                },
+                { type: 'animation', script: 'anims/hook.js', use: ['anims/evidence.js'] }
+              ]
+            },
+            {
+              id: 'result',
+              role: 'result',
+              msg: 1,
               lines: [{ caption: 'The result is uncertain.' }],
               panels: [
-                { type: 'title', text: 'Evidence' },
-                { type: 'animation', script: 'anims/hook.js', size: 'band' }
+                { type: 'animation', script: 'anims/result.js', use: ['anims/evidence.js'] },
+                { type: 'quote', text: 'The result is uncertain.', by: 'Session' }
               ]
             },
             {
@@ -192,7 +210,10 @@ it.each(outcomes)(
                     'AIPOCH Open-Science — the AI research workbench for reproducible science.'
                 }
               ],
-              panels: [{ type: 'end_card', at: '1' }]
+              panels: [
+                { type: 'report', rows: [{ state: 'open', title: 'The result is uncertain' }] },
+                { type: 'end_card', at: '1' }
+              ]
             }
           ]
         })
@@ -486,7 +507,7 @@ it.each(outcomes)(
             const review = JSON.parse(mocks.run.mock.calls[1][0].prompt)
             expect(review.narration[0].id).toBe('hook')
             // The refused optional review still lets animation authoring start.
-            expect(JSON.parse(mocks.run.mock.calls[2][0].prompt).path).toBe('anims/hook.js')
+            expect(JSON.parse(mocks.run.mock.calls[2][0].prompt).path).toBe('anims/evidence.js')
           }
         } finally {
           timeout?.mockRestore()
@@ -576,7 +597,7 @@ it.each(outcomes)(
           }
           const animationCorrection = JSON.parse(mocks.run.mock.calls[4][0].prompt)
           expect(animationCorrection).toMatchObject({
-            path: 'anims/hook.js',
+            path: 'anims/evidence.js',
             correction: { draft: '' }
           })
           // Failed progress can arrive before file cleanup releases the active job. Retry until

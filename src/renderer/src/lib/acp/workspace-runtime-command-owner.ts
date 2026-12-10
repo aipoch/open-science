@@ -214,6 +214,7 @@ type WorkspaceCommandRuntime = Pick<
 type HistoryReplayContext = {
   historyPreamble?: string
   historyAttachments?: UploadedAttachment[]
+  historyAttachmentBindings?: UploadedAttachment[]
   historyImages?: AcpMessageImage[]
 }
 const errorMessage = (error: unknown): string =>
@@ -445,15 +446,24 @@ const dispatchPrompt = (
   let result: ReturnType<WorkspaceCommandRuntime['sendPrompt']>
   try {
     request.beforeDispatch?.()
-    result =
-      request.notebookSubmission || trace?.identity
+    result = request.replay?.historyAttachmentBindings?.length
+      ? runtime.sendPrompt(
+          ...args,
+          referencedSessions,
+          currentImages,
+          request.parts,
+          request.notebookSubmission,
+          trace?.identity,
+          request.replay.historyAttachmentBindings
+        )
+      : request.notebookSubmission || trace?.identity
         ? runtime.sendPrompt(
             ...args,
             referencedSessions,
             currentImages,
             request.parts,
             request.notebookSubmission,
-            ...(trace?.identity ? [trace.identity] : [])
+            ...(trace?.identity ? ([trace.identity] as const) : [])
           )
         : currentImages?.length || request.parts?.length
           ? runtime.sendPrompt(...args, referencedSessions, currentImages, request.parts)
@@ -1888,8 +1898,12 @@ const performSendWorkspaceMessage = async (
         ? partitionWorkspacePromptAttachments({
             historyAttachments: replay?.historyAttachments,
             latestAttachments: promptAttachments,
+            agentFrameworkId: prepared.appendOwnership.agentFrameworkId ?? input.agentFrameworkId,
             supportsImageInput: input.supportsImageInput,
-            supportsImageRelay: input.supportsImageRelay
+            supportsImageRelay: input.supportsImageRelay,
+            referenceOnly:
+              input.agentFrameworkId === 'opencode' ||
+              input.agentFrameworkId === 'open-science-agent'
           })
         : undefined
     try {

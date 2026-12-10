@@ -27,12 +27,27 @@ describe('renderer contract catalog', () => {
     const group = RENDERER_CONTRACT_GROUPS.find(({ capability }) => capability === 'local-models')
     expect(group?.contracts.map(({ publicPath }) => publicPath).sort()).toEqual([
       'localModels.cancel',
+      'localModels.cancelTranscription',
       'localModels.getSnapshot',
       'localModels.install',
+      'localModels.prepareTranscription',
       'localModels.remove',
-      'localModels.setOcrLanguages'
+      'localModels.setOcrLanguages',
+      'localModels.transcribe'
     ])
     for (const contract of group!.contracts) {
+      if (
+        [
+          'localModels.prepareTranscription',
+          'localModels.transcribe',
+          'localModels.cancelTranscription'
+        ].includes(contract.publicPath)
+      ) {
+        expect(contract.surfaceInstallation.electron).toBe('preload')
+        expect(contract.surfaceInstallation.localWeb).not.toBe('web-rpc')
+        expect(contract.surfaceInstallation.remoteWeb).not.toBe('web-rpc')
+        continue
+      }
       expect(contract.surfaceInstallation).toMatchObject({
         electron: 'preload',
         localWeb: 'web-rpc',
@@ -305,6 +320,7 @@ describe('renderer contract catalog', () => {
         parameterCodec.web !== 'surface-native'
     )
     expect(explicitEquivalentTransforms).toEqual([
+      'packageAttachments.expandDroppedPaths',
       'runtime.describeUsage',
       'runtime.getEnablement',
       'runtime.listPackageCounts',
@@ -568,6 +584,10 @@ describe('renderer contract catalog', () => {
       'bookmarks.list',
       'bookmarks.resolvePdfSource',
       'bookmarks.updateNote',
+      'caseAttachments.close',
+      'caseAttachments.open',
+      'caseAttachments.progress',
+      'caseAttachments.read',
       'lifecycle.claimRuntimeWriter',
       'literature.addPdf',
       'literature.cancelPdfImport',
@@ -590,6 +610,7 @@ describe('renderer contract catalog', () => {
       'literature.publicationCheck',
       'literature.related',
       'literature.search',
+      'literature.searchSource',
       'literature.sources',
       'literature.studySnapshot',
       'literature.supplementAttachment',
@@ -689,6 +710,10 @@ describe('renderer contract catalog', () => {
       'bookmarks:list',
       'bookmarks:resolve-pdf-source',
       'bookmarks:update-note',
+      'caseAttachments:close',
+      'caseAttachments:open',
+      'caseAttachments:progress',
+      'caseAttachments:read',
       'lifecycle:claim-runtime-writer',
       'literature:add-pdf',
       'literature:cancel-pdf-import',
@@ -711,6 +736,7 @@ describe('renderer contract catalog', () => {
       'literature:publication-check',
       'literature:related',
       'literature:search',
+      'literature:search-source',
       'literature:sources',
       'literature:study-snapshot',
       'literature:supplement-attachment',

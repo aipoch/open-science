@@ -4,10 +4,13 @@ import { createRoot, type Root } from 'react-dom/client'
 import { fireEvent, within } from '@testing-library/dom'
 import { beforeEach, afterEach, expect, it, vi } from 'vitest'
 import { parseUseCases } from '../../../../shared/use-cases'
+import type { PackageAttachmentIndex } from '../../../../shared/package-attachment'
+import type { CaseAttachmentApi } from '../../../../shared/case-attachments'
 import { UseCaseCarousel } from './UseCaseCarousel'
 import { useNavigationStore } from '@/stores/navigation-store'
 import { useUseCaseGalleryStore } from './use-case-gallery-store'
 import { usePackageOperationStore } from '@/stores/package-operation-store'
+import { usePreviewWorkbenchStore } from '@/stores/preview-workbench-store'
 
 let container: HTMLDivElement
 let root: Root
@@ -128,6 +131,98 @@ it('opens details inside the app and imports through the existing flow', async (
   expect(importButton.parentElement?.className).toContain('justify-end')
   await act(async () => fireEvent.click(importButton))
   expect(window.api.sessions.importPackage).toHaveBeenCalledWith({}, { useCase: 'case-1' })
+})
+
+const caseAttachmentFile = (
+  name: string,
+  mimeType: string
+): PackageAttachmentIndex['files'][number] => ({
+  id: `att_${name.split('.')[0]}`,
+  name,
+  originalName: name,
+  categoryId: null,
+  size: 100,
+  sha256: 'b'.repeat(64),
+  mimeType,
+  addedAt: '2026-12-04T00:00:00Z'
+})
+
+const caseAttachmentIndex = {
+  schemaVersion: 1,
+  projectId: 'archived-project',
+  sessionId: 'archived-session',
+  revision: 1,
+  categories: [],
+  files: [
+    caseAttachmentFile('data.txt', 'text/plain'),
+    caseAttachmentFile('introduction.md', 'text/markdown'),
+    caseAttachmentFile('archive.zip', 'application/zip')
+  ],
+  resourceReferences: [{ kind: 'skill', id: 'skill-1', name: 'Reference skill' }]
+} satisfies PackageAttachmentIndex
+
+const openCaseDetails = async (): Promise<ReturnType<typeof within>> => {
+  await render()
+  await act(async () => fireEvent.click(within(container).getByRole('button', { name: 'Case 1' })))
+  return within(within(document.body).getByRole('dialog', { name: 'Case details' }))
+}
+
+it('lazily opens official attachments, handles note links in the same dialog and resets on collapse', async () => {
+  const open = vi.fn<CaseAttachmentApi['open']>(async () => ({ index: caseAttachmentIndex }))
+  const close = vi.fn(async () => undefined)
+  const read = vi.fn(async ({ attachmentId }: { attachmentId: string }) => ({
+    content:
+      attachmentId === 'att_introduction'
+        ? 'Archive instructions. [Open data](./data.txt) [Open skill](./.resources/skill/skill-1)'
+        : 'Case dataset',
+    size: 100,
+    encoding: 'utf8',
+    truncated: false
+  }))
+  const progress = vi.fn(async () => null)
+  vi.stubGlobal('api', { ...window.api, caseAttachments: { open, close, read, progress } })
+
+  const dialog = await openCaseDetails()
+  const workspacePreview = usePreviewWorkbenchStore.getState()
+  const getBanner = (): HTMLElement =>
+    dialog.getByRole('button', { name: 'Science package attachments' })
+  expect(getBanner().getAttribute('aria-expanded')).toBe('false')
+  expect(open).not.toHaveBeenCalled()
+  await act(async () => fireEvent.click(getBanner()))
+  await act(async () => vi.dynamicImportSettled())
+  expect(document.activeElement).toBe(getBanner())
+  const requestId = open.mock.calls[0][0].requestId
+  expect(open).toHaveBeenCalledWith({ requestId, source: { kind: 'official', slug: 'case-1' } })
+  expect(read).toHaveBeenLastCalledWith(
+    expect.objectContaining({
+      requestId,
+      attachmentId: 'att_introduction',
+      expectedSha256: 'b'.repeat(64),
+      offset: 0
+    })
+  )
+
+  await act(async () => fireEvent.click(dialog.getByRole('link', { name: 'Open data' })))
+  expect(dialog.getByText('Case dataset')).toBeTruthy()
+  expect(dialog.queryByText('Archive instructions.')).toBeNull()
+  await act(async () => fireEvent.click(dialog.getByRole('button', { name: 'archive.zip' })))
+  expect(dialog.getByText("This file type isn't supported for preview")).toBeTruthy()
+  expect(dialog.queryByRole('button', { name: 'Download archive.zip' })).toBeNull()
+  await act(async () => fireEvent.click(dialog.getByRole('button', { name: 'introduction.md' })))
+  await act(async () => fireEvent.click(dialog.getByRole('link', { name: 'Open skill' })))
+  expect(dialog.getByText('Reference skill', { selector: 'h3' })).toBeTruthy()
+  expect(within(document.body).getAllByRole('dialog')).toHaveLength(1)
+
+  await act(async () => fireEvent.click(getBanner()))
+  expect(close).toHaveBeenCalledWith({ requestId })
+  const collapsedBanner = getBanner()
+  expect(collapsedBanner.getAttribute('aria-expanded')).toBe('false')
+  expect(document.activeElement).toBe(collapsedBanner)
+  await act(async () => fireEvent.click(getBanner()))
+  expect(open).toHaveBeenCalledTimes(2)
+  expect(open.mock.lastCall).not.toEqual(open.mock.calls[0])
+  expect(dialog.getByRole('link', { name: 'Open data' })).toBeTruthy()
+  expect(usePreviewWorkbenchStore.getState()).toBe(workspacePreview)
 })
 
 it('pins the home gallery before paint and keeps the offset after scrolling away and back', async () => {

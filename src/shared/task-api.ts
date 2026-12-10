@@ -69,9 +69,15 @@ export type TaskNotebookReadiness = Readonly<{
     python?: TaskReadinessCheck
     r?: TaskReadinessCheck
   }
+  executionMode?: 'standard' | 'protected'
   dependencies: TaskReadinessCheck
-  sandbox: TaskReadinessCheck
+  sandbox: TaskReadinessCheck & { diagnostics?: readonly string[] }
   memoryPolicy: TaskReadinessCheck & { source?: string; executionScope?: string }
+}>
+
+export type TaskNotebookProtectionOperation = Readonly<{
+  operationId: string
+  status: 'preparing' | 'completed' | 'cancelled' | 'failed' | 'unconfirmed'
 }>
 
 export type TaskNotebookEnvironmentTarget = Readonly<{
@@ -533,6 +539,7 @@ export type TaskApiErrorCode =
   | 'unsupported_capability'
   | 'notebook_setup_failed'
   | 'notebook_runtime_unavailable'
+  | 'notebook_runtime_selection_required'
   | 'notebook_continuation_expired'
   | 'task_relay_required'
   | 'interaction_not_found'
@@ -568,5 +575,9 @@ export type TaskApiErrorCode =
   | 'session_archived'
   | 'project_archived'
   | 'run_not_found'
+  | 'film_busy'
+  | 'film_generation_changed'
+  | 'film_not_found'
+  | 'film_export_setup_required'
   | 'artifact_not_found'
   | 'specialist_not_found'

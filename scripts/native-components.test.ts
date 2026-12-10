@@ -1,6 +1,16 @@
 import { runInNewContext } from 'node:vm'
 import { spawnSync } from 'node:child_process'
-import { copyFile, mkdtemp, mkdir, readFile, rm, stat, symlink, writeFile } from 'node:fs/promises'
+import {
+  copyFile,
+  link,
+  mkdtemp,
+  mkdir,
+  readFile,
+  rm,
+  stat,
+  symlink,
+  writeFile
+} from 'node:fs/promises'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { afterEach, expect, it, vi } from 'vitest'
@@ -37,7 +47,7 @@ afterEach(async () => {
   for (const directory of directories.splice(0))
     await rm(directory, { recursive: true, force: true })
 })
-async function fixture(): Promise<{
+async function fixture(target = 'linux-x64'): Promise<{
   directory: string
   catalog: Record<string, Release>
   fetchImpl: ReturnType<typeof vi.fn>
@@ -61,7 +71,6 @@ async function fixture(): Promise<{
     await mkdir(join(directory, path, '..'), { recursive: true })
     await writeFile(join(directory, path), await readFile(path))
   }
-  const target = 'linux-x64'
   const files = nativeFiles(target).map((file: { package: string; name: string }) => {
     const bytes = Buffer.from(file.name)
     const sha256 = digest(bytes)
@@ -78,7 +87,7 @@ async function fixture(): Promise<{
       target,
       source: await sourceFingerprint(directory),
       node: spec.node,
-      signing: 'none',
+      signing: target.startsWith('linux-') ? 'none' : 'release',
       files
     }
   }
@@ -106,6 +115,25 @@ it('stages exactly pinned bytes at existing package paths and reuses the verifie
     ).toBe(file.name)
   }
 })
+it('preserves matching Windows outputs, repairs changed bytes and restores missing files', async () => {
+  const target = 'win32-x64'
+  const options = await fixture(target)
+  const stage = (): ReturnType<typeof stageNativeComponents> =>
+    stageNativeComponents({ ...options, target })
+  await stage()
+  const paths = options.catalog[target].files.map((f) =>
+    join(options.directory, 'packages', f.package, 'build/Release', f.name)
+  )
+  const original = await Promise.all(paths.map((path) => readFile(path)))
+  const reference = join(options.directory, 'original-output')
+  await link(paths[0], reference)
+  await writeFile(paths[1], Buffer.alloc(original[1].length))
+  await rm(paths[2])
+  await stage()
+  expect((await stat(reference)).nlink).toBe(2)
+  expect(await Promise.all(paths.map((path) => readFile(path)))).toEqual(original)
+})
+
 it('rejects stale sources before any download or output mutation', async () => {
   const options = await fixture()
   await stageNativeComponents({ ...options, target: 'linux-x64' })

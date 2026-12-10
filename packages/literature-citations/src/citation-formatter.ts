@@ -19,7 +19,12 @@ import {
   type LiteratureRecordImportFormat
 } from './contracts.js'
 import { fromCslItem, toCslItem } from './csl.js'
-import { exportRisFields, importRisFields, normalizeBibtexEntry } from './citation-exchange.js'
+import {
+  exportRisFields,
+  importRisFields,
+  normalizeBibtexEntry,
+  pubmedPublicationItemType
+} from './citation-exchange.js'
 import {
   citationResourceDirectory,
   type LiteratureCitationStyleLibrary
@@ -172,7 +177,7 @@ const parseNbib = (input: string): ParsedCitationRecords | undefined => {
       continue
     }
     const issuedText = nbibText(record, 'DP')
-    const publicationTypes = nbibValues(record, 'PT').map((value) => value.toLowerCase())
+    const publicationTypes = nbibValues(record, 'PT')
     const doi = [...nbibValues(record, 'LID'), ...nbibValues(record, 'AID')]
       .map((value) => /^(.*?)\s+\[doi\]$/iu.exec(value)?.[1]?.trim())
       .find(Boolean)
@@ -189,11 +194,7 @@ const parseNbib = (input: string): ParsedCitationRecords | undefined => {
     const authors = nbibCreators(record)
     warnings.push(authors.uncertain.length ? ['uncertain-author-name'] : [])
     items.push({
-      itemType: publicationTypes.includes('preprint')
-        ? 'preprint'
-        : publicationTypes.includes('review')
-          ? 'review'
-          : 'journalArticle',
+      itemType: pubmedPublicationItemType(publicationTypes),
       title,
       abstract: nbibText(record, 'AB'),
       issuedText,

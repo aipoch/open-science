@@ -1,6 +1,7 @@
 import { isSendDiagnosticId, readSendAttemptEvent } from '../../shared/send-attempt-diagnostics'
-import { providerErrorExcerpt } from '@aipoch/providers/errors'
-import { readHarnessErrorDiagnostics } from '../../shared/failure/contract'
+import { isProviderRequestId, providerErrorExcerpt } from '@aipoch/providers/errors'
+import { safeNetworkErrorCode } from '../settings/provider-failure-observation'
+import { readHarnessErrorDiagnostics, readProviderErrorCode } from '../../shared/failure/contract'
 import { diagnosticText, projectDiagnosticError, type DiagnosticTextOptions } from './detail'
 import { AGENT_FRAMEWORK_ID_VALUES, isAgentFrameworkId } from '../../shared/agent-framework-id'
 import { credentialDiagnosticSchema } from '../credential-identity/diagnostic'
@@ -15,6 +16,8 @@ const object = (value: unknown): ObjectValue =>
   value !== null && typeof value === 'object' && !Array.isArray(value) ? (value as ObjectValue) : {}
 const identifier = (value: unknown): value is string =>
   typeof value === 'string' && /^[a-zA-Z0-9][a-zA-Z0-9_.:-]{0,199}$/.test(value)
+const toolIdentity = (value: unknown): value is string =>
+  typeof value === 'string' && /^[a-zA-Z0-9][a-zA-Z0-9_.:/-]{0,199}$/.test(value)
 const numbers =
   'settledAt endedAt acceptedAt uncertainAt dispatchStartedAt sequence laneSequence queuedAt callIndex version schemaVersion number revision createdAt updatedAt completedAt failedAt startedAt archivedAt sortIndex index inputTokens cacheTokens cachedReadTokens cachedWriteTokens outputTokens turnCount contextUsedTokens contextWindowSize terminalExitCode computeConcurrencyLimit round maxRounds respondedAt'.split(
     ' '
@@ -409,6 +412,29 @@ export function projectDiagnosticLog(
     if (identifier(source[key])) result[key] = diagnosticText(source[key], options, 200)
   if (typeof source.msg === 'string') result.event = diagnosticText(source.msg, options, 2_000)
   const data = object(source.data)
+  if (source.scope === 'xai-oauth-bridge' && source.msg === 'loopback request failed') {
+    const diagnostics: ObjectValue = {}
+    if (identifier(data.operationId)) diagnostics.operationId = data.operationId
+    if (isProviderRequestId(data.requestId)) diagnostics.requestId = data.requestId
+    if (['credential', 'refresh', 'request', 'response', 'stream'].includes(data.phase as string))
+      diagnostics.phase = data.phase
+    for (const key of ['status', 'upstreamStatus']) {
+      const status = data[key]
+      if (typeof status === 'number' && Number.isInteger(status) && status >= 100 && status <= 599)
+        diagnostics[key] = status
+    }
+    if (typeof data.connectionFailure === 'boolean')
+      diagnostics.connectionFailure = data.connectionFailure
+    const errorCode =
+      typeof data.errorCode === 'string' &&
+      ['response_failed', 'missing_terminal', 'invalid_response'].includes(data.errorCode)
+        ? data.errorCode
+        : (readProviderErrorCode(data.errorCode) ?? safeNetworkErrorCode({ code: data.errorCode }))
+    if (errorCode) diagnostics.errorCode = errorCode
+    const reason = readProviderErrorCode(data.reason)
+    if (reason) diagnostics.reason = reason
+    return { ...result, diagnostics }
+  }
   if (
     source.msg === 'conversation send phase' &&
     (source.scope === 'renderer' || source.scope === 'send-attempt')
@@ -423,6 +449,16 @@ export function projectDiagnosticLog(
     return result
   }
   const diagnostic = fields(data, options)
+  if (source.msg === 'tool call failed') {
+    // Tool failure diagnostics retain allowlisted identifiers and presence flags.
+    diagnostic.toolCallObserved = true
+    if (typeof data.tool === 'string') {
+      diagnostic.hasReportedToolName = true
+      if (toolIdentity(data.tool)) diagnostic.tool = diagnosticText(data.tool, options, 200)
+    }
+    if (identifier(data.toolCallId))
+      diagnostic.toolCallId = diagnosticText(data.toolCallId, options, 200)
+  }
   if (source.msg === 'prompt start' || String(source.msg).startsWith('acp:resume-session ')) {
     for (const key of ['sendAttemptId', 'promptMessageId', 'promptAttemptId'])
       if (isSendDiagnosticId(data[key])) diagnostic[key] = data[key]

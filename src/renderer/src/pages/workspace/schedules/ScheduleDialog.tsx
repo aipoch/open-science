@@ -1,11 +1,10 @@
 import { parseApplicationCommandError } from '../../../../../shared/application-command-contract'
 import { scheduleErrorText, scheduleReasonText } from './schedule-reason'
-import { useEffect, useId, useLayoutEffect, useRef, useState } from 'react'
+import { useEffect, useId, useState } from 'react'
 import { useTranslation } from 'react-i18next'
 import { Textarea } from '@/components/ui/textarea'
 import { Input } from '@/components/ui/input'
 import { Popover, PopoverPanel, PopoverTrigger } from '@/components/ui/popover'
-import { RadioGroup } from 'radix-ui'
 import {
   Select,
   SelectContent,
@@ -13,15 +12,7 @@ import {
   SelectTrigger,
   SelectValue
 } from '@/components/ui/select'
-import {
-  ChevronDown,
-  Clock3,
-  LoaderCircle,
-  Shield,
-  ShieldAlert,
-  ShieldCheck,
-  X
-} from 'lucide-react'
+import { ChevronDown, LoaderCircle, Shield, ShieldAlert, ShieldCheck, X } from 'lucide-react'
 import { Button } from '@/components/ui/button'
 import * as Dialog from '@/components/ui/dialog'
 import {
@@ -55,6 +46,7 @@ import {
 import type { PermissionProfileId } from '../../../../../shared/permission-profiles'
 import { useScheduleDetail } from './use-schedules'
 import { ScheduleExamples } from './ScheduleExamples'
+import { ScheduleDateTimeInput, ScheduleTimeInput } from './ScheduleTimeControls'
 import { ConversationPicker } from '../ConversationPicker'
 import { changeScheduleState, scheduleToggle } from './schedule-task-actions'
 
@@ -249,120 +241,6 @@ function SchedulePermissionField({
   )
 }
 
-function ScheduleTimePickerColumns({
-  hour,
-  minute,
-  onValueChange
-}: {
-  hour: string
-  minute: string
-  onValueChange: (value: string) => void
-}): React.JSX.Element {
-  const { t } = useTranslation()
-  const listRefs = useRef<Array<HTMLDivElement | null>>([])
-
-  useLayoutEffect(() => {
-    for (const list of listRefs.current) {
-      const checked = list?.querySelector<HTMLElement>('[data-state="checked"]')
-      if (list && checked) {
-        list.scrollTop = Math.max(0, checked.offsetTop - list.offsetTop - 64)
-      }
-    }
-  }, [])
-
-  return (
-    <div className="grid min-h-0 flex-1 grid-cols-2 gap-2">
-      {[
-        { label: t('Hours'), count: 24, value: hour },
-        { label: t('Minutes'), count: 60, value: minute }
-      ].map((column, index) => (
-        <div key={column.label} className="flex min-h-0 min-w-0 flex-col">
-          <div className="shrink-0 pb-2 text-center text-xs text-muted-foreground">
-            {column.label}
-          </div>
-          <RadioGroup.Root
-            ref={(node) => {
-              listRefs.current[index] = node
-            }}
-            aria-label={column.label}
-            orientation="vertical"
-            value={column.value}
-            onValueChange={(part) =>
-              onValueChange(index === 0 ? `${part}:${minute || '00'}` : `${hour || '00'}:${part}`)
-            }
-            className="scrollbar-auto-hide min-h-0 max-h-44 flex-1 space-y-1 overflow-y-auto overscroll-contain"
-          >
-            {Array.from({ length: column.count }, (_, number) => {
-              const part = String(number).padStart(2, '0')
-              return (
-                <RadioGroup.Item
-                  key={part}
-                  value={part}
-                  onFocus={() =>
-                    onValueChange(
-                      index === 0 ? `${part}:${minute || '00'}` : `${hour || '00'}:${part}`
-                    )
-                  }
-                  className="relative flex h-8 w-full shrink-0 items-center justify-center rounded-md text-sm tabular-nums hover:bg-muted focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-inset focus-visible:ring-ring data-[state=checked]:bg-primary/10 data-[state=checked]:font-semibold data-[state=checked]:text-primary"
-                >
-                  {part}
-                </RadioGroup.Item>
-              )
-            })}
-          </RadioGroup.Root>
-        </div>
-      ))}
-    </div>
-  )
-}
-
-function ScheduleTimeInput({
-  value,
-  onValueChange,
-  portalContainer,
-  ...props
-}: Omit<React.ComponentProps<typeof Input>, 'value' | 'onChange'> & {
-  value: string
-  onValueChange: (value: string) => void
-  portalContainer?: HTMLElement | null
-}): React.JSX.Element {
-  const { t } = useTranslation()
-  const [hour = '00', minute = '00'] = value.split(':')
-  return (
-    <div className="flex items-center rounded-lg border border-border bg-card focus-within:border-ring">
-      <Input
-        {...props}
-        type="time"
-        value={value}
-        onChange={(event) => onValueChange(event.target.value)}
-        className="w-20 border-0 bg-transparent pr-0 tabular-nums shadow-none focus-visible:ring-0 [&::-webkit-calendar-picker-indicator]:hidden"
-      />
-      <Popover>
-        <PopoverTrigger asChild>
-          <Button
-            type="button"
-            size="icon-sm"
-            variant="ghost"
-            className="mr-1"
-            aria-label={t('Choose time')}
-          >
-            <Clock3 className="size-3.5" />
-          </Button>
-        </PopoverTrigger>
-        <PopoverPanel
-          layout="custom"
-          container={portalContainer}
-          align="end"
-          className="flex max-h-[var(--radix-popover-content-available-height)] w-40 flex-col overflow-hidden p-2"
-          aria-label={t('Choose time')}
-        >
-          <ScheduleTimePickerColumns hour={hour} minute={minute} onValueChange={onValueChange} />
-        </PopoverPanel>
-      </Popover>
-    </div>
-  )
-}
-
 export function ScheduleDialog(
   props: Omit<Props, 'task'> & { task: ScheduleSummary | ScheduleView | null }
 ): React.JSX.Element {
@@ -521,9 +399,9 @@ function ScheduleEditor({
         ? base.rule.anchor
         : undefined
   const [preferredAt, setPreferredAt] = useState(initialAt)
-  const [end, setEnd] = useState(() =>
-    base?.endAt === undefined ? '' : formatScheduleLocalDateTime(base.endAt, zone)
-  )
+  const initialEnd =
+    base?.endAt === undefined ? undefined : formatScheduleLocalDateTime(base.endAt, zone)
+  const [end, setEnd] = useState(() => initialEnd ?? '')
   const [ending, setEnding] = useState(
     base?.endAt !== undefined ? 'date' : base?.maxRuns !== undefined ? 'count' : 'never'
   )
@@ -546,10 +424,14 @@ function ScheduleEditor({
   const [time, setTime] = useState(
     base?.rule.kind === 'daily' || base?.rule.kind === 'weekly' ? base.rule.time : '09:00'
   )
-  const [start, setStart] = useState(() =>
-    formatScheduleLocalDateTime(initialAt ?? Date.now() + 3600000, zone)
+  const initialStart =
+    initialAt === undefined ? undefined : formatScheduleLocalDateTime(initialAt, zone)
+  const [start, setStart] = useState(
+    () => initialStart ?? formatScheduleLocalDateTime(Date.now() + 3600000, zone)
   )
-  const [minutes, setMinutes] = useState(base?.rule.kind === 'interval' ? base.rule.minutes : 30)
+  const [minutes, setMinutes] = useState(
+    base?.rule.kind === 'interval' ? String(base.rule.minutes) : '30'
+  )
   const [days, setDays] = useState<number[]>(
     base?.rule.kind === 'weekly' ? base.rule.weekdays : [new Date().getDay()]
   )
@@ -614,17 +496,23 @@ function ScheduleEditor({
     else onClose()
   }
   const candidates = scheduleLocalInstants(start, zone)
+  const preservedAt =
+    initialAt !== undefined && start === initialStart && candidates.length === 0
+      ? initialAt
+      : undefined
   const at =
-    preferredAt !== undefined && candidates.includes(Math.floor(preferredAt / 60000) * 60000)
-      ? preferredAt
-      : candidates.length === 1
-        ? candidates[0]
-        : NaN
+    preservedAt !== undefined
+      ? preservedAt
+      : preferredAt !== undefined && candidates.includes(Math.floor(preferredAt / 60000) * 60000)
+        ? preferredAt
+        : candidates.length === 1
+          ? candidates[0]
+          : NaN
   const rule: ScheduleRule =
     kind === 'once'
       ? { kind, at, timeZone: zone }
       : kind === 'interval'
-        ? { kind, anchor: at, minutes, timeZone: zone }
+        ? { kind, anchor: at, minutes: minutes.trim() ? Number(minutes) : NaN, timeZone: zone }
         : kind === 'daily'
           ? { kind, time, timeZone: zone }
           : { kind, time, timeZone: zone, weekdays: days }
@@ -634,18 +522,26 @@ function ScheduleEditor({
           kind: action,
           language,
           code,
-          ...(timeout ? { timeoutMs: Number(timeout) } : {})
+          ...(timeout.trim() ? { timeoutMs: Number(timeout) } : {})
         }
       : { kind: action, message }
   const endCandidates = end ? scheduleLocalInstants(end, zone) : []
-  const endAt =
-    base?.endAt !== undefined && endCandidates.includes(Math.floor(base.endAt / 60000) * 60000)
+  const preservedEndAt =
+    base?.endAt !== undefined && end === initialEnd && endCandidates.length === 0
       ? base.endAt
-      : endCandidates.at(-1)
+      : undefined
+  const endAt =
+    preservedEndAt !== undefined
+      ? preservedEndAt
+      : base?.endAt !== undefined && endCandidates.includes(Math.floor(base.endAt / 60000) * 60000)
+        ? base.endAt
+        : endCandidates.at(-1)
   const parsed = scheduleDraftSchema.safeParse({
     ...(sessionId === null ? { permissionProfile } : {}),
     ...(ending === 'date' && kind !== 'once' ? { endAt: endAt ?? NaN } : {}),
-    ...(ending === 'count' && kind !== 'once' ? { maxRuns: Number(limit) } : {}),
+    ...(ending === 'count' && kind !== 'once'
+      ? { maxRuns: limit.trim() ? Number(limit) : NaN }
+      : {}),
     name:
       name.trim() ||
       (task
@@ -1244,11 +1140,14 @@ function ScheduleEditor({
                           <Input
                             className="w-auto max-w-full"
                             type="number"
-                            min="1"
+                            min={1}
+                            max={525600}
+                            step={1}
+                            inputMode="numeric"
                             {...fieldProps('minutes')}
                             aria-label={t('Minutes')}
                             value={minutes}
-                            onChange={(e) => setMinutes(e.target.valueAsNumber)}
+                            onChange={(e) => setMinutes(e.target.value)}
                           />
                           {fieldError('minutes')}
                         </label>
@@ -1296,13 +1195,16 @@ function ScheduleEditor({
                               portalContainer={dialogContent}
                             />
                           ) : (
-                            <Input
+                            <ScheduleDateTimeInput
                               className="min-w-0 w-auto max-w-full"
-                              type="datetime-local"
                               {...fieldProps(kind === 'once' ? 'at' : 'anchor')}
                               aria-label={kind === 'once' ? t('Time') : t('Start time')}
                               value={start}
-                              onChange={(e) => setStart(e.target.value)}
+                              onValueChange={setStart}
+                              zone={zone}
+                              defaultDateTime={formatScheduleLocalDateTime(now + 3_600_000, zone)}
+                              pickerDisabled={preservedAt !== undefined}
+                              portalContainer={dialogContent}
                             />
                           )}
                           <TooltipProvider>
@@ -1384,17 +1286,24 @@ function ScheduleEditor({
                             </label>
                           )}
                           {kind !== 'once' && ending === 'date' && (
-                            <label className="grid min-w-0 grid-cols-[minmax(0,1fr)] gap-1.5 text-sm">
-                              {t('End time')}
-                              <Input
-                                type="datetime-local"
+                            <div className="grid min-w-0 grid-cols-[minmax(0,1fr)] gap-1.5 text-sm">
+                              <span>{t('End time')}</span>
+                              <ScheduleDateTimeInput
+                                className="w-full"
                                 {...fieldProps('endAt')}
                                 aria-label={t('End time')}
                                 value={end}
-                                onChange={(e) => setEnd(e.target.value)}
+                                onValueChange={setEnd}
+                                zone={zone}
+                                defaultDateTime={formatScheduleLocalDateTime(
+                                  (nextSlot ?? now) + 3_600_000,
+                                  zone
+                                )}
+                                pickerDisabled={preservedEndAt !== undefined}
+                                portalContainer={dialogContent}
                               />
                               {fieldError('endAt')}
-                            </label>
+                            </div>
                           )}
                           {kind !== 'once' && ending === 'count' && (
                             <label className="grid min-w-0 grid-cols-[minmax(0,1fr)] gap-1.5 text-sm">
@@ -1402,6 +1311,8 @@ function ScheduleEditor({
                               <Input
                                 type="number"
                                 min={1}
+                                step={1}
+                                inputMode="numeric"
                                 {...fieldProps('maxRuns')}
                                 aria-label={t('Maximum runs')}
                                 value={limit}
@@ -1416,6 +1327,8 @@ function ScheduleEditor({
                               <Input
                                 type="number"
                                 min={1}
+                                step={1}
+                                inputMode="numeric"
                                 {...fieldProps('timeoutMs')}
                                 aria-label={t('Timeout (ms)')}
                                 value={timeout}

@@ -40,6 +40,8 @@ export const observeComposerDrafts = (
 }
 const deletedProjects = new Set<string>()
 const deletedSessions = new Map<string, string>()
+export const isComposerDraftDeleted = (projectId: string, key: string): boolean =>
+  deletedProjects.has(projectId) || deletedSessions.get(key) === projectId
 const deletionListeners = new Set<() => void>()
 
 export const subscribeDraftSourceDeletion = (listener: () => void): (() => void) => {
@@ -168,7 +170,7 @@ export const writeComposerDraft = (projectId: string, key: string, draft: Compos
   const annotations = availableDraftAnnotations(draft.annotations)
   for (const observer of draftObservers)
     observer(projectId, key, annotations === draft.annotations ? draft : { ...draft, annotations })
-  if (!enabled || deletedProjects.has(projectId) || deletedSessions.get(key) === projectId) return
+  if (!enabled || isComposerDraftDeleted(projectId, key)) return
   // Old chips are restored as editable labels; a restored draft never silently reattaches stale
   // context or queue intents. Long-paste anchors retain their complete source text.
   const text = draft.doc.nodes

@@ -14,6 +14,7 @@
     "src/main/uploads/caller-cancellation.test.ts",
     "src/main/uploads/command-owner.test.ts",
     "src/main/uploads/command-owner.ts",
+    "src/main/uploads/package-attachment-pending.ts",
     "src/main/uploads/ipc.test.ts",
     "src/main/uploads/ipc.ts",
     "src/main/uploads/publication-lifecycle.integration.test.ts",
@@ -41,11 +42,12 @@
     "src/main/uploads/attachment-media.ts",
     "src/main/uploads/command-owner.ts",
     "src/main/uploads/ipc.ts",
+    "src/main/uploads/package-attachment-pending.ts",
     "src/main/uploads/repository.test-utils.ts",
     "src/main/uploads/storage-helpers.ts",
     "src/main/uploads/pdf-text-extraction.ts"
   ],
-  "consumerModules": ["session_persistence"],
+  "consumerModules": ["session_persistence", "main_session_package"],
   "testFiles": {
     "owner": [
       "src/main/uploads/active-transfer-owner.test.ts",

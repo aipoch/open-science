@@ -8,6 +8,7 @@ import { persistentContentReferences } from '../storage/prisma-content-reference
 import type { NotebookDependencyAnalyzer } from '@aipoch/notebook-analysis'
 import { createNotebookDependencyAnalyzer } from '../notebook/dependency-analysis-adapter'
 import { parseLiteratureAttachmentVersionReference } from '../../shared/literature-attachment-reference'
+import { parsePackageAttachmentPreviewPath } from '../../shared/package-attachment'
 import type { ManagedPreviewSource } from '../../shared/preview-resources'
 import { createDefaultArtifactRepository } from '../artifacts/ipc'
 import { ProvenanceMessageSnapshotRepository } from '../artifacts/provenance-message-snapshot'
@@ -42,6 +43,9 @@ export function composeManagedFiles({
   sessionRepository,
   notebookNetworkSandbox,
   getNotebookInputRegistry,
+  projectRepository,
+  packageAttachments,
+  openCaseAttachment,
   isSceneVideoFile,
   captureImageGenerationPreviewScope,
   readLiteratureItems
@@ -54,6 +58,9 @@ export function composeManagedFiles({
   managedFileVersionService: ManagedFileVersionService
   sessionRepository: ReturnType<typeof createDefaultSessionRepository>
   notebookNetworkSandbox: NotebookNetworkSandboxOwner
+  projectRepository: Pick<import('../projects/repository').ProjectRepository, 'get'>
+  packageAttachments?: import('../session-package/package-attachment-store').PackageAttachmentStore
+  openCaseAttachment?: import('../managed-preview-resources').ManagedPreviewResourcesOptions['openCaseAttachment']
   getNotebookInputRegistry: () => NotebookInputRegistry
   isSceneVideoFile: (file: LocalPreviewFile) => Promise<boolean>
   captureImageGenerationPreviewScope?: (request: {
@@ -78,7 +85,7 @@ export function composeManagedFiles({
   grantedRootsRepository: GrantedLocalRootsRepository
   localFsService: LocalFsService
   resolveManagedFilePath: (
-    source: Extract<ManagedPreviewSource, 'literature' | 'local'>,
+    source: Extract<ManagedPreviewSource, 'literature' | 'local' | 'packageAttachment'>,
     request: {
       path: string
       projectId?: string
@@ -162,7 +169,7 @@ export function composeManagedFiles({
   )
   // One source-neutral resolver keeps previews and user-requested exports on identical trust checks.
   const resolveManagedFilePath = (
-    source: Extract<ManagedPreviewSource, 'literature' | 'local'>,
+    source: Extract<ManagedPreviewSource, 'literature' | 'local' | 'packageAttachment'>,
     request: {
       path: string
       projectId?: string
@@ -188,6 +195,25 @@ export function composeManagedFiles({
   // One registry owns short-lived capability URLs for both managed artifact repositories.
   const previewResources = new ManagedPreviewResources({
     isSceneVideoFile,
+    openCaseAttachment,
+    openPackageAttachment: async ({ projectId, sessionId, path }) => {
+      if (!packageAttachments || !projectId || !sessionId)
+        throw new Error('Invalid package attachment scope.')
+      const { attachmentId, expectedSha256 } = parsePackageAttachmentPreviewPath(path)
+      const [project, session] = await Promise.all([
+        projectRepository.get(projectId),
+        sessionRepository.loadSession(projectId, sessionId)
+      ])
+      if (
+        !project ||
+        project.archivedAt !== undefined ||
+        !session ||
+        session.projectId !== projectId ||
+        session.archivedAt !== undefined
+      )
+        throw new Error('Session unavailable.')
+      return packageAttachments.openPreview({ projectId, sessionId }, attachmentId, expectedSha256)
+    },
     openStagedEdit: async (key) => pptxEditSessions.openStaged(key),
     resolvePath: resolveManagedFilePath,
     openComputeOutput: openComputeOutputPreview,

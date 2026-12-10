@@ -234,6 +234,7 @@
         "src/main/**/*path*.ts",
         "src/main/**/*acl*.ts",
         "src/main/research-video/export-electron.ts",
+        "src/main/dictation/decoder.ts",
         "packages/research-film/src/ffmpeg.ts",
         "src/main/window-shortcuts.ts",
         "src/main/acp/agent-process.ts",
@@ -286,6 +287,7 @@
         "packages/notebook-code-risk/src/index.ts",
         "src/main/notebook/runtime-service.ts",
         "src/main/web-service/task-notebook-readiness.ts",
+        "src/main/web-service/task-api.ts",
         "src/main/web-service/project-file-upload.ts",
         "src/main/notebook/memory-policy.ts",
         "src/main/notebook/memory-policy-platform.ts",
@@ -428,7 +430,8 @@
         "src/main/agent-framework/harness.ts",
         "src/main/harness-acp/tool-receipts.ts",
         "src/main/harness-acp/storage-cleanup.ts",
-        "src/main/web/invocation-store.ts"
+        "src/main/web/invocation-store.ts",
+        "src/main/web-service/http-server.ts"
       ],
       "capabilities": ["windows_sensitive"]
     },
@@ -504,6 +507,7 @@
         "e2e/wsl-setup-conversation.spec.ts",
         "e2e/session-package.spec.ts",
         "e2e/home-use-cases.spec.ts",
+        "e2e/case-attachment-preview.spec.ts",
         "e2e/session-package-drop.spec.ts",
         "e2e/session-fork.spec.ts",
         "e2e/session-diagnostics.spec.ts",
@@ -529,7 +533,9 @@
         "e2e/markdown-publication-policy.spec.ts",
         "e2e/session-data-file-links.spec.ts",
         "e2e/office-spreadsheet-search.spec.ts",
-        "e2e/fixtures/pptx.ts"
+        "e2e/video-preview.spec.ts",
+        "e2e/fixtures/pptx.ts",
+        "e2e/fixtures/video-preview/**"
       ],
       "capabilities": ["desktop_e2e_source", "e2e_workspace"]
     },
@@ -720,6 +726,8 @@
         "e2e/fixtures/project.ts",
         "e2e/fixtures/renderer-failure-gate.ts",
         "e2e/fixtures/research-analysis.mjs",
+        "e2e/fixtures/upload-manifest.mjs",
+        "e2e/fixtures/upload-manifest.d.mts",
         "e2e/fixtures/kernel-fence.mjs",
         "e2e/fixtures/kernel-fence.d.mts",
         "e2e/fixtures/sanitized-performance.png",
@@ -875,6 +883,7 @@
         "e2e/fixtures/kernel-fence.mjs",
         "e2e/fixtures/macos-acceptance.mjs",
         "e2e/fixtures/research-analysis.mjs",
+        "e2e/fixtures/upload-manifest.mjs",
         "e2e/fixtures/session-outcome-fault.ts"
       ],
       "tests": ["scripts/fake-agent-session-write-fault.test.ts"],

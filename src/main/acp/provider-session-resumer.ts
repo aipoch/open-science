@@ -13,6 +13,7 @@ import { CodexSessionProviderMismatchError } from './session-resume-policy'
 import { assertTaskRunTracingReady, requiresTaskRunTracing } from './task-run-tracing'
 import { freshSessionAttachment } from './session-agent-target'
 import { HARNESS_CHECKPOINT_LOCK_META, HARNESS_OWNER } from '../harness-acp/config'
+import type { ResponsesReplayOwner } from '../settings/responses-transport-contract'
 import { DEFAULT_AGENT_FRAMEWORK_ID } from '../../shared/agent-framework-id'
 import { traceCheckpointLock } from './checkpoint-lock-diagnostics'
 import type { AcpSpecialistResolutionContext } from './runtime-contract'
@@ -126,7 +127,16 @@ const resumeProviderThread = async (
 
 type ResumeEvent = AcpRuntimeEventInput
 
+export type AcpNotebookConnectionVerifier = (input: {
+  providerSessionId: string
+  cwd: string
+  mcpServers?: readonly McpServer[]
+  providerRefreshed: boolean
+  signal?: AbortSignal
+}) => Promise<void>
+
 type AcpProviderSessionResumerDependencies = Readonly<{
+  verifyNotebookConnection?: AcpNotebookConnectionVerifier
   defaultCwd: string
   defaultProjectId: string
   currentCwd: () => string | undefined
@@ -134,6 +144,11 @@ type AcpProviderSessionResumerDependencies = Readonly<{
   ensureConnected: (cwd: string) => Promise<ClientConnection>
   assertCurrentConnection: (connection: ClientConnection) => void
   assertResumeAllowed?: (frameworkId: string, providerSessionId: string) => Promise<void>
+  hasBridgeReasoningCheckpoint?: (
+    connection: ClientConnection,
+    providerSessionId: string,
+    owner: ResponsesReplayOwner
+  ) => boolean
   disconnectTimedOutConnection: () => Promise<void>
   resumeCapabilityAdvertised: () => boolean
   supportsSessionClose: () => boolean
@@ -331,6 +346,14 @@ export class AcpProviderSessionResumer {
           permissionProfile:
             snapshot.permissionProfile?.selectedProfile ?? DEFAULT_PERMISSION_PROFILE,
           cancellationSignal: signal
+        })
+        checkpoint()
+        await this.deps.verifyNotebookConnection?.({
+          providerSessionId: attachment.providerSessionId,
+          cwd: input.cwd,
+          mcpServers: input.mcpServers,
+          providerRefreshed: true,
+          signal
         })
         checkpoint()
       },
@@ -827,6 +850,15 @@ export class AcpProviderSessionResumer {
       currentModelRoute: backend.modelRoute,
       previousProviderContinuityToken: request.providerContinuityToken,
       currentProviderContinuityToken: backend.providerContinuityToken,
+      hasReasoningCheckpoint:
+        backend.modelRoute === 'codex-bridge' &&
+        persistedProviderSessionId !== undefined &&
+        (!request.providerContinuityToken ||
+          request.providerContinuityToken !== backend.providerContinuityToken) &&
+        this.deps.hasBridgeReasoningCheckpoint?.(connection, persistedProviderSessionId, {
+          projectId,
+          sessionId: request.sessionId
+        }),
       resumeCapabilityAdvertised: this.deps.resumeCapabilityAdvertised()
     })
 

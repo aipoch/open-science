@@ -464,7 +464,10 @@ describe('XaiOAuthController', () => {
         )
       })
       const controller = new XaiOAuthController({ store, fetch })
-      const failed = expect(controller.getAccessToken()).rejects.toThrow('timed out')
+      const failed = expect(controller.getAccessToken()).rejects.toMatchObject({
+        name: 'TimeoutError',
+        message: 'xAI OAuth request timed out.'
+      })
       await vi.advanceTimersByTimeAsync(15_001)
       await failed
       expect(signal?.aborted).toBe(true)

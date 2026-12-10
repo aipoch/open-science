@@ -40,12 +40,44 @@ import {
   hasPendingWorkspacePromptRollback,
   resetWorkspacePromptRollbacksForTests
 } from './workspace-prompt-preparation'
-import { finalizeWorkspaceAttachments } from './workspace-runtime-attachment-owner'
+import {
+  finalizeWorkspaceAttachments,
+  partitionWorkspacePromptAttachments
+} from './workspace-runtime-attachment-owner'
 import { initI18n, prepareI18nLocale } from '../../i18n'
 import {
   clearWorkspaceOperationError,
   useWorkspaceOperationErrors
 } from './workspace-operation-error'
+
+describe('upload reference partition', () => {
+  it.each(['opencode', 'open-science-agent', 'codex'] as const)(
+    'handles mixed uploads for %s',
+    (agentFrameworkId) => {
+      const image = {
+        id: 'image',
+        name: 'image.png',
+        originalName: 'image.png',
+        mimeType: 'image/png'
+      } as UploadedAttachment
+      const text = {
+        id: 'text',
+        name: 'note.txt',
+        originalName: 'note.txt',
+        mimeType: 'text/plain'
+      } as UploadedAttachment
+      const result = partitionWorkspacePromptAttachments({
+        latestAttachments: [image, text],
+        supportsImageInput: false,
+        supportsImageRelay: false,
+        agentFrameworkId
+      })
+      expect(result.currentAttachments).toEqual(
+        agentFrameworkId === 'codex' ? [text] : [image, text]
+      )
+    }
+  )
+})
 
 const gate = (): { promise: Promise<void>; resolve: () => void } => {
   let resolve!: () => void

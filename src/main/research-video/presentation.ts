@@ -110,6 +110,7 @@ export type ResearchVideoPresentationOwner = {
     surface?: 'electron' | 'web'
   ): Promise<ResearchVideoPresentationStatus>
   remove(request: ResearchVideoPresentationRequest): Promise<ResearchVideoPresentationStatus>
+  cancelObserved(request: ResearchVideoPresentationRequest, expectedStartedAt: number): boolean
   cancel(request: ResearchVideoPresentationRequest): void
   close(): Promise<void>
 }
@@ -1287,6 +1288,19 @@ export function createResearchVideoPresentationOwner(options: {
       } finally {
         removing = false
       }
+    },
+    cancelObserved(request, expectedStartedAt) {
+      const key = scopeKey(request)
+      if (
+        !active ||
+        active.key !== key ||
+        !active.activity ||
+        states.get(key)?.progress?.startedAt !== expectedStartedAt
+      )
+        return false
+      active.controller.abort(new Error('Research explanation cancelled.'))
+      setActivity(active.controller)
+      return true
     },
     cancel(rawRequest: ResearchVideoPresentationRequest): void {
       const key = scopeKey(researchVideoPresentationRequestSchema.parse(rawRequest))

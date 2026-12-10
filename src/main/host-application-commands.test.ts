@@ -99,6 +99,7 @@ const createDependencies = (): HostApplicationCommandDependencies => ({
     readThumbnail: vi.fn(),
     clearCache: vi.fn(async () => ({ removedBytes: 0, retainedEntries: 0 }))
   },
+  dictation: { prepare: vi.fn(), transcribe: vi.fn(), cancel: vi.fn() },
   localModels: {
     getSnapshot: vi.fn(),
     install: vi.fn(),
@@ -260,7 +261,7 @@ const commandByName = (name: string): ApplicationCommand<string, readonly unknow
 }
 
 describe('Host application commands', () => {
-  it('defines the exact 88 desktop request channels in their existing capability groups', () => {
+  it('defines the desktop request channels in their existing capability groups', () => {
     const expected = RENDERER_CONTRACT_GROUPS.filter(({ capability }) =>
       HOST_CAPABILITIES.includes(capability as (typeof HOST_CAPABILITIES)[number])
     ).map(({ capability, contracts }) => {
@@ -269,7 +270,8 @@ describe('Host application commands', () => {
           ({ kind, surfaceInstallation }) =>
             kind === 'method' &&
             (surfaceInstallation.localWeb === 'web-rpc' ||
-              (capability === 'remote-access' && surfaceInstallation.electron === 'preload'))
+              (['remote-access', 'local-models'].includes(capability) &&
+                surfaceInstallation.electron === 'preload'))
         )
         .map(({ channel }) => channel)
         .filter((channel): channel is string => channel !== null)
@@ -308,7 +310,7 @@ describe('Host application commands', () => {
       .find(({ capability }) => capability === 'notifications')!
       .channels.push('notifications:get-desktop-availability', 'notifications:send-test')
     for (const group of expected) group.channels.sort()
-    expect(expected.flatMap(({ channels }) => channels)).toHaveLength(89)
+    expect(expected.flatMap(({ channels }) => channels)).toHaveLength(92)
     expect(
       hostApplicationCommandGroups.map(({ name, commands }) => ({
         capability: name,
@@ -324,7 +326,7 @@ describe('Host application commands', () => {
       {} as HostApplicationCommandDependencies
     )
 
-    expect(router.dispatcher.commandNames()).toHaveLength(89)
+    expect(router.dispatcher.commandNames()).toHaveLength(92)
     installation.uninstall()
     expect(router.dispatcher.commandNames()).toEqual([])
   })
@@ -540,7 +542,20 @@ describe('Host application commands', () => {
     for (const [name, command] of Object.entries(hostApplicationCommands.localModels)) {
       await router.dispatcher.invoke(
         command,
-        invocation(name === 'setOcrLanguages' ? [['eng']] : [], remote)
+        invocation(
+          name === 'transcribe'
+            ? ['clip', 'AA==']
+            : name === 'prepareTranscription'
+              ? ['clip', 'fr']
+              : name === 'cancelTranscription'
+                ? ['clip']
+                : name === 'setOcrLanguages'
+                  ? [['eng']]
+                  : [],
+          ['transcribe', 'prepareTranscription', 'cancelTranscription'].includes(name)
+            ? undefined
+            : remote
+        )
       )
     }
     await router.dispatcher.invoke(

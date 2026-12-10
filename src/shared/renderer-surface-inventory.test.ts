@@ -54,6 +54,8 @@ const GENERATED_SOURCE_OMISSIONS = [
   'acp.continueNotebookExecution',
   'update.openProcessManager',
   'researchVideo.onActivityChanged',
+  'packageAttachments.expandDroppedPaths',
+  'packageAttachments.cancelDroppedPaths',
   'packagePresentation.getState',
   'packagePresentation.onStateChanged',
   'packagePresentation.cancelTransfer',
@@ -76,6 +78,9 @@ const GENERATED_SOURCE_OMISSIONS = [
   'handoff.list',
   'handoff.onChanged',
   'handoff.retry',
+  'localModels.cancelTranscription',
+  'localModels.prepareTranscription',
+  'localModels.transcribe',
   'locale.initialize',
   'locale.onChanged',
   'locale.setPreference',
@@ -145,6 +150,7 @@ const GENERATED_SOURCE_OMISSIONS = [
   'window.closeFind',
   'window.findInPage',
   'window.isFullScreen',
+  'window.microphoneAccess',
   'window.onCloseActivePane',
   'window.onCloseConfirmDismiss',
   'window.onCloseConfirmRequest',
@@ -158,6 +164,7 @@ const GENERATED_SOURCE_OMISSIONS = [
   'window.onWindowFindQuery',
   'window.onWindowFindRefreshDone',
   'window.openConnectMobile',
+  'window.openMicrophoneSettings',
   'window.refreshWindowFind',
   'window.sendCloseConfirmResponse',
   'window.setZoomFactor',
@@ -190,6 +197,7 @@ const WEB_UNAVAILABLE_CHANNELS = [
 ] as const
 
 const REMOTE_LOCAL_ONLY_CHANNELS: GroupedInventory = {
+  caseAttachments: ['close', 'open', 'progress', 'read'],
   connectors: ['credential-replay-pending', 'credential-respond'],
   specialist: [
     'cancel-handoff',

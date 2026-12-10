@@ -3,6 +3,7 @@ import type { ImageTask, ImageTaskScope } from '../../shared/image-task'
 import { createLiteraturePackageSource } from '../literature/package-source'
 import { desktopInteraction } from '../desktop-interaction'
 import { join } from 'node:path'
+import { lstat } from 'node:fs/promises'
 import { BrowserPackageImport } from '../session-package/browser-import'
 import { getDefaultPermissionProfile } from '../../shared/permission-profiles'
 import type { SensitiveContentEvidence } from '../../shared/session-diagnostics'
@@ -23,6 +24,9 @@ import { createPackageInspector } from '../session-package/inspection-worker'
 import createInspectionWorker from '../session-package/inspection-worker-entry?nodeWorker'
 import type { PackageSensitiveContentSource } from '../session-package/sensitive-content'
 import { SessionPackageService } from '../session-package/service'
+import { SessionPackageResources } from '../session-package/package-resources'
+import type { SpecialistPackageService } from '@aipoch/specialists/node'
+import type { SpecialistListItem } from '../../shared/specialist'
 import {
   createConversationExportService,
   registerConversationExportIpcHandler
@@ -40,6 +44,11 @@ import type { NotebookRuntimeService } from '../notebook/runtime-service'
 import { getWebSnapshotStore } from '../web/snapshot-store'
 import { WebEvidenceLifecycle, webEvidenceScope } from '../web/evidence-lifecycle'
 import { getWebInvocationStore } from '../web/invocation-store'
+import {
+  listImportReceipts,
+  recoverImportReceipt,
+  saveImportReceipt
+} from '../session-package/import-receipt'
 
 type SessionExportReservation = (
   request: SessionPackageRequest,
@@ -55,6 +64,8 @@ export async function composeSessionPackages({
   sessionRepository,
   getDetectSessionExportBlockingSessions,
   getSessionExportOwners,
+  listSpecialists,
+  getSpecialistPackages,
   readImageTasks,
   filmFileAccess,
   modules
@@ -66,6 +77,8 @@ export async function composeSessionPackages({
   uploadRepository: ReturnType<typeof createDefaultUploadRepository>
   sessionRepository: ReturnType<typeof createDefaultSessionRepository>
   getDetectSessionExportBlockingSessions: () => () => ReturnType<typeof detectActiveSessions>
+  listSpecialists: () => Promise<SpecialistListItem[]>
+  getSpecialistPackages: () => SpecialistPackageService
   getSessionExportOwners: () => {
     archiveCoordinator: Pick<ArchiveCoordinator, 'reserveSessionExport'>
     sessionPersistenceCoordinator: Pick<SessionPersistenceCommands, 'reserveSessionExport'>
@@ -180,6 +193,11 @@ export async function composeSessionPackages({
   }
   const sessionPackageService = await modules.add(undefined, () => {
     const service = new SessionPackageService({
+      resources: new SessionPackageResources(
+        settingsService,
+        listSpecialists,
+        getSpecialistPackages
+      ),
       filmFileAccess,
       readImageTasks,
       webEvidence: {
@@ -233,9 +251,65 @@ export async function composeSessionPackages({
   })
   // Finish or roll back private imports before any renderer or background owner hydrates catalogs.
   let beforePackageHydration = true
-  await runDataRootStartupRecovery(() =>
-    sessionPackageService.recover({ collectDeletedPackages: beforePackageHydration })
-  )
+  await runDataRootStartupRecovery(async () => {
+    const profile = resolveConfigRoot()
+    const recoveredImportReceipts = []
+    const receiptsWithoutTarget = []
+    for (const receipt of await listImportReceipts(profile)) {
+      if (
+        receipt.state !== 'running' &&
+        receipt.state !== 'cancelling' &&
+        !receipt.cleanupPending &&
+        receipt.agent?.failure !== 'import-unconfirmed'
+      )
+        continue
+      const target = receipt.result?.recovery
+      const recovery =
+        target?.operationId === receipt.id
+          ? target
+          : ((await sessionPackageService.inspectImportRecovery(receipt.id)) ??
+            (receipt.result?.imported && { ...receipt.result.imported, operationId: receipt.id }))
+      if (recovery) recoveredImportReceipts.push(recovery)
+      else receiptsWithoutTarget.push(receipt)
+    }
+    await sessionPackageService.recover({ collectDeletedPackages: beforePackageHydration })
+    for (const receipt of receiptsWithoutTarget) {
+      if (!receipt.cleanupPending) continue
+      const staging = await lstat(join(profile, 'session-package-imports', receipt.id)).catch(
+        (error: NodeJS.ErrnoException) => {
+          if (error.code === 'ENOENT') return undefined
+          throw error
+        }
+      )
+      if (!staging) await saveImportReceipt(profile, { ...receipt, cleanupPending: false })
+    }
+    if (!recoveredImportReceipts.length) return
+    const client = await getProjectDbClient(profile)
+    for (const recovery of recoveredImportReceipts) {
+      const origin = await client.fileOriginSession.findUnique({
+        where: {
+          projectId_sessionId: {
+            projectId: recovery.projectId,
+            sessionId: recovery.sessionId
+          }
+        }
+      })
+      const project = origin
+        ? await client.project.findUnique({
+            where: { id: recovery.projectId },
+            select: { deletedAt: true }
+          })
+        : null
+      const committed = Boolean(
+        origin &&
+        origin.deletedAt === null &&
+        origin.state === 'active' &&
+        project &&
+        !project.deletedAt
+      )
+      await recoverImportReceipt(profile, { ...recovery, committed })
+    }
+  })
   await runDataRootStartupRecovery(() => webEvidenceLifecycle.recover(), {
     reportFailure: () =>
       storageLog.warn('Web evidence startup recovery remains incomplete', {
@@ -320,6 +394,9 @@ export function composeSessionPackageSurfaces({
   runtime: ReturnType<typeof createAcpRuntime>
   translate: import('../locale/main-process-messages').NativeTranslator
 }): {
+  sessionRepository: ReturnType<typeof createDefaultSessionRepository>
+  projectRepository: ReturnType<typeof createDefaultProjectRepository>
+  sessionPackageService: import('../session-package/service').SessionPackageService
   conversationExportService: ReturnType<typeof createConversationExportService>
   sessionPackageDesktop: ReturnType<typeof createSessionPackageDesktop>
   browserPackageImport: BrowserPackageImport
@@ -391,6 +468,9 @@ export function composeSessionPackageSurfaces({
   }
   return {
     conversationExportService,
+    sessionPackageService,
+    sessionRepository,
+    projectRepository,
     sessionPackageDesktop,
     browserPackageImport,
     registerExternalTransferCheck: (check: () => boolean): (() => void) => {

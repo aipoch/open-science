@@ -1,3 +1,5 @@
+import type { DictationOwner } from '../dictation/owner'
+import { createPackageAttachmentCommands } from '../session-package/package-attachment-commands'
 import { sessionMetadataReceipt } from '../../shared/session-persistence'
 import type { ImageTaskOwner } from '../image-model/tasks'
 import { hasCallerAuthority } from '../caller-context'
@@ -24,6 +26,8 @@ import { createAcpRuntime } from '../acp/runtime-composition'
 import { type ApplicationCommandCompositionDependencies } from '../application-command-composition'
 import { createCliCommandOwner } from '../cli-install/ipc'
 import { createGithubCommandOwner } from '../github-ipc'
+import { LiteratureSourceSearch } from '../literature/source-search'
+import { connectorPubmedSearchProvider } from '../connectors/pubmed-search-provider'
 import { createLiteratureCommandOwner } from '../literature/command-owner'
 import { createLogger, diagnosticErrorFields, errorLogFields } from '@aipoch/diagnostics/node'
 import { createLogsCommandOwner } from '../logs-ipc'
@@ -46,6 +50,7 @@ import type { composeAgentRuntime } from './agent-runtime'
 import type { composeArtifactSurfaces } from './artifact-surfaces'
 import type { composeComputeAdmission, composeComputeServices } from './compute'
 import type { composeConnectors } from './connectors'
+import type { composeResearchSources } from './research-sources'
 import type { composeDelegation } from './delegation'
 import type { composeDocumentReading } from './document-reading'
 import type { composeHandoff, composeStorageHandoff } from './handoff'
@@ -82,6 +87,7 @@ export function composeCommandDependencies({
   sessionAuthority,
   documentReading,
   researchFilm,
+  dictation,
   localModels,
   projectLifecycle,
   notebookRuntime,
@@ -89,6 +95,7 @@ export function composeCommandDependencies({
   taskNotifications,
   notificationDelivery,
   connectors,
+  researchSources,
   computeServices,
   computeAdmission,
   delegation,
@@ -109,6 +116,7 @@ export function composeCommandDependencies({
   artifactSurfaces,
   sessionPackageSurfaces,
   teamCases,
+  caseAttachments,
   reviewerCommandOwner,
   listAppIconPreviews
 }: {
@@ -124,11 +132,13 @@ export function composeCommandDependencies({
   runtimeRef: { current: ReturnType<typeof createAcpRuntime> | undefined }
   sessionFoundation: Awaited<ReturnType<typeof composeSessionFoundation>>
   sessionPackages: Awaited<ReturnType<typeof composeSessionPackages>>
+  caseAttachments?: import('../session-package/case-attachments').CaseAttachmentPreviews
   teamCases?: Pick<TeamCaseService, 'listCases' | 'getCase' | 'importCase' | 'cancelImport'>
   managedFiles: ReturnType<typeof composeManagedFiles>
   schedules: ScheduleManagement
   sessionAuthority: Awaited<ReturnType<typeof composeSessionAuthority>>
   researchFilm: Awaited<ReturnType<typeof composeResearchFilm>>
+  dictation?: DictationOwner
   localModels: LocalModelApi
   documentReading: Awaited<ReturnType<typeof composeDocumentReading>>
   projectLifecycle: ReturnType<typeof composeProjectLifecycle>
@@ -137,6 +147,7 @@ export function composeCommandDependencies({
   taskNotifications: TaskNotificationService
   notificationDelivery: import('../notifications/desktop-delivery').DesktopNotificationDelivery
   connectors: Awaited<ReturnType<typeof composeConnectors>>
+  researchSources: ReturnType<typeof composeResearchSources>
   computeServices: ReturnType<typeof composeComputeServices>
   computeAdmission: Awaited<ReturnType<typeof composeComputeAdmission>>
   delegation: ReturnType<typeof composeDelegation>
@@ -253,6 +264,10 @@ export function composeCommandDependencies({
     permissionGrants: settingsEffects.permissionGrantProjection,
     tags: researchCatalog.tagService,
     literature: createLiteratureCommandOwner({
+      literatureSourceSearch: new LiteratureSourceSearch(
+        connectorPubmedSearchProvider(connectors.connectorService)
+      ),
+      manualLiteratureSourceSearch: researchSources.manualLiteratureSourceSearch,
       literatureOverview: researchCatalog.literatureOverview,
       literatureOverviewBatch: researchCatalog.literatureOverviewBatch,
       journalAttributes: researchCatalog.journalAttributes,
@@ -292,6 +307,7 @@ export function composeCommandDependencies({
     },
     dataContent: {
       useCaseCatalog,
+      caseAttachments,
       teamCases: teamCases ?? {
         listCases: async () => ({ ok: false, errorCode: 'unconfigured' }),
         getCase: async () => ({ ok: false, errorCode: 'unconfigured' }),
@@ -366,12 +382,16 @@ export function composeCommandDependencies({
           ),
         importSessionPackage: async (invocation) => {
           const source = invocation.args[1]
-          // The CLI supplies a caller-owned file. Only a staged browser upload can be released.
+          const { stagedUpload, ...importOptions } = invocation.args[2] ?? {}
+          // The CLI supplies a caller-owned file. Renderer-staged bytes must resolve under the
+          // managed upload root, and only those can be released after the import.
           const localFile =
             invocation.args[2]?.nonInteractive === true &&
             hasCallerAuthority(invocation.callerContext, 'import-local-package-path')
           const stagedPath =
-            invocation.callerContext.surface === 'web' && typeof source === 'string' && !localFile
+            typeof source === 'string' &&
+            !localFile &&
+            (invocation.callerContext.surface === 'web' || stagedUpload === true)
               ? await uploadRepository.resolveManagedUploadPath(
                   { path: source },
                   { sessionId: PENDING_UPLOAD_SESSION_ID }
@@ -383,7 +403,7 @@ export function composeCommandDependencies({
             invocation.args[0],
             stagedPath ?? source,
             {
-              ...invocation.args[2],
+              ...importOptions,
               ...(stagedPath
                 ? {
                     onReleased: async () => {
@@ -434,6 +454,12 @@ export function composeCommandDependencies({
           ),
         delete: (request) => sessionPackages.previewStateRepository.delete(request.projectId)
       },
+      packageAttachments: createPackageAttachmentCommands(
+        sessionPackageSurfaces,
+        projectLifecycle.uploadCommandOwner,
+        (projectId) =>
+          broadcastToRenderers('project-files:changed', { projectId, sources: [], kind: 'delete' })
+      ),
       projectFiles: projectLifecycle.projectFilesHandlers,
       projects: projectLifecycle.projectHandlers,
       sessions: {
@@ -554,6 +580,7 @@ export function composeCommandDependencies({
       locale: localeOwner,
       network: createNetworkCommandOwner(),
       backgroundResults: settingsEffects.backgroundResultActivity,
+      dictation,
       localModels,
       pdfStructure: documentReading.pdfStructureReader,
       cli: cliCommandOwner,

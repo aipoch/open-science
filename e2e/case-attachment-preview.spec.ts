@@ -1,0 +1,426 @@
+import { expect, type Locator, type Page } from '@playwright/test'
+import { createHash } from 'node:crypto'
+import { createServer } from 'node:http'
+import { once } from 'node:events'
+import sharp from 'sharp'
+import { mkdir, readFile, rm, writeFile } from 'node:fs/promises'
+import { dirname, join } from 'node:path'
+import { test as base } from './fixtures/electron-app'
+import { readPackageArchive, writePackageArchive } from '../src/main/session-package/archive'
+
+const title = 'Rainfall and river discharge'
+const noteHeading = 'Monitoring stations'
+const dataName =
+  'station-observations-repeated-measurements-across-the-floodplain-and-all-downstream-stations.txt'
+const observations = 'Station A: 18 mm rain, 42 cubic metres per second.'
+const sha256 = (bytes: Buffer | string): string => createHash('sha256').update(bytes).digest('hex')
+
+async function makeArchive(gate: string): Promise<Buffer> {
+  const directory = join(dirname(gate), 'package')
+  const manifest = await readPackageArchive(
+    'src/main/session-package/fixtures/session-package-v0.31.1-minimal.science',
+    directory
+  )
+  const attachments = join(directory, 'attachment')
+  await mkdir(attachments)
+  const plot = await sharp(
+    Buffer.from(`<svg xmlns="http://www.w3.org/2000/svg" width="640" height="360" viewBox="0 0 640 360">
+    <rect width="640" height="360" fill="#e9f2f2"/>
+    <g font-family="sans-serif" fill="#183b47"><text x="42" y="55" font-size="27">River discharge</text><text x="43" y="82" font-size="15">Daily observations · m³/s</text></g>
+    <path d="M46 270H600 M46 210H600 M46 150H600" fill="none" stroke="#c4d9d9"/>
+    <path d="M46 264 L105 245 L161 249 L215 226 L269 179 L325 123 L380 147 L435 194 L488 211 L544 220 L600 245 L600 288 H46Z" fill="#8bc7bd"/>
+    <path d="M46 264 L105 245 L161 249 L215 226 L269 179 L325 123 L380 147 L435 194 L488 211 L544 220 L600 245" fill="none" stroke="#176b66" stroke-width="4"/>
+    <g font-family="sans-serif" fill="#31595d" font-size="14"><text x="46" y="315">Day 1</text><text x="302" y="315">Day 6</text><text x="551" y="315">Day 11</text></g>
+  </svg>`)
+  )
+    .png()
+    .toBuffer()
+  await writeFile(gate + '.png', plot)
+  const sources = [
+    {
+      name: 'introduction.md',
+      mimeType: 'text/markdown',
+      bytes: Buffer.from(
+        '# ' +
+          noteHeading +
+          '\n\nThe field team measured rainfall and river discharge at three stations.\n\n[Read the station observations](./' +
+          dataName +
+          ')'
+      )
+    },
+    { name: dataName, mimeType: 'text/plain', bytes: Buffer.from(observations) },
+    { name: 'river-discharge.png', mimeType: 'image/png', bytes: plot }
+  ]
+  const files = []
+  for (const { name, mimeType, bytes } of sources) {
+    await writeFile(join(attachments, name), bytes)
+    files.push({
+      id: 'att_' + files.length,
+      name,
+      originalName: name,
+      categoryId: null,
+      mimeType,
+      size: bytes.length,
+      sha256: sha256(bytes),
+      addedAt: '2026-01-01T00:00:00Z'
+    })
+  }
+  await writeFile(
+    join(attachments, 'attachment.json'),
+    JSON.stringify({
+      schemaVersion: 1,
+      revision: 1,
+      projectId: manifest.source.projectId,
+      sessionId: manifest.source.sessionId,
+      categories: [],
+      files
+    })
+  )
+  await writeFile(
+    join(directory, 'manifest.json'),
+    JSON.stringify({ ...manifest, requiredFeatures: ['attachment'] })
+  )
+  const archive = gate + '.science'
+  await writePackageArchive(directory, archive)
+  return readFile(archive)
+}
+
+const test = base.extend<{ catalog: { gate: string; bytes: Buffer } }>({
+  catalog: [
+    // eslint-disable-next-line no-empty-pattern -- Playwright requires fixture destructuring.
+    async ({}, runFixture, info) => {
+      const gate = info.outputPath('catalog')
+      await mkdir(dirname(gate), { recursive: true })
+      const bytes = await makeArchive(gate)
+      await writeFile(gate, '')
+      const old = process.env.OPEN_SCIENCE_E2E_USE_CASE_GATE
+      process.env.OPEN_SCIENCE_E2E_USE_CASE_GATE = gate
+      try {
+        await runFixture({ gate, bytes })
+      } finally {
+        if (old === undefined) delete process.env.OPEN_SCIENCE_E2E_USE_CASE_GATE
+        else process.env.OPEN_SCIENCE_E2E_USE_CASE_GATE = old
+      }
+    },
+    { auto: true }
+  ]
+})
+test.use({ windowMode: 'normal' })
+
+async function serveTeam(
+  bytes: Buffer
+): Promise<{ origin: string; downloads: () => number; close: () => Promise<void> }> {
+  const item = {
+    id: 'case-river',
+    name: title,
+    code: 'RIVER',
+    description: 'Daily measurements from three river monitoring stations.',
+    created_at: '2026-01-01T00:00:00Z',
+    size_bytes: bytes.length,
+    sha256: sha256(bytes),
+    owner: { id: 'field-team', display_name: 'Field research team' },
+    summary: {
+      schema_version: 1,
+      features: ['attachment'],
+      file_count: 3,
+      total_bytes: bytes.length,
+      excluded_files: 0,
+      omission_count: 0,
+      omissions: []
+    }
+  }
+  let downloads = 0
+  const server = createServer((req, res) => {
+    const path = req.url!.split('?')[0]
+    if (path === '/download.science' && !req.headers.authorization) {
+      downloads++
+      res.writeHead(200, { 'content-length': bytes.length }).end(bytes)
+      return
+    }
+    if (req.headers.authorization !== 'Bearer fixture-access') {
+      res.writeHead(401).end()
+      return
+    }
+    const responses: Record<string, unknown> = {
+      '/api/me/bootstrap': {
+        user: { id: 'reader', display_name: 'Case reader', org_id: 'field-team' },
+        device: { id: 'e2e' },
+        models: []
+      },
+      '/api/me/usage': {
+        scale: 1,
+        org_wallet: { balance_mp: 100 },
+        member_allowance: { unlimited: true, limit_mp: null, remaining_mp: null },
+        effective: { remaining_mp: 100 }
+      },
+      '/api/cases': { items: [item], total: 1, page: 1, page_size: 20 },
+      '/api/cases/case-river': { case: item },
+      '/api/cases/case-river/download': {
+        ...item,
+        url: origin + '/download.science',
+        expires_at: new Date(Date.now() + 60000).toISOString()
+      }
+    }
+    if (!(path in responses)) {
+      res.writeHead(404).end()
+      return
+    }
+    res.writeHead(200, { 'content-type': 'application/json' }).end(JSON.stringify(responses[path]))
+  })
+  server.listen(0, '127.0.0.1')
+  await once(server, 'listening')
+  const address = server.address()
+  if (!address || typeof address === 'string') throw Error('Missing Team fixture port')
+  const origin = 'http://127.0.0.1:' + address.port
+  return {
+    origin,
+    downloads: () => downloads,
+    close: () =>
+      new Promise<void>((resolve, reject) => {
+        server.close((e) => (e ? reject(e) : resolve()))
+        server.closeAllConnections()
+      })
+  }
+}
+
+const existingRecords = (page: Page): Promise<{ projects: string[]; sessions: string[] }> =>
+  page.evaluate(async () => ({
+    projects: (await window.api.projects.list()).map(({ id }) => id).sort(),
+    sessions: (await window.api.sessions.list()).sessions.map(({ id }) => id).sort()
+  }))
+
+for (const source of ['official', 'team'] as const) {
+  test(
+    source === 'official'
+      ? 'official case attachments open, switch and collapse in the marketplace dialog'
+      : 'team case attachments load once and return focus to the marketplace card',
+    async ({ app, catalog }) => {
+      const team = source === 'team' ? await serveTeam(catalog.bytes) : undefined
+      try {
+        await app.completeOnboarding()
+        if (team) await app.restoreTeamFixtureSession(team.origin)
+        const page = app.page
+        await page.evaluate(() => window.api.locale.setPreference({ preference: 'en' }))
+        await app.isolatedDataRoot()
+        const before = await existingRecords(page)
+        await page.route('**/example-1/cover.png', (route) =>
+          route.fulfill({ path: catalog.gate + '.png', contentType: 'image/png' })
+        )
+        await app.setMainWindowSizeAndViewport(1440, 960)
+        await page.getByRole('button', { name: 'Browse all examples' }).click()
+        if (team) await page.getByRole('tab', { name: 'team', exact: true }).click()
+        const card = page.getByRole('article', { name: title, exact: true })
+        const opener = card.getByRole('button', { name: team ? 'Details' : title, exact: true })
+        await expect(opener).toBeVisible()
+        await opener.click()
+        const dialog = page.getByRole('dialog', {
+          name: team ? title : 'Case details',
+          exact: true
+        })
+        const banner = dialog.getByRole('button', {
+          name: /^(science|session) package attachments?$/i
+        })
+        await expect(banner).toHaveAttribute('aria-expanded', 'false')
+        const note = dialog.getByRole('heading', { name: noteHeading, exact: true })
+        const dataRow = dialog.getByRole('button', { name: dataName, exact: true })
+        const dataPreview = dialog.getByText(observations, { exact: false }).last()
+        const closeDetails = async (): Promise<void> => {
+          await dialog.getByRole('button', { name: 'Close', exact: true }).first().click()
+          await expect(dialog).toHaveCount(0)
+          await expect(opener).toBeFocused()
+          expect(await existingRecords(page)).toEqual(before)
+        }
+        if (team) {
+          expect(team.downloads()).toBe(0)
+          await banner.click()
+          await expect(note).toBeVisible()
+          await dataRow.click()
+          await expect(dataPreview).toBeVisible()
+          expect(team.downloads()).toBe(1)
+          await closeDetails()
+          return
+        }
+        const bounds = (): Promise<{ width: number; height: number }> =>
+          dialog.evaluate((node) => ({ width: node.clientWidth, height: node.clientHeight }))
+        const initial = await bounds()
+        const downloads = async (): Promise<number> =>
+          (await readFile(catalog.gate + '.package-requests', 'utf8').catch(() => ''))
+            .trim()
+            .split('\n')
+            .filter(Boolean).length
+        expect(await downloads()).toBe(0)
+        const caseTitle = dialog.getByRole('heading', { name: title, exact: true })
+        const header = dialog.locator('[data-case-dialog-header]')
+        const expectTitleAboveBanner = async (): Promise<void> => {
+          await dialog.evaluate(async (element) => {
+            await Promise.allSettled(element.getAnimations().map((animation) => animation.finished))
+          })
+          await expect
+            .poll(async () => {
+              const heading = (await caseTitle.boundingBox())!
+              return (await banner.boundingBox())!.y - heading.y - heading.height
+            })
+            .toBeGreaterThanOrEqual(-1)
+          await expect(header.getByRole('heading', { name: title, exact: true })).toBeVisible()
+          await expect(header).toHaveCSS('border-bottom-width', '0px')
+          await expect(header).not.toHaveCSS('box-shadow', 'none')
+        }
+        await expectTitleAboveBanner()
+        await banner.click()
+        await expect(note).toBeVisible()
+        await expect.poll(async () => (await bounds()).width).toBeGreaterThan(initial.width + 100)
+        await expect.poll(async () => (await bounds()).height).toBeGreaterThan(initial.height)
+        expect((await note.boundingBox())!.x).toBeGreaterThan(
+          (await banner.boundingBox())!.x + (await banner.boundingBox())!.width - 2
+        )
+        await expect(dialog).toHaveCSS('transition-duration', '0.18s')
+        await expectTitleAboveBanner()
+        const topBar = (await header.boundingBox())!
+        const previewPanel = dialog.getByRole('region', { name: 'introduction.md', exact: true })
+        const preview = (await previewPanel.boundingBox())!
+        expect(preview.y).toBeGreaterThanOrEqual(topBar.y + topBar.height - 1)
+        expect(preview.x + preview.width).toBeLessThanOrEqual(topBar.x + topBar.width + 1)
+        const listResize = dialog.getByRole('separator', { name: 'Resize attachments panel' })
+        await expect(listResize).toBeVisible({ timeout: 3000 })
+        expect(preview.width / topBar.width).toBeCloseTo(0.4, 2)
+        const resize = dialog.getByRole('separator', { name: 'Resize right panel' })
+        await expect(resize).toHaveAttribute('aria-orientation', 'vertical', { timeout: 3000 })
+        await expect(resize).toHaveCSS('cursor', 'grab')
+        const dragHandle = async (locator: Locator, dx: number, dy: number): Promise<void> => {
+          await locator.hover()
+          const handle = (await locator.boundingBox())!
+          const x = handle.x + handle.width / 2
+          const y = handle.y + handle.height / 2
+          await page.mouse.move(x, y)
+          await page.mouse.down()
+          await page.mouse.move(x + dx, y + dy, { steps: 6 })
+          await page.mouse.up()
+        }
+        const attachmentList = dialog.locator(
+          `[id="${await listResize.getAttribute('aria-controls')}"]`
+        )
+        const listHeight = async (): Promise<number> =>
+          attachmentList.evaluate((list) => list.clientHeight)
+        const initialListHeight = await listHeight()
+        await dragHandle(listResize, 0, -48)
+        await expect.poll(listHeight).toBeLessThan(initialListHeight)
+        const reducedListHeight = await listHeight()
+        await listResize.press('ArrowDown')
+        await expect.poll(listHeight).toBeGreaterThan(reducedListHeight)
+        await listResize.press('ArrowDown')
+        await dragHandle(resize, -280, 0)
+        const previewWidth = async (): Promise<number> => (await previewPanel.boundingBox())!.width
+        await expect.poll(previewWidth).toBeGreaterThan(preview.width + 200)
+        const draggedWidth = await previewWidth()
+        await resize.press('ArrowRight')
+        await expect.poll(previewWidth).toBeLessThan(draggedWidth)
+        await expect(note).toBeVisible()
+        await expect(dataRow).toHaveAttribute('title', dataName)
+        const dataSize = `${Buffer.byteLength(observations)} B`
+        await expect(dataRow).toHaveAccessibleDescription(dataSize)
+        const fileName = dataRow.getByTestId('file-name-root')
+        await expect(fileName.getByTestId('file-name-ellipsis')).toBeVisible()
+        await expect(fileName.getByTestId('file-name-tail')).toBeVisible()
+        await expect(fileName.getByTestId('file-name-extension')).toHaveText('.txt')
+        expect(
+          (await dataRow.getByText(dataSize, { exact: true }).boundingBox())!.y
+        ).toBeGreaterThan((await fileName.boundingBox())!.y)
+        await dataRow.click()
+        await expect(dataPreview).toBeVisible()
+        await expect(note).toHaveCount(0)
+        expect(await downloads()).toBe(1)
+        await dialog.getByRole('button', { name: 'introduction.md', exact: true }).click()
+        await dialog.getByText('Read the station observations', { exact: true }).click()
+        await expect(dataPreview).toBeVisible()
+        await dialog.getByRole('button', { name: 'river-discharge.png', exact: true }).click()
+        const plot = dialog.getByRole('img', { name: 'river-discharge.png', exact: true })
+        await expect
+          .poll(() => plot.evaluate((image: HTMLImageElement) => image.naturalWidth))
+          .toBe(640)
+        await banner.click()
+        await expect.poll(bounds).toEqual(initial)
+        await expect(dialog.getByText(observations, { exact: false })).toHaveCount(0)
+        await expect(banner).toBeFocused()
+        await page.keyboard.press('Enter')
+        await expect(note).toBeVisible()
+        await page.setViewportSize({ width: 900, height: 850 })
+        await expect(resize).toHaveCount(0)
+        await expect(listResize).toBeVisible()
+        const attachmentRegion = dialog.getByRole('region', {
+          name: /^(science|session) package attachments?$/i
+        })
+        await expect
+          .poll(async () => {
+            const [listBounds, panelBounds] = await Promise.all([
+              attachmentRegion.boundingBox(),
+              attachmentRegion.locator('..').boundingBox()
+            ])
+            return listBounds!.height / panelBounds!.height
+          })
+          .toBeLessThanOrEqual(0.61)
+        await expect(previewPanel.locator('..')).toHaveCSS('touch-action', 'auto')
+        await expect
+          .poll(async () => (await previewPanel.boundingBox())!.y - (await banner.boundingBox())!.y)
+          .toBeGreaterThan(0)
+        await closeDetails()
+      } finally {
+        await team?.close()
+      }
+    }
+  )
+}
+
+test('local Web reads case attachments, cancels a pending download and opens an older empty package', async ({
+  app,
+  browser,
+  catalog
+}) => {
+  await app.completeOnboarding()
+  const before = await existingRecords(app.page)
+  const web = await browser.newPage({ viewport: { width: 1440, height: 960 } })
+  try {
+    await web.route('https://statics.aipoch.com/open-science/usecases/**/cover.png', (route) =>
+      route.fulfill({ path: catalog.gate + '.png', contentType: 'image/png' })
+    )
+    await web.goto(await app.authenticatedWebUrl())
+    await web.getByRole('button', { name: 'Browse all examples' }).click()
+    await web
+      .getByRole('article', { name: title, exact: true })
+      .getByRole('button', { name: title, exact: true })
+      .click()
+    const dialog = web.getByRole('dialog', { name: 'Case details', exact: true })
+    const banner = dialog.getByRole('button', { name: /^(science|session) package attachments?$/i })
+    await rm(catalog.gate)
+    await banner.click()
+    await expect
+      .poll(() => readFile(catalog.gate + '.package-requests', 'utf8').catch(() => ''))
+      .toContain('request')
+    await banner.click()
+    await expect(banner).toHaveAttribute('aria-expanded', 'false')
+    await writeFile(catalog.gate, '')
+    await writeFile(catalog.gate + '.fail', '')
+    await banner.click()
+    await expect(dialog.getByText('Could not load case attachments.')).toBeVisible()
+    await rm(catalog.gate + '.fail')
+    await dialog.getByRole('button', { name: 'Try again' }).click()
+    await expect(dialog.getByRole('heading', { name: noteHeading })).toBeVisible()
+    await dialog.getByRole('button', { name: 'river-discharge.png', exact: true }).click()
+    await expect
+      .poll(() =>
+        dialog
+          .getByRole('img', { name: 'river-discharge.png' })
+          .evaluate((img: HTMLImageElement) => img.naturalWidth)
+      )
+      .toBe(640)
+    await dialog.getByRole('button', { name: 'Close', exact: true }).click()
+    await web
+      .getByRole('article', { name: 'Example 2', exact: true })
+      .getByRole('button', { name: 'Example 2', exact: true })
+      .click()
+    await banner.click()
+    await expect(dialog.getByText('This case has no attachments.')).toBeVisible()
+    expect(await existingRecords(app.page)).toEqual(before)
+  } finally {
+    await web.close()
+  }
+})

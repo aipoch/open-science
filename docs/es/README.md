@@ -53,23 +53,23 @@
 
 > Este documento es una traducción del `README.md` en inglés. En caso de discrepancia, prevalece la [versión en inglés](../../README.md).
 
-### 💡 AIPOCH Open-Science v1.4.2 — Novedades
+### 💡 AIPOCH Open-Science v1.4.3 — Novedades
 
-_4 de diciembre de 2026_
+_9 de diciembre de 2026_
 
-- **Corrija al agente mientras trabaja**: «Enviar ahora» entrega una aclaración al agente integrado mientras un turno sigue en curso, de modo que la corrección llega antes de que el turno continúe.
-- **Reintente un turno fallido sin crear una rama nueva**: reintentar el último turno fallido continúa la conversación y el mensaje originales, conservando las salidas anteriores, el diagnóstico del fallo y el borrador que no se había enviado.
-- **Un mercado de habilidades del team**: explore, previsualice, instale y actualice las habilidades que publica su team, y comparta una habilidad local con su team.
-- **Puntos del equipo en el historial de llamadas**: cuando un modelo lo sirve un servidor de Team, los puntos que consumió cada llamada —y el turno completo— se muestran al pie del mensaje y en el diálogo de la ventana de contexto.
-- **Lab ahora es Team**: la funcionalidad de team cambia de nombre en la navegación, los selectores de modelos y los ajustes; los servidores, los casos y las habilidades existentes siguen funcionando.
+- **Dictado sin conexión**: En macOS y Windows, junto a «Enviar ahora» hay un micrófono. El motor de voz y su modelo se descargan una vez y la grabación se reconoce en su propio equipo: las palabras se quedan en la conversación en la que empezó.
+- **Buscar en PubMed e importar**: Busque PubMed desde la biblioteca de literatura, revise los resultados e importe los artículos que quiera en una colección.
+- **Investigar en el navegador**: La aplicación web local ofrece ahora habilidades, especialistas, el inicio de sesión de Team, traspasos y descargas: los flujos que antes exigían el escritorio.
+- **Los archivos se transmiten por referencia**: Un adjunto ya no se envía de nuevo en cada turno, y el modelo lee exactamente la versión que adjuntó.
+- **Una aplicación más rápida y más pequeña**: Un arranque más rápido, un único entorno de ejecución compartido para las tareas delegadas que necesitan la misma configuración y un instalador más pequeño.
 
-[Notas completas v1.4.2](https://github.com/aipoch/open-science/releases/tag/v1.4.2)
+[Notas completas v1.4.3](https://github.com/aipoch/open-science/releases/tag/v1.4.3)
 
 <a id="share-your-research"></a>
 
 ## Un registro de investigación para compartir, un vídeo para ver
 
-Entregue un [paquete `.science`](https://aipoch.com/docs/guides/research-packages/) con las ramas de conversación, versiones de archivos, registros del Notebook y comprobaciones que desee compartir. Quien lo reciba podrá importarlo en su proyecto y consultar el registro de solo lectura para rastrear una figura o tabla hasta sus datos de entrada. Las verificaciones corresponden a quien envía el paquete. En la aplicación de escritorio, una bifurcación crea una copia editable.
+Entregue un [paquete `.science`](https://aipoch.com/docs/guides/research-packages/) con las ramas de conversación, versiones de archivos, registros del Notebook y comprobaciones que desee compartir. También puede adjuntar archivos complementarios. Quien lo reciba podrá importarlo en su proyecto y consultar el registro de solo lectura para rastrear una figura o tabla hasta sus datos de entrada. Las verificaciones corresponden a quien envía el paquete. En la aplicación de escritorio, una bifurcación crea una copia editable.
 
 Presente el trabajo en un [vídeo de investigación](https://aipoch.com/docs/guides/research-films/). En la aplicación de escritorio, genere el vídeo a partir de una rama de conversación finalizada. El modelo configurado prepara la presentación a partir del registro y el vídeo incluye narración en inglés. Revise el vídeo y descargue el reproductor HTML o exporte un MP4. El paquete `.science` también puede incluir el reproductor de un vídeo ya generado en una de sus ramas.
 
@@ -145,14 +145,14 @@ La antigua pestaña Modelo ahora se llama **Capacidades locales** e incluye extr
 
 ## ¿Qué puede hacer con AIPOCH Open-Science?
 
-| Tarea                       | Cómo se realiza                                                                                                                                                    |
-| --------------------------- | ------------------------------------------------------------------------------------------------------------------------------------------------------------------ |
-| Revisar la bibliografía     | Importe referencias de Zotero, filtre artículos con sus criterios y consulte el PDF original para comprobar un hallazgo.                                           |
-| Analizar datos              | Ejecute Python o R en un Notebook y examine las tablas y figuras junto a sus archivos de origen.                                                                   |
-| Rastrear un resultado       | Consulte las entradas, el código y el historial de una versión en la vista de procedencia. Repita la ejecución si dispone de la receta, las entradas y el entorno. |
-| Entregar un resultado       | Comparta un [paquete `.science`](#share-your-research) para que otras personas examinen los pasos y las versiones de archivos usados.                              |
-| Ampliar un flujo de trabajo | Active conectores de datos científicos, elija habilidades integradas o instale más habilidades y especialistas desde sus catálogos.                                |
-| Elegir un modelo            | Conecte un proveedor compatible, una pasarela propia o una suscripción compatible de Claude o Codex. Los protocolos disponibles dependen del motor del agente.     |
+| Tarea                       | Cómo se realiza                                                                                                                                                        |
+| --------------------------- | ---------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| Revisar la bibliografía     | Importe referencias de Zotero o busque e importe artículos desde PubMed. Filtre los artículos con sus criterios y consulte el PDF original para comprobar un hallazgo. |
+| Analizar datos              | Ejecute Python o R en un Notebook y examine las tablas y figuras junto a sus archivos de origen.                                                                       |
+| Rastrear un resultado       | Consulte las entradas, el código y el historial de una versión en la vista de procedencia. Repita la ejecución si dispone de la receta, las entradas y el entorno.     |
+| Entregar un resultado       | Comparta un [paquete `.science`](#share-your-research) para que otras personas examinen los pasos y las versiones de archivos usados.                                  |
+| Ampliar un flujo de trabajo | Active conectores de datos científicos, elija habilidades integradas o instale más habilidades y especialistas desde sus catálogos.                                    |
+| Elegir un modelo            | Conecte un proveedor compatible, una pasarela propia o una suscripción compatible de Claude o Codex. Los protocolos disponibles dependen del motor del agente.         |
 
 <a id="rendimiento-en-benchmarks"></a>
 

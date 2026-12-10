@@ -2303,9 +2303,13 @@ it('rejects stdio commands at the Built-in Agent ACP boundary', async () => {
   expect(await readdir(f.directory)).toEqual([])
 })
 
-it.each([false, true])(
-  'compacts and continues after overflow through the subscription bridge (%s)',
-  async (subscription) => {
+it.each([
+  [false, false],
+  [true, false],
+  [false, true]
+])(
+  'compacts and continues after overflow through the subscription bridge (subscription=%s, provider phrase=%s)',
+  async (subscription, providerPhrase) => {
     type Request = WireRequest & { input?: unknown[] }
     const bodies: Request[] = []
     const messages = (body: Request): unknown[] => body.input ?? body.messages
@@ -2323,7 +2327,11 @@ it.each([false, true])(
           JSON.stringify({
             error: subscription
               ? { code: 'context_length_exceeded', message: 'private account detail' }
-              : { message: "This model's maximum context length is 32768 tokens" }
+              : {
+                  message: providerPhrase
+                    ? 'Input exceeds the context limit (1048568 tokens)'
+                    : "This model's maximum context length is 32768 tokens"
+                }
           })
         )
         return
@@ -3271,7 +3279,9 @@ for (const protocol of ['chat-completions', 'responses', 'messages'] as const) {
     [400, 'invalid_request_error', 'Maximum call stack size exceeded', 'service/provider-error'],
     [400, 'model_unavailable', 'Model is unavailable', 'configuration/model-unavailable'],
     [401, 'authentication_error', 'Invalid API key', 'configuration/auth-failed'],
-    [403, 'permission_denied', 'Access denied', 'configuration/auth-failed'],
+    [403, 'permission_denied', 'Access denied', 'configuration/access-denied'],
+    [504, 'request_timeout', 'Waited for model response', 'service/timeout'],
+    [400, 'content_filtered', 'Prompt blocked by policy', 'input/content-filtered'],
     [429, 'rate_limit_exceeded', 'Too many requests', 'service/rate-limited'],
     [503, 'server_error', 'Model service unavailable', 'service/unavailable']
   ] as const)(
@@ -3312,12 +3322,7 @@ for (const protocol of ['chat-completions', 'responses', 'messages'] as const) {
           protocol,
           model: 'test',
           status,
-          code:
-            status === 401 || status === 403
-              ? 'authentication_error'
-              : code === 'model_unavailable'
-                ? 'model_not_found'
-                : code,
+          code: code === 'model_unavailable' ? 'model_not_found' : code,
           requestId: 'provider-request-123',
           phase: 'response'
         }

@@ -435,6 +435,8 @@ export type AcpRuntimeNotebookOptions = {
     promptMessageId: string
     uploads: UploadedAttachment[]
     references: FileReference[]
+    appendToTurn?: boolean
+    versionDistinctUploadPaths?: boolean
   }) => Promise<{
     inputs: readonly NotebookPromptInput[]
     commit: () => void
@@ -448,6 +450,8 @@ export type AcpRuntimeNotebookOptions = {
     promptMessageId: string
     uploads: UploadedAttachment[]
     references: FileReference[]
+    optionalHistoricalUploadVersionIds?: string[]
+    versionDistinctUploadPaths?: boolean
     materializeOnly?: boolean
   }) => Promise<readonly NotebookPromptInput[] | void>
   peekHandoffContext?: (sessionId: string) => NotebookHandoffContext | undefined

@@ -40,6 +40,11 @@ const TiffPreviewRenderer = lazy(() =>
     default: TiffPreviewRenderer
   }))
 )
+const VideoPreviewRenderer = lazy(() =>
+  import('./renderers/VideoPreview').then(({ VideoPreviewRenderer }) => ({
+    default: VideoPreviewRenderer
+  }))
+)
 const NotebookFilePreview = lazy(() =>
   import('./renderers/NotebookFilePreview').then(({ NotebookFilePreview }) => ({
     default: NotebookFilePreview
@@ -55,6 +60,7 @@ export const renderPreviewFile = ({
   onImageEditActionChange,
   presentation,
   readOnly,
+  onOpenPackageNoteLink,
   annotationVersionId,
   annotationBlockedByHistoricalVersion,
   annotationVersionPending,
@@ -109,7 +115,7 @@ export const renderPreviewFile = ({
     case 'json':
       return <PlanJsonPreview item={item} readOnly={readOnly} />
     case 'markdown':
-      return <MarkdownPreviewRenderer {...props} />
+      return <MarkdownPreviewRenderer {...props} onOpenPackageNoteLink={onOpenPackageNoteLink} />
     case 'pdb':
       return <PdbPreviewRenderer item={item} />
     case 'molecule':
@@ -118,6 +124,8 @@ export const renderPreviewFile = ({
       return <TextPreviewRenderer {...props} />
     case 'tiff':
       return <TiffPreviewRenderer item={item} />
+    case 'video':
+      return <VideoPreviewRenderer item={item} />
     case 'pdf':
       return (
         <PdfPreviewRenderer

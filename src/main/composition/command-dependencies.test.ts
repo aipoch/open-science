@@ -158,7 +158,8 @@ function fixture() {
     },
     taskNotifications: { peekPendingOpenSession: vi.fn(), takePendingOpenSession: vi.fn() },
     notificationDelivery: { getAvailability: vi.fn(), sendTest: vi.fn() },
-    connectors: {},
+    connectors: { connectorService: { call: vi.fn() } },
+    researchSources: { manualLiteratureSourceSearch: { run: vi.fn() } },
     computeServices: { computeIpcModule: { handlers: {} } },
     computeAdmission: {},
     delegation: {
@@ -220,6 +221,38 @@ function invocation(
 }
 
 describe('composeCommandDependencies Literature snapshot boundary', () => {
+  it('wires independent manual research sources and gated agent Connector search', async () => {
+    const f = fixture()
+    const request = { source: 'pubmed' as const, query: 'cancer' }
+    const controller = new AbortController()
+    const manualResult = { source: 'manual-result' }
+    f.input.researchSources.manualLiteratureSourceSearch.run.mockResolvedValue(manualResult)
+    f.input.connectors.connectorService.call.mockResolvedValue({
+      pmids: [],
+      total_count: 0,
+      returned_count: 0,
+      has_more: false
+    })
+    const commands = f.compose()
+    await expect(
+      commands.literature.searchSource(request, controller.signal, 'manual')
+    ).resolves.toBe(manualResult)
+    expect(
+      f.input.researchSources.manualLiteratureSourceSearch.run
+    ).toHaveBeenCalledExactlyOnceWith(request, controller.signal)
+    expect(f.input.connectors.connectorService.call).not.toHaveBeenCalled()
+
+    await commands.literature.searchSource(request, controller.signal, 'connector')
+    expect(f.input.connectors.connectorService.call).toHaveBeenCalledExactlyOnceWith(
+      'pubmed',
+      'search_articles',
+      { query: 'cancer', retstart: 0, max_results: 20 },
+      { origin: 'internal' },
+      controller.signal
+    )
+    expect(f.input.researchSources.manualLiteratureSourceSearch.run).toHaveBeenCalledOnce()
+  })
+
   it('uses the research catalog snapshot service through the real Literature owner', async () => {
     const f = fixture()
     const request = { itemId: 'paper', expectedSourceKey: 'source-v2', language: 'en' }
@@ -540,6 +573,33 @@ it('preserves explicit native package paths without upload resolution or release
     '/native.science',
     options
   )
+})
+
+it('resolves and releases a clipboard-staged upload from the Electron renderer', async () => {
+  const f = fixture()
+  f.desktop.import.mockResolvedValue('imported')
+  await expect(
+    f
+      .compose()
+      .dataContent.electron.importSessionPackage(
+        invocation('electron', ['project', '/upload-token', { stagedUpload: true }]) as never
+      )
+  ).resolves.toBe('imported')
+  expect(f.input.uploadRepository.resolveManagedUploadPath).toHaveBeenCalledWith(
+    { path: '/upload-token' },
+    { sessionId: PENDING_UPLOAD_SESSION_ID }
+  )
+  expect(f.desktop.import).toHaveBeenCalledWith(
+    'client',
+    'lifecycle',
+    'project',
+    '/staged/package.science',
+    { onReleased: expect.any(Function) }
+  )
+  await f.desktop.import.mock.calls[0][4].onReleased()
+  expect(f.input.uploadRepository.deleteUpload).toHaveBeenCalledWith({
+    path: '/staged/package.science'
+  })
 })
 
 it('reports upload progress only while the invoking caller lease is live and current', () => {

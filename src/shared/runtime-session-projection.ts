@@ -553,7 +553,7 @@ const applyRuntimeSessionEventsWithCollector = (
       if (
         event.promptMessageId !== scope.promptMessageId ||
         !id ||
-        !content ||
+        (!content && !event.uploads?.length) ||
         graph.messages.some((message) => message.id === id)
       )
         continue
@@ -571,7 +571,8 @@ const applyRuntimeSessionEventsWithCollector = (
         parentMessageId: branch.headMessageId,
         revisionRootMessageId: id,
         runtimeSegmentId: scope.runtimeSegmentId,
-        ...(event.parts?.length ? { parts: structuredClone(event.parts) } : {})
+        ...(event.parts?.length ? { parts: structuredClone(event.parts) } : {}),
+        ...(event.uploads?.length ? { uploads: structuredClone(event.uploads) } : {})
       })
       branch.headMessageId = id
       branch.updatedAt = Math.max(branch.updatedAt, event.timestamp)

@@ -1,3 +1,11 @@
+import { createPackageAttachmentDropControl } from './session-package/package-attachment-drop'
+import {
+  packageAttachmentCommandContracts,
+  type PackageAttachmentApi
+} from '../shared/package-attachment'
+import type { createPackageAttachmentCommands } from './session-package/package-attachment-commands'
+import { caseAttachmentCommandContracts, type CaseAttachmentApi } from '../shared/case-attachments'
+import type { CaseAttachmentPreviews } from './session-package/case-attachments'
 import {
   SESSION_HISTORY_CURSOR_STALE,
   SessionHistoryCursorStaleError,
@@ -220,7 +228,7 @@ type ElectronDataContentApplicationCommandAdapter = InvocationOwner<{
   importSessionPackage: (
     request?: SessionPackage.SessionPackageImportRequest,
     sourcePath?: string | import('../shared/use-cases').UseCaseSource,
-    options?: { readonly nonInteractive: true }
+    options?: { readonly nonInteractive?: true; readonly stagedUpload?: true }
   ) => Promise<SessionPackage.SessionPackageImportResult>
   sessionPackageOperation: (
     request: SessionPackage.PackageOperationRequest
@@ -265,6 +273,7 @@ type DataRootWrite = <Result>(operation: () => Promise<Result>) => Promise<Resul
 
 type DataContentApplicationCommandDependencies = Readonly<{
   useCaseCatalog: UseCaseCatalog
+  caseAttachments?: Pick<CaseAttachmentPreviews, 'open' | 'read' | 'close' | 'progress'>
   teamCases: {
     listCases(query?: TeamCases.ListTeamCasesQuery): Promise<TeamCases.ListTeamCasesResult>
     getCase(caseId: string): Promise<TeamCases.GetTeamCaseDetailResult>
@@ -286,6 +295,7 @@ type DataContentApplicationCommandDependencies = Readonly<{
   videoExportTools?: ReturnType<typeof createVideoExportTools<LocalModelSnapshot>>
   managedPreview: ManagedPreviewApplicationCommandOwner
   preview: PreviewApplicationCommandOwner
+  packageAttachments?: ReturnType<typeof createPackageAttachmentCommands>
   projectFiles: ProjectFilesHandlers
   projects: ProjectHandlers
   sessions: SessionApplicationCommandOwner
@@ -306,7 +316,29 @@ const sessionCommand = commandFor<SessionApplicationCommandOwner>()
 const electronCommand = invocationCommandFor<ElectronDataContentApplicationCommandAdapter>()
 const uploadCommand = invocationCommandFor<UploadApplicationCommandOwner>()
 
+const caseAttachmentCommand = commandFor<CaseAttachmentApi>()
+
 const dataContentApplicationCommands = Object.freeze({
+  caseAttachmentOpen: caseAttachmentCommand(
+    'caseAttachments:open',
+    'open',
+    caseAttachmentCommandContracts.open
+  ),
+  caseAttachmentRead: caseAttachmentCommand(
+    'caseAttachments:read',
+    'read',
+    caseAttachmentCommandContracts.read
+  ),
+  caseAttachmentClose: caseAttachmentCommand(
+    'caseAttachments:close',
+    'close',
+    caseAttachmentCommandContracts.close
+  ),
+  caseAttachmentProgress: caseAttachmentCommand(
+    'caseAttachments:progress',
+    'progress',
+    caseAttachmentCommandContracts.progress
+  ),
   useCaseIntroduction: defineApplicationCommand<
     'sessions:use-case-introduction',
     readonly [string],
@@ -579,6 +611,36 @@ const dataContentApplicationCommands = Object.freeze({
     readonly [request: PreviewResources.ReleaseManagedPreviewRequest],
     void
   >('preview-resources:release'),
+  packageAttachmentExpand: defineApplicationCommand<
+    'packageAttachments:expand-dropped-paths',
+    readonly [string[], string],
+    import('../shared/package-attachment').PackageAttachmentDropResult
+  >('packageAttachments:expand-dropped-paths'),
+  packageAttachmentCancelDrop: defineApplicationCommand<
+    'packageAttachments:cancel-dropped-paths',
+    readonly [string],
+    void
+  >('packageAttachments:cancel-dropped-paths'),
+  packageAttachmentList: commandFor<PackageAttachmentApi>()(
+    'packageAttachments:list',
+    'list',
+    packageAttachmentCommandContracts.list
+  ),
+  packageAttachmentRead: commandFor<PackageAttachmentApi>()(
+    'packageAttachments:read',
+    'read',
+    packageAttachmentCommandContracts.read
+  ),
+  packageAttachmentDelete: commandFor<PackageAttachmentApi>()(
+    'packageAttachments:delete',
+    'delete',
+    packageAttachmentCommandContracts.delete
+  ),
+  packageAttachmentStageForChat: commandFor<PackageAttachmentApi>()(
+    'packageAttachments:stage-for-chat',
+    'stageForChat',
+    packageAttachmentCommandContracts.stageForChat
+  ),
   projectFilesGetOverview: projectFilesCommand('project-files:get-overview', 'getOverview'),
   projectFilesListArtifactGroups: projectFilesCommand(
     'project-files:list-artifact-groups',
@@ -875,6 +937,12 @@ const dataContentApplicationCommandGroups = Object.freeze([
     dataContentApplicationCommands.previewResearchVideoProgress
   ] as const),
   defineApplicationCommandGroup('project-files', [
+    dataContentApplicationCommands.packageAttachmentExpand,
+    dataContentApplicationCommands.packageAttachmentCancelDrop,
+    dataContentApplicationCommands.packageAttachmentList,
+    dataContentApplicationCommands.packageAttachmentRead,
+    dataContentApplicationCommands.packageAttachmentDelete,
+    dataContentApplicationCommands.packageAttachmentStageForChat,
     dataContentApplicationCommands.projectFilesGetOverview,
     dataContentApplicationCommands.projectFilesListArtifactGroups,
     dataContentApplicationCommands.projectFilesListFiles,
@@ -912,6 +980,10 @@ const dataContentApplicationCommandGroups = Object.freeze([
     dataContentApplicationCommands.sessionExportPackage,
     dataContentApplicationCommands.sessionImportPackage,
     dataContentApplicationCommands.sessionPackageOperation,
+    dataContentApplicationCommands.caseAttachmentOpen,
+    dataContentApplicationCommands.caseAttachmentRead,
+    dataContentApplicationCommands.caseAttachmentClose,
+    dataContentApplicationCommands.caseAttachmentProgress,
     dataContentApplicationCommands.teamCasesList,
     dataContentApplicationCommands.teamCaseDetail,
     dataContentApplicationCommands.teamCaseImport,
@@ -1033,6 +1105,21 @@ const assertElectronOrLocalWebCaller = (
   throw new Error(`Channel only available from the desktop app or local Web session: ${name}`)
 }
 
+const assertCaseAttachmentCaller = (
+  invocation: ApplicationInvocation<readonly unknown[]>,
+  name: string
+): void => {
+  assertElectronOrLocalWebCaller(invocation, name)
+  const { callerContext, callerLease } = invocation
+  if (
+    callerContext.principalKind !== 'human' ||
+    callerContext.actionOrigin !== 'human' ||
+    !callerContext.isAuthorizationCurrent() ||
+    !callerLease.isCurrent()
+  )
+    throw new Error('Case attachment preview is unavailable.')
+}
+
 const assertFilmCaller = (invocation: ApplicationInvocation<readonly unknown[]>): void => {
   const { surface, isAuthorizationCurrent } = invocation.callerContext
   if ((surface !== 'electron' && surface !== 'web') || !isAuthorizationCurrent())
@@ -1115,7 +1202,41 @@ const registerDataContentApplicationCommands = (
     dependencies.researchVideoPresentation?.isSceneVideoFile
   )
   const scope = registrar.createScope()
+  const attachmentDrops = createPackageAttachmentDropControl()
   const runtimeWriter = dependencies.runtimeWriter ?? new RuntimeWriterOwner()
+  const caseAttachmentsFor = (
+    invocation: ApplicationInvocation<readonly unknown[]>,
+    name: string
+  ): {
+    previews: NonNullable<DataContentApplicationCommandDependencies['caseAttachments']>
+    ownerId: number
+  } => {
+    assertCaseAttachmentCaller(invocation, name)
+    const previews = dependencies.caseAttachments
+    if (!previews) throw new Error('Case attachment preview is unavailable.')
+    const { ownerId } = dependencies.managedPreview.register(invocation.callerLease)
+    return { previews, ownerId }
+  }
+  const withPackageAttachments = <Result>(
+    {
+      callerContext,
+      callerLease
+    }: Pick<ApplicationInvocation<readonly unknown[]>, 'callerContext' | 'callerLease'>,
+    use: (
+      owner: NonNullable<DataContentApplicationCommandDependencies['packageAttachments']>
+    ) => Promise<Result>
+  ): Promise<Result> => {
+    const owner = dependencies.packageAttachments
+    if (
+      callerContext.surface === 'task' ||
+      callerContext.principalKind !== 'human' ||
+      !callerContext.isAuthorizationCurrent() ||
+      !callerLease.isCurrent() ||
+      !owner
+    )
+      throw new Error('Package attachments unavailable.')
+    return dependencies.withDataRootWrite(() => use(owner))
+  }
 
   try {
     scope.registerGroup(dataContentApplicationCommandGroups[0], {
@@ -1209,6 +1330,14 @@ const registerDataContentApplicationCommands = (
         if (invocation.args[0].source === 'local') {
           assertLocalCaller(invocation, 'preview-resources:acquire')
         }
+        if (invocation.args[0].source === 'caseAttachment') {
+          assertCaseAttachmentCaller(invocation, 'preview-resources:acquire')
+        }
+        if (invocation.args[0].source === 'packageAttachment') {
+          return withPackageAttachments(invocation, () =>
+            dependencies.managedPreview.acquire(invocation.callerLease, invocation.args[0])
+          )
+        }
         return dependencies.managedPreview.acquire(invocation.callerLease, invocation.args[0])
       },
       'preview-resources:export-research-video': (invocation) => {
@@ -1294,6 +1423,22 @@ const registerDataContentApplicationCommands = (
         dependencies.managedPreview.release(callerLease, args[0])
     })
     scope.registerGroup(dataContentApplicationCommandGroups[4], {
+      'packageAttachments:expand-dropped-paths': (invocation) => {
+        assertElectronCaller(invocation, 'packageAttachments:expand-dropped-paths')
+        return attachmentDrops.expand(invocation.callerLease, ...invocation.args)
+      },
+      'packageAttachments:cancel-dropped-paths': (invocation) => {
+        assertElectronCaller(invocation, 'packageAttachments:cancel-dropped-paths')
+        attachmentDrops.cancel(invocation.callerLease, invocation.args[0])
+      },
+      'packageAttachments:list': (invocation) =>
+        withPackageAttachments(invocation, (owner) => owner.list(invocation.args[0])),
+      'packageAttachments:read': (invocation) =>
+        withPackageAttachments(invocation, (owner) => owner.read(invocation.args[0])),
+      'packageAttachments:delete': (invocation) =>
+        withPackageAttachments(invocation, (owner) => owner.delete(invocation.args[0])),
+      'packageAttachments:stage-for-chat': (invocation) =>
+        withPackageAttachments(invocation, (owner) => owner.stageForChat(invocation)),
       'project-files:get-overview': ({ args }) => dependencies.projectFiles.getOverview(args[0]),
       'project-files:list-artifact-groups': ({ args }) =>
         dependencies.projectFiles.listArtifactGroups(args[0]),
@@ -1493,6 +1638,31 @@ const registerDataContentApplicationCommands = (
           ? dependencies.useCaseCatalog.cached()
           : dependencies.useCaseCatalog.refresh(invocation.args[0] === 'reload')
       },
+      'caseAttachments:open': (invocation) => {
+        const { previews, ownerId } = caseAttachmentsFor(invocation, 'caseAttachments:open')
+        return previews.open(
+          ownerId,
+          {
+            signal: invocation.callerLease.signal,
+            isCurrent: () =>
+              invocation.callerLease.isCurrent() &&
+              invocation.callerContext.isAuthorizationCurrent()
+          },
+          invocation.args[0]
+        )
+      },
+      'caseAttachments:read': (invocation) => {
+        const { previews, ownerId } = caseAttachmentsFor(invocation, 'caseAttachments:read')
+        return previews.read(ownerId, invocation.args[0])
+      },
+      'caseAttachments:close': (invocation) => {
+        const { previews, ownerId } = caseAttachmentsFor(invocation, 'caseAttachments:close')
+        return previews.close(ownerId, invocation.args[0])
+      },
+      'caseAttachments:progress': (invocation) => {
+        const { previews, ownerId } = caseAttachmentsFor(invocation, 'caseAttachments:progress')
+        return previews.progress(ownerId, invocation.args[0])
+      },
       'sessions:org-cases-list': (invocation) => {
         assertElectronOrLocalWebCaller(
           invocation,
@@ -1548,6 +1718,11 @@ const registerDataContentApplicationCommands = (
           invocation,
           dataContentApplicationCommands.sessionPackageOperation.name
         )
+        if (invocation.args[0].action === 'delete-attachment') {
+          return withPackageAttachments(invocation, async () =>
+            dependencies.electron.sessionPackageOperation(invocation)
+          )
+        }
         if (
           invocation.args[0].action === 'agent-import' &&
           !hasCallerAuthority(invocation.callerContext, 'import-local-package-path')
@@ -1924,6 +2099,7 @@ const registerDataContentApplicationCommands = (
       'pptx-draft:reject': (invocation) => dependencies.pptxDraftCommands.reject(invocation)
     })
     return scope.complete(() => {
+      attachmentDrops.close()
       return Promise.all([videoExports.close(), dependencies.reproducibility?.dispose()]).then(
         () => undefined
       )

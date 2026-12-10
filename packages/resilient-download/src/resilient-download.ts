@@ -467,7 +467,10 @@ export const downloadWithDependencies = async (
       // A stream 'error' is a local disk fault (ENOSPC/EIO/…), not a network problem — terminal.
       file.on('error', (e) => (fileError = markTerminal(e)))
 
-      const nodeStream = Readable.fromWeb(res.body as unknown as NodeReadableStream<Uint8Array>)
+      // A fetch adapter may stop observing its signal after returning the headers.
+      const nodeStream = Readable.fromWeb(res.body as unknown as NodeReadableStream<Uint8Array>, {
+        signal: combined
+      })
       try {
         for await (const chunk of nodeStream) {
           if (fileError) throw fileError

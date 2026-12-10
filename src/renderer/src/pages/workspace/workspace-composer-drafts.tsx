@@ -1,6 +1,7 @@
 import { createContext, useContext, useState, type ReactElement, type ReactNode } from 'react'
 
 import type { ComposerDraft, ComposerSendSnapshot } from './composer-contract'
+import { createDictationDelivery } from './dictation/draft-delivery'
 
 type RestoreFailedSend = (
   snapshot: ComposerSendSnapshot,
@@ -10,6 +11,7 @@ type RestoreFailedSend = (
 ) => boolean
 
 type ComposerDraftOwner = {
+  dictation: ReturnType<typeof createDictationDelivery>
   draftsRef: { current: Record<string, ComposerDraft> }
   versionsRef: { current: Record<string, number> }
   deletedDraftKeysRef: { current: Set<string> }
@@ -18,6 +20,7 @@ type ComposerDraftOwner = {
 }
 
 const createDraftOwner = (): ComposerDraftOwner => ({
+  dictation: createDictationDelivery(),
   draftsRef: { current: {} as Record<string, ComposerDraft> },
   versionsRef: { current: {} as Record<string, number> },
   deletedDraftKeysRef: { current: new Set<string>() },

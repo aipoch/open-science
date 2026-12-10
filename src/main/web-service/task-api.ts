@@ -8,6 +8,7 @@ import { readEffectiveConfig, resolveSshBinary } from '@aipoch/compute/node'
 import type { BootstrapRequest, BootstrapResult } from '../../shared/bootstrap'
 import type { CliLauncherStatus } from '../../shared/cli'
 import type { NotebookLanguage } from '../../shared/notebook-language-contract'
+import type { NotebookNetworkStatus } from '../../shared/notebook-network'
 import { isEnvEnabled, type RuntimeEnablement } from '../../shared/notebook-runtime'
 import { DirectNotebookExecutions, directNotebookReviewPrefix } from './direct-notebook-execution'
 import {
@@ -108,6 +109,7 @@ import type {
   TaskNotebookEnvironmentOperation,
   TaskNotebookEnvironmentRequest,
   TaskNotebookEnvironmentTarget,
+  TaskNotebookProtectionOperation,
   TaskNotebookResources,
   TaskNotebookRunDetail,
   TaskNotebookRunOutputPage,
@@ -527,6 +529,7 @@ type TaskNotebookRuntimes = Pick<
 >
 
 type TaskApiPorts = {
+  sessionFilms?: import('./session-film').SessionFilmPorts
   commands: ApplicationCommandByNameDispatcher
   agent: TaskAgentPort
   compute?: Pick<
@@ -711,6 +714,8 @@ class HeadlessTaskApi {
   private readonly runner: TaskRunner
   private readonly submissions?: TaskSubmissions
   private readonly pendingQuestionResponses = new Map<string, Promise<unknown>>()
+  private readonly notebookProtectionOperations = new Map<string, TaskNotebookProtectionOperation>()
+  private activeNotebookProtectionOperation?: TaskNotebookProtectionOperation
   private readonly directNotebookExecutions: DirectNotebookExecutions
   private readonly projectFileUploads?: ProjectFileUploadJournal
   private readonly releaseContinuationTracker?: () => void
@@ -719,6 +724,7 @@ class HeadlessTaskApi {
   hasActiveWork(): boolean {
     return (
       this.runner.hasActiveWork() ||
+      this.activeNotebookProtectionOperation !== undefined ||
       this.submissions?.hasPendingPreparation() === true ||
       this.directNotebookExecutions.hasPendingExecution()
     )
@@ -1353,6 +1359,70 @@ class HeadlessTaskApi {
     return this.ports.notebookEnvironment !== undefined
   }
 
+  supportsNotebookProtectionSetup(): boolean {
+    return process.platform === 'win32'
+  }
+
+  async startNotebookProtectionOperation(
+    operationId: string
+  ): Promise<TaskNotebookProtectionOperation> {
+    this.requireLocalConnectorCaller()
+    const previous = this.notebookProtectionOperations.get(operationId)
+    if (previous) return previous
+    if (this.activeNotebookProtectionOperation) return this.activeNotebookProtectionOperation
+    if (!this.supportsNotebookProtectionSetup()) {
+      throw new TaskRunnerError('invalid_request', 'Notebook protection setup requires Windows.')
+    }
+
+    const operation = { operationId, status: 'preparing' } as const
+    this.notebookProtectionOperations.set(operationId, operation)
+    if (this.notebookProtectionOperations.size > 32) {
+      const oldest = this.notebookProtectionOperations.keys().next()
+      if (!oldest.done) this.notebookProtectionOperations.delete(oldest.value)
+    }
+    this.activeNotebookProtectionOperation = operation
+    const finish = (
+      status: TaskNotebookProtectionOperation['status']
+    ): TaskNotebookProtectionOperation => {
+      const result = { operationId, status }
+      this.notebookProtectionOperations.set(operationId, result)
+      this.activeNotebookProtectionOperation = undefined
+      return result
+    }
+    const fail = (error: unknown): TaskNotebookProtectionOperation => {
+      log.warn('Windows Notebook protection request failed', {
+        operationId,
+        errorName: error instanceof Error ? error.name : 'UnknownError'
+      })
+      return finish('failed')
+    }
+    try {
+      const current = (await this.invoke(
+        'settings:get-notebook-network-status'
+      )) as NotebookNetworkStatus
+      if (current.kind === 'ready') return finish('completed')
+      // Dispatch under the current local request before releasing its authorization lease.
+      // The settings owner completes installation independently of the HTTP response.
+      const setup = this.invoke(
+        'settings:install-notebook-network'
+      ) as Promise<NotebookNetworkStatus>
+      void setup.then((result) => {
+        if (result.windowsRuntimeSetup?.cancelled) return finish('cancelled')
+        return finish(result.kind === 'ready' ? 'completed' : 'failed')
+      }, fail)
+      return operation
+    } catch (error) {
+      return fail(error)
+    }
+  }
+
+  getNotebookProtectionOperation(operationId: string): TaskNotebookProtectionOperation {
+    this.requireLocalConnectorCaller()
+    return (
+      this.notebookProtectionOperations.get(operationId) ?? { operationId, status: 'unconfirmed' }
+    )
+  }
+
   supportsNotebookRuntimeSelection(): boolean {
     return this.ports.notebookRuntimes !== undefined
   }
@@ -1472,6 +1542,11 @@ class HeadlessTaskApi {
           'submission_conflict',
           'This request ID was already used with different Notebook code.'
         )
+      if (
+        error instanceof Error &&
+        /^Several (?:python|r) environments are enabled\./u.test(error.message)
+      )
+        throw new TaskRunnerError('notebook_runtime_selection_required', error.message)
       throw error
     }
   }
@@ -1757,6 +1832,29 @@ class HeadlessTaskApi {
 
   updateSessionArchive(request: UpdateSessionArchiveRequest): Promise<TaskSessionSummary> {
     return this.runner.updateSessionArchive(request)
+  }
+
+  supportsSessionFilms(): boolean {
+    return Boolean(this.ports.sessionFilms)
+  }
+
+  async sessionFilm(
+    sessionId: string,
+    action: import('./session-film').FilmAction,
+    raw: unknown,
+    signal: AbortSignal
+  ): Promise<import('./session-film').FilmResponse> {
+    if (!this.ports.sessionFilms)
+      throw new TaskRunnerError('invalid_request', 'Film service unavailable.')
+    const { sessionFilm } = await import('./session-film')
+    return sessionFilm(
+      this.ports.sessionFilms,
+      (id, project) => this.runner.findSession(id, project),
+      sessionId,
+      action,
+      raw,
+      signal
+    )
   }
 
   async getSession(sessionId: string, projectId?: string): Promise<TaskSessionSummary> {

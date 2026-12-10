@@ -920,6 +920,7 @@ describe('notebook local RPC server', () => {
                 sessionId: 'session-1',
                 workspaceCwd: '/workspace',
                 source: 'user',
+                historicalInputCandidates: [{ inputFileVersionId: 'forged' }],
                 ...methodParams
               }
             })
@@ -928,6 +929,9 @@ describe('notebook local RPC server', () => {
         )
         expect(response.status).toBe(200)
         await expect(response.json()).resolves.toMatchObject({ result: { source: 'agent' } })
+      }
+      for (const handler of [beginCodeCell, runCell, execute]) {
+        expect(handler.mock.calls[0]?.[0]).not.toHaveProperty('historicalInputCandidates')
       }
       expect(beginCodeCell).toHaveBeenCalledWith(
         expect.objectContaining({ source: 'agent' }),
@@ -1624,7 +1628,9 @@ describe('notebook local RPC server', () => {
           sessionId: 'session-1',
           executionCwd: '/trusted/workspace',
           controlInvocationId: 'run-1'
-        })
+        }),
+        undefined,
+        expect.any(Function)
       )
       await expect(
         call({ source: { path: 'plot.png' }, options: {}, projectId: 'forged' })

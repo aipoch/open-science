@@ -1,3 +1,10 @@
+import {
+  normalizeUpstreamErrorBody,
+  PROVIDER_ERROR_BODY_LIMITS,
+  providerErrorExcerpt,
+  providerRequestIdHeaders
+} from '@aipoch/providers/errors'
+import { upstreamHttpErrorBody } from '../../shared/failure/messages'
 import { resolveProviderHttpAccess } from './provider-http-access'
 import {
   observeProviderFailure,
@@ -123,28 +130,51 @@ export class ChatCompletionsCompatibilityBridge {
       endpoint: this.target.wire,
       startedAt
     }
-    if (upstream.status === 401 || upstream.status === 403) {
-      await observeProviderFailure(this.target.onProviderFailure, failureTarget, upstream.status)
+    for (const [name, id] of Object.entries(providerRequestIdHeaders(upstream.headers)))
+      response.setHeader(name, id)
+    if (!upstream.ok) {
+      const errorSignal = AbortSignal.any([
+        request.signal,
+        AbortSignal.timeout(PROVIDER_ERROR_BODY_LIMITS.timeoutMs)
+      ])
+      const text = await readBoundedResponseText(
+        upstream,
+        PROVIDER_ERROR_BODY_LIMITS.maxBytes,
+        'Provider compatibility error response',
+        undefined,
+        errorSignal
+      ).catch(() => {
+        request.signal.throwIfAborted()
+        return undefined
+      })
+      await observeProviderFailure(
+        this.target.onProviderFailure,
+        failureTarget,
+        upstream.status,
+        text
+      )
+      const { reason, providerExcerpt: excerpt } = normalizeUpstreamErrorBody(
+        text ?? '',
+        upstream.status,
+        upstream.headers.get('content-type'),
+        text !== undefined,
+        providerErrorExcerpt
+      )
+      return json(
+        response,
+        upstream.status,
+        upstreamHttpErrorBody(upstream.status, reason, excerpt)
+      )
     }
     const payload = JSON.parse(
       await readBoundedResponseText(
         upstream,
         DEFAULT_MAX_PROVIDER_RESPONSE_BYTES,
-        'Provider compatibility response'
+        'Provider compatibility response',
+        undefined,
+        request.signal
       )
     ) as Json
-    if (!upstream.ok) {
-      if (upstream.status !== 401 && upstream.status !== 403) {
-        await observeProviderFailure(
-          this.target.onProviderFailure,
-          failureTarget,
-          upstream.status,
-          JSON.stringify(payload)
-        )
-      }
-      json(response, upstream.status, payload)
-      return
-    }
     const completion =
       this.target.wire === 'responses'
         ? responsesToChatCompletions(payload, requestModel)

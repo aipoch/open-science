@@ -83,8 +83,23 @@ const registerAcpIpcHandlerSet = (
   )
   ipcMainHandle(
     'acp:continue-interrupted-turn',
-    (_event, request: AcpContinueInterruptedTurnRequest) =>
-      acpSessionAdmissionIpcResult(() => stateCommand(workflows.continueInterruptedTurn(request)))
+    (_event, request: AcpContinueInterruptedTurnRequest) => {
+      const lease = callerLeaseForEvent(_event)
+      return acpSessionAdmissionIpcResult(() =>
+        stateCommand(
+          workflows.continueInterruptedTurn(
+            canSatisfyHumanApproval(callerContextForEvent(_event))
+              ? withNotebookUserOperation(request, {
+                  assertCurrent: () => {
+                    if (lease.signal.aborted || !lease.isCurrent() || _event.sender?.isDestroyed())
+                      throw new Error('Notebook user operation expired.')
+                  }
+                })
+              : request
+          )
+        )
+      )
+    }
   )
   ipcMainHandle('acp:reset-session-context', (_event, request: AcpResetSessionContextRequest) =>
     withAgentAuthenticationRecovery(() =>

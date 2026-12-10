@@ -4,6 +4,7 @@ import { randomUUID } from 'node:crypto'
 
 import { createLogger, errorLogFields } from '@aipoch/diagnostics/node'
 import type { AcpPromptRequest, AcpRuntimeEvent } from '../../shared/acp'
+import { NOTEBOOK_TOOLS_UNAVAILABLE_CODE } from '../../shared/failure/messages'
 import { isDelegationSettlementPrompt } from '../../shared/task-continuation'
 import {
   markTrustedNotebookBindingPermissionPrompts,
@@ -28,7 +29,10 @@ import {
   notebookExecutionIntent,
   notebookUserOperation
 } from '../notebook/execution-intent'
-import type { AcpProviderSessionResumer } from './provider-session-resumer'
+import type {
+  AcpNotebookConnectionVerifier,
+  AcpProviderSessionResumer
+} from './provider-session-resumer'
 import { notebookBackgroundResultOrigin } from '../background-result-delivery/continuation'
 import { shellRuntimeAgentContract } from '../notebook/shell-runtime'
 import { requestPlanReviewProviderStop } from './plan-review-provider-stop'
@@ -40,6 +44,7 @@ type AcpRuntimePromptReloadHost = Readonly<{
 }>
 
 type AcpRuntimePromptHost = Readonly<{
+  verifyNotebookConnection?: AcpNotebookConnectionVerifier
   refreshNotebookConnection?: AcpProviderSessionResumer['refreshNotebookConnection']
   plan: AcpPromptTurnPlanWorkflow
   reload: AcpRuntimePromptReloadHost
@@ -316,6 +321,16 @@ const composeAcpRuntimePromptOwners = (
           : {})
       })
     }
+    const verifyAttachedNotebookConnection = (
+      mcpServers?: readonly acp.McpServer[]
+    ): Promise<void> | undefined =>
+      host.verifyNotebookConnection?.({
+        providerSessionId: input.providerSessionId,
+        cwd: input.cwd,
+        mcpServers,
+        providerRefreshed: false,
+        signal: input.signal
+      })
     const intent = input.request && notebookExecutionIntent(input.request)
     // A distinct Provider dispatch has its own credential even when it inherits the same stopped
     // intent. A late callback from its predecessor must never stop a newer explanatory branch.
@@ -357,6 +372,8 @@ const composeAcpRuntimePromptOwners = (
           // CodeBuddy selects its process-global native Session and validates its shared login.
           // Keep the framework hook; only the generic Notebook-driven resume is unnecessary.
           await prepareFramework()
+          assertCurrent()
+          await verifyAttachedNotebookConnection(refresh.mcpServers)
         }
         assertCurrent()
         // Provider refresh can yield while another execution records a new Session refusal.
@@ -374,13 +391,19 @@ const composeAcpRuntimePromptOwners = (
       } catch (error) {
         // A cancelled/failed preparation must not leave an executable current intent for a
         // later generic reconnect. Retired credentials are never restored.
-        intent.abandonUserExecution()
+        intent.abandonUserExecution({
+          notebookDiscoveryFailed:
+            error instanceof Error &&
+            'code' in error &&
+            error.code === NOTEBOOK_TOOLS_UNAVAILABLE_CODE
+        })
         refresh?.release()
         throw error
       }
       return
     }
     await prepareFramework()
+    await verifyAttachedNotebookConnection()
   }
   const contextCompactionWorkflow = new AcpContextCompactionWorkflow({
     sessions: { activeSession, currentFramework },
@@ -588,12 +611,25 @@ const composeAcpRuntimePromptOwners = (
         const resultOrigin = backgroundResult ? notebookBackgroundResultOrigin(request) : undefined
         const operation = notebookUserOperation(request)
         let intent = notebookExecutionIntent(request)
+        const promptId = scope.promptMessageId
+        const existing = promptId ? notebook.resolveExecutionIntent?.(scope, promptId) : undefined
+        const refusal = current?.latestRefusal
+        // Retry may re-admit only the current message's own pre-dispatch discovery failure.
+        const retryDiscovery =
+          mode.kind === 'app-continuation' &&
+          operation?.retryNotStartedPrompt === true &&
+          existing === current &&
+          existing === refusal &&
+          existing?.canRetryNotebookDiscovery === true &&
+          existing.scope.promptMessageId === promptId &&
+          existing.scope.messageBranchId === scope.messageBranchId
         const humanTurn =
-          mode.kind === 'user' &&
-          mode.runtimeReviewOwner !== 'task' &&
+          ((mode.kind === 'user' &&
+            mode.runtimeReviewOwner !== 'task' &&
+            !request.suppressUserMessage) ||
+            retryDiscovery) &&
           !operation?.task &&
-          !request.continuation &&
-          !request.suppressUserMessage
+          !request.continuation
         const taskContinuation =
           mode.kind === 'user' &&
           mode.runtimeReviewOwner === 'task' &&
@@ -633,22 +669,20 @@ const composeAcpRuntimePromptOwners = (
             remember(intent)
             return
           }
-          const promptId = scope.promptMessageId
-          const existing = promptId ? notebook.resolveExecutionIntent?.(scope, promptId) : undefined
-          const refusal = current?.latestRefusal
           const submission = request.notebookSubmission
           const followsRefusal =
-            Boolean(refusal?.refusalId) &&
-            submission?.sessionId === scope.sessionId &&
-            submission.messageBranchId === scope.messageBranchId &&
-            submission.refusalId === refusal?.refusalId
+            retryDiscovery ||
+            (Boolean(refusal?.refusalId) &&
+              submission?.sessionId === scope.sessionId &&
+              submission.messageBranchId === scope.messageBranchId &&
+              submission.refusalId === refusal?.refusalId)
           const matchingRefusal =
             followsRefusal && refusal?.acceptsHumanSubmissionFrom(scope.messageBranchId)
               ? refusal
               : undefined
           if (refusal && (!followsRefusal || (!matchingRefusal && !refusal.refusalWasContinued)))
             intent = refusal
-          else if (existing) intent = existing
+          else if (existing && !retryDiscovery) intent = existing
           else {
             const recheckMemory =
               matchingRefusal &&
@@ -863,6 +897,8 @@ const composeAcpRuntimePromptOwners = (
     recordAdmittedPrompt: (request) => base.handoffContinuity.recordAdmittedPrompt(request),
     ...(options.runtimeSessions
       ? {
+          markPromptUploadsUnreadable: (input) =>
+            options.runtimeSessions!.markPromptUploadsUnreadable(input),
           beginRuntimeSessionTurn: async (
             request,
             executionId,

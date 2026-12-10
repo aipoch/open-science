@@ -174,6 +174,28 @@ const createHarness = (): {
 }
 
 describe('provider auth slice: persistence and validation', () => {
+  it('keeps the committed CodeBuddy selection when its readiness refresh fails', async () => {
+    const { commands, refreshPreflight, store } = createHarness()
+    commands.codeBuddyAccount.mockResolvedValue({ ok: true, category: 'ok' })
+    commands.getSettings.mockResolvedValue(
+      snapshot([], {
+        agentFrameworkId: 'codebuddy',
+        activeProviderId: 'builtin-codebuddy-international',
+        activeModel: 'default-model'
+      })
+    )
+    refreshPreflight.mockRejectedValue(new Error('Readiness check unavailable'))
+
+    await expect(
+      store.getState().codeBuddyAccount({ action: 'activate', site: 'external' })
+    ).resolves.toMatchObject({ ok: true })
+    expect(store.getState()).toMatchObject({
+      agentFrameworkId: 'codebuddy',
+      activeProviderId: 'builtin-codebuddy-international',
+      activeModel: 'default-model'
+    })
+  })
+
   it('returns the xAI login validation after reconciling settings without probing again', async () => {
     const { store, commands, reconcileSnapshot, refreshPreflight } = createHarness()
     const result = {

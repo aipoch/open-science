@@ -9,6 +9,7 @@ import type {
   DirectNotebookExecutionStatus,
   NotebookBackgroundRunReceipt
 } from '../../shared/notebook'
+import type { NotebookLanguage } from '../../shared/notebook-language-contract'
 import type {
   TaskPermissionInteraction,
   TaskPermissionResponse
@@ -28,13 +29,25 @@ const submissionFields = z.object({
   requestId: z.string().regex(/^[A-Za-z0-9_-]{1,128}$/u),
   fingerprint: z.string().regex(/^[a-f0-9]{64}$/u)
 })
-const admissionRecord = z.discriminatedUnion('status', [
-  submissionFields.extend({ status: z.literal('pending') }),
-  submissionFields.extend({
-    status: z.literal('failed'),
-    code: z.enum(['notebook_review_declined', 'notebook_execution_admission_failed'])
+const failedAdmission = submissionFields.extend({
+  status: z.literal('failed'),
+  code: z.enum(['notebook_review_declined', 'notebook_execution_admission_failed']),
+  reasonCode: z.literal('notebook_runtime_selection_required').optional(),
+  language: z.enum(['python', 'r']).optional()
+})
+const admissionRecord = z
+  .discriminatedUnion('status', [
+    submissionFields.extend({ status: z.literal('pending') }),
+    failedAdmission
+  ])
+  .superRefine((record, context) => {
+    if (
+      record.status === 'failed' &&
+      (record.reasonCode === 'notebook_runtime_selection_required') !==
+        (record.language !== undefined)
+    )
+      context.addIssue({ code: 'custom', message: 'Notebook failure recovery is incomplete.' })
   })
-])
 
 type AdmissionRecord = z.infer<typeof admissionRecord>
 type Scope = Omit<z.infer<typeof submissionFields>, 'fingerprint'>
@@ -51,6 +64,8 @@ type Submission = {
   reviewed: boolean
   declined?: boolean
   failure?: DirectNotebookExecutionStatus['code']
+  failureReason?: 'notebook_runtime_selection_required'
+  failureLanguage?: NotebookLanguage
   finished?: Promise<void>
 }
 type PendingReview = {
@@ -58,6 +73,10 @@ type PendingReview = {
   interaction: DirectInteraction
   decide: (allow: boolean) => void
 }
+
+const runtimeSelectionLanguage = (error: Error): NotebookLanguage | undefined =>
+  /^Several (python|r) environments are enabled\./u.exec(error.message)?.[1] as
+    NotebookLanguage | undefined
 
 const sameBranch = (left: SessionBranch, right: SessionBranch): boolean =>
   left.projectId === right.projectId &&
@@ -68,12 +87,34 @@ const status = (entry: Submission, review?: PendingReview): DirectNotebookExecut
   requestId: entry.scope.requestId,
   status: entry.failure ? 'failed' : review ? 'waiting_for_user' : 'starting',
   ...(entry.failure ? { code: entry.failure } : {}),
+  ...(entry.failureReason === 'notebook_runtime_selection_required'
+    ? {
+        reasonCode: entry.failureReason,
+        next: {
+          action: 'list_notebook_runtimes' as const,
+          arguments: { language: entry.failureLanguage! }
+        }
+      }
+    : {}),
   ...(review ? { interactionId: review.interaction.id } : {})
 })
 
 const storedStatus = (record: AdmissionRecord): DirectNotebookExecutionStatus =>
   record.status === 'failed'
-    ? { requestId: record.requestId, status: 'failed', code: record.code }
+    ? {
+        requestId: record.requestId,
+        status: 'failed',
+        code: record.code,
+        ...(record.reasonCode
+          ? {
+              reasonCode: record.reasonCode,
+              next: {
+                action: 'list_notebook_runtimes' as const,
+                arguments: { language: record.language! }
+              }
+            }
+          : {})
+      }
     : { requestId: record.requestId, status: 'unconfirmed' }
 
 export class DirectNotebookExecutions {
@@ -209,9 +250,24 @@ export class DirectNotebookExecutions {
         const code = entry.declined
           ? 'notebook_review_declined'
           : 'notebook_execution_admission_failed'
+        const failureLanguage = error instanceof Error ? runtimeSelectionLanguage(error) : undefined
+        const failureReason =
+          error instanceof Error && failureLanguage
+            ? ('notebook_runtime_selection_required' as const)
+            : undefined
         if (recorded) {
           try {
-            await this.write({ ...claim, status: 'failed', code })
+            await this.write({
+              ...claim,
+              status: 'failed',
+              code,
+              ...(failureReason
+                ? {
+                    reasonCode: failureReason,
+                    language: failureLanguage
+                  }
+                : {})
+            })
           } catch {
             // The original claim still prevents replay. Preserve the original execution error.
             this.entries.delete(id)
@@ -221,6 +277,10 @@ export class DirectNotebookExecutions {
         }
         if (entry.reviewed) {
           entry.failure = code
+          if (failureReason) {
+            entry.failureReason = failureReason
+            entry.failureLanguage = failureLanguage
+          }
           entry.initial.resolve(status(entry))
         } else {
           this.entries.delete(id)

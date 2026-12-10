@@ -48,6 +48,15 @@ type ConnectorPermissionRequest = {
 type ConnectorPolicyDecision = 'allow' | 'require_approval'
 type ConnectorAuthorizationOptions = { deferRemember?: boolean; signal?: AbortSignal }
 
+export class ConnectorPermissionError extends Error {
+  constructor(
+    readonly category: 'connector_policy_blocked' | 'approval_unavailable' | 'user_denied',
+    message: string
+  ) {
+    super(message)
+  }
+}
+
 class ConnectorPermissionBroker {
   constructor(
     private readonly registry: PermissionGrantRegistry | undefined,
@@ -78,7 +87,10 @@ class ConnectorPermissionBroker {
         reason: 'connector_policy_blocked',
         outcome: 'rejected'
       })
-      throw new Error(`tool blocked by policy: ${request.connector}/${request.method}`)
+      throw new ConnectorPermissionError(
+        'connector_policy_blocked',
+        `tool blocked by policy: ${request.connector}/${request.method}`
+      )
     }
     const skipApprovals = request.policy.aliases.some((alias) =>
       request.policy.autoAllowIds?.includes(alias)
@@ -128,7 +140,10 @@ class ConnectorPermissionBroker {
         reason: 'approval_unavailable',
         outcome: 'rejected'
       })
-      throw new Error(`approval unavailable: ${request.connector}/${request.method}`)
+      throw new ConnectorPermissionError(
+        'approval_unavailable',
+        `approval unavailable: ${request.connector}/${request.method}`
+      )
     }
 
     const availableScopes: ConnectorApprovalScope[] = ['once']
@@ -165,7 +180,16 @@ class ConnectorPermissionBroker {
         authority: 'human',
         outcome: 'rejected'
       })
-      throw new Error(`tool call denied by user: ${request.connector}/${request.method}`)
+      if (decision === 'deny') {
+        throw new ConnectorPermissionError(
+          'user_denied',
+          `tool call denied by user: ${request.connector}/${request.method}`
+        )
+      }
+      throw new ConnectorPermissionError(
+        'approval_unavailable',
+        `approval scope unavailable: ${request.connector}/${request.method}`
+      )
     }
     if (decision === 'once') {
       this.trace(request, {

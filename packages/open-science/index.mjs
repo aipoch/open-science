@@ -1,11 +1,14 @@
 /* eslint-disable @typescript-eslint/explicit-function-return-type */
 
 import { findServiceState, readWebToken } from './config-root.mjs'
+import { requestServiceLifetime } from './runtime-control.mjs'
 
 const defaultSleep = (milliseconds) =>
   new Promise((resolveSleep) => setTimeout(resolveSleep, milliseconds))
 
 const DEFAULT_REQUEST_TIMEOUT_MS = 30_000
+// Allow headless rendering to complete before the first response body byte.
+const FILM_EXPORT_TIMEOUT_MS = 48 * 60 * 60 * 1_000
 const PACKAGE_REQUEST_TIMEOUT_MS = 60 * 60 * 1_000
 const DEFAULT_EVENT_IDLE_TIMEOUT_MS = 30_000
 const EVENT_RECONNECT_DELAY_MS = 100
@@ -245,6 +248,27 @@ export class OpenScienceClient {
       method: 'POST',
       body: { language }
     })
+  }
+
+  startNotebookProtectionOperation(operationId, options) {
+    return this.request(
+      `/api/v1/notebook-network-protection/operations/${encodeURIComponent(operationId)}`,
+      {
+        ...options,
+        method: 'PUT',
+        body: { confirm: true }
+      }
+    )
+  }
+
+  getNotebookProtectionOperation(operationId, options) {
+    return this.request(
+      `/api/v1/notebook-network-protection/operations/${encodeURIComponent(operationId)}`,
+      {
+        ...options,
+        method: 'GET'
+      }
+    )
   }
 
   listNotebookRuntimes(language, options) {
@@ -752,6 +776,14 @@ export class OpenScienceClient {
     return this.callRpc('sessions:package-operation', [{ action: 'snapshot' }], options)
   }
 
+  retryPackageCleanup(operationId, options) {
+    return this.callRpc(
+      'sessions:package-operation',
+      [{ action: 'retry-cleanup', operationId }],
+      options
+    )
+  }
+
   respondExportReview(request, options) {
     return this.callRpc(
       'sessions:package-operation',
@@ -1183,17 +1215,30 @@ export class OpenScienceClient {
     }
   }
 
+  searchLiteratureSource(request, options) {
+    return callLiteratureRpc(this, 'literature:search-source', [request], options)
+  }
+
   getReferenceMetadata(identifier, options) {
     return callLiteratureRpc(this, 'literature:lookup-metadata', [identifier], options)
   }
 
   async importLiterature(
-    { mode, content, items, selectedItemIndexes, duplicatePolicy, collectionId, projectId },
+    {
+      mode,
+      content,
+      items,
+      selectedItemIndexes,
+      duplicatePolicy,
+      onTrashedMatch,
+      collectionId,
+      projectId
+    },
     options
   ) {
     if (mode !== 'preview' && mode !== 'commit')
       throw new TypeError('Literature import mode must be preview or commit.')
-    if (mode === 'preview' && (duplicatePolicy || collectionId || projectId))
+    if (mode === 'preview' && (duplicatePolicy || onTrashedMatch || collectionId || projectId))
       throw new TypeError('Import destinations and duplicate policy require commit mode.')
     const result = await callLiteratureRpc(
       this,
@@ -1204,11 +1249,23 @@ export class OpenScienceClient {
           ...(content === undefined ? { items } : { content }),
           ...(selectedItemIndexes ? { selectedItemIndexes } : {}),
           ...(duplicatePolicy ? { duplicatePolicy } : {}),
+          ...(onTrashedMatch ? { onTrashedMatch } : {}),
           ...(collectionId ? { collectionId } : {})
         }
       ],
       options
-    )
+    ).catch((error) => {
+      if (
+        error instanceof OpenScienceApiError &&
+        error.code === 'command-failed' &&
+        error.message === '[literature-import:trashed-match]'
+      )
+        throw new OpenScienceApiError(error.message, {
+          code: 'literature_import_trashed_match',
+          status: error.status
+        })
+      throw error
+    })
     const itemIds = result.imported?.itemIds ?? []
     if (projectId && itemIds.length) {
       try {
@@ -1291,20 +1348,74 @@ export class OpenScienceClient {
     return { itemIds: [...new Set(itemIds)], state }
   }
 
-  async downloadArtifact(artifactId, { signal, timeoutMs } = {}) {
+  generateSessionFilm(scope, options) {
+    return this.#sessionFilm('generate', scope, options)
+  }
+
+  getSessionFilm(scope, options) {
+    return this.#sessionFilm('status', scope, options)
+  }
+
+  cancelSessionFilm(scope, options) {
+    return this.#sessionFilm('cancel', scope, options)
+  }
+
+  exportSessionFilm(scope, options) {
+    return this.#sessionFilm('export', scope, options)
+  }
+
+  async #sessionFilm(action, { sessionId, ...body }, options) {
+    const path = `/api/v1/sessions/${encodeURIComponent(sessionId)}/film/${action}`
+    try {
+      if (action === 'export') {
+        return await this.#downloadResponse(
+          path,
+          {
+            method: 'POST',
+            headers: { 'content-type': 'application/json' },
+            body: JSON.stringify(body)
+          },
+          { timeoutMs: FILM_EXPORT_TIMEOUT_MS, ...options }
+        )
+      }
+      return await this.request(path, { ...options, method: 'POST', body })
+    } catch (error) {
+      if (
+        error instanceof OpenScienceApiError &&
+        error.code === 'not_found' &&
+        error.status === 404
+      )
+        throw new OpenScienceApiError(
+          'Update the Open-Science service to use Session Film commands.',
+          {
+            code: 'unsupported_capability',
+            status: 404
+          }
+        )
+      throw error
+    }
+  }
+
+  downloadArtifact(artifactId, options) {
+    return this.#downloadResponse(
+      `/api/v1/artifacts/${encodeURIComponent(artifactId)}/content`,
+      {},
+      options
+    )
+  }
+
+  async #downloadResponse(path, init, { signal, timeoutMs } = {}) {
     const lifecycle = createRequestLifecycle({
       defaultTimeoutMs: this.requestTimeoutMs,
       signal,
       timeoutMs
     })
     try {
-      const response = await this.fetch(
-        `${this.baseUrl}/api/v1/artifacts/${encodeURIComponent(artifactId)}/content`,
-        {
-          headers: { authorization: `Bearer ${this.token}` },
-          signal: lifecycle.signal
-        }
-      )
+      const response = await this.fetch(`${this.baseUrl}${path}`, {
+        ...init,
+        headers: { ...init.headers, authorization: `Bearer ${this.token}` },
+        signal: lifecycle.signal
+      })
       if (!response.ok) {
         await this.throwResponseError(response)
       }
@@ -1625,6 +1736,17 @@ export const connectToOpenScience = async ({
         const bootstrap = await candidate.health({ signal })
         connectedBootstrap = bootstrap
         candidate.configRoot = state.configRoot
+        try {
+          const owner = await requestServiceLifetime(state.configRoot, 'status', fetch, signal)
+          if (owner?.pid && owner.lifetime?.generation)
+            candidate.serviceInstance = {
+              pid: owner.pid,
+              port: state.port,
+              generation: owner.lifetime.generation
+            }
+        } catch {
+          // Read-only MCP evidence is optional; an unverifiable owner must not block the SDK call.
+        }
         client = candidate
         return true
       } catch (error) {

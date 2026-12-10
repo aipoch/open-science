@@ -1,5 +1,9 @@
 import type { TeamLiteratureCommand } from '../team-literature'
 import type { OverviewBatchRequest, OverviewBatch } from '../literature-overview-batch'
+import type {
+  LiteratureSourceSearchRequest,
+  LiteratureSourceSearchResult
+} from '../literature-source-search'
 import type { CollectorRequest, CollectorResult } from '../literature-collector'
 import type { LiteratureOverviewRequest, LiteratureOverviewResult } from '../literature-overview'
 import type {
@@ -158,6 +162,9 @@ export const contracts = {
   'literature.citationStyles': callable<
     (request: LiteratureCitationStylesRequest) => Promise<LiteratureCitationStylesResult>
   >()('literature', ['literature:citation-styles', WEB, undefined, undefined, RUNTIME_VALIDATED]),
+  'literature.searchSource': callable<
+    (request: LiteratureSourceSearchRequest) => Promise<LiteratureSourceSearchResult>
+  >()('literature', ['literature:search-source', WEB, undefined, undefined, RUNTIME_VALIDATED]),
   'literature.lookupMetadata': callable<
     (reference: string, requestId?: string) => Promise<LiteratureItemInput>
   >()('literature', ['literature:lookup-metadata', WEB, undefined, undefined, RUNTIME_VALIDATED]),

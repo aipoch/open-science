@@ -42,6 +42,38 @@ const reloadTestScope = {
 }
 
 describe('AcpTurnSkillOwner', () => {
+  it.each(['opencode', 'open-science-agent'] as const)(
+    'does not invoke preflight Skill classification for %s',
+    async (frameworkId) => {
+      const candidate = { name: 'Research', description: 'Research', path: '/skills/SKILL.md' }
+      const catalogForCodexHome = vi.fn(async () => [candidate])
+      const catalogForCodeBuddyRoot = vi.fn(async () => [candidate])
+      const selectSkills = vi.fn(async () => [candidate])
+      const owner = new AcpTurnSkillOwner({
+        requestSkillsReload: vi.fn(),
+        skills: {
+          needForceLoad: async () => [],
+          namesForIds: async () => [],
+          catalogForCodexHome,
+          catalogForCodeBuddyRoot
+        }
+      })
+      const turn = await owner.authorize({ frameworkId })
+      const prepared = await turn.prepareProvider({
+        frameworkId,
+        selectionText: 'Name the two uploaded images.',
+        promptText: 'Name the two uploaded images.',
+        codex: { home: '/skills', bridgeSkillsAvailable: true, selectSkills },
+        codebuddy: { root: '/skills', selectorAvailable: true, selectSkills }
+      })
+
+      expect(prepared.text).toBe('Name the two uploaded images.')
+      expect(catalogForCodexHome).not.toHaveBeenCalled()
+      expect(catalogForCodeBuddyRoot).not.toHaveBeenCalled()
+      expect(selectSkills).not.toHaveBeenCalled()
+    }
+  )
+
   it('leaves a tool-less CodeBuddy prompt free of Skill routing instructions', async () => {
     const owner = new AcpTurnSkillOwner({ requestSkillsReload: vi.fn() })
     const turn = await owner.authorize({ role: 'restricted-inference' })

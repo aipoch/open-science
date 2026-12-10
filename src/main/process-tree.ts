@@ -1210,8 +1210,15 @@ const scanForOwnedDescendants = async (
           if (code === 'EACCES' || code === 'EPERM') {
             // A kernel worker can start after the leader but cannot inherit its userspace marker.
             // Require the kernel's status field; an ordinary task can choose a kworker-like name.
-            const status = readFileSync(`/proc/${pidStr}/status`, 'utf8')
-            if (/\nKthread:[ \t]+1\n/u.test(status)) continue
+            try {
+              const status = readFileSync(`/proc/${pidStr}/status`, 'utf8')
+              if (/\nKthread:[ \t]+1\n/u.test(status)) continue
+            } catch (statusError) {
+              // The candidate can exit between the denied environ read and the status read.
+              const statusCode = (statusError as NodeJS.ErrnoException).code
+              if (statusCode === 'ENOENT' || statusCode === 'ESRCH') continue
+              throw statusError
+            }
           }
           hadRelevantPermissionDenied = true
         }

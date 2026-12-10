@@ -1,4 +1,6 @@
 import { readFileSync, readdirSync } from 'node:fs'
+import { mkdtemp, rm } from 'node:fs/promises'
+import { tmpdir } from 'node:os'
 import { resolve } from 'node:path'
 
 import { describe, expect, it, onTestFinished, vi, type Mock } from 'vitest'
@@ -619,7 +621,7 @@ describe('production application command wiring', () => {
     expect(webServiceSource).toContain("taskNotebook?: TaskApiPorts['notebook']")
     expect(webServiceSource).toContain("computeHosts?: TaskApiPorts['compute']")
     expect(compact(webServiceSource)).toContain(
-      '{ commands: applicationCommands.task, agent: taskAgent, compute: computeHosts, notebook: taskNotebook, notebookEnvironment: taskNotebookEnvironment, notebookRuntimes: taskNotebookRuntimes, controls: taskControls, computePreferences, detectActiveSessions }'
+      '{ commands: applicationCommands.task, agent: taskAgent, compute: computeHosts, notebook: taskNotebook, sessionFilms, notebookEnvironment: taskNotebookEnvironment, notebookRuntimes: taskNotebookRuntimes, controls: taskControls, computePreferences, detectActiveSessions }'
     )
     expect(webServiceSource).toContain('localWeb: applicationCommands.localWeb')
     expect(webServiceSource).toContain('remoteWeb: applicationCommands.remoteWeb')
@@ -640,7 +642,13 @@ describe('production application command wiring', () => {
 
 const rootFixture = vi.hoisted(() => ({
   owners: {} as Record<string, unknown>,
-  holdUpdateAdmission: vi.fn<() => () => void>()
+  sessionPackageService: { packageAttachments: {} },
+  holdUpdateAdmission: vi.fn<() => () => void>(),
+  registerLocalModelIpcHandlers: vi.fn()
+}))
+vi.mock('./dictation/models', async (importOriginal) => ({
+  ...(await importOriginal<typeof import('./dictation/models')>()),
+  selectDictationEngines: vi.fn(() => ({ recognized: [] }))
 }))
 vi.mock('./composition/agent-activation', () => ({
   composeAgentActivation: vi.fn(() => rootFixture.owners)
@@ -683,6 +691,9 @@ vi.mock('./composition/compute-recovery', () => ({
 vi.mock('./composition/connectors', () => ({
   composeConnectorRecovery: vi.fn(() => rootFixture.owners),
   composeConnectors: vi.fn(() => rootFixture.owners)
+}))
+vi.mock('./composition/research-sources', () => ({
+  composeResearchSources: vi.fn(() => rootFixture.owners)
 }))
 vi.mock('./composition/delegation', () => ({ composeDelegation: vi.fn(() => rootFixture.owners) }))
 vi.mock('./composition/desktop-utilities', () => ({
@@ -765,7 +776,8 @@ vi.mock('./managed-preview-handler', () => ({ createManagedPreviewProtocolHandle
 vi.mock('./desktop-surface-declarations', () => ({
   createElectronSurfaceAdapter: (name: string, install: () => void) => ({ name, install }),
   createConnectorApprovalElectronSurface: vi.fn(() => ({ name: 'connector-approval' })),
-  createCoreElectronSurfaces: vi.fn(() => [])
+  createCoreElectronSurfaces: vi.fn(() => []),
+  registerLocalModelIpcHandlers: rootFixture.registerLocalModelIpcHandlers
 }))
 vi.mock('./runtime-metadata', () => ({ runtimeMetadata: () => ({ version: 'test' }) }))
 
@@ -781,11 +793,17 @@ import { composeSessionAuthority } from './composition/session-authority'
 import { composeSessionPackages } from './composition/session-packages'
 import { composeAgentControls } from './composition/agent-controls'
 import { composeConnectors } from './composition/connectors'
+import { composeResearchSources } from './composition/research-sources'
 import { createConnectorApprovalElectronSurface } from './desktop-surface-declarations'
 import { CredentialRequestBroker } from './connectors/credential-request-broker'
 import { composeDocumentReading } from './composition/document-reading'
 import { composeCommandDependencies } from './composition/command-dependencies'
 import { composeHandoff } from './composition/handoff'
+import { registerReviewerComposition } from './composition/reviewer'
+import { selectDictationEngines } from './dictation/models'
+import type { DictationOwner } from './dictation/owner'
+import type { LocalModelApi } from '../shared/local-models'
+import * as storageRoot from './storage-root'
 
 type TestModuleRecord = { name: string; start?: () => unknown; dispose?: () => unknown }
 
@@ -804,6 +822,7 @@ async function startDesktopTestRuntime(
     pptxDrafts: { subscribe: vi.fn() },
     settingsService: {},
     settingsRepository: { getSettings: async () => ({}) },
+    sessionPackageService: rootFixture.sessionPackageService,
     sessionPackageDesktop: {},
     notebookEnvironmentLifecycle: { managedSetup: {} },
     computeIpcModule: { handlers: {} },
@@ -829,6 +848,124 @@ async function startDesktopTestRuntime(
   })
   return { result, moduleRecords, events, phase }
 }
+
+it.each(['compatible', 'cleanup-only', 'empty'] as const)(
+  'exposes and disposes dictation services for a %s catalog',
+  async (mode) => {
+    const root = await mkdtemp(resolve(tmpdir(), 'command-wiring-dictation-'))
+    const dataRoot = vi.spyOn(storageRoot, 'resolveDataRoot').mockReturnValue(root)
+    onTestFinished(async () => {
+      dataRoot.mockRestore()
+      await rm(root, { recursive: true, force: true })
+    })
+    const revision = { revision: 'voice-v1', assets: [] }
+    vi.mocked(selectDictationEngines).mockReturnValueOnce({
+      recommended: mode === 'compatible' ? revision : undefined,
+      recognized: mode === 'empty' ? [] : [revision]
+    })
+    const { result, moduleRecords } = await startDesktopTestRuntime({})
+    const adapter = result.electronAdapters.beforeCompute.find(
+      ({ name }) => name === 'local-models'
+    )
+    expect(adapter).toBeDefined()
+    adapter!.install()
+    const [models, dictation] = rootFixture.registerLocalModelIpcHandlers.mock.lastCall as [
+      LocalModelApi,
+      DictationOwner | undefined
+    ]
+    expect(vi.mocked(composeCommandDependencies).mock.lastCall?.[0]).toMatchObject({
+      localModels: models,
+      dictation
+    })
+    expect(Boolean(dictation)).toBe(mode === 'compatible')
+    const module = moduleRecords.find(({ name }) => name === 'composer-dictation')
+    expect(Boolean(module)).toBe(mode !== 'empty')
+    try {
+      await expect(models.getSnapshot('speech-recognition')).resolves.toMatchObject({
+        recommendedRevision: mode === 'compatible' ? revision.revision : '',
+        availability: 'notInstalled'
+      })
+      const extension = await models.getSnapshot('speech-recognition-whisper')
+      expect(Boolean(extension.recommendedRevision)).toBe(mode === 'compatible')
+      if (mode === 'cleanup-only') {
+        await expect(models.remove('speech-recognition')).resolves.toMatchObject({
+          hasFiles: false
+        })
+        await expect(models.remove('speech-recognition-whisper')).resolves.toMatchObject({
+          hasFiles: false
+        })
+      }
+    } finally {
+      await module?.dispose?.()
+    }
+  }
+)
+
+it('wires Reviewer session reads, model admission and mutations to the desktop owners', async () => {
+  const session: PersistedChatSession = {
+    id: 'session',
+    projectId: 'project',
+    title: 'Review',
+    cwd: '/workspace/review',
+    status: 'idle',
+    messages: [],
+    createdAt: 1,
+    updatedAt: 1
+  }
+  const admitReviewerExecutionModel = vi.fn()
+  const resolveExplicitAgentBackend = vi.fn()
+  const readSessionSnapshot = vi.fn(async () => session)
+  const sessionProjectId = vi.fn().mockResolvedValueOnce('project').mockResolvedValueOnce(undefined)
+  const saveSession = vi.fn()
+  const runSessionMutation = vi.fn(async (_projectId, _sessionId, operation) => operation())
+  const admitSessionWork = vi.fn()
+  const withProjectAvailable = vi.fn(async (_projectId, operation) => operation())
+  await startDesktopTestRuntime({
+    settingsService: { admitReviewerExecutionModel, resolveExplicitAgentBackend },
+    sessionPersistenceCoordinator: {
+      readSessionSnapshot,
+      sessionProjectId,
+      saveSession,
+      runSessionMutation
+    },
+    archiveCoordinator: { admitSessionWork, withProjectAvailable }
+  })
+  const { modelRuntime, options } = vi.mocked(registerReviewerComposition).mock.lastCall![1]
+
+  expect(modelRuntime.isDataRootHandoffActive?.()).toBe(false)
+  await modelRuntime.captureModel()
+  expect(admitReviewerExecutionModel).toHaveBeenCalledOnce()
+  const target: Parameters<typeof modelRuntime.resolveTarget>[0] = {
+    frameworkId: 'opencode',
+    providerId: 'provider',
+    model: { kind: 'required', id: 'test' },
+    reasoningEffort: 'high'
+  }
+  const context = { isolateConfiguration: true }
+  await modelRuntime.resolveTarget(target, context)
+  expect(resolveExplicitAgentBackend).toHaveBeenCalledWith(target, context)
+
+  await options.admitSessionWork!('project', 'session')
+  expect(admitSessionWork).toHaveBeenCalledWith('project', 'session')
+  const operation = vi.fn(async () => 'result')
+  await expect(options.withProjectAvailable!('project', operation)).resolves.toBe('result')
+  expect(withProjectAvailable).toHaveBeenCalledWith('project', operation)
+  await expect(options.sessionReader!.loadSession('project', 'session')).resolves.toBe(session)
+  await expect(options.sessionReader!.findSessionById!('session')).resolves.toBe(session)
+  await expect(options.sessionReader!.findSessionById!('missing')).resolves.toBeUndefined()
+  expect(readSessionSnapshot.mock.calls).toEqual([
+    ['project', 'session'],
+    ['project', 'session']
+  ])
+
+  const configuration = { providerId: 'provider', model: 'test', reasoningEffort: 'high' as const }
+  await options.saveSessionAgentConfiguration!(session, configuration)
+  expect(saveSession).toHaveBeenCalledWith({ ...session, agentConfiguration: configuration })
+  await expect(options.withSessionMutation!('project', 'session', operation)).resolves.toBe(
+    'result'
+  )
+  expect(runSessionMutation).toHaveBeenCalledWith('project', 'session', operation)
+})
 
 // Keep domain factories isolated while exercising their real construction order and late bindings.
 it('connects committed deletion to the same credential broker used by approval surfaces', async () => {
@@ -945,6 +1082,10 @@ it('connects committed deletion to the same credential broker used by approval s
   expect(lifecycle.getNotebookService()).toBe(owners.notebookService)
 
   const settings = vi.mocked(composeSettingsBootstrap).mock.calls.at(-1)![0]
+  expect(composeResearchSources).toHaveBeenLastCalledWith(rootFixture.owners)
+  expect(vi.mocked(composeCommandDependencies).mock.lastCall![0].researchSources).toBe(
+    rootFixture.owners
+  )
   expect(settings.getSpecialistDomain()).toBe(owners.specialistDomain)
   expect(settings.getSpecialistService()).toBe(owners.specialistService)
   expect(settings.getRuntimeRef()).toBe(lifecycle.runtimeRef)
@@ -955,6 +1096,7 @@ it('connects committed deletion to the same credential broker used by approval s
   expect(background.getJobRepository()).toBe(owners.jobRepository)
   expect(background.getHostRepository()).toBe(owners.hostRepository)
   const managed = vi.mocked(composeManagedFiles).mock.calls.at(-1)![0]
+  expect(managed.packageAttachments).toBe(rootFixture.sessionPackageService.packageAttachments)
   expect(managed.getNotebookInputRegistry()).toBe(owners.notebookInputRegistry)
   managed.readLiteratureItems(['paper'])
   expect(owners.literatureCatalog.getMany).toHaveBeenCalledWith(['paper'])

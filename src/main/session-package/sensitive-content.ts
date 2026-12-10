@@ -193,12 +193,79 @@ export const buildSensitiveContentEvidence = (
   }
 }
 
+// Map successive offsets in a decoded JSON string back to its source in one pass.
+const jsonSourceOffsetCursor = (raw: string): ((offset: number) => number) => {
+  let decoded = 0
+  let source = 0
+  return (offset) => {
+    while (decoded < offset) {
+      source += raw[source] === '\\' ? (raw[source + 1] === 'u' ? 6 : 2) : 1
+      decoded++
+    }
+    return source
+  }
+}
+
+// Follow a serialized notebook inside one session string. Record only real JSON
+// line and tab escapes, in both source coordinates used by the raw and decoded scans.
+class NestedHelpEscapes {
+  private syntax?: PackageJsonSyntax
+  private ignored = false
+  private outerEscape = ''
+  private innerEscape = ''
+  decodedLength = 0
+  readonly decodedEnds = new Set<number>()
+
+  write(source: string, offset: number, pendingEscape: number, sourceEnds: Set<number>): void {
+    if (this.ignored) return
+    const raw = this.outerEscape + source
+    offset -= this.outerEscape.length
+    const safe = raw.slice(0, raw.length - pendingEscape)
+    this.outerEscape = raw.slice(safe.length)
+    if (!this.syntax) {
+      const first = safe.trimStart()[0]
+      if (!first) {
+        this.decodedLength += safe.length
+        return
+      }
+      if (first !== '{' && first !== '[') {
+        this.ignored = true
+        return
+      }
+      this.syntax = new PackageJsonSyntax()
+    }
+    const value: string = safe.includes('\\') ? JSON.parse('"' + safe + '"') : safe
+    const sourceOffset = jsonSourceOffsetCursor(safe)
+    this.syntax.write(value, (start, end, _closed, pending) => {
+      const member = this.innerEscape + value.slice(start, end)
+      const base = start - this.innerEscape.length
+      const ready = member.slice(0, member.length - pending)
+      this.innerEscape = member.slice(ready.length)
+      for (const escape of ready.matchAll(/\\(?:u[\da-fA-F]{4}|.)/g)) {
+        if (!/^\\[nrt]$/.test(escape[0])) continue
+        const position = base + escape.index + escape[0].length
+        this.decodedEnds.add(this.decodedLength + position)
+        sourceEnds.add(offset + sourceOffset(position))
+      }
+    })
+    this.decodedLength += value.length
+  }
+}
+
+const discardBefore = (offsets: Set<number>, start: number): void => {
+  for (const offset of offsets) {
+    if (offset >= start) break
+    offsets.delete(offset)
+  }
+}
+
 const findPackageTextMatch = (
   text: string,
   complete: boolean,
   jsonMetadata: boolean,
   beforeText = '',
-  inspectEncodedValues = true
+  inspectEncodedValues = true,
+  knownEscapeEnd?: (end: number) => boolean
 ): PackageTextMatch | undefined => {
   const nonCredentialField = (index: number): boolean => {
     if (!jsonMetadata) return false
@@ -222,6 +289,35 @@ const findPackageTextMatch = (
       !complete &&
       (['true', 'false', 'null', '[]', '{}'].some((literal) => literal.startsWith(prefix)) ||
         /^[[{][ \t\r\n]*$/.test(rest))
+    )
+  }
+  // Recognize an option declaration by its position, angle-bracket metavar and
+  // description column. Both assignment and flag scans can see the same row.
+  const isHelpOption = (index: number): boolean => {
+    if (index < 0 || !text.startsWith('--', index)) return false
+    const prefix = (beforeText + text.slice(Math.max(0, index - 128), index)).slice(-128)
+    const preceding = jsonMetadata ? prefix.replace(/(?<=[^\\])(?:\\\\)*\\[rn]/g, '\n') : prefix
+    if (!/(?:^|[\r\n])[ \t]{0,64}(?:-[a-z\d],?[ \t]+)?$/i.test(preceding)) {
+      const escaped = /\\[rn]([ \t]{0,64}(?:-[a-z\d],?[ \t]+)?)$/i.exec(prefix)
+      if (!escaped || !knownEscapeEnd?.(index - escaped[1].length)) return false
+    }
+    const declaration = /^--[\w.-]+(?:=|[ \t]+)/.exec(text.slice(index))
+    if (!declaration) return false
+    const start = index + declaration[0].length
+    const value = text.slice(start)
+    const metavar = /^<[a-z][\w-]{0,63}>/i.exec(value)
+    if (!metavar) return !complete && /^<(?:[a-z][\w-]{0,63})?$/i.test(value)
+    const columnStart = start + metavar[0].length
+    const column = text.slice(columnStart)
+    const tab = /^\\{1,2}t/.exec(column)?.[0]
+    return (
+      /^(?: {2}|\t)/.test(column) ||
+      (jsonMetadata && tab === '\\t') ||
+      (tab !== undefined && knownEscapeEnd?.(columnStart + tab.length) === true) ||
+      (!complete &&
+        (column === '' ||
+          column === ' ' ||
+          ((jsonMetadata || knownEscapeEnd !== undefined) && /^\\{1,2}$/.test(column))))
     )
   }
   const finished = (end: number): boolean =>
@@ -433,7 +529,7 @@ const findPackageTextMatch = (
       }
       if (!isCredentialKey(key)) continue
     }
-    if (nonCredentialField(match.index)) continue
+    if (nonCredentialField(match.index) || isHelpOption(match.index - 2)) continue
     // A Python loop's iterable is not a credential assignment. Inspect only the
     // header prefix; credentials in its body still pass through every recognizer.
     // shortcut: headers longer than 512 characters remain conservative until needed.
@@ -587,7 +683,7 @@ const findPackageTextMatch = (
   for (const match of text.matchAll(
     /(?<![\p{L}\p{N}\p{M}_-])--?([a-z][a-z0-9_.-]*)(?:\s+|=)(["'](?:\\.|[^"'\\\r\n])*["']|["'][^\r\n]*$|(?:(?:Bearer|Basic|Digest|Negotiate)\s+)?[^\s"'&;]+)/giu
   )) {
-    if (!isCredentialKey(match[1])) continue
+    if (!isCredentialKey(match[1]) || isHelpOption(match.index)) continue
     const value = match[2].replace(/^(["'])(.*)\1$/, '$2').replace(/^["']/, '')
     if (privateValue(value, match.index + match[0].length)) {
       const quotedValue = /^['"]/.test(match[2])
@@ -636,13 +732,26 @@ const findPackageTextMatch = (
 const scanPackageText = (
   text: string,
   complete: boolean,
-  inspectEncodedValues: boolean
+  inspectEncodedValues: boolean,
+  knownEscapeEnd?: (end: number) => boolean
 ): PackageTextMatch | undefined => {
   if (!mayContainCredential(text)) return undefined
-  if (!complete) return findPackageTextMatch(text, false, true, '', inspectEncodedValues)
   const syntax = new PackageJsonSyntax()
-  syntax.write(text)
-  return findPackageTextMatch(text, true, syntax.finish(), '', inspectEncodedValues)
+  const ends = new Set<number>()
+  if (inspectEncodedValues && text.includes('--') && text.includes('\\\\')) {
+    syntax.write(text, (start, end, _closed, pending) => {
+      new NestedHelpEscapes().write(text.slice(start, end), start, pending, ends)
+    })
+  } else if (complete) syntax.write(text)
+  const json = !complete || syntax.finish()
+  return findPackageTextMatch(
+    text,
+    complete,
+    json,
+    '',
+    inspectEncodedValues,
+    knownEscapeEnd ?? (json ? (end) => ends.has(end) : undefined)
+  )
 }
 
 export const findSensitivePackageText = (
@@ -695,6 +804,9 @@ export class PackageTextScanner {
   private encoded?: TextFinding
   private scanCredentialTail = false
 
+  private nestedHelp?: NestedHelpEscapes
+  private readonly helpEscapeEnds = new Set<number>()
+
   private inspectString(
     source: string,
     offset: number,
@@ -717,7 +829,14 @@ export class PackageTextScanner {
     const prefix = this.pendingAssignment
     const window = prefix + value
     if ((escaped || prefix) && cut > 0) {
-      const match = scanPackageText(window, closed, false)
+      const nested = this.nestedHelp
+      const base = (nested?.decodedLength ?? 0) - window.length
+      const match = scanPackageText(
+        window,
+        closed,
+        false,
+        nested && ((end) => nested.decodedEnds.has(base + end))
+      )
       const valueStart = match && (match.valueOffset ?? match.offset) - prefix.length
       if (
         match &&
@@ -760,12 +879,25 @@ export class PackageTextScanner {
   }
 
   write(decoded: string, complete = false): void {
-    this.syntax.write(decoded, (start, end, closed, pendingEscape) =>
-      this.inspectString(decoded.slice(start, end), this.offset + start, closed, pendingEscape)
-    )
+    this.syntax.write(decoded, (start, end, closed, pendingEscape) => {
+      const source = decoded.slice(start, end)
+      const nested = (this.nestedHelp ??= new NestedHelpEscapes())
+      nested.write(source, this.offset + start, pendingEscape, this.helpEscapeEnds)
+      this.inspectString(source, this.offset + start, closed, pendingEscape)
+      if (closed) this.nestedHelp = undefined
+      else discardBefore(nested.decodedEnds, nested.decodedLength - this.stringTail.length - 128)
+    })
     const text = this.tail + decoded
+    const base = this.offset - this.tail.length
     const inspect = (jsonMetadata: boolean): TextFinding | undefined => {
-      const match = findPackageTextMatch(text, complete, jsonMetadata, this.beforeTail)
+      const match = findPackageTextMatch(
+        text,
+        complete,
+        jsonMetadata,
+        this.beforeTail,
+        true,
+        jsonMetadata ? (end) => this.helpEscapeEnds.has(base + end) : undefined
+      )
       return match ? { text, match, offset: this.offset - this.tail.length } : undefined
     }
     this.scanCredentialTail ||= mayContainCredential(text)
@@ -775,6 +907,7 @@ export class PackageTextScanner {
     const start = retainedWindowStart(text)
     if (start > 0) this.beforeTail = (this.beforeTail + text.slice(0, start)).slice(-512)
     this.tail = text.slice(start)
+    discardBefore(this.helpEscapeEnds, base + start - 128)
   }
 
   finish(): TextFinding | undefined {

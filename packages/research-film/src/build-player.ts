@@ -318,6 +318,8 @@ export async function buildResearchVideoPlayer(options: {
       title: spec.title,
       case: spec.case,
       profile: spec.profile ?? 'user',
+      // External skill bundles retain the original kit's implicit ink fill.
+      strokeOnlyOutlines: options.provenance?.kind === 'session-source-snapshot',
       disclaimer: spec.disclaimer ?? '',
       scriptScore: score
     },

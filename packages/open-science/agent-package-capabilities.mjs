@@ -45,7 +45,9 @@ const lookup = (expected) => ({ action: 'get_package_operation', ...expected })
 const unconfirmed = (expected, sensitiveExportDecision) => ({
   ...expected,
   completionStatus: 'unconfirmed',
-  ...(expected.kind === 'export' ? { delivery: { status: 'unconfirmed' } } : {}),
+  ...(expected.kind === 'export' || expected.destinationPath
+    ? { delivery: { status: 'unconfirmed' } }
+    : {}),
   ...(sensitiveExportDecision ? { sensitiveExportDecision } : {}),
   retryable: false,
   next: [
@@ -59,21 +61,107 @@ const unconfirmed = (expected, sensitiveExportDecision) => ({
 })
 
 export const matchesPackageOperation = (snapshot, expected) => {
-  if (!referenceId.safeParse(snapshot?.id).success || !snapshot.agent) return false
+  if (!referenceId.safeParse(snapshot?.id).success) return false
   return (
     (!expected.operationId || snapshot.id === expected.operationId) &&
-    (!expected.correlationId || snapshot.agent.correlationId === expected.correlationId) &&
+    (!expected.correlationId || snapshot.agent?.correlationId === expected.correlationId) &&
     (!expected.kind || snapshot.kind === expected.kind) &&
     (!expected.projectId || snapshot.session?.projectId === expected.projectId) &&
     (!expected.sessionId || snapshot.session?.sessionId === expected.sessionId) &&
-    (!expected.destinationPath || snapshot.agent.destinationPath === expected.destinationPath) &&
-    (!expected.sourcePath || snapshot.agent.sourcePath === expected.sourcePath) &&
+    (!expected.destinationPath || snapshot.agent?.destinationPath === expected.destinationPath) &&
+    (!expected.sourcePath || snapshot.agent?.sourcePath === expected.sourcePath) &&
     (!expected.targetProjectId || snapshot.importTarget?.projectId === expected.targetProjectId) &&
-    (!expected.newProjectName || snapshot.importTarget?.projectName === expected.newProjectName)
+    (!expected.newProjectName || snapshot.importTarget?.projectName === expected.newProjectName) &&
+    (Boolean(snapshot.agent) || Boolean(expected.operationId))
   )
 }
 
 const busy = (snapshot) => ['running', 'awaiting-selection', 'cancelling'].includes(snapshot.state)
+
+const packageValidationFailures = {
+  'invalid-member-name': {
+    code: 'package_invalid_member_name',
+    message: 'Archive members must not start with "./". Re-export the Session with Open-Science.'
+  },
+  'ro-crate-mismatch': {
+    code: 'package_ro_crate_mismatch',
+    message:
+      'RO-Crate metadata does not match the Session package. Re-export the Session with Open-Science to regenerate the manifest and RO-Crate metadata together.'
+  }
+}
+const packageValidationFailureCodes = new Set(
+  Object.values(packageValidationFailures).map(({ code }) => code)
+)
+
+const archiveMember = (value) => {
+  const match = / Member: (\.\/[A-Za-z0-9][A-Za-z0-9._/-]{0,255})/.exec(value)
+  return match && !match[1].split('/').includes('..') ? match[1] : undefined
+}
+
+const roCrateDifference = (value) => {
+  const match =
+    / File: ([A-Za-z0-9][A-Za-z0-9._/-]{0,255}); field: (contentSize|sha256|@id); expected: ([^;]*); actual: (.*?)\.(?:\s|$)/.exec(
+      value
+    )
+  if (!match || match[1].split('/').includes('..')) return undefined
+  const expected =
+    match[2] === 'sha256'
+      ? /^[a-f0-9]{64}$/.exec(match[3])?.[0]
+      : match[2] === 'contentSize'
+        ? /^\d+$/.exec(match[3])?.[0]
+        : match[3] === match[1]
+          ? match[3]
+          : undefined
+  if (expected === undefined) return undefined
+  const actual =
+    match[2] === 'sha256'
+      ? /^[a-f0-9]{64}$/.exec(match[4])?.[0]
+      : match[2] === 'contentSize'
+        ? /^\d+$/.exec(match[4])?.[0]
+        : match[4] === '<missing>'
+          ? match[4]
+          : undefined
+  if (actual === undefined && match[4] !== '<redacted or missing>') return undefined
+  return {
+    file: match[1],
+    field: match[2],
+    expected,
+    actual: actual ?? '<redacted or missing>'
+  }
+}
+
+const validationDetails = (snapshot) => {
+  if (snapshot.agent?.failure === 'invalid-member-name') {
+    const member = archiveMember(snapshot.error ?? '')
+    return member ? { member } : undefined
+  }
+  if (snapshot.agent?.failure === 'ro-crate-mismatch')
+    return roCrateDifference(snapshot.error ?? '')
+}
+
+const packageFailureCode = {
+  'invalid-archive': 'package_invalid_archive',
+  'source-unavailable': 'package_source_unavailable',
+  'requires-update': 'package_requires_update',
+  'import-unconfirmed': 'package_import_unconfirmed',
+  'export-receipt-unconfirmed': 'package_export_receipt_unconfirmed'
+}
+
+const operationDiagnostic = (snapshot, retryable = false) => ({
+  stage: snapshot.progress?.importStage ?? snapshot.progress?.phase ?? 'unknown',
+  code:
+    packageValidationFailures[snapshot.agent?.failure]?.code ??
+    packageFailureCode[snapshot.agent?.failure] ??
+    (snapshot.kind === 'import' ? 'package_import_failed' : 'package_operation_failed'),
+  ...(packageValidationFailures[snapshot.agent?.failure]
+    ? {
+        causeSummary: packageValidationFailures[snapshot.agent.failure].message,
+        ...(validationDetails(snapshot) ? { details: validationDetails(snapshot) } : {})
+      }
+    : {}),
+  retryable: retryable || Boolean(snapshot.cleanupPending || snapshot.result?.recovery),
+  published: Boolean(snapshot.result?.imported)
+})
 
 async function verifyLocalPackage(path, digest, signal) {
   if (!digest) return undefined
@@ -83,15 +171,27 @@ async function verifyLocalPackage(path, digest, signal) {
 }
 
 async function packageStatus(snapshot, expected, signal) {
-  if (!matchesPackageOperation(snapshot, expected)) return unconfirmed(expected)
+  if (!matchesPackageOperation(snapshot, expected)) {
+    const observed =
+      snapshot?.kind === 'export'
+        ? {
+            ...expected,
+            kind: 'export',
+            ...(snapshot.agent?.destinationPath
+              ? { destinationPath: snapshot.agent.destinationPath }
+              : {})
+          }
+        : expected
+    return unconfirmed(observed)
+  }
   const reference = {
     ...expected,
     kind: snapshot.kind,
     operationId: snapshot.id,
-    correlationId: snapshot.agent.correlationId,
+    ...(snapshot.agent?.correlationId ? { correlationId: snapshot.agent.correlationId } : {}),
     ...snapshot.session,
-    ...(snapshot.agent.destinationPath ? { destinationPath: snapshot.agent.destinationPath } : {}),
-    ...(snapshot.agent.sourcePath ? { sourcePath: snapshot.agent.sourcePath } : {}),
+    ...(snapshot.agent?.destinationPath ? { destinationPath: snapshot.agent.destinationPath } : {}),
+    ...(snapshot.agent?.sourcePath ? { sourcePath: snapshot.agent.sourcePath } : {}),
     ...(snapshot.importTarget?.projectId
       ? { targetProjectId: snapshot.importTarget.projectId }
       : {}),
@@ -102,6 +202,29 @@ async function packageStatus(snapshot, expected, signal) {
   const { sensitiveExportReview: review, sensitiveExportDecision: decision } = snapshot
   const status = {
     ...reference,
+    ...(snapshot.state !== 'succeeded' || snapshot.cleanupPending
+      ? { diagnostic: operationDiagnostic(snapshot) }
+      : {}),
+    ...(Object.hasOwn(snapshot, 'cleanupPending')
+      ? { cleanupPending: Boolean(snapshot.cleanupPending) }
+      : {}),
+    ...(snapshot.cleanupPending
+      ? {
+          cleanupPending: true,
+          retryable: true,
+          next: [
+            {
+              action: 'retry_package_cleanup',
+              operationId: snapshot.id,
+              ...(snapshot.agent?.correlationId
+                ? { correlationId: snapshot.agent.correlationId }
+                : {}),
+              message:
+                'Retry the cleanup for this import operation. Open-Science will inspect the original operation before removing its owned staging resources.'
+            }
+          ]
+        }
+      : {}),
     ...(decision
       ? { sensitiveExportDecision: { source: decision.source, decision: decision.decision } }
       : {})
@@ -159,10 +282,10 @@ async function packageStatus(snapshot, expected, signal) {
   }
   if (
     snapshot.result?.recovery ||
-    snapshot.agent.failure === 'import-unconfirmed' ||
-    snapshot.agent.failure === 'export-receipt-unconfirmed'
+    snapshot.agent?.failure === 'import-unconfirmed' ||
+    snapshot.agent?.failure === 'export-receipt-unconfirmed'
   )
-    return unconfirmed(reference)
+    return { ...unconfirmed(reference), diagnostic: operationDiagnostic(snapshot, true) }
   if (snapshot.state === 'succeeded') {
     if (snapshot.kind === 'export') {
       const file =
@@ -184,13 +307,14 @@ async function packageStatus(snapshot, expected, signal) {
       )
         return unconfirmed(reference)
       return {
-        ...reference,
+        ...status,
         completionStatus: 'completed',
         session: { ...imported, readOnly: true },
         ...(snapshot.result.packageSummary
           ? { packageSummary: snapshot.result.packageSummary }
           : {}),
         next: [
+          ...(snapshot.cleanupPending ? (status.next ?? []) : []),
           { action: 'get_session', ...imported },
           { action: 'list_artifacts', sessionId: imported.sessionId }
         ]
@@ -218,7 +342,7 @@ async function packageStatus(snapshot, expected, signal) {
       ...status,
       completionStatus: 'cancelled',
       retryable: false,
-      ...(snapshot.agent.failure === 'export-review-expired'
+      ...(snapshot.agent?.failure === 'export-review-expired'
         ? {
             code: 'package_export_review_expired',
             message: 'The sensitive export review expired. No file was published.'
@@ -227,12 +351,18 @@ async function packageStatus(snapshot, expected, signal) {
     }
   if (snapshot.state !== 'failed') return unconfirmed(reference)
   if (snapshot.kind === 'import') {
-    const failure = importFailureDetails(snapshot.agent.failure)
-    return { ...reference, completionStatus: 'failed', retryable: false, ...failure }
+    const failure = importFailureDetails(snapshot.agent?.failure, snapshot)
+    return {
+      ...status,
+      ...failure,
+      completionStatus: 'failed',
+      retryable: Boolean(snapshot.cleanupPending),
+      ...(snapshot.cleanupPending ? { next: status.next } : {})
+    }
   }
   if (snapshot.kind === 'fork') {
-    const notebook = snapshot.agent.failure === 'fork-notebook-refused'
-    const pendingApproval = snapshot.agent.failure === 'fork-waiting-approval'
+    const notebook = snapshot.agent?.failure === 'fork-notebook-refused'
+    const pendingApproval = snapshot.agent?.failure === 'fork-waiting-approval'
     return {
       ...reference,
       completionStatus: 'failed',
@@ -252,7 +382,7 @@ async function packageStatus(snapshot, expected, signal) {
       next: [{ action: notebook ? 'continue_notebook_in_app' : 'get_session', ...snapshot.session }]
     }
   }
-  if (snapshot.agent.failure === 'requires-user')
+  if (snapshot.agent?.failure === 'requires-user')
     return {
       ...reference,
       completionStatus: 'failed',
@@ -263,7 +393,7 @@ async function packageStatus(snapshot, expected, signal) {
       retryable: false,
       next: [{ action: 'review_sensitive_export_in_open_science', ...reference }]
     }
-  if (snapshot.agent.failure === 'content-changed')
+  if (snapshot.agent?.failure === 'content-changed')
     return {
       ...status,
       completionStatus: 'failed',
@@ -274,7 +404,7 @@ async function packageStatus(snapshot, expected, signal) {
       retryable: false,
       next: [lookup(reference)]
     }
-  if (snapshot.agent.failure === 'destination-conflict')
+  if (snapshot.agent?.failure === 'destination-conflict')
     return {
       ...status,
       completionStatus: 'failed',
@@ -298,10 +428,20 @@ async function packageStatus(snapshot, expected, signal) {
   }
 }
 
-function importFailureDetails(failure) {
+function importFailureDetails(failure, snapshot) {
+  const diagnostic = operationDiagnostic(snapshot, Boolean(snapshot.cleanupPending))
+  if (packageValidationFailures[failure])
+    return {
+      ...packageValidationFailures[failure],
+      diagnostic,
+      owner: 'agent',
+      requiresUser: false,
+      next: [{ action: 'check_package_input' }]
+    }
   if (failure === 'invalid-archive')
     return {
       code: 'package_invalid_archive',
+      diagnostic,
       message:
         'The selected file is not a valid .science archive. Check or replace the source file.',
       owner: 'agent',
@@ -311,6 +451,7 @@ function importFailureDetails(failure) {
   if (failure === 'source-unavailable')
     return {
       code: 'package_source_unavailable',
+      diagnostic,
       message:
         'The package is missing or unreadable. Check the absolute source path in this profile.',
       owner: 'agent',
@@ -320,6 +461,7 @@ function importFailureDetails(failure) {
   if (failure === 'requires-update')
     return {
       code: 'package_requires_update',
+      diagnostic,
       message: 'The source package requires a newer version of Open-Science.',
       owner: 'deployment',
       requiresUser: true,
@@ -327,6 +469,7 @@ function importFailureDetails(failure) {
     }
   return {
     code: 'package_import_failed',
+    diagnostic,
     message:
       'Open-Science could not import this package. Check its contents and the selected Project.',
     owner: 'service',
@@ -362,7 +505,7 @@ async function requirePackageOperations(
     throw new AgentError('unsupported_capability', { requiresUser: true })
 }
 
-async function checkAutomaticImport({ sourcePath, expectedProfile }, context) {
+export async function checkAutomaticImport({ sourcePath, expectedProfile }, context) {
   const { getClient, hasCapability, signal } = context
   const blocked = (reason, message, action) => ({
     automaticImportReady: false,
@@ -705,7 +848,7 @@ export const getAgentPackageCapabilities = (AgentError) => [
     name: 'get_package_operation',
     group: 'delivery',
     description:
-      'Query a package operation by its original operationId or correlationId. Completed export receipts survive a backend restart. The destination file is rechecked and additional identity fields must match. Missing evidence yields unconfirmed and does not repeat a write.',
+      'Query a package operation by its original operationId or correlationId. Saved import and completed export receipts survive a backend restart. The export destination file is rechecked and additional identity fields must match. Missing evidence yields unconfirmed and does not repeat a write.',
     inputSchema: z
       .strictObject(references)
       .refine(({ operationId, correlationId }) => Boolean(operationId || correlationId)),
@@ -731,12 +874,65 @@ export const getAgentPackageCapabilities = (AgentError) => [
           observation
         )
       } catch (error) {
+        if (error instanceof AgentError && packageValidationFailureCodes.has(error.details.code))
+          throw error
         const reference = { ...expected, completionStatus: 'unconfirmed' }
         if (error instanceof AgentError || error?.status === 404)
           throw new AgentError('unsupported_capability', { ...reference, requiresUser: true })
         if ([401, 403].includes(error?.status))
           throw new AgentError('access_denied', { ...reference, requiresUser: true })
         if (error?.status === 400) throw error
+        return unconfirmed(expected)
+      }
+    }
+  },
+  {
+    name: 'retry_package_cleanup',
+    group: 'delivery',
+    description:
+      'Retry cleanup for a completed or failed Session package import by its original operationId or correlationId. The operation is checked first, its existing Project and Session are preserved, and cleanup never repeats the import.',
+    inputSchema: z
+      .strictObject({
+        operationId: referenceId.optional(),
+        correlationId: referenceId.optional()
+      })
+      .refine(({ operationId, correlationId }) => Boolean(operationId || correlationId)),
+    annotations: { ...readOnly, readOnlyHint: false, destructiveHint: true },
+    exposure: { cli: true, mcp: true },
+    serviceCapability,
+    async handler(expected, { getClient, signal }) {
+      const timeout = AbortSignal.timeout(defaultWaitMs)
+      const observation = signal ? AbortSignal.any([signal, timeout]) : timeout
+      let pendingStatus
+      try {
+        const client = await getClient(observation)
+        await requirePackageOperations(client, observation, AgentError)
+        const current = await client.getPackageOperation({
+          operationId: expected.operationId,
+          correlationId: expected.correlationId,
+          signal: observation
+        })
+        if (!matchesPackageOperation(current, expected)) return unconfirmed(expected)
+        if (!current.cleanupPending) return await packageStatus(current, expected, observation)
+        pendingStatus = await packageStatus(current, expected, observation)
+        return await packageStatus(
+          await client.retryPackageCleanup(current.id, { signal: observation }),
+          expected,
+          observation
+        )
+      } catch (error) {
+        const reference = { ...expected, completionStatus: 'unconfirmed' }
+        if (error instanceof AgentError || error?.status === 404)
+          throw new AgentError('unsupported_capability', { ...reference, requiresUser: true })
+        if ([401, 403].includes(error?.status))
+          throw new AgentError('access_denied', { ...reference, requiresUser: true })
+        if (error?.status === 400) throw error
+        if (pendingStatus)
+          return {
+            ...pendingStatus,
+            cleanupPending: true,
+            diagnostic: { ...pendingStatus.diagnostic, cleanup: 'retry_unconfirmed' }
+          }
         return unconfirmed(expected)
       }
     }

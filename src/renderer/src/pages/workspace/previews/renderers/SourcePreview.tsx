@@ -10,6 +10,7 @@ type SourcePreviewContentProps = {
   content: string
   pagination?: PreviewPagination
   topContent?: ReactNode
+  renderPage?: (content: string, preceding: string, endsMidLine: boolean) => ReactNode
   lineClassName?: string
   language?: string
 }
@@ -21,6 +22,7 @@ export const SourcePreviewContent = ({
   content,
   pagination,
   topContent,
+  renderPage,
   lineClassName,
   language
 }: SourcePreviewContentProps): React.JSX.Element => {
@@ -105,21 +107,31 @@ export const SourcePreviewContent = ({
           {t('Partial source context; syntax highlighting is unavailable')}
         </div>
       ) : null}
-      <pre
-        key={`${pageKey}-${slice}`}
-        className="m-0 min-h-0 flex-1 overflow-auto bg-bg-000 p-0 font-mono text-[12px] leading-5 text-text-000"
-      >
-        <code className="block min-w-full py-3">
-          <HighlightedCodeLines
-            code={visibleLines.join('\n')}
-            startingLineNumber={startingLineNumber}
-            language={partialContext ? undefined : language}
-            rowClassName="grid min-w-full gap-3 px-3 hover:bg-bg-200/70"
-            rowStyle={{ gridTemplateColumns: `${lineNumberWidth} minmax(0, 1fr)` }}
-            contentClassName={cn('text-[12px] leading-5', lineClassName)}
-          />
-        </code>
-      </pre>
+      {renderPage ? (
+        <div key={pageKey + '-' + slice} className="min-h-0 flex-1 overflow-auto p-4">
+          {renderPage(
+            visibleLines.join('\n'),
+            firstIndex === 0 ? '' : lines.slice(0, firstIndex).join('\n') + '\n',
+            slice === lastSlice && Boolean(pagination?.endsMidLine)
+          )}
+        </div>
+      ) : (
+        <pre
+          key={`${pageKey}-${slice}`}
+          className="m-0 min-h-0 flex-1 overflow-auto bg-bg-000 p-0 font-mono text-[12px] leading-5 text-text-000"
+        >
+          <code className="block min-w-full py-3">
+            <HighlightedCodeLines
+              code={visibleLines.join('\n')}
+              startingLineNumber={startingLineNumber}
+              language={partialContext ? undefined : language}
+              rowClassName="grid min-w-full gap-3 px-3 hover:bg-bg-200/70"
+              rowStyle={{ gridTemplateColumns: `${lineNumberWidth} minmax(0, 1fr)` }}
+              contentClassName={cn('text-[12px] leading-5', lineClassName)}
+            />
+          </code>
+        </pre>
+      )}
       {slice === lastSlice && pagination?.endsMidLine ? (
         <div className="shrink-0 border-t border-border-300 px-3 py-1 text-[12px] text-text-300">
           {t('Last line continues on the next page')}

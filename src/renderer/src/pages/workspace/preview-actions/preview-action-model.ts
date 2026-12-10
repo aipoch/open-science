@@ -20,6 +20,7 @@ import type {
 } from '@/components/action-menu'
 
 export type PreviewCapabilityId =
+  | 'add-to-chat'
   | 'open-source'
   | 'copy-source-url'
   | 'pdf-context'
@@ -41,6 +42,7 @@ export type PreviewActionBindings = Partial<Record<PreviewCapabilityId, PreviewA
 export type PreviewMenuRecipeEntry = ActionMenuRecipeEntry<PreviewCapabilityId>
 
 export const PREVIEW_CAPABILITY_CATALOG: Record<PreviewCapabilityId, ActionMenuDefinition> = {
+  'add-to-chat': { labelKey: 'Add to chat', icon: PackagePlus },
   'open-source': { labelKey: 'Open source in browser', icon: ExternalLink },
   'copy-source-url': { labelKey: 'Copy link', icon: Link },
   'pdf-context': { labelKey: 'Read with agent', icon: BookOpen },
@@ -55,6 +57,11 @@ export const PREVIEW_CAPABILITY_CATALOG: Record<PreviewCapabilityId, ActionMenuD
   'open-fullscreen': { labelKey: 'Open full screen preview', icon: Maximize2 },
   close: { labelKey: 'Close', icon: X }
 }
+
+export const PACKAGE_ATTACHMENT_PREVIEW_MENU_RECIPE: readonly PreviewMenuRecipeEntry[] = [
+  { kind: 'action', action: 'add-to-chat' },
+  { kind: 'action', action: 'close' }
+]
 
 export const LOCAL_PREVIEW_MENU_RECIPE: readonly PreviewMenuRecipeEntry[] = [
   { kind: 'action', action: 'copy-path' },

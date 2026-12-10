@@ -1,10 +1,13 @@
 import { createServer } from 'node:http'
 import { createHash } from 'node:crypto'
-import { readFile, readdir } from 'node:fs/promises'
+import { readFile, readdir, writeFile } from 'node:fs/promises'
 import { dirname, join } from 'node:path'
 import type { AddressInfo } from 'node:net'
 import { expect, type Locator } from '@playwright/test'
+import { PDFDocument } from 'pdf-lib'
+import sharp from 'sharp'
 import { createJournalAgentStore } from '@aipoch/agent-harness'
+import type { PersistedChatSession } from '../src/shared/session-persistence'
 import { test } from './fixtures/electron-app'
 import { createProject, openProjectSession, openRecentSession } from './certification/helpers'
 import { submitPromptViaUi } from './fixtures/conversation'
@@ -15,6 +18,7 @@ import {
   type HarnessReply,
   type HarnessRequest
 } from './fixtures/capability-host'
+import { readUploadManifest } from './fixtures/upload-manifest.mjs'
 
 const initialPrompt =
   'Use the Notebook REPL tool repl_execute to execute exactly eval("console.log(\'HARNESS_TOOL_OK\')"). Do not use any other tool. After successful execution, reply exactly HARNESS_TURN_OK.'
@@ -671,11 +675,14 @@ test('built-in harness asks the user and receives the selected answer @default-a
     host.page = await app.restart()
     await openRecentSession(host.page, 'Ask which dataset to use.')
     await expect(host.page.getByText('Dataset Alpha', { exact: true }).first()).toBeVisible()
+    await expect(host.page.getByText('Resuming session', { exact: true })).toHaveCount(0, {
+      timeout: 90_000
+    })
     await host.page.getByText('Dataset Alpha', { exact: true }).first().click()
     await expect(host.page.getByText('HARNESS_ANSWER_RECEIVED', { exact: true })).toHaveCount(0)
     await host.page.getByRole('button', { name: 'Finish', exact: true }).click()
     await expect(host.page.getByText('HARNESS_ANSWER_RECEIVED', { exact: true })).toBeVisible({
-      timeout: 30000
+      timeout: 90_000
     })
     expect(JSON.stringify(host.requests.slice(1))).toContain('Dataset Alpha')
     await host.page.screenshot({ path: testInfo.outputPath('ask-user.png') })
@@ -884,13 +891,152 @@ test('built-in harness isolates Side chat and drops it on application restart', 
   }
 })
 
-test('built-in harness carries host.viewImage results and uploaded images to the model', async ({
+test('built-in queues an attachment until the active turn completes', async ({ app }) => {
+  test.setTimeout(120000)
+  const released = Promise.withResolvers<string>()
+  const initial = 'Calculate the cohort totals.'
+  const followup = 'Use the attached list to exclude calibration samples.'
+  const host = await capabilityHost(app, (body) => {
+    if (lastUser(body).includes(followup)) return 'QUEUED_ATTACHMENT_DONE'
+    if (lastUser(body).includes(initial)) return released.promise
+    return 'READY'
+  })
+  try {
+    await createProject(host.page, 'Queued attachment')
+    await submitPromptViaUi(host.page, initial)
+    await expect
+      .poll(() => host.requests.some((body) => lastUser(body).includes(initial)))
+      .toBe(true)
+    await host.page.locator('input[type="file"][multiple]').setInputFiles({
+      name: 'exclusions.tsv',
+      mimeType: 'text/tab-separated-values',
+      buffer: Buffer.from('PRIVATE_EXCLUSION_MARKER')
+    })
+    await host.page.getByRole('textbox', { name: 'Ask anything' }).fill(followup)
+    await host.page.getByTestId('composer-queue-submit').click()
+    const held = JSON.stringify(host.requests)
+    expect(held).not.toContain('exclusions.tsv')
+    expect(held).not.toContain(followup)
+    released.resolve('FIRST_TURN_DONE')
+    await expect(host.page.getByText('QUEUED_ATTACHMENT_DONE', { exact: true })).toBeVisible({
+      timeout: 30000
+    })
+    const matching = host.requests.filter((body) => lastUser(body).includes(followup))
+    expect(matching).toHaveLength(1)
+    const next = matching[0].messages.at(-1)!
+    expect(readUploadManifest(next.content)).toEqual([
+      { name: 'exclusions.tsv', notebookPath: expect.stringMatching(/^inputs\//) }
+    ])
+    expect(JSON.stringify(next)).not.toContain('PRIVATE_EXCLUSION_MARKER')
+  } finally {
+    released.resolve('FIRST_TURN_DONE')
+    await host.close()
+  }
+})
+
+function imageUrls(content: unknown): string[] {
+  return Array.isArray(content)
+    ? content.filter((part) => part.type === 'image_url').map((part) => part.image_url.url)
+    : []
+}
+
+function decodeImageDataUrl(url: string): ReturnType<typeof sharp> {
+  const match = /^data:image\/(?:png|jpeg);base64,(.+)$/.exec(url)
+  if (!match) throw new Error('Expected native PNG or JPEG data in the model request')
+  return sharp(Buffer.from(match[1], 'base64'))
+}
+
+test('built-in sends mixed upload references and native images through the provider', async ({
   app
-}, testInfo) => {
+}) => {
+  const prompt = 'Compare the two charts with the attached measurements and report.'
+  const followup = 'Summarize your comparison.'
+  const host = await capabilityHost(app, (body) =>
+    lastUser(body).includes(followup) ? 'Summary received.' : 'Attachments received.'
+  )
+  try {
+    const { page } = host
+    await createProject(page, 'Compare uploaded charts')
+    const measurements = 'sample,value\nA,123.45\nB,234.56\n'
+    const reportText = 'The comparison uses measurements collected in the morning.'
+    const report = await PDFDocument.create()
+    report.addPage().drawText(reportText)
+    const chart = (
+      name: string,
+      width: number,
+      height: number,
+      background: string
+    ): Promise<{ name: string; mimeType: string; buffer: Buffer }> =>
+      sharp({ create: { width, height, channels: 3, background } })
+        .png()
+        .toBuffer()
+        .then((buffer) => ({
+          name,
+          mimeType: 'image/png',
+          buffer
+        }))
+    const files = [
+      await chart('baseline.png', 32, 24, '#ff0000'),
+      { name: 'measurements.csv', mimeType: 'text/csv', buffer: Buffer.from(measurements) },
+      await chart('treatment.png', 48, 20, '#0000ff'),
+      { name: 'report.pdf', mimeType: 'application/pdf', buffer: Buffer.from(await report.save()) }
+    ]
+    await page.locator('input[type="file"][multiple]').setInputFiles(files)
+    await submitPromptViaUi(page, prompt)
+    await expect(page.getByText('Attachments received.', { exact: true })).toBeVisible()
+    await expect(page.getByRole('button', { name: 'Cancel run', exact: true })).toBeHidden()
+
+    const initialRequest = host.requests.find((body) => lastUser(body).includes(prompt))!
+    const initialUser = initialRequest.messages.at(-1)!
+    expect(initialUser.role).toBe('user')
+    const path = expect.stringMatching(/^inputs\//)
+    expect(readUploadManifest(initialUser.content)).toEqual([
+      { name: 'baseline.png', notebookPath: path, imageNumber: 1 },
+      { name: 'measurements.csv', notebookPath: path },
+      { name: 'treatment.png', notebookPath: path, imageNumber: 2 },
+      { name: 'report.pdf', notebookPath: path }
+    ])
+    const urls = imageUrls(initialUser.content)
+    expect(urls).toHaveLength(2)
+    for (const [index, expected] of [
+      { width: 32, height: 24, rgb: [255, 0, 0] },
+      { width: 48, height: 20, rgb: [0, 0, 255] }
+    ].entries()) {
+      const image = decodeImageDataUrl(urls[index])
+      expect(await image.metadata()).toMatchObject({
+        width: expected.width,
+        height: expected.height
+      })
+      const { channels } = await image.stats()
+      for (const [channel, value] of expected.rgb.entries()) {
+        expect(channels[channel].min).toBeGreaterThanOrEqual(value - 5)
+        expect(channels[channel].max).toBeLessThanOrEqual(value + 5)
+      }
+    }
+
+    await submitPromptViaUi(page, followup)
+    await expect(page.getByText('Summary received.', { exact: true })).toBeVisible()
+    const latestUser = host.requests
+      .find((body) => lastUser(body).includes(followup))!
+      .messages.at(-1)!
+    expect(latestUser.role).toBe('user')
+    expect(imageUrls(latestUser.content)).toEqual([])
+    expect(readUploadManifest(latestUser.content)).toEqual([])
+    for (const request of host.requests) {
+      const wire = JSON.stringify(request.messages)
+      expect(wire).not.toContain('123.45')
+      expect(wire).not.toContain(reportText)
+      expect(wire).not.toContain(files[3].buffer.toString('base64'))
+    }
+  } finally {
+    await host.close()
+  }
+})
+
+test('built-in harness sends viewImage results on demand', async ({ app }, testInfo) => {
   test.setTimeout(120000)
   const host = await capabilityHost(app, (body) => {
     const prompt = lastUser(body)
-    if (prompt.includes('UPLOAD_IMAGE')) return 'HARNESS_UPLOAD_RECEIVED'
     if (prompt.includes('untrusted tool output')) return 'HARNESS_IMAGE_RECEIVED'
     if (body.messages.at(-1)?.role === 'tool')
       return prompt.includes('VIEW_IMAGE') ? 'HARNESS_IMAGE_RECEIVED' : 'HARNESS_IMAGE_WORKSPACE'
@@ -917,7 +1063,6 @@ test('built-in harness carries host.viewImage results and uploaded images to the
     const workspace = runs.find((r) => r.script.includes('IMAGE_WORKSPACE_READY'))!.cwdBefore!
     const { writeFile } = await import('node:fs/promises')
     const { join } = await import('node:path')
-    const { default: sharp } = await import('sharp')
     const png = await sharp({
       create: { width: 32, height: 32, channels: 3, background: '#ff0000' }
     })
@@ -929,30 +1074,15 @@ test('built-in harness carries host.viewImage results and uploaded images to the
       timeout: 30000
     })
     const view = host.requests.at(-1)!
-    const imageParts = view.messages
-      .filter((m) => m.role === 'user')
-      .flatMap((m) =>
-        Array.isArray(m.content) ? m.content.filter((part) => part.type === 'image_url') : []
-      )
-    expect(imageParts).toHaveLength(1)
-    expect(imageParts[0].image_url.url).toMatch(/^data:image\/(?:png|jpeg);base64,/)
-    expect(
-      await sharp(Buffer.from(imageParts[0].image_url.url.split(',')[1], 'base64')).metadata()
-    ).toMatchObject({ width: 32, height: 32 })
+    const urls = view.messages
+      .filter(({ role }) => role === 'user')
+      .flatMap(({ content }) => imageUrls(content))
+    expect(urls).toHaveLength(1)
+    expect(await decodeImageDataUrl(urls[0]).metadata()).toMatchObject({ width: 32, height: 32 })
     const imageRun = (await app.readNotebookFixtureRuns(projectId, session.id)).find((r) =>
       r.script.includes('host.viewImage(')
     )
     expect(imageRun?.status).toBe('completed')
-    await host.page
-      .locator('input[type="file"][multiple]')
-      .setInputFiles({ name: 'uploaded-image.png', mimeType: 'image/png', buffer: png })
-    await submitPromptViaUi(host.page, 'UPLOAD_IMAGE')
-    await expect(host.page.getByText('HARNESS_UPLOAD_RECEIVED', { exact: true })).toBeVisible({
-      timeout: 30000
-    })
-    expect(
-      JSON.stringify(host.requests.at(-1)!.messages.filter((m) => m.role === 'user'))
-    ).toContain('data:image/')
     await host.page.screenshot({ path: testInfo.outputPath('images.png') })
   } finally {
     await host.close()
@@ -1024,7 +1154,6 @@ test('built-in harness relays host.viewImage through Vision for a text-only main
       run.script.includes('VISION_IMAGE_WORKSPACE_READY')
     )!
     const { writeFile } = await import('node:fs/promises')
-    const { default: sharp } = await import('sharp')
     const png = await sharp({
       create: { width: 48, height: 24, channels: 3, background: '#ff0000' }
     })
@@ -1040,14 +1169,9 @@ test('built-in harness relays host.viewImage through Vision for a text-only main
     expect(visionRequests).toHaveLength(1)
     expect(mainRequests).toHaveLength(4)
     expect(host.requests).toHaveLength(mainRequests.length + visionRequests.length)
-    const imageParts = visionRequests[0].messages.flatMap((message) =>
-      Array.isArray(message.content)
-        ? message.content.filter((part) => part.type === 'image_url')
-        : []
-    )
-    expect(imageParts).toHaveLength(1)
-    expect(imageParts[0].image_url.url).toMatch(/^data:image\/(?:png|jpeg);base64,/)
-    const inspected = sharp(Buffer.from(imageParts[0].image_url.url.split(',')[1], 'base64'))
+    const urls = visionRequests[0].messages.flatMap(({ content }) => imageUrls(content))
+    expect(urls).toHaveLength(1)
+    const inspected = decodeImageDataUrl(urls[0])
     expect(await inspected.metadata()).toMatchObject({ width: 48, height: 24 })
     const colors = (await inspected.stats()).channels
     // The host may normalize PNG pixels to JPEG before forwarding them.
@@ -1056,7 +1180,7 @@ test('built-in harness relays host.viewImage through Vision for a text-only main
     expect(colors[2].max).toBeLessThanOrEqual(5)
     expect(JSON.stringify(mainRequests)).not.toContain('data:image/')
     expect(JSON.stringify(mainRequests)).not.toContain('"type":"image')
-    expect(JSON.stringify(mainRequests)).not.toContain(imageParts[0].image_url.url.split(',')[1])
+    expect(JSON.stringify(mainRequests)).not.toContain(urls[0].split(',')[1])
     const continuation = mainRequests.at(-1)!
     expect(continuation.messages.at(-1)?.role).toBe('tool')
     const toolContent = continuation.messages.at(-1)?.content
@@ -1084,7 +1208,7 @@ test('built-in harness relays host.viewImage through Vision for a text-only main
         visionModel: visionRequests[0].model,
         mainRequests: mainRequests.length,
         visionRequests: visionRequests.length,
-        visionImageParts: imageParts.length,
+        visionImageParts: urls.length,
         mainImageParts: 0,
         continuationRole: continuation.messages.at(-1)?.role,
         evidenceSummary: evidence.summary,
@@ -1475,6 +1599,172 @@ test('built-in harness completes parallel delegated children with separate evide
     ))
       expect(JSON.stringify(request.messages)).not.toContain('PRIVATE_PARENT')
   } finally {
+    await host.close()
+  }
+})
+
+test('cancelling a running delegated Notebook cell preserves its sibling session', async ({
+  app
+}) => {
+  test.setTimeout(240000)
+  let releaseFile: string | undefined
+  let stopSubmitted = false
+  let profile: string
+  let delegated = false
+  const host = await capabilityHost(app, async (body) => {
+    const outputs = body.messages.filter((message) => message.role === 'tool')
+    if (/RUN_HELD_CELL|RUN_SIBLING/.test(lastUser(body))) {
+      if (lastUser(body).includes('RUN_HELD_CELL')) {
+        if (!outputs.length) return { tool: 'load_skill', args: { skill: 'batch-evidence' } }
+        if (outputs.length === 1)
+          return {
+            tool: 'repl_execute',
+            args: {
+              code: 'require("node:fs").writeFileSync("cell-entered.txt", "inside"); await new Promise(resolve => setTimeout(resolve, 90000)); console.log("CELL_FINISHED")'
+            }
+          }
+        return 'HELD_CELL_RETURNED'
+      }
+      if (!outputs.length)
+        return {
+          tool: 'repl_execute',
+          args: {
+            code: 'var batchValue = 41; const cellFs = require("node:fs"); cellFs.writeFileSync("sibling-entered.txt", "inside"); while (!cellFs.existsSync("continue.txt")) await new Promise(resolve => setTimeout(resolve, 100)); console.log(batchValue)'
+          }
+        }
+      if (outputs.length === 1) return { tool: 'load_skill', args: { skill: 'batch-evidence' } }
+      if (outputs.length === 2) return { tool: 'load_skill', args: { skill: 'excluded-evidence' } }
+      if (outputs.length === 3)
+        return {
+          tool: 'repl_execute',
+          args: { code: 'console.log("SIBLING_VALUE_" + (batchValue + 1))' }
+        }
+      return 'SIBLING_FINISHED'
+    }
+    if (!delegated) {
+      delegated = true
+      return {
+        tool: 'repl_execute',
+        args: {
+          code: `return await host.delegate([{ name: "Held cell", task: "RUN_HELD_CELL", profile: ${JSON.stringify(profile)} }, { name: "Sibling", task: "RUN_SIBLING", profile: ${JSON.stringify(profile)} }], { wait: false })`
+        }
+      }
+    }
+    if (!stopSubmitted && lastUser(body).includes('STOP_HELD')) {
+      stopSubmitted = true
+      return {
+        tool: 'repl_execute',
+        args: {
+          code: 'const child = (await host.children()).find(c => c.name === "Held cell"); return await host.stopChild([child.frameId])'
+        }
+      }
+    }
+    return 'PARENT_FINISHED'
+  })
+  try {
+    profile = await host.page.evaluate(async () => {
+      await window.api.settings.setDefaultPermissionProfile({ profile: 'auto' })
+      await window.api.settings.createSkill({
+        name: 'excluded-evidence',
+        description: 'Outside Specialist scope',
+        body: 'EXCLUDED_DOCUMENT'
+      })
+      const skills = await window.api.settings.createSkill({
+        name: 'batch-evidence',
+        description: 'Batch Skill fixture',
+        body: 'BATCH_SKILL_CONTENT'
+      })
+      const specialist = await window.api.specialist.create({
+        name: 'batch-reader',
+        displayName: 'Batch reader',
+        description: 'Read one Skill',
+        systemPrompt: 'Use only the requested tools.',
+        capabilityMode: 'selected',
+        selectedCapabilities: {
+          skillIds: [skills.find((s) => s.name === 'batch-evidence')!.id],
+          connectorIds: [],
+          connectorTools: []
+        }
+      })
+      return specialist.id
+    })
+    const projectId = await createProject(host.page, 'Shared delegate Notebook cancellation')
+    await submitPromptViaUi(host.page, 'Run the two child tasks.')
+    const session = (): Promise<PersistedChatSession> =>
+      host.page.evaluate(
+        async (id) =>
+          (await window.api.sessions.loadAll()).sessions.find((s) => s.projectId === id)!,
+        projectId
+      )
+    const root = await host.page.evaluate(async () => (await window.api.storage.getInfo()).dataRoot)
+    await expect
+      .poll(async () => (await session())?.runtimeContext?.delegatedWork?.records.length, {
+        timeout: 60000
+      })
+      .toBe(2)
+    const active = await session()
+    const frames = active.runtimeContext!.delegatedWork!.records.map(
+      (record) => record.agentFrameId
+    )
+    const folder = (frame: string): string =>
+      join(root, 'notebooks', projectId, active.id, 'frames', frame, 'data')
+    async function entered(name: string): Promise<string | undefined> {
+      for (const frame of frames)
+        if ((await readFile(join(folder(frame), name), 'utf8').catch(() => undefined)) === 'inside')
+          return frame
+      return undefined
+    }
+    // Both barriers are written by executing kernels in their private working directories.
+    await expect.poll(() => entered('cell-entered.txt'), { timeout: 60000 }).toBeTruthy()
+    await expect.poll(() => entered('sibling-entered.txt'), { timeout: 60000 }).toBeTruthy()
+    const heldFrame = await entered('cell-entered.txt')
+    const siblingFrame = (await entered('sibling-entered.txt'))!
+    expect(siblingFrame).not.toBe(heldFrame)
+    releaseFile = join(folder(siblingFrame), 'continue.txt')
+    const receipts = join(root, 'delegation-process-ownership', projectId, active.id)
+    const owned = (): Promise<string[]> =>
+      readdir(receipts).then((names) => names.filter((n) => n.endsWith('.json')))
+    const receiptsBefore = await owned()
+    expect(receiptsBefore).toHaveLength(1)
+    const heldRequests = host.requests.filter((r) => lastUser(r).includes('RUN_HELD_CELL'))
+    expect(JSON.stringify(heldRequests.at(-1)?.messages.at(-1)?.content)).toContain(
+      'BATCH_SKILL_CONTENT'
+    )
+    await submitPromptViaUi(host.page, 'STOP_HELD: cancel only the child with the active cell.')
+    const status = async (held: boolean): Promise<string | undefined> =>
+      (await session()).runtimeContext?.delegatedWork?.records
+        .find((r) => (r.agentFrameId === heldFrame) === held)
+        ?.attempts.at(-1)?.status
+    await expect.poll(() => status(true)).toBe('cancelled')
+    expect(await owned()).toEqual(receiptsBefore)
+    await writeFile(releaseFile, 'continue')
+    await expect.poll(() => status(false), { timeout: 60000 }).toBe('completed')
+    const result = host.requests.findLast((r) => lastUser(r).includes('RUN_SIBLING'))!
+    const evidence = result.messages
+      .filter((m) => m.role === 'tool')
+      .map((m) => JSON.stringify(m.content))
+    expect(evidence[1]).toContain('BATCH_SKILL_CONTENT')
+    expect(evidence[2]).toContain('SKILL_NOT_FOUND')
+    expect(evidence[2]).not.toContain('EXCLUDED_DOCUMENT')
+    expect(evidence[3]).toContain('SIBLING_VALUE_42')
+    const runs = await app.readNotebookFixtureRuns(projectId, active.id)
+    const held = runs.find(
+      (r) => r.agentFrameId === heldFrame && r.script.includes('cell-entered.txt')
+    )
+    expect(['cancelled', 'interrupted']).toContain(held?.status)
+    expect(held?.text.stdout).not.toContain('CELL_FINISHED')
+    const siblingRuns = runs.filter((r) => r.agentFrameId === siblingFrame)
+    expect(siblingRuns.find((r) => r.script.includes('sibling-entered.txt'))).toMatchObject({
+      status: 'completed',
+      text: { stdout: expect.stringContaining('41') }
+    })
+    expect(
+      siblingRuns.some(
+        (r) => r.status === 'completed' && r.text.stdout.includes('SIBLING_VALUE_42')
+      )
+    ).toBe(true)
+  } finally {
+    if (releaseFile) await writeFile(releaseFile, 'continue').catch(() => undefined)
     await host.close()
   }
 })

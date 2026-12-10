@@ -31,6 +31,7 @@ export type LiteraturePreviewFormat =
   | 'fasta'
   | 'html'
   | 'image'
+  | 'video'
   | 'tiff'
   | 'pdb'
   | 'molecule'

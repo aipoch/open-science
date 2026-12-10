@@ -282,13 +282,15 @@ class RuntimeSettingsWorkflows {
   ): ReturnType<RuntimeSettingsWorkflowStore['codeBuddyAccount']> {
     const request = readCodeBuddyAccountRequest(input)
     const result = await this.settings.codeBuddyAccount(request)
-    if (
+    if (request.action === 'activate' && result.ok) {
+      this.effects.requestAgentFrameworkSwitch('codebuddy')
+    } else if (
       (result.ok && (request.action === 'login' || request.action === 'logout')) ||
       (request.action === 'refresh' && result.category === 'auth')
     ) {
       const id = codeBuddyAccounts[request.site].id
-      const snapshot = await this.settings.getSettingsView()
-      this.effects.requestProviderReconnect([id], snapshot.activeProviderId === id)
+      const snapshot = await this.settings.getSettingsView().catch(() => undefined)
+      this.effects.requestProviderReconnect([id], !snapshot || snapshot.activeProviderId === id)
     }
     return result
   }

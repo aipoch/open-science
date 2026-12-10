@@ -443,6 +443,8 @@
 
   // ---- one animation = one canvas + a compiled draw(k) ----
   function create(box, p, ctx) {
+    const strokeOnlyOutlines = window.DATA.meta?.strokeOnlyOutlines === true
+    const closedShapeFill = (o) => (strokeOnlyOutlines && o.stroke ? null : C.ink)
     const tall = ctx.tall
     const size = p.size || 'wide'
     const dims = tall
@@ -536,6 +538,7 @@
     fn = window.VIDEO_ANIMATIONS?.[p.code]
     if (!fn) compileError = 'Animation function is missing'
     const diag = {
+      opaqueOutline: false,
       errors: compileError ? [compileError] : [],
       outside: [],
       textHits: [],
@@ -606,8 +609,13 @@
           g.shadowBlur = 0
           g.shadowOffsetY = 0
         }
+        const fill = o.fill === undefined ? defFill : o.fill && col(o.fill)
+        // Review the resolved paint for each live shape, including helpers with
+        // computed options. A visible border must not introduce an implicit fill.
+        if (window.__CHECK && strokeOnlyOutlines && o.stroke && o.fill == null && fill)
+          diag.opaqueOutline = true
         return {
-          fill: o.fill === undefined ? defFill : o.fill && col(o.fill),
+          fill,
           stroke: o.stroke === undefined ? defStroke : o.stroke && col(o.stroke)
         }
       }
@@ -1177,21 +1185,21 @@
         },
         // shapes · o: { fill, stroke, width, alpha, dash, shadow }
         rect(x, y, w, h, o = {}) {
-          const s = style(o, C.ink, null)
+          const s = style(o, closedShapeFill(o), null)
           track(x, y, x + w, y + h, 'rect')
           g.beginPath()
           g.roundRect ? g.roundRect(x, y, w, h, o.radius ?? 0) : g.rect(x, y, w, h)
           paint(s)
         },
         circle(x, y, r, o = {}) {
-          const s = style(o, C.ink, null)
+          const s = style(o, closedShapeFill(o), null)
           track(x - r, y - r, x + r, y + r, 'circle')
           g.beginPath()
           g.arc(x, y, Math.max(0, r), 0, 2 * Math.PI)
           paint(s)
         },
         ellipse(x, y, rx, ry, o = {}) {
-          const s = style(o, C.ink, null)
+          const s = style(o, closedShapeFill(o), null)
           track(x - rx, y - ry, x + rx, y + ry, 'ellipse')
           g.beginPath()
           g.ellipse(x, y, Math.max(0, rx), Math.max(0, ry), o.rotate || 0, 0, 2 * Math.PI)
@@ -1208,7 +1216,7 @@
         // points [[x,y],...]; o.close fills a shape; o.smooth draws a curve through the points
         poly(pts, o = {}) {
           if (!pts.length) return
-          const s = style(o, o.close ? C.ink : null, o.close ? null : C.ink)
+          const s = style(o, o.close ? closedShapeFill(o) : null, o.close ? null : C.ink)
           track(
             Math.min(...pts.map((q) => q[0])),
             Math.min(...pts.map((q) => q[1])),
@@ -1231,7 +1239,7 @@
         },
         // SVG path data, drawn at (x, y) with scale; o.box = [w, h] of the path's own coordinates, for the off-canvas check
         path(d, x = 0, y = 0, scale = 1, o = {}) {
-          const s = style(o, C.ink, null)
+          const s = style(o, closedShapeFill(o), null)
           g.save()
           g.translate(x, y)
           g.scale(scale, scale)

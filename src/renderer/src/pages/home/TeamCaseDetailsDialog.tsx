@@ -15,16 +15,17 @@ import {
   dialogFooterClassName,
   dialogHeaderClassName,
   dialogOverlayClassName,
-  dialogPanelClassName,
   dialogTitleClassName
 } from '@/components/ui/dialog-chrome'
 import { usePackageOperationStore } from '@/stores/package-operation-store'
+import { cn } from '@/lib/utils'
 import {
   describeTeamCaseError,
   formatTeamCaseDownloadLabel,
   teamCaseErrorNoticeActions
 } from './team-case-errors'
 import { TeamCaseDetailsContent } from './TeamCaseDetailsContent'
+import { CaseAttachmentDialogContent } from './CaseAttachmentDialogContent'
 
 export const TeamCaseDetailsDialog = ({
   open,
@@ -86,7 +87,9 @@ export const TeamCaseDetailsDialog = ({
     <Dialog.Root open={open} onOpenChange={onOpenChange}>
       <Dialog.Portal>
         <Dialog.Overlay className={dialogOverlayClassName} />
-        <Dialog.Content
+        <CaseAttachmentDialogContent
+          source={open && activeItem ? { kind: 'team', caseId: targetId } : undefined}
+          collapsedSize="h-auto w-[min(92vw,42rem)]"
           aria-label={t('team case details')}
           onEscapeKeyDown={(event) => {
             if (isDownloading) event.preventDefault()
@@ -102,24 +105,52 @@ export const TeamCaseDetailsDialog = ({
               onRestoreFocus?.()
             }
           }}
-          className={dialogPanelClassName('flex w-[min(92vw,42rem)] flex-col overflow-hidden p-0')}
-        >
-          <div className={dialogHeaderClassName}>
-            <div className="min-w-0">
-              <Dialog.Title className={dialogTitleClassName}>
-                {activeItem?.name ?? t('team case details')}
-              </Dialog.Title>
-              <Dialog.Description className={dialogDescriptionClassName}>
-                {t('team case details and package summary')}
-              </Dialog.Description>
+          header={
+            <div className={cn(dialogHeaderClassName, 'border-b-0')}>
+              <div className="min-w-0">
+                <Dialog.Title className={dialogTitleClassName}>
+                  {activeItem?.name ?? t('team case details')}
+                </Dialog.Title>
+                <Dialog.Description className={dialogDescriptionClassName}>
+                  {t('team case details and package summary')}
+                </Dialog.Description>
+              </div>
+              <Dialog.Close asChild>
+                <Button type="button" variant="ghost" size="icon-sm" aria-label={t('Close')}>
+                  <X className="h-4 w-4" />
+                </Button>
+              </Dialog.Close>
             </div>
-            <Dialog.Close asChild>
-              <Button type="button" variant="ghost" size="icon-sm" aria-label={t('Close')}>
-                <X className="h-4 w-4" />
+          }
+          footer={
+            <div className={dialogFooterClassName}>
+              <Button type="button" variant="outline" onClick={() => onOpenChange(false)}>
+                {t('Close')}
               </Button>
-            </Dialog.Close>
-          </div>
-
+              {activeItem ? (
+                isDownloading ? (
+                  <Button
+                    type="button"
+                    variant="destructive"
+                    onClick={() => onCancelImport(targetId)}
+                  >
+                    <X className="mr-1.5 h-4 w-4" />
+                    {t('Cancel')}
+                  </Button>
+                ) : (
+                  <Button
+                    type="button"
+                    disabled={importBusy || importDisabled || detailError === 'not-found'}
+                    onClick={() => onImport(targetId)}
+                  >
+                    <Download className="mr-1.5 h-4 w-4" />
+                    {t('Import')}
+                  </Button>
+                )
+              ) : null}
+            </div>
+          }
+        >
           <div className={`${dialogBodyClassName} flex-1 space-y-4 overflow-y-auto`}>
             {activeItem ? (
               <TeamCaseDetailsContent
@@ -188,34 +219,7 @@ export const TeamCaseDetailsDialog = ({
               </div>
             ) : null}
           </div>
-
-          <div className={dialogFooterClassName}>
-            <Button type="button" variant="outline" onClick={() => onOpenChange(false)}>
-              {t('Close')}
-            </Button>
-            {activeItem ? (
-              isDownloading ? (
-                <Button
-                  type="button"
-                  variant="destructive"
-                  onClick={() => onCancelImport(targetId)}
-                >
-                  <X className="mr-1.5 h-4 w-4" />
-                  {t('Cancel')}
-                </Button>
-              ) : (
-                <Button
-                  type="button"
-                  disabled={importBusy || importDisabled || detailError === 'not-found'}
-                  onClick={() => onImport(targetId)}
-                >
-                  <Download className="mr-1.5 h-4 w-4" />
-                  {t('Import')}
-                </Button>
-              )
-            ) : null}
-          </div>
-        </Dialog.Content>
+        </CaseAttachmentDialogContent>
       </Dialog.Portal>
     </Dialog.Root>
   )

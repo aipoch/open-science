@@ -31,6 +31,10 @@ import { LiteratureMergeDialog } from './duplicates/LiteratureMergeDialog'
 import { useLiteratureMerge } from './duplicates/useLiteratureMerge'
 import { LiteratureLinkImportDialog } from './imports/LiteratureLinkImportDialog'
 import { LiteratureShareToTeamDialog } from './imports/LiteratureShareToTeamDialog'
+import {
+  LiteratureSourceSearchDialog,
+  type SourceSearchDestination
+} from './imports/LiteratureSourceSearchDialog'
 import { LiteratureCreateItemDialog } from './imports/LiteratureCreateItemDialog'
 import {
   LiteraturePdfBatchImportDialog,
@@ -122,6 +126,7 @@ import { createLiteratureDetailController } from '@aipoch/literature-library/cli
 import type {
   LiteratureCollectionView,
   LiteratureInboxCandidateView,
+  LiteratureRecordImportReceipt,
   LiteratureItemView
 } from '@aipoch/literature-library/contracts'
 import { createLiteratureAttachmentVersionReference } from '../../../../shared/literature-attachment-reference'
@@ -364,6 +369,41 @@ const LiteratureLibraryPage = (): React.JSX.Element => {
   const importPdfInputRef = useRef<HTMLInputElement>(null)
   const importRecordsInputRef = useRef<HTMLInputElement>(null)
   const [zoteroOpen, setZoteroOpen] = useState(false)
+  const [sourceSearchDestination, setSourceSearchDestination] = useState<SourceSearchDestination>()
+  const receiptScope = JSON.stringify([
+    section,
+    collectionId,
+    projectId,
+    duplicatesOpen,
+    journalsOpen,
+    citationStylesOpen
+  ])
+  const [sourceImport, setSourceImport] = useState<
+    Pick<LiteratureRecordImportReceipt, 'createdCount' | 'reusedCount'> & {
+      destination?: string
+      scope: string
+    }
+  >()
+  // The import receipt belongs to the view the user returns to after the dialog closes.
+  if (sourceImport && sourceImport.scope !== receiptScope) setSourceImport(undefined)
+  const sourceImportMessage = sourceImport
+    ? [
+        t('{{count}} references imported', {
+          count: sourceImport.createdCount,
+          defaultValue_one: '{{count}} reference imported'
+        }),
+        sourceImport.reusedCount > 0 &&
+          t('{{count}} existing references reused', {
+            count: sourceImport.reusedCount,
+            defaultValue_one: '{{count}} existing reference reused'
+          }),
+        sourceImport.destination &&
+          t('Destination: {{destination}}', { destination: sourceImport.destination })
+      ]
+        .filter(Boolean)
+        .join(' · ')
+    : undefined
+  const sourceSearchTrigger = useRef<HTMLButtonElement | null>(null)
   const tableScrollRef = useRef<HTMLDivElement>(null)
   const citationStyleRef = useRef<LiteratureCitationStyle>('apa')
   const detailTagMenuOpenRef = useRef(false)
@@ -1305,6 +1345,25 @@ const LiteratureLibraryPage = (): React.JSX.Element => {
   }
 
   const [isAddingLink, setIsAddingLink] = useState(false)
+  const openSourceSearch = (trigger: HTMLButtonElement | null): void => {
+    sourceSearchTrigger.current = trigger
+    setSourceImport(undefined)
+    setSourceSearchDestination({
+      name:
+        selectedProject?.name ??
+        displayCollections.find(({ id }) => id === collectionId)?.name ??
+        t('All references'),
+      projectId,
+      collectionId
+    })
+  }
+  const restoreSourceSearchFocus = (event: Event): void => {
+    event.preventDefault()
+    const trigger = sourceSearchTrigger.current
+    sourceSearchTrigger.current = null
+    if (trigger?.isConnected) trigger.focus()
+    else libraryEntryRef.current?.focus()
+  }
   const linkImportTrigger = useRef<HTMLButtonElement | null>(null)
   const openLinkImport = (trigger: HTMLButtonElement | null): void => {
     linkImportTrigger.current = trigger
@@ -1369,6 +1428,7 @@ const LiteratureLibraryPage = (): React.JSX.Element => {
       detailController.getSnapshot().open ||
       isCreatingItem ||
       recordImport ||
+      sourceSearchDestination ||
       pdfBatch ||
       previewItem
     )
@@ -1845,6 +1905,7 @@ const LiteratureLibraryPage = (): React.JSX.Element => {
                 isCreatingItem ||
                 recordImport ||
                 zoteroOpen ||
+                sourceSearchDestination ||
                 pdfBatch ||
                 previewItem
               )
@@ -1870,6 +1931,7 @@ const LiteratureLibraryPage = (): React.JSX.Element => {
               importRecordsInputRef={importRecordsInputRef}
               beginManualImport={beginManualImport}
               onImportZotero={() => setZoteroOpen(true)}
+              onSearchSource={openSourceSearch}
               beginLinkImport={openLinkImport}
               query={query}
               searchResetRevision={searchResetRevision}
@@ -1886,6 +1948,9 @@ const LiteratureLibraryPage = (): React.JSX.Element => {
 
             {fileImportError ? (
               <ErrorNotice inline role="alert" tone="amber" description={fileImportError} />
+            ) : null}
+            {sourceImportMessage && !sourceSearchDestination ? (
+              <ErrorNotice inline level="success" role="status" description={sourceImportMessage} />
             ) : null}
             {selectedCollection?.smart && (
               <SmartCollectionPanel
@@ -2667,6 +2732,7 @@ const LiteratureLibraryPage = (): React.JSX.Element => {
                           </Button>
                         ) : (
                           <LiteratureAddMenu
+                            onSearchSource={openSourceSearch}
                             onImportZotero={() => setZoteroOpen(true)}
                             label={t('Add reference')}
                             onAddLink={openLinkImport}
@@ -2718,6 +2784,42 @@ const LiteratureLibraryPage = (): React.JSX.Element => {
           />
         ) : null}
         {zoteroOpen ? <LiteratureZoteroDialog onClose={() => setZoteroOpen(false)} /> : null}
+        {sourceSearchDestination ? (
+          <LiteratureSourceSearchDialog
+            destination={sourceSearchDestination}
+            destinations={[
+              { name: t('All references') },
+              ...activeProjects.map(({ id, name }) => ({ projectId: id, name })),
+              ...displayCollections
+                .filter((collection) => !collection.smart)
+                .map(({ id, name }) => ({ collectionId: id, name }))
+            ]}
+            importMessage={sourceImportMessage}
+            onDestinationChange={setSourceSearchDestination}
+            onCloseAutoFocus={restoreSourceSearchFocus}
+            onClose={(libraryChanged) => {
+              setSourceSearchDestination(undefined)
+              if (!libraryChanged) return
+              void loadEntries(true, true)
+              void loadCollections()
+              void loadProjectCounts()
+            }}
+            onImported={({ createdCount, reusedCount }) => {
+              setSourceImport({
+                scope: receiptScope,
+                createdCount,
+                reusedCount,
+                destination:
+                  sourceSearchDestination.projectId ||
+                  sourceSearchDestination.collectionId ||
+                  projectId ||
+                  collectionId
+                    ? sourceSearchDestination.name
+                    : undefined
+              })
+            }}
+          />
+        ) : null}
         {recordImport ? (
           <LiteratureRecordImportDialog
             recordImport={recordImport}

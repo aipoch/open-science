@@ -42,7 +42,9 @@ describe('LiteratureCitationFormatter', () => {
     ['PT  - Journal Article\nPT  - Preprint', 'preprint'],
     ['PT  - Review\nPT  - Preprint', 'preprint'],
     ['PT  - Review', 'review'],
-    ['PT  - Journal Article', 'journalArticle']
+    ['PT  - Journal Article', 'journalArticle'],
+    ['PT  - review', 'review'],
+    ['', 'journalArticle']
   ])('preserves PubMed publication type for %s', async (publicationTypes, itemType) => {
     const parsed = await new LiteratureCitationFormatter().parseReferences(
       `PMID- 12345\nTI  - Publication type fixture\n${publicationTypes}\n`

@@ -1,3 +1,8 @@
+import {
+  PackageAttachmentSelection,
+  type PackageAttachmentSize
+} from './PackageAttachmentSelection'
+import type { PackageAttachmentDraft } from '../../../shared/package-attachment'
 import { PackageWebOmissions } from './PackageWebOmissions'
 import { InlineNotice } from '@/components/ui/inline-notice'
 import { useEffect, useId, useMemo, useRef, useState } from 'react'
@@ -11,8 +16,10 @@ import {
   Files,
   ListFilter,
   Minus,
+  SlidersHorizontal,
   Upload
 } from 'lucide-react'
+import type { LucideIcon } from 'lucide-react'
 import { Button } from '@/components/ui/button'
 import { Input } from '@/components/ui/input'
 import { Label } from '@/components/ui/label'
@@ -20,7 +27,10 @@ import { Textarea } from '@/components/ui/textarea'
 import {
   dialogBodyClassName,
   dialogFooterClassName,
-  dialogCancelButtonClassName
+  dialogCancelButtonClassName,
+  dialogSectionChevronClassName,
+  dialogSectionClassName,
+  dialogSectionTriggerClassName
 } from '@/components/ui/dialog-chrome'
 import { Tooltip, TooltipContent, TooltipProvider, TooltipTrigger } from '@/components/ui/tooltip'
 import { usePackageOperationStore } from '@/stores/package-operation-store'
@@ -45,8 +55,81 @@ import {
 } from '../../../shared/session-package'
 const PAGE_SIZE = 25
 
+function PackageFileSectionHeader({
+  title,
+  icon: Icon,
+  contentId,
+  expanded,
+  onToggle,
+  helpLabel,
+  help,
+  size,
+  heading: Heading
+}: {
+  title: string
+  icon: LucideIcon
+  contentId: string
+  expanded: boolean
+  onToggle: () => void
+  helpLabel: string
+  help: string
+  size?: string
+  heading: 'h3' | 'h4'
+}): React.JSX.Element {
+  const sizeId = `${contentId}-size`
+  return (
+    <div className="relative flex min-h-10 items-center gap-1 ps-3 pe-10">
+      <Heading className="pointer-events-none min-w-0">
+        <Button
+          variant="ghost"
+          className={`${dialogSectionTriggerClassName} pointer-events-auto absolute inset-0 h-full justify-end`}
+          aria-label={title}
+          aria-describedby={size ? sizeId : undefined}
+          aria-expanded={expanded}
+          aria-controls={contentId}
+          onClick={onToggle}
+        >
+          <ChevronDown className={dialogSectionChevronClassName} aria-hidden="true" />
+        </Button>
+        <span
+          aria-hidden="true"
+          className="relative flex min-w-0 items-center gap-2 py-2 text-sm font-medium"
+        >
+          <Icon className="size-4 shrink-0 text-muted-foreground" />
+          <span className="min-w-0">{title}</span>
+        </span>
+      </Heading>
+      <TooltipProvider delayDuration={200}>
+        <Tooltip>
+          <TooltipTrigger asChild>
+            <Button
+              variant="ghost"
+              size="icon-xs"
+              aria-label={helpLabel}
+              className="relative text-muted-foreground"
+            >
+              <Info className="size-3.5" aria-hidden="true" />
+            </Button>
+          </TooltipTrigger>
+          <TooltipContent className="max-w-72">{help}</TooltipContent>
+        </Tooltip>
+      </TooltipProvider>
+      {size && (
+        <span
+          id={sizeId}
+          className="pointer-events-none relative ms-auto shrink-0 text-xs text-muted-foreground tabular-nums"
+        >
+          {size}
+        </span>
+      )}
+    </div>
+  )
+}
+
 export const PackageFileSelection = ({
   files,
+  operationId,
+  attachmentDraft,
   summary,
   defaultTitle,
   canUploadToTeam = false,
@@ -54,9 +137,13 @@ export const PackageFileSelection = ({
   openTeamCaseByDefault = false,
   onSelect,
   onCancel,
+  onAttachmentSizeChange,
+  onAttachmentBusyChange,
   notice,
   children
 }: {
+  operationId?: string
+  attachmentDraft?: PackageAttachmentDraft
   files: PackageSelectableFile[]
   summary?: PackageSelectionSummary
   defaultTitle?: string
@@ -68,13 +155,21 @@ export const PackageFileSelection = ({
     includePdfNotes?: boolean,
     includeResearchFilms?: boolean,
     uploadTarget?: TeamCaseUploadMetadata
-  ) => void
+  ) => void | Promise<void>
   onCancel: () => void
+  onAttachmentSizeChange: (size: PackageAttachmentSize) => void
+  onAttachmentBusyChange?: (busy: boolean) => void
   notice?: React.ReactNode
   children?: React.ReactNode
 }): React.JSX.Element => {
   const { t } = useTranslation()
+  const [attachmentBusy, setAttachmentBusy] = useState(false)
+  const submitting = useRef(false)
+  const attachmentSave = useRef<{ flush: () => Promise<boolean> }>(null)
   const thresholdId = useId()
+  const fileFiltersId = useId()
+  const optionalFilesId = useId()
+  const customizationId = useId()
   const retainedFilesId = useId()
   const caseNameId = useId()
   const caseDescriptionId = useId()
@@ -95,6 +190,7 @@ export const PackageFileSelection = ({
   const [includePdfNotes, setIncludePdfNotes] = useState(false)
   const [includeResearchFilms, setIncludeResearchFilms] = useState(false)
   const [customizing, setCustomizing] = useState(false)
+  const [showFileFilters, setShowFileFilters] = useState(false)
   const [page, setPage] = useState(0)
   const [retainedPage, setRetainedPage] = useState(0)
   const [retainedCategory, setRetainedCategory] = useState('')
@@ -283,6 +379,23 @@ export const PackageFileSelection = ({
     setUploadValidationError(undefined)
     return parsed.data
   }
+  const submitSelection = async (metadata?: TeamCaseUploadMetadata): Promise<void> => {
+    if (attachmentBusy || submitting.current) return
+    submitting.current = true
+    try {
+      if (attachmentSave.current && !(await attachmentSave.current.flush())) return
+      const current = usePackageOperationStore.getState()
+      if (operationId && current.operation?.id !== operationId) return
+      await onSelect(
+        [...(current.excludedStorageKeys ?? [])],
+        includePdfNotes,
+        includeResearchFilms,
+        metadata
+      )
+    } finally {
+      submitting.current = false
+    }
+  }
   const handleTeamUploadClick = (): void => {
     if (requiredOversized || !canUploadToTeam) return
     if (!teamCaseOpen) {
@@ -303,7 +416,7 @@ export const PackageFileSelection = ({
       caseNameInputRef.current?.focus()
       return
     }
-    onSelect([...excluded], includePdfNotes, includeResearchFilms, metadata)
+    void submitSelection(metadata)
   }
 
   return (
@@ -314,6 +427,7 @@ export const PackageFileSelection = ({
       >
         <div data-workflow-content className="space-y-4">
           {notice}
+
           <fieldset className="grid gap-2 sm:grid-cols-2">
             <legend className="sr-only">{t('Package contents')}</legend>
             {(['compact', 'full'] as const).map((preset) => (
@@ -426,415 +540,428 @@ export const PackageFileSelection = ({
               </p>
             ) : null}
           </div>
-          <div className="flex items-center gap-1">
-            <Button
-              variant="ghost"
-              className="-ml-2 gap-2"
-              aria-expanded={customizing}
-              aria-controls="package-customization"
-              onClick={() => setCustomizing(!customizing)}
-            >
-              <ChevronDown
-                className={`size-4 transition-transform ${customizing ? 'rotate-180' : ''}`}
-                aria-hidden="true"
-              />
-              {t('Customize contents')}
-            </Button>
-            <TooltipProvider delayDuration={200}>
-              <Tooltip>
-                <TooltipTrigger asChild>
-                  <Button
-                    variant="ghost"
-                    size="icon-xs"
-                    aria-label={t('Package contents')}
-                    className="text-muted-foreground"
-                  >
-                    <Info className="size-3.5" aria-hidden="true" />
-                  </Button>
-                </TooltipTrigger>
-                <TooltipContent className="max-w-72">
-                  {t(
-                    'Conversation and evidence metadata are always included. Unselected file contents are recorded as not included.'
-                  )}
-                </TooltipContent>
-              </Tooltip>
-            </TooltipProvider>
-          </div>
-          {customizing ? (
-            <div id="package-customization" className="space-y-4 border-t border-border pt-4">
-              {files.some((file) => file.source === 'literature') ? (
-                <p className="text-xs leading-relaxed text-muted-foreground">
-                  {t(
-                    'Literature metadata is always included. Full export includes PDFs; Essential export omits them. Choose PDFs in Customize contents.'
-                  )}
-                </p>
-              ) : null}
+          <section className={dialogSectionClassName}>
+            <PackageFileSectionHeader
+              heading="h3"
+              title={t('Customize contents')}
+              icon={SlidersHorizontal}
+              contentId={customizationId}
+              expanded={customizing}
+              onToggle={() => {
+                setCustomizing(!customizing)
+                setShowFileFilters(false)
+              }}
+              helpLabel={t('Package contents')}
+              help={t(
+                'Conversation and evidence metadata are always included. Unselected file contents are recorded as not included.'
+              )}
+            />
+            {customizing ? (
+              <div id={customizationId} className="space-y-3 p-3">
+                {files.some((file) => file.source === 'literature') ? (
+                  <p className="text-xs leading-relaxed text-muted-foreground">
+                    {t(
+                      'Literature metadata is always included. Full export includes PDFs; Essential export omits them. Choose PDFs in Customize contents.'
+                    )}
+                  </p>
+                ) : null}
 
-              {summary && summary.retainedFiles.length > 0 ? (
-                <section className="rounded-lg border border-border p-3 text-xs">
-                  <div className="flex flex-wrap items-center gap-2">
-                    <Files className="size-4 shrink-0 text-muted-foreground" aria-hidden="true" />
-                    <span className="font-medium">{t('Required files')}</span>
-                    <TooltipProvider delayDuration={200}>
-                      <Tooltip>
-                        <TooltipTrigger asChild>
-                          <Button
-                            variant="ghost"
-                            size="icon-xs"
-                            aria-label={t('Required evidence')}
-                            className="text-muted-foreground"
-                          >
-                            <Info className="size-3.5" aria-hidden="true" />
-                          </Button>
-                        </TooltipTrigger>
-                        <TooltipContent className="max-w-72">
-                          {t(
-                            'Required to preserve research evidence. These files cannot be excluded.'
-                          )}
-                        </TooltipContent>
-                      </Tooltip>
-                    </TooltipProvider>
-                    <span className="ml-auto tabular-nums text-muted-foreground">
-                      {packageBytes(packageContentBytes(summary.retainedFiles))}
-                    </span>
-                    <Button
-                      variant="ghost"
-                      size="sm"
-                      aria-expanded={showRetainedFiles}
-                      aria-controls={retainedFilesId}
-                      onClick={() => setShowRetainedFiles(!showRetainedFiles)}
-                    >
-                      {showRetainedFiles ? t('Hide files') : t('View files')}
-                    </Button>
-                  </div>
-                  {showRetainedFiles ? (
-                    <div id={retainedFilesId} className="mt-3 border-t border-border pt-2">
-                      <div
-                        className="mb-2 flex flex-wrap gap-1"
-                        role="group"
-                        aria-label={t('Required files')}
-                      >
-                        {[{ id: '', label: t('All') }, ...retainedCategories].map((category) => {
-                          const count = category.id
-                            ? (retainedByCategory.get(category.id)?.length ?? 0)
-                            : retainedFiles.length
-                          return count > 0 ? (
+                {summary && summary.retainedFiles.length > 0 ? (
+                  <section className="rounded-lg bg-muted/30 text-xs">
+                    <PackageFileSectionHeader
+                      heading="h4"
+                      title={t('Required files')}
+                      icon={Files}
+                      contentId={retainedFilesId}
+                      expanded={showRetainedFiles}
+                      onToggle={() => setShowRetainedFiles(!showRetainedFiles)}
+                      helpLabel={t('Required evidence')}
+                      help={t(
+                        'Required to preserve research evidence. These files cannot be excluded.'
+                      )}
+                      size={packageBytes(packageContentBytes(summary.retainedFiles))}
+                    />
+                    {showRetainedFiles ? (
+                      <div id={retainedFilesId} className="px-3 py-2">
+                        <div
+                          className="mb-2 flex flex-wrap gap-1"
+                          role="group"
+                          aria-label={t('Required files')}
+                        >
+                          {[{ id: '', label: t('All') }, ...retainedCategories].map((category) => {
+                            const count = category.id
+                              ? (retainedByCategory.get(category.id)?.length ?? 0)
+                              : retainedFiles.length
+                            return count > 0 ? (
+                              <Button
+                                key={category.id}
+                                size="xs"
+                                variant={retainedCategory === category.id ? 'secondary' : 'ghost'}
+                                aria-pressed={retainedCategory === category.id}
+                                onClick={() => {
+                                  setRetainedCategory(category.id)
+                                  setRetainedPage(0)
+                                }}
+                              >
+                                {category.label}
+                                <span className="tabular-nums text-muted-foreground">{count}</span>
+                              </Button>
+                            ) : null
+                          })}
+                        </div>
+                        <ul className="space-y-1">
+                          {visibleRetainedFiles
+                            .slice(
+                              currentRetainedPage * PAGE_SIZE,
+                              (currentRetainedPage + 1) * PAGE_SIZE
+                            )
+                            .map((file) => (
+                              <li key={file.storageKey} className="min-w-0 rounded-md px-2 py-1.5">
+                                <div className="flex items-baseline gap-3">
+                                  <span
+                                    className="min-w-0 flex-1 truncate font-medium"
+                                    title={file.filename}
+                                  >
+                                    {file.filename.split(/[\\/]/).pop() || file.filename}
+                                    {file.paths.length > 1 ? ` ×${file.paths.length}` : ''}
+                                  </span>
+                                  {!retainedCategory ? (
+                                    <span className="max-w-[40%] shrink-0 truncate text-muted-foreground">
+                                      {file.categories
+                                        .map(
+                                          (id) =>
+                                            retainedCategories.find(
+                                              (category) => category.id === id
+                                            )?.label
+                                        )
+                                        .join(' / ')}
+                                    </span>
+                                  ) : null}
+                                  <span className="shrink-0 tabular-nums">
+                                    {packageBytes(file.sizeBytes)}
+                                  </span>
+                                </div>
+                                <p
+                                  className="mt-0.5 truncate text-muted-foreground"
+                                  title={file.paths.join('\n')}
+                                >
+                                  {file.paths.join(' · ')}
+                                </p>
+                              </li>
+                            ))}
+                        </ul>
+                        {retainedPages > 1 ? (
+                          <div className="mt-2 flex items-center justify-between gap-2 text-text-200">
                             <Button
-                              key={category.id}
-                              size="xs"
-                              variant={retainedCategory === category.id ? 'secondary' : 'ghost'}
-                              aria-pressed={retainedCategory === category.id}
-                              onClick={() => {
-                                setRetainedCategory(category.id)
-                                setRetainedPage(0)
-                              }}
+                              variant="ghost"
+                              size="sm"
+                              disabled={currentRetainedPage === 0}
+                              onClick={() => setRetainedPage(currentRetainedPage - 1)}
                             >
-                              {category.label}
-                              <span className="tabular-nums text-muted-foreground">{count}</span>
+                              {t('Previous')}
                             </Button>
-                          ) : null
-                        })}
+                            <span>
+                              {t('Page {{page}} of {{pages}}', {
+                                page: currentRetainedPage + 1,
+                                pages: retainedPages
+                              })}
+                            </span>
+                            <Button
+                              variant="ghost"
+                              size="sm"
+                              disabled={currentRetainedPage + 1 >= retainedPages}
+                              onClick={() => setRetainedPage(currentRetainedPage + 1)}
+                            >
+                              {t('Next')}
+                            </Button>
+                          </div>
+                        ) : null}
                       </div>
-                      <div>
-                        {visibleRetainedFiles
-                          .slice(
-                            currentRetainedPage * PAGE_SIZE,
-                            (currentRetainedPage + 1) * PAGE_SIZE
-                          )
-                          .map((file) => (
-                            <div key={file.storageKey} className="flex gap-3 py-1">
-                              <details className="min-w-0 flex-1">
-                                <summary className="truncate" title={file.filename}>
-                                  {file.filename.split(/[\\/]/).pop() || file.filename}
-                                  {file.paths.length > 1 ? ` ×${file.paths.length}` : ''}
-                                </summary>
-                                {file.paths.map((path) => (
-                                  <div key={path} className="break-all text-muted-foreground">
-                                    {path}
-                                  </div>
-                                ))}
-                              </details>
-                              {!retainedCategory ? (
-                                <span className="shrink-0 text-muted-foreground">
-                                  {file.categories
-                                    .map(
-                                      (id) =>
-                                        retainedCategories.find((category) => category.id === id)
-                                          ?.label
-                                    )
-                                    .join(' / ')}
-                                </span>
-                              ) : null}
-                              <span className="shrink-0 tabular-nums">
-                                {packageBytes(file.sizeBytes)}
-                              </span>
-                            </div>
-                          ))}
+                    ) : null}
+                  </section>
+                ) : null}
+                <section aria-labelledby={optionalFilesId} className="space-y-2">
+                  <h4 id={optionalFilesId} className="text-sm font-semibold text-foreground">
+                    {t('Optional files')}
+                  </h4>
+                  <div className="space-y-3 rounded-lg bg-muted/30 p-3">
+                    <div className="flex items-center gap-2">
+                      <Input
+                        aria-label={t('Search optional files')}
+                        placeholder={t('Search optional files')}
+                        value={query}
+                        onChange={(event) => {
+                          setQuery(event.target.value)
+                          setPage(0)
+                        }}
+                      />
+                      <TooltipProvider delayDuration={200}>
+                        <Tooltip>
+                          <TooltipTrigger asChild>
+                            <Button
+                              type="button"
+                              variant="ghost"
+                              size="icon"
+                              aria-label={t('File filters')}
+                              aria-controls={fileFiltersId}
+                              aria-expanded={showFileFilters}
+                              onClick={() => setShowFileFilters(!showFileFilters)}
+                              className="shrink-0 cursor-pointer text-muted-foreground aria-expanded:bg-primary/10 aria-expanded:text-primary"
+                            >
+                              <ListFilter aria-hidden="true" />
+                            </Button>
+                          </TooltipTrigger>
+                          <TooltipContent>{t('File filters')}</TooltipContent>
+                        </Tooltip>
+                      </TooltipProvider>
+                    </div>
+                    <div id={fileFiltersId} hidden={!showFileFilters} className="mt-3 space-y-2">
+                      <Label htmlFor={thresholdId} className="text-xs text-muted-foreground">
+                        {t('Large-file threshold (MiB)')}
+                      </Label>
+                      <div className="flex flex-wrap items-center gap-2">
+                        <Input
+                          id={thresholdId}
+                          type="number"
+                          min="1"
+                          value={threshold}
+                          onChange={(event) => setThreshold(event.target.value)}
+                          className="w-24 tabular-nums"
+                        />
+                        <Button
+                          variant="outline"
+                          disabled={!Number.isFinite(Number(threshold)) || Number(threshold) <= 0}
+                          onClick={() =>
+                            toggle(
+                              files.filter(
+                                (file) => file.sizeBytes > Number(threshold) * 1024 ** 2
+                              ),
+                              false
+                            )
+                          }
+                        >
+                          {t('Exclude large files')}
+                        </Button>
                       </div>
-                      {retainedPages > 1 ? (
-                        <div className="mt-2 flex items-center justify-between gap-2 text-text-200">
-                          <Button
-                            variant="ghost"
-                            size="sm"
-                            disabled={currentRetainedPage === 0}
-                            onClick={() => setRetainedPage(currentRetainedPage - 1)}
-                          >
-                            {t('Previous')}
-                          </Button>
-                          <span>
-                            {t('Page {{page}} of {{pages}}', {
-                              page: currentRetainedPage + 1,
-                              pages: retainedPages
-                            })}
-                          </span>
-                          <Button
-                            variant="ghost"
-                            size="sm"
-                            disabled={currentRetainedPage + 1 >= retainedPages}
-                            onClick={() => setRetainedPage(currentRetainedPage + 1)}
-                          >
-                            {t('Next')}
+                      <p className="text-xs leading-relaxed text-muted-foreground">
+                        {t(
+                          'Optional files are sorted by size, largest first. Files larger than {{limit}} cannot be included.',
+                          { limit: packageBytes(PACKAGE_MAX_FILE_BYTES) }
+                        )}
+                      </p>
+                    </div>
+                    <div>
+                      {stats.optionalCount > 0 ? (
+                        <div className="flex justify-end border-b border-border py-2">
+                          <Button variant="ghost" size="sm" onClick={() => toggle(files, true)}>
+                            {t('Select all')}
                           </Button>
                         </div>
                       ) : null}
-                    </div>
-                  ) : null}
-                </section>
-              ) : null}
-              <div className="space-y-3">
-                <label className="block w-full min-w-0 text-xs">
-                  {t('Search optional files')}
-                  <Input
-                    value={query}
-                    onChange={(event) => {
-                      setQuery(event.target.value)
-                      setPage(0)
-                    }}
-                    className="mt-1"
-                  />
-                </label>
-                <details className="group text-xs">
-                  <Button
-                    asChild
-                    variant="ghost"
-                    size="sm"
-                    className="ml-auto flex w-fit cursor-pointer list-none text-muted-foreground group-open:bg-primary/10 group-open:text-primary [&::-webkit-details-marker]:hidden"
-                  >
-                    <summary>
-                      <ListFilter aria-hidden="true" />
-                      {t('File filters')}
-                    </summary>
-                  </Button>
-                  <div className="mt-3 space-y-2">
-                    <Label htmlFor={thresholdId} className="text-xs text-muted-foreground">
-                      {t('Large-file threshold (MiB)')}
-                    </Label>
-                    <div className="flex flex-wrap items-center gap-2">
-                      <Input
-                        id={thresholdId}
-                        type="number"
-                        min="1"
-                        value={threshold}
-                        onChange={(event) => setThreshold(event.target.value)}
-                        className="w-24 tabular-nums"
-                      />
-                      <Button
-                        variant="outline"
-                        disabled={!Number.isFinite(Number(threshold)) || Number(threshold) <= 0}
-                        onClick={() =>
-                          toggle(
-                            files.filter((file) => file.sizeBytes > Number(threshold) * 1024 ** 2),
-                            false
-                          )
-                        }
-                      >
-                        {t('Exclude large files')}
-                      </Button>
-                    </div>
-                    <p className="text-xs leading-relaxed text-muted-foreground">
-                      {t(
-                        'Optional files are sorted by size, largest first. Files larger than {{limit}} cannot be included.',
-                        { limit: packageBytes(PACKAGE_MAX_FILE_BYTES) }
-                      )}
-                    </p>
-                  </div>
-                </details>
-              </div>
-              <div className="rounded-lg border border-border px-3">
-                {stats.optionalCount > 0 ? (
-                  <div className="flex justify-end border-b border-border py-2">
-                    <Button variant="ghost" size="sm" onClick={() => toggle(files, true)}>
-                      {t('Select all')}
-                    </Button>
-                  </div>
-                ) : null}
-                {filtered
-                  .slice(currentPage * PAGE_SIZE, (currentPage + 1) * PAGE_SIZE)
-                  .map(([key, entries]) => {
-                    const all = entries.every((file) => !excluded.has(file.storageKey))
-                    const partial = !all && entries.some((file) => !excluded.has(file.storageKey))
-                    const visibleEntries = query
-                      ? entries.filter((file) =>
-                          file.filename.toLocaleLowerCase().includes(normalizedQuery)
-                        )
-                      : entries
-                    const isExpanded = Boolean(query) || (expanded[key] ?? false)
-                    return (
-                      <div key={key} className="border-b border-border py-3 last:border-0">
-                        <label className="flex items-center gap-2 text-sm font-medium">
-                          <Checkbox.Root
-                            aria-label={entries[0].filename}
-                            disabled={entries.every(
-                              (file) =>
-                                file.requiredForEvidence || file.sizeBytes > PACKAGE_MAX_FILE_BYTES
-                            )}
-                            checked={partial ? 'indeterminate' : all}
-                            onCheckedChange={(value) => toggle(entries, value === true)}
-                            className="grid size-4 shrink-0 place-items-center rounded border border-border disabled:cursor-not-allowed disabled:opacity-50 data-[state=checked]:border-primary data-[state=checked]:bg-primary data-[state=checked]:text-primary-foreground"
-                          >
-                            <Checkbox.Indicator>
-                              {partial ? (
-                                <Minus className="size-3" />
-                              ) : (
-                                <Check className="size-3" />
-                              )}
-                            </Checkbox.Indicator>
-                          </Checkbox.Root>
-                          <span className="min-w-0 flex-1 break-all">{entries[0].filename}</span>
-                          {entries[0].source === 'literature' ? (
-                            <span className="text-xs text-muted-foreground">{t('Literature')}</span>
-                          ) : null}
-                          {entries.some((file) => file.requiredForEvidence) ? (
-                            <TooltipProvider delayDuration={200}>
-                              <Tooltip>
-                                <TooltipTrigger asChild>
-                                  <Button
-                                    type="button"
-                                    variant="ghost"
-                                    size="xs"
-                                    className="text-muted-foreground"
-                                  >
-                                    {t('Required evidence')}
-                                    <Info className="size-3" aria-hidden="true" />
-                                  </Button>
-                                </TooltipTrigger>
-                                <TooltipContent className="max-w-72">
-                                  {t(
-                                    'Required files stay included to preserve research evidence. Possible duplicates are retained without scanning file contents.'
-                                  )}
-                                </TooltipContent>
-                              </Tooltip>
-                            </TooltipProvider>
-                          ) : null}
-                          {entries.length > 1 ? (
-                            <span className="shrink-0 text-xs text-text-200">
-                              {t('All versions')}
-                            </span>
-                          ) : null}
-                          <span className="shrink-0 text-xs tabular-nums text-text-200">
-                            {packageBytes(entries.reduce((sum, file) => sum + file.sizeBytes, 0))}
-                          </span>
-                        </label>
-                        <details
-                          open={isExpanded}
-                          onToggle={(event) => {
-                            if (query) return
-                            const open = event.currentTarget.open
-                            setExpanded((previous) => {
-                              if ((previous[key] ?? false) === open) return previous
-                              return { ...previous, [key]: open }
-                            })
-                          }}
-                          className="ml-6 mt-2 text-xs"
-                        >
-                          <summary className="cursor-pointer text-text-200">
-                            {t('Versions and dependencies')}
-                          </summary>
-                          {isExpanded ? (
-                            <>
-                              {visibleEntries.slice(0, versionCounts[key] ?? 50).map((file) => (
-                                <label
-                                  key={file.storageKey}
-                                  className="mt-2 flex items-start gap-2"
-                                >
-                                  <input
-                                    type="checkbox"
-                                    className="accent-primary"
-                                    checked={!excluded.has(file.storageKey)}
-                                    disabled={
+                      {filtered
+                        .slice(currentPage * PAGE_SIZE, (currentPage + 1) * PAGE_SIZE)
+                        .map(([key, entries]) => {
+                          const all = entries.every((file) => !excluded.has(file.storageKey))
+                          const partial =
+                            !all && entries.some((file) => !excluded.has(file.storageKey))
+                          const visibleEntries = query
+                            ? entries.filter((file) =>
+                                file.filename.toLocaleLowerCase().includes(normalizedQuery)
+                              )
+                            : entries
+                          const isExpanded = Boolean(query) || (expanded[key] ?? false)
+                          return (
+                            <div key={key} className="border-b border-border py-3 last:border-0">
+                              <label className="flex items-center gap-2 text-sm font-medium">
+                                <Checkbox.Root
+                                  aria-label={entries[0].filename}
+                                  disabled={entries.every(
+                                    (file) =>
                                       file.requiredForEvidence ||
                                       file.sizeBytes > PACKAGE_MAX_FILE_BYTES
-                                    }
-                                    onChange={(event) => toggle([file], event.target.checked)}
-                                  />
-                                  <span className="min-w-0 flex-1">
-                                    {file.source === 'reproducibility'
-                                      ? t('Reproduced output')
-                                      : t('Version {{number}}', { number: file.versionNumber })}
-                                    {file.filename !== entries[0].filename ? (
-                                      <span className="mt-1 block break-all">{file.filename}</span>
-                                    ) : null}
-                                    {file.dependentFiles.length ? (
-                                      <span className="mt-1 block break-words text-text-200">
-                                        {t('Used by: {{files}}', {
-                                          files: file.dependentFiles.join(', ')
-                                        })}
-                                      </span>
-                                    ) : null}
-                                  </span>
-                                  <span className="shrink-0 tabular-nums text-text-200">
-                                    {packageBytes(file.sizeBytes)}
-                                  </span>
-                                </label>
-                              ))}
-                              {visibleEntries.length > (versionCounts[key] ?? 50) ? (
-                                <Button
-                                  variant="ghost"
-                                  size="sm"
-                                  onClick={() =>
-                                    setVersionCounts((previous) => ({
-                                      ...previous,
-                                      [key]: (previous[key] ?? 50) + 50
-                                    }))
-                                  }
+                                  )}
+                                  checked={partial ? 'indeterminate' : all}
+                                  onCheckedChange={(value) => toggle(entries, value === true)}
+                                  className="grid size-4 shrink-0 place-items-center rounded border border-border disabled:cursor-not-allowed disabled:opacity-50 data-[state=checked]:border-primary data-[state=checked]:bg-primary data-[state=checked]:text-primary-foreground"
                                 >
-                                  {t('Show more versions')}
-                                </Button>
-                              ) : null}
-                            </>
-                          ) : null}
-                        </details>
+                                  <Checkbox.Indicator>
+                                    {partial ? (
+                                      <Minus className="size-3" />
+                                    ) : (
+                                      <Check className="size-3" />
+                                    )}
+                                  </Checkbox.Indicator>
+                                </Checkbox.Root>
+                                <span className="min-w-0 flex-1 break-all">
+                                  {entries[0].filename}
+                                </span>
+                                {entries[0].source === 'literature' ? (
+                                  <span className="text-xs text-muted-foreground">
+                                    {t('Literature')}
+                                  </span>
+                                ) : null}
+                                {entries.some((file) => file.requiredForEvidence) ? (
+                                  <TooltipProvider delayDuration={200}>
+                                    <Tooltip>
+                                      <TooltipTrigger asChild>
+                                        <Button
+                                          type="button"
+                                          variant="ghost"
+                                          size="xs"
+                                          className="text-muted-foreground"
+                                        >
+                                          {t('Required evidence')}
+                                          <Info className="size-3" aria-hidden="true" />
+                                        </Button>
+                                      </TooltipTrigger>
+                                      <TooltipContent className="max-w-72">
+                                        {t(
+                                          'Required files stay included to preserve research evidence. Possible duplicates are retained without scanning file contents.'
+                                        )}
+                                      </TooltipContent>
+                                    </Tooltip>
+                                  </TooltipProvider>
+                                ) : null}
+                                {entries.length > 1 ? (
+                                  <span className="shrink-0 text-xs text-text-200">
+                                    {t('All versions')}
+                                  </span>
+                                ) : null}
+                                <span className="shrink-0 text-xs tabular-nums text-text-200">
+                                  {packageBytes(
+                                    entries.reduce((sum, file) => sum + file.sizeBytes, 0)
+                                  )}
+                                </span>
+                              </label>
+                              <details
+                                open={isExpanded}
+                                onToggle={(event) => {
+                                  if (query) return
+                                  const open = event.currentTarget.open
+                                  setExpanded((previous) => {
+                                    if ((previous[key] ?? false) === open) return previous
+                                    return { ...previous, [key]: open }
+                                  })
+                                }}
+                                className="ml-6 mt-2 text-xs"
+                              >
+                                <summary className="cursor-pointer text-text-200">
+                                  {t('Versions and dependencies')}
+                                </summary>
+                                {isExpanded ? (
+                                  <>
+                                    {visibleEntries
+                                      .slice(0, versionCounts[key] ?? 50)
+                                      .map((file) => (
+                                        <label
+                                          key={file.storageKey}
+                                          className="mt-2 flex items-start gap-2"
+                                        >
+                                          <input
+                                            type="checkbox"
+                                            className="accent-primary"
+                                            checked={!excluded.has(file.storageKey)}
+                                            disabled={
+                                              file.requiredForEvidence ||
+                                              file.sizeBytes > PACKAGE_MAX_FILE_BYTES
+                                            }
+                                            onChange={(event) =>
+                                              toggle([file], event.target.checked)
+                                            }
+                                          />
+                                          <span className="min-w-0 flex-1">
+                                            {file.source === 'reproducibility'
+                                              ? t('Reproduced output')
+                                              : t('Version {{number}}', {
+                                                  number: file.versionNumber
+                                                })}
+                                            {file.filename !== entries[0].filename ? (
+                                              <span className="mt-1 block break-all">
+                                                {file.filename}
+                                              </span>
+                                            ) : null}
+                                            {file.dependentFiles.length ? (
+                                              <span className="mt-1 block break-words text-text-200">
+                                                {t('Used by: {{files}}', {
+                                                  files: file.dependentFiles.join(', ')
+                                                })}
+                                              </span>
+                                            ) : null}
+                                          </span>
+                                          <span className="shrink-0 tabular-nums text-text-200">
+                                            {packageBytes(file.sizeBytes)}
+                                          </span>
+                                        </label>
+                                      ))}
+                                    {visibleEntries.length > (versionCounts[key] ?? 50) ? (
+                                      <Button
+                                        variant="ghost"
+                                        size="sm"
+                                        onClick={() =>
+                                          setVersionCounts((previous) => ({
+                                            ...previous,
+                                            [key]: (previous[key] ?? 50) + 50
+                                          }))
+                                        }
+                                      >
+                                        {t('Show more versions')}
+                                      </Button>
+                                    ) : null}
+                                  </>
+                                ) : null}
+                              </details>
+                            </div>
+                          )
+                        })}
+                      {filtered.length === 0 ? (
+                        <p className="pb-1 text-sm text-text-200">
+                          {t('No optional files match.')}
+                        </p>
+                      ) : null}
+                    </div>
+                    {pages > 1 ? (
+                      <div className="flex items-center justify-between text-xs">
+                        <Button
+                          variant="ghost"
+                          size="sm"
+                          disabled={currentPage === 0}
+                          onClick={() => setPage(currentPage - 1)}
+                        >
+                          {t('Previous')}
+                        </Button>
+                        <span>
+                          {t('Page {{page}} of {{pages}}', { page: currentPage + 1, pages })}
+                        </span>
+                        <Button
+                          variant="ghost"
+                          size="sm"
+                          disabled={currentPage + 1 === pages}
+                          onClick={() => setPage(currentPage + 1)}
+                        >
+                          {t('Next')}
+                        </Button>
                       </div>
-                    )
-                  })}
-                {filtered.length === 0 ? (
-                  <p className="py-4 text-sm text-text-200">{t('No optional files match.')}</p>
-                ) : null}
+                    ) : null}
+                  </div>
+                </section>
+                {children}
               </div>
-              {pages > 1 ? (
-                <div className="flex items-center justify-between text-xs">
-                  <Button
-                    variant="ghost"
-                    size="sm"
-                    disabled={currentPage === 0}
-                    onClick={() => setPage(currentPage - 1)}
-                  >
-                    {t('Previous')}
-                  </Button>
-                  <span>{t('Page {{page}} of {{pages}}', { page: currentPage + 1, pages })}</span>
-                  <Button
-                    variant="ghost"
-                    size="sm"
-                    disabled={currentPage + 1 === pages}
-                    onClick={() => setPage(currentPage + 1)}
-                  >
-                    {t('Next')}
-                  </Button>
-                </div>
-              ) : null}
-              {children}
-            </div>
-          ) : null}
+            ) : null}
+          </section>
+          {operationId && summary?.packageAttachments && (
+            <PackageAttachmentSelection
+              operationId={operationId}
+              selection={summary.packageAttachments}
+              key={operationId}
+              onSize={onAttachmentSizeChange}
+              saved={attachmentDraft}
+              onBusy={(busy, unsaved) => {
+                setAttachmentBusy(busy)
+                onAttachmentBusyChange?.(busy || unsaved)
+              }}
+              saveRef={attachmentSave}
+            />
+          )}
           {summary?.researchFilms ? (
             <label className="flex items-center gap-2 text-sm">
               <input
@@ -965,7 +1092,7 @@ export const PackageFileSelection = ({
         {canUploadToTeam ? (
           <Button
             variant={teamCaseOpen ? 'default' : 'outline'}
-            disabled={requiredOversized}
+            disabled={requiredOversized || attachmentBusy}
             onClick={handleTeamUploadClick}
           >
             <Upload className="size-4" aria-hidden="true" />
@@ -974,8 +1101,8 @@ export const PackageFileSelection = ({
         ) : null}
         <Button
           variant={canUploadToTeam && teamCaseOpen ? 'outline' : 'default'}
-          disabled={requiredOversized}
-          onClick={() => onSelect([...excluded], includePdfNotes, includeResearchFilms)}
+          disabled={requiredOversized || attachmentBusy}
+          onClick={() => void submitSelection()}
         >
           {t('Choose save location…')}
         </Button>
