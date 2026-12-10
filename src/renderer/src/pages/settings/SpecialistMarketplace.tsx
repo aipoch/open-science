@@ -40,10 +40,9 @@ import {
 } from '@/lib/specialist-diagnostics'
 import { useMarketplaceStore } from '@/stores/marketplace-store'
 import { useSettingsStore } from '@/stores/settings-store'
-import { useSpecialistStore } from '@/stores/specialist-store'
+import { useSpecialistStore, useSpecialistMarketplaceInstallStore } from '@/stores/specialist-store'
 import type {
   MarketplaceDownloadProgress,
-  MarketplaceInstallPreview,
   MarketplaceSourceCandidate,
   MarketplaceSourceView,
   MarketplaceSpecialistListing,
@@ -114,6 +113,12 @@ type MarketplaceFilter = 'all' | 'official' | 'community' | 'updates'
 const marketplaceListingKey = (item: MarketplaceSpecialistListing): string =>
   `${item.sourceId}:${item.id}`
 
+const marketplaceReleaseOperationKey = (item: {
+  sourceId: string
+  id: string
+  version: string
+}): string => `marketplace-release:${item.sourceId}:${item.id}:${item.version}`
+
 const MarketplaceError = ({
   message,
   retry,
@@ -174,6 +179,10 @@ const SpecialistMarketplace = ({
     typeof window.api.specialist?.inspectGitHubMarketplaceSource === 'function'
   const canInstallSpecialist =
     typeof window.api.specialist?.prepareMarketplaceInstall === 'function'
+  const viewKey =
+    view.kind === 'marketplace-release'
+      ? `${view.kind}:${view.sourceId}:${view.id}:${view.version}`
+      : view.kind
   const [uninstallArmedKey, setUninstallArmedKey] = useState<string>()
   const [query, setQuery] = useState('')
   const [filter, setFilter] = useState<MarketplaceFilter>('all')
@@ -195,19 +204,39 @@ const SpecialistMarketplace = ({
   const [selectedConnectorIds, setSelectedConnectorIds] = useState<Set<string>>(new Set())
   const [skillsExpanded, setSkillsExpanded] = useState(false)
   const [connectorsExpanded, setConnectorsExpanded] = useState(false)
-  const [installBusy, setInstallBusy] = useState(false)
+  const installBusy = useSpecialistMarketplaceInstallStore(
+    (state) => state.operationKey === viewKey && state.busy
+  )
+  const marketplaceInstallBusy = useSpecialistMarketplaceInstallStore((state) => state.busy)
+  const setInstallBusy = useSpecialistMarketplaceInstallStore((state) => state.setBusy)
   const installInFlight = useRef(false)
   const startedCardInstall = useRef<string | undefined>(undefined)
-  const [installPreview, setInstallPreview] = useState<MarketplaceInstallPreview>()
+  const installPreview = useSpecialistMarketplaceInstallStore((state) =>
+    state.operationKey === viewKey ? state.preview : undefined
+  )
+  const setInstallPreview = useSpecialistMarketplaceInstallStore((state) => state.setPreview)
   const [installError, setInstallError] = useState<string>()
   const [installErrorCode, setInstallErrorCode] = useState<SpecialistInstallFailureCode>()
   const [installRecoveryPending, setInstallRecoveryPending] = useState(false)
-  const [downloadProgress, setDownloadProgress] = useState<MarketplaceDownloadProgress>()
-  const progressIdRef = useRef<string | undefined>(undefined)
+  const marketplaceDownloadProgress = useSpecialistMarketplaceInstallStore(
+    (state) => state.progress
+  )
+  const downloadProgress = useSpecialistMarketplaceInstallStore((state) =>
+    state.operationKey === viewKey ? state.progress : undefined
+  )
+  const setDownloadProgress = useSpecialistMarketplaceInstallStore((state) => state.setProgress)
+  const installOperationKey = useSpecialistMarketplaceInstallStore((state) => state.operationKey)
+  const progressId = useSpecialistMarketplaceInstallStore((state) => state.progressId)
+  const setInstallOperation = useSpecialistMarketplaceInstallStore((state) => state.setOperation)
+  const installCandidateToken = useSpecialistMarketplaceInstallStore((state) =>
+    state.operationKey === viewKey ? state.candidateToken : undefined
+  )
+  const setInstallCandidateToken = useSpecialistMarketplaceInstallStore(
+    (state) => state.setCandidateToken
+  )
   const [skillConflictResolutions, setSkillConflictResolutions] =
     useState<SkillConflictResolutionMap>({})
   const sourceCandidateTokenRef = useRef<string | undefined>(undefined)
-  const installCandidateTokenRef = useRef<string | undefined>(undefined)
   const installedSpecialists = useSpecialistStore((state) => state.items)
   const dialogRemovalSource = useRetainedDialogValue(sourcePendingRemoval)
   const sourceRemovalAffectedSpecialists = dialogRemovalSource
@@ -219,10 +248,6 @@ const SpecialistMarketplace = ({
           : []
       )
     : []
-  const viewKey =
-    view.kind === 'marketplace-release'
-      ? `${view.kind}:${view.sourceId}:${view.id}:${view.version}`
-      : view.kind
   const viewKeyRef = useRef<string | undefined>(viewKey)
 
   useEffect(() => {
@@ -241,27 +266,19 @@ const SpecialistMarketplace = ({
   useEffect(
     () => () => {
       cancelCandidate(sourceCandidateTokenRef.current)
-      cancelCandidate(installCandidateTokenRef.current)
       sourceCandidateTokenRef.current = undefined
-      installCandidateTokenRef.current = undefined
     },
-    [cancelCandidate, viewKey]
+    [cancelCandidate]
   )
 
   useEffect(() => {
-    if (view.kind !== 'marketplace-release') return
     const showProgress = (progress: MarketplaceDownloadProgress): void => {
-      if (
-        progress.sourceId === view.sourceId &&
-        progress.specialistId === view.id &&
-        progress.version === view.version &&
-        progress.progressId === progressIdRef.current
-      )
-        setDownloadProgress(progress)
+      if (progress.progressId === progressId) setDownloadProgress(progress)
     }
     const { onMarketplaceDownloadProgress, getMarketplaceDownloadProgress } = window.api.specialist
+    if (!marketplaceInstallBusy || !progressId) return
     if (onMarketplaceDownloadProgress) return onMarketplaceDownloadProgress(showProgress)
-    if (!getMarketplaceDownloadProgress || !installBusy || installPreview) return
+    if (!getMarketplaceDownloadProgress) return
 
     let active = true
     const poll = async (): Promise<void> => {
@@ -278,7 +295,12 @@ const SpecialistMarketplace = ({
       active = false
       clearTimeout(timer)
     }
-  }, [view, installBusy, installPreview])
+  }, [marketplaceInstallBusy, progressId, setDownloadProgress])
+
+  /* Keep the active download observable while the release dialog is closed. */
+  const activeMarketplaceOperationKey = useSpecialistMarketplaceInstallStore((state) =>
+    state.busy ? state.operationKey : undefined
+  )
 
   // Entering the Marketplace view refreshes without forcing: the cached-root TTL in Main answers
   // from a fresh-enough cache with no network round trip. The toolbar Refresh button is the
@@ -428,8 +450,8 @@ const SpecialistMarketplace = ({
   }
 
   const invalidateInstallPreview = (): void => {
-    cancelCandidate(installCandidateTokenRef.current)
-    installCandidateTokenRef.current = undefined
+    cancelCandidate(installCandidateToken)
+    setInstallCandidateToken(undefined)
     setInstallPreview(undefined)
     setDownloadProgress(undefined)
     setSkillConflictResolutions({})
@@ -454,8 +476,9 @@ const SpecialistMarketplace = ({
     setInstallError(undefined)
     setInstallErrorCode(undefined)
     const currentPreview = selection ? undefined : installPreview
-    if (!currentPreview) {
-      progressIdRef.current = globalThis.crypto.randomUUID()
+    if (!currentPreview && (!installBusy || installOperationKey !== startedViewKey)) {
+      const nextProgressId = globalThis.crypto.randomUUID()
+      setInstallOperation(startedViewKey, nextProgressId)
       setDownloadProgress(undefined)
     }
     try {
@@ -465,18 +488,13 @@ const SpecialistMarketplace = ({
           sourceId: view.sourceId,
           specialistId: view.id,
           version: view.version,
-          progressId: progressIdRef.current,
+          progressId: useSpecialistMarketplaceInstallStore.getState().progressId,
           selectedSkillIds: selection?.skillIds ?? [...selectedSkillIds],
           selectedConnectorIds: selection?.connectorIds ?? [...selectedConnectorIds]
         }))
       const preparedNow = !currentPreview
       if (preparedNow) {
-        installCandidateTokenRef.current = preview.package.candidateToken
-        if (viewKeyRef.current !== startedViewKey) {
-          cancelCandidate(preview.package.candidateToken)
-          installCandidateTokenRef.current = undefined
-          return
-        }
+        setInstallCandidateToken(preview.package.candidateToken)
         setInstallPreview(preview)
         setDownloadProgress(undefined)
         setSkillConflictResolutions({})
@@ -500,7 +518,7 @@ const SpecialistMarketplace = ({
       })
       if (result.status !== 'installed') {
         cancelCandidate(preview.package.candidateToken)
-        installCandidateTokenRef.current = undefined
+        setInstallCandidateToken(undefined)
         setInstallPreview(undefined)
         setDownloadProgress(undefined)
         setSkillConflictResolutions({})
@@ -508,7 +526,7 @@ const SpecialistMarketplace = ({
         setInstallError(t(specialistInstallFailureCopy(result.code).body))
         return
       }
-      installCandidateTokenRef.current = undefined
+      setInstallCandidateToken(undefined)
       await Promise.allSettled([
         useSpecialistStore.getState().load(),
         useSettingsStore.getState().loadSkills()
@@ -551,16 +569,20 @@ const SpecialistMarketplace = ({
     let active = true
     void Promise.resolve().then(async () => {
       if (!active) return
+      const retainedInstall =
+        useSpecialistMarketplaceInstallStore.getState().operationKey === viewKey
       setRelease(undefined)
       setReleaseError(undefined)
       setReleaseLoading(true)
       setSkillsExpanded(false)
       setConnectorsExpanded(false)
-      setInstallPreview(undefined)
-      setInstallError(undefined)
-      setInstallErrorCode(undefined)
-      setInstallRecoveryPending(false)
-      setDownloadProgress(undefined)
+      if (!retainedInstall) {
+        setInstallPreview(undefined)
+        setInstallError(undefined)
+        setInstallErrorCode(undefined)
+        setInstallRecoveryPending(false)
+        setDownloadProgress(undefined)
+      }
       setSkillConflictResolutions({})
       try {
         const value = await window.api.specialist.getMarketplaceRelease({
@@ -593,7 +615,7 @@ const SpecialistMarketplace = ({
     return () => {
       active = false
     }
-  }, [t, view])
+  }, [t, view, setDownloadProgress, setInstallPreview, viewKey])
 
   const marketplaceSkillConflicts = specialistSkillConflicts(
     installPreview?.package.summary?.skills
@@ -1006,7 +1028,6 @@ const SpecialistMarketplace = ({
                       : 'default'
                   }
                   disabled={
-                    installBusy ||
                     marketplacePreviewBlocked ||
                     !canInstallSpecialist ||
                     (marketplaceSkillConflicts.length > 0 && !marketplaceConflictsResolved)
@@ -1016,7 +1037,7 @@ const SpecialistMarketplace = ({
                       onNavigate({ kind: 'edit', id: release.specialistId })
                       return
                     }
-                    void install()
+                    if (!installBusy) void install()
                   }}
                   aria-busy={Boolean(installBusy)}
                 >
@@ -1494,7 +1515,10 @@ const SpecialistMarketplace = ({
           <ul className="resource-marketplace-grid grid grid-cols-[repeat(auto-fill,minmax(min(100%,19rem),1fr))] gap-3">
             {visibleListings.map((item) => {
               const status = statusByKey.get(marketplaceListingKey(item)) ?? ('available' as const)
-              const opensDetails = status === 'available' || status === 'update-available'
+              const activeInstall =
+                activeMarketplaceOperationKey === marketplaceReleaseOperationKey(item)
+              const opensDetails =
+                activeInstall || status === 'available' || status === 'update-available'
               const installed = installedSpecialists.find((specialist) => specialist.id === item.id)
               const canUninstall = Boolean(
                 status === 'installed' &&
@@ -1541,10 +1565,18 @@ const SpecialistMarketplace = ({
                         className="skill-marketplace-install-action shrink-0"
                         data-installed={status === 'installed' && !uninstallArmed}
                         aria-live="polite"
+                        aria-label={activeInstall ? t('Installing…') : undefined}
+                        style={
+                          activeInstall && marketplaceDownloadProgress
+                            ? {
+                                backgroundImage: `linear-gradient(to right, hsl(var(--primary) / 0.16) ${marketplaceDownloadProgress.percent}%, transparent ${marketplaceDownloadProgress.percent}%)`
+                              }
+                            : undefined
+                        }
                         disabled={
                           uninstallBusy ||
                           (status === 'installed' && !canUninstall) ||
-                          (opensDetails && !canInstallSpecialist)
+                          (opensDetails && !canInstallSpecialist && !activeInstall)
                         }
                         onPointerEnter={(event) => {
                           if (event.pointerType === 'mouse' && canUninstall)
@@ -1569,17 +1601,22 @@ const SpecialistMarketplace = ({
                           if (canUninstall) {
                             if (uninstallArmed) onUninstall?.(item.id)
                             else setUninstallArmedKey(key)
-                          } else navigate(true)
+                          } else navigate(!activeInstall)
                         }}
                       >
-                        {status === 'installed' ? (
+                        {activeInstall ? (
+                          <Loader2 className="size-4 animate-spin" aria-hidden="true" />
+                        ) : null}
+                        {!activeInstall && status === 'installed' ? (
                           uninstallArmed ? (
                             <Trash2 className="size-4" aria-hidden="true" />
                           ) : (
                             <CheckCircle2 className="size-4" aria-hidden="true" />
                           )
                         ) : null}
-                        {status === 'installed' ? (
+                        {activeInstall ? (
+                          marketplaceDownloadProgress ? `${t('Installing…')} ${marketplaceDownloadProgress.percent}%` : t('Installing…')
+                        ) : status === 'installed' ? (
                           <ResourceInstalledActionLabel armed={uninstallArmed} />
                         ) : status === 'setup-incomplete' ? (
                           t('Finish setup')

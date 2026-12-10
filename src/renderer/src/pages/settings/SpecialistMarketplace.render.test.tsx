@@ -6,7 +6,10 @@ import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 
 import { SpecialistMarketplace, type SpecialistMarketplaceView } from './SpecialistMarketplace'
 import { resetMarketplaceStoreForTests, useMarketplaceStore } from '../../stores/marketplace-store'
-import { useSpecialistStore } from '../../stores/specialist-store'
+import {
+  resetSpecialistMarketplaceInstallStoreForTests,
+  useSpecialistStore
+} from '../../stores/specialist-store'
 import type { MarketplaceSnapshot } from '../../../../shared/specialist-marketplace'
 import type { SpecialistListItem } from '../../../../shared/specialist'
 
@@ -105,6 +108,7 @@ beforeEach(() => {
   // The Marketplace snapshot is module-level store state shared across renders; each case starts
   // from a pristine store so view-entry behavior (loading vs instant stale content) is hermetic.
   resetMarketplaceStoreForTests()
+  resetSpecialistMarketplaceInstallStoreForTests()
   container = document.createElement('div')
   document.body.appendChild(container)
   root = createRoot(container)
@@ -135,6 +139,7 @@ afterEach(() => {
   container.remove()
   vi.useRealTimers()
   vi.restoreAllMocks()
+  resetSpecialistMarketplaceInstallStoreForTests()
 })
 
 describe('Specialist Marketplace settings', () => {
@@ -1107,10 +1112,8 @@ describe('Specialist Marketplace settings', () => {
     }
   )
 
-  it('ignores progress from an installation closed before a retry', async () => {
+  it('continues a background installation after the release view is closed', async () => {
     const first =
-      deferred<Awaited<ReturnType<typeof window.api.specialist.prepareMarketplaceInstall>>>()
-    const second =
       deferred<Awaited<ReturnType<typeof window.api.specialist.prepareMarketplaceInstall>>>()
     const listeners: Array<
       Parameters<typeof window.api.specialist.onMarketplaceDownloadProgress>[0]
@@ -1118,12 +1121,12 @@ describe('Specialist Marketplace settings', () => {
     window.api.specialist.getMarketplaceRelease = vi.fn().mockResolvedValue(release)
     window.api.specialist.onMarketplaceDownloadProgress = vi.fn((listener) => {
       listeners.push(listener)
-      return vi.fn()
+      return () => {
+        const index = listeners.indexOf(listener)
+        if (index >= 0) listeners.splice(index, 1)
+      }
     })
-    window.api.specialist.prepareMarketplaceInstall = vi
-      .fn()
-      .mockReturnValueOnce(first.promise)
-      .mockReturnValueOnce(second.promise)
+    window.api.specialist.prepareMarketplaceInstall = vi.fn().mockReturnValue(first.promise)
     const detail = {
       kind: 'marketplace-release' as const,
       sourceId: 'github-example',
@@ -1157,10 +1160,10 @@ describe('Specialist Marketplace settings', () => {
       .progressId
     await render('closed')
     await render('retry')
-    await clickInstall()
-    const secondId = vi.mocked(window.api.specialist.prepareMarketplaceInstall).mock.calls[1][0]
+    expect(window.api.specialist.prepareMarketplaceInstall).toHaveBeenCalledTimes(1)
+    const secondId = vi.mocked(window.api.specialist.prepareMarketplaceInstall).mock.calls[0][0]
       .progressId
-    expect(secondId).not.toBe(firstId)
+    expect(secondId).toBe(firstId)
 
     await act(async () => {
       listeners.forEach((listener) =>
@@ -1168,7 +1171,7 @@ describe('Specialist Marketplace settings', () => {
           sourceId: detail.sourceId,
           specialistId: detail.id,
           version: detail.version,
-          progressId: secondId,
+          progressId: firstId,
           transferred: 60,
           total: 100,
           percent: 60
@@ -1192,13 +1195,12 @@ describe('Specialist Marketplace settings', () => {
       )
     })
     expect(container.querySelector('[role="progressbar"]')?.getAttribute('aria-valuenow')).toBe(
-      '60'
+      '10'
     )
 
     await act(async () => {
-      first.reject(new Error('old download ended'))
-      second.reject(new Error('retry ended'))
-      await Promise.allSettled([first.promise, second.promise])
+      first.reject(new Error('background download ended'))
+      await first.promise.catch(() => undefined)
     })
   })
 

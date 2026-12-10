@@ -21,6 +21,10 @@ import type {
 } from '@aipoch/specialists'
 import { saveBrowserExport } from '@/lib/save-browser-export'
 import type { SpecialistExportSaveResult } from '../../../shared/specialist'
+import type {
+  MarketplaceDownloadProgress,
+  MarketplaceInstallPreview
+} from '../../../shared/specialist-marketplace'
 
 // Draft key for the create-specialist form; edit drafts are keyed by specialist id.
 export const CREATE_SPECIALIST_DRAFT_KEY = '__create__'
@@ -348,3 +352,43 @@ const useSpecialistStore = create<SpecialistStore>((set) => ({
 }))
 
 export { useSpecialistStore }
+
+type SpecialistMarketplaceInstallState = {
+  operationKey?: string
+  progressId?: string
+  busy: boolean
+  progress?: MarketplaceDownloadProgress
+  preview?: MarketplaceInstallPreview
+  candidateToken?: string
+  setOperation: (operationKey: string, progressId: string) => void
+  setBusy: (busy: boolean) => void
+  setProgress: (progress?: MarketplaceDownloadProgress) => void
+  setPreview: (preview?: MarketplaceInstallPreview) => void
+  setCandidateToken: (candidateToken?: string) => void
+  reset: () => void
+}
+
+export const useSpecialistMarketplaceInstallStore = create<SpecialistMarketplaceInstallState>(
+  (set) => ({
+    busy: false,
+    setOperation: (operationKey, progressId) =>
+      set({ operationKey, progressId, busy: true, progress: undefined, preview: undefined }),
+    setBusy: (busy) => set({ busy }),
+    setProgress: (progress) => set({ progress }),
+    setPreview: (preview) => set({ preview }),
+    setCandidateToken: (candidateToken) => set({ candidateToken }),
+    reset: () =>
+      set({
+        operationKey: undefined,
+        progressId: undefined,
+        busy: false,
+        progress: undefined,
+        preview: undefined,
+        candidateToken: undefined
+      })
+  })
+)
+
+export const resetSpecialistMarketplaceInstallStoreForTests = (): void => {
+  useSpecialistMarketplaceInstallStore.getState().reset()
+}
