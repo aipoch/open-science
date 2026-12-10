@@ -11,7 +11,7 @@ import {
   type WorkspacePane,
   type WorkspaceTab
 } from '@/stores/workspace-tabs-store'
-import { TabPresentationContext } from './workspace-tab-presentation'
+import { hasWorkspaceStrip, TabPresentationContext } from './workspace-tab-presentation'
 export function WorkspaceStrip({
   pane,
   renderPreview
@@ -47,8 +47,7 @@ export function WorkspaceStrip({
     observer.observe(list)
     return () => observer.disconnect()
   }, [slots, pane, group.active])
-  const solo = group.tabs.length === 1 && !group.tabs[0].startsWith('preview:')
-  if (!slots[pane].strip || ((!group.tabs.length || solo) && !receiving)) return null
+  if (!slots[pane].strip || !hasWorkspaceStrip(layout, pane, dragged)) return null
   const content = (
     <div
       ref={listRef}

@@ -1,5 +1,9 @@
 import { PaneContentHost } from './workspace-tab-layout'
-import { TabPresentationContext, useTabPresentation } from './workspace-tab-presentation'
+import {
+  hasWorkspaceStrip,
+  TabPresentationContext,
+  useTabPresentation
+} from './workspace-tab-presentation'
 import { previewLeaveGuards, workbenchPreviewGuardScope } from '@/stores/preview-leave-guard'
 import {
   useWorkspaceTabs,
@@ -310,7 +314,7 @@ type WorkspacePanelLayout = {
     // Shared between the sidebar header toggle (expanded) and the floating fallback (collapsed);
     // exactly one of them is mounted at a time, so React hands the ref over automatically.
     toggleRef: React.RefObject<HTMLButtonElement | null>
-    toggleButton: React.ReactNode
+    renderToggle: (inStrip: boolean) => React.ReactNode
   }
   preview: AnimatedResizablePanel & {
     state: ResizablePanelState
@@ -464,15 +468,12 @@ const useWorkspacePanelLayout = (
     if (returnFocus?.isConnected && !returnFocus.closest('[inert]')) returnFocus.focus()
   }, [isMobile, isMobileSidebarOpen, mobileSidebarDialogRef])
 
-  // Drag-to-collapse emits its final zero-width resize while the header toggle still holds the
-  // ref, so the freshly mounted floating fallback reapplies the tracked width on collapse.
-  useLayoutEffect(() => {
-    if (sidebarState !== 'collapsed') return
-    const panelWidth = sidebarPixelWidthRef.current
-    if (panelWidth === null) return
-    const toggle = sidebarToggleRef.current
-    if (toggle) toggle.style.left = `${Math.max(0, panelWidth - SIDEBAR_TOGGLE_RIGHT_INSET)}px`
-  }, [sidebarState])
+  const attachFloatingToggle = useCallback((button: HTMLButtonElement | null): void => {
+    sidebarToggleRef.current = button
+    const width = sidebarPixelWidthRef.current
+    if (button && width !== null)
+      button.style.left = `${Math.max(0, width - SIDEBAR_TOGGLE_RIGHT_INSET)}px`
+  }, [])
 
   // Each toggle handoff (header instance ↔ floating fallback) unmounts the previously focused
   // button, dropping focus to <body>. Restore it on the surviving instance unless focus
@@ -546,15 +547,19 @@ const useWorkspacePanelLayout = (
       defaultSize: SIDEBAR_PANEL_DEFAULT_SIZE_CSS,
       toggle: toggleSidebar,
       toggleRef: sidebarToggleRef,
-      toggleButton: (
+      renderToggle: (inStrip) => (
         <button
-          ref={sidebarToggleRef}
+          ref={inStrip ? sidebarToggleRef : attachFloatingToggle}
           type="button"
           data-testid="workspace-sidebar-toggle"
-          className="absolute top-0 z-40 flex size-7 shrink-0 cursor-pointer items-center justify-center rounded-lg bg-transparent text-action-panel-toggle shadow-none hover:bg-surface-control-hover"
-          style={{
-            left: `calc(${SIDEBAR_PANEL_DEFAULT_SIZE_CSS} - ${SIDEBAR_TOGGLE_RIGHT_INSET}px)`
-          }}
+          className={`flex size-7 shrink-0 cursor-pointer items-center justify-center rounded-lg bg-transparent text-action-panel-toggle shadow-none hover:bg-surface-control-hover ${inStrip ? 'mr-1' : 'absolute top-0 z-40'}`}
+          style={
+            inStrip
+              ? undefined
+              : {
+                  left: `calc(${SIDEBAR_PANEL_DEFAULT_SIZE_CSS} - ${SIDEBAR_TOGGLE_RIGHT_INSET}px)`
+                }
+          }
           aria-label={
             sidebarState === 'collapsed' ? t('Expand sidebar panel') : t('Collapse sidebar panel')
           }
@@ -672,6 +677,11 @@ const WorkspacePanelLayout = ({
   }
   const presentation = useTabPresentation(projectId, tabs, slots)
   const collapsed = !isMobile && tabs.conversationCollapsed && preview.state === 'open'
+  const sidebarToggleInStrip =
+    !isMobile &&
+    !collapsed &&
+    sidebar.state === 'collapsed' &&
+    hasWorkspaceStrip(tabs, 'conversation', presentation.dragged)
   const restoreRef = useRef<HTMLButtonElement | null>(null)
   const setConversationState = useCallback(
     (state: ResizablePanelState) => {
@@ -713,9 +723,14 @@ const WorkspacePanelLayout = ({
     >
       <div
         data-testid={pane === 'preview' ? 'preview-panel-top-bar' : undefined}
-        className={`flex min-w-0 shrink-0 items-start px-2 pr-12 ${tabs[pane].tabs.length === 1 && !tabs[pane].active?.startsWith('preview:') ? 'absolute inset-x-0 top-0 z-10 bg-bg-10' : ''}`}
-        ref={pane === 'preview' ? setRightStrip : setLeftStrip}
-      />
+        className={`flex min-w-0 shrink-0 items-start pr-12 ${pane === 'conversation' && sidebarToggleInStrip ? 'pl-1' : 'pl-2'} ${tabs[pane].tabs.length === 1 && !tabs[pane].active?.startsWith('preview:') ? 'absolute inset-x-0 top-0 z-10 bg-bg-10' : ''}`}
+      >
+        {pane === 'conversation' && sidebarToggleInStrip && sidebar.renderToggle(true)}
+        <div
+          className="flex min-w-0 flex-1"
+          ref={pane === 'preview' ? setRightStrip : setLeftStrip}
+        />
+      </div>
       <div className="min-h-0 flex-1" ref={pane === 'preview' ? setRightBody : setLeftBody} />
     </div>
   )
@@ -881,7 +896,9 @@ const WorkspacePanelLayout = ({
           </button>
         )}
         {!isMobile && !collapsed && hasPreviewItems ? preview.toggleButton : null}
-        {!isMobile && sidebar.state === 'collapsed' ? sidebar.toggleButton : null}
+        {!isMobile && sidebar.state === 'collapsed' && !sidebarToggleInStrip
+          ? sidebar.renderToggle(false)
+          : null}
       </div>
     </TabPresentationContext.Provider>
   )

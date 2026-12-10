@@ -100,6 +100,19 @@ export function useProjectTabLayout(
   return { layout, selected }
 }
 
+export const hasWorkspaceStrip = (
+  layout: WorkspaceTabs,
+  pane: WorkspacePane,
+  dragged?: WorkspaceTab
+): boolean => {
+  const { tabs } = layout[pane]
+  return (
+    tabs.length > 1 ||
+    !!tabs[0]?.startsWith('preview:') ||
+    (!!dragged && tabPane(layout, dragged) === otherPane(pane))
+  )
+}
+
 type PaneSlots = Record<
   WorkspacePane,
   { strip: HTMLDivElement | null; body: HTMLDivElement | null }

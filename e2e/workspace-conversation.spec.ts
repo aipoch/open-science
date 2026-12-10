@@ -1713,6 +1713,38 @@ test('moves session and preview tabs through the opposite tab strip and keeps th
     rightStrip = right.getByTestId('preview-tab-strip')
   await expect(leftStrip.getByRole('tab')).toHaveCount(2)
   await expect(rightStrip.getByRole('tab', { name: 'Files', selected: true })).toBeVisible()
+  const stripInset = (): Promise<number> =>
+    leftStrip.evaluate(
+      (strip) =>
+        strip.getBoundingClientRect().left -
+        strip.closest('#main-content')!.getBoundingClientRect().left
+    )
+  const expandedInset = await stripInset()
+  await page.getByRole('button', { name: 'Collapse sidebar panel' }).click()
+  const expandSidebar = main.getByRole('button', { name: 'Expand sidebar panel' })
+  await expect(expandSidebar).toBeVisible()
+  await expect
+    .poll(() => page.locator('#left-panel').evaluate((panel) => panel.clientWidth))
+    .toBe(0)
+  const expandBox = await expandSidebar.boundingBox()
+  const stripBox = await leftStrip.boundingBox()
+  const collapseBox = await main
+    .getByRole('button', { name: 'Collapse conversation panel' })
+    .boundingBox()
+  const mainBox = await main.boundingBox()
+  if (!expandBox || !stripBox || !collapseBox || !mainBox)
+    throw new Error('Expected visible tab row controls')
+  expect(expandBox.x + expandBox.width).toBeLessThanOrEqual(stripBox.x)
+  expect(stripBox.x + stripBox.width).toBeLessThanOrEqual(collapseBox.x)
+  expect(expandBox.y).toBeCloseTo(collapseBox.y, 0)
+  expect(expandBox.x - mainBox.x).toBeCloseTo(
+    mainBox.x + mainBox.width - collapseBox.x - collapseBox.width,
+    0
+  )
+  await capture('16-sidebar-collapsed-in-tab-row')
+  await expandSidebar.click()
+  await expect(expandSidebar).toHaveCount(0)
+  await expect.poll(stripInset).toBeCloseTo(expandedInset, 0)
   await capture('03-open-preview')
   await leftStrip.getByRole('tab').first().click()
   await expect(
