@@ -1209,6 +1209,62 @@ describe('Specialist Marketplace settings', () => {
     })
   })
 
+  it('prepares a fresh candidate after a thrown install failure and reopening details', async () => {
+    window.api.specialist.getMarketplaceRelease = vi.fn().mockResolvedValue(release)
+    window.api.specialist.prepareMarketplaceInstall = vi
+      .fn()
+      .mockResolvedValueOnce({
+        release,
+        package: { candidateToken: 'consumed', diagnostics: [], installable: true }
+      })
+      .mockResolvedValueOnce({
+        release,
+        package: { candidateToken: 'fresh', diagnostics: [], installable: true }
+      })
+    window.api.specialist.installMarketplace = vi
+      .fn()
+      .mockRejectedValueOnce(new Error('install failed'))
+      .mockResolvedValueOnce({
+        status: 'installed',
+        specialist: { id: 'example-specialist' },
+        provenanceLinked: true
+      })
+    const detail = {
+      kind: 'marketplace-release' as const,
+      sourceId: 'github-example',
+      id: 'example-specialist',
+      version: '2.0.0'
+    }
+    const render = async (key: string): Promise<void> => {
+      await act(async () =>
+        root.render(<SpecialistMarketplace key={key} view={detail} onNavigate={vi.fn()} />)
+      )
+    }
+    const clickInstall = async (): Promise<void> => {
+      await act(async () =>
+        fireEvent.click(
+          [...container.querySelectorAll('button')].find(
+            (button) => button.textContent === 'Install Specialist'
+          )!
+        )
+      )
+    }
+    await render('first')
+    await clickInstall()
+    expect(container.textContent).toContain('Could not install this Specialist.')
+    expect(container.textContent).not.toContain('Package verified')
+    expect(window.api.specialist.cancelMarketplaceCandidate).toHaveBeenCalledWith({
+      candidateToken: 'consumed'
+    })
+    await render('reopened')
+    await clickInstall()
+    expect(window.api.specialist.prepareMarketplaceInstall).toHaveBeenCalledTimes(2)
+    expect(window.api.specialist.installMarketplace).toHaveBeenLastCalledWith({
+      candidateToken: 'fresh',
+      skillConflictResolutions: []
+    })
+  })
+
   it.each(['desktop', 'web'])(
     'shows package download progress on %s only while preparing an install',
     async (surface) => {

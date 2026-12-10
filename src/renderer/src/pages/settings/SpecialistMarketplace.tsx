@@ -676,6 +676,12 @@ const SpecialistMarketplace = ({
       setInstallPreview(undefined)
       if (viewKeyRef.current === startedViewKey) onNavigate({ kind: 'list' })
     } catch {
+      cancelCandidate(
+        useSpecialistMarketplaceInstallStore.getState().operations[startedViewKey]?.candidateToken
+      )
+      setInstallCandidateToken(undefined)
+      setInstallPreview(undefined)
+      setSkillConflictResolutions({})
       setDownloadProgress(undefined)
       setInstallErrorCode(undefined)
       setInstallError(t('Could not install this Specialist.'))
