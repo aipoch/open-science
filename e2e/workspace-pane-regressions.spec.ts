@@ -45,10 +45,9 @@ async function openPair(
   return { left, right }
 }
 
-test('keeps the sidebar collapsed beside a CSV preview and a conversation', async ({ app }) => {
-  await app.completeOnboarding()
-  const page = await app.configureFakeAgent()
-  await app.setMainWindowSize(1479, 928)
+async function openCsvPair(
+  page: Page
+): Promise<{ left: Locator; right: Locator; activeCsv: string }> {
   const files = ['data_table1_annual_counts.csv', 'data_table2_annual_counts.csv']
   const { left, right } = await openPair(page, files)
   for (const name of files)
@@ -70,7 +69,14 @@ test('keeps the sidebar collapsed beside a CSV preview and a conversation', asyn
   await expect(left.getByTestId('preview-card-header')).toContainText(files[1])
   await expect(left.getByRole('cell', { name: '42', exact: true })).toBeVisible()
   await expect(right.getByText(second, { exact: true }).last()).toBeVisible()
+  return { left, right, activeCsv: files[1] }
+}
 
+test('keeps the sidebar collapsed beside a CSV preview and a conversation', async ({ app }) => {
+  await app.completeOnboarding()
+  const page = await app.configureFakeAgent()
+  await app.setMainWindowSize(1479, 928)
+  const { left, right, activeCsv } = await openCsvPair(page)
   const sidebar = page.locator('#left-panel')
   const sidebarWidth = (): Promise<number> => sidebar.evaluate((node) => node.clientWidth)
   const openedWidth = await sidebarWidth()
@@ -81,7 +87,7 @@ test('keeps the sidebar collapsed beside a CSV preview and a conversation', asyn
   await expect(sidebar).toHaveJSProperty('clientWidth', 0)
   await expect(restoreSidebar).toBeInViewport()
   await expect(collapseSidebar).toHaveCount(0)
-  await expect(left.getByTestId('preview-card-header')).toContainText(files[1])
+  await expect(left.getByTestId('preview-card-header')).toContainText(activeCsv)
   await expect(right.getByText(second, { exact: true }).last()).toBeVisible()
 
   await restoreSidebar.click()
@@ -97,7 +103,87 @@ test('keeps the sidebar collapsed beside a CSV preview and a conversation', asyn
 
   await restoreSidebar.click()
   await expect(collapseSidebar).toBeInViewport()
-  await expect(left.getByRole('tab', { name: files[1], selected: true })).toBeVisible()
+  await expect(left.getByRole('tab', { name: activeCsv, selected: true })).toBeVisible()
+})
+
+test('keeps the preview full width after collapsing conversation and sidebar with a CSV open', async ({
+  app
+}) => {
+  await app.completeOnboarding()
+  const page = await app.configureFakeAgent()
+  await app.setMainWindowSize(1479, 928)
+  const { left, right, activeCsv } = await openCsvPair(page)
+  const sidebar = page.locator('#left-panel')
+  const sidebarToggle = sidebar.getByRole('button', { name: 'Collapse sidebar panel' })
+  const restoreConversation = right.getByRole('button', { name: 'Expand conversation panel' })
+  const widths = (): Promise<number[]> =>
+    page.evaluate(() =>
+      ['left-panel', 'main-content', 'right-panel-resizable'].map(
+        (id) => document.getElementById(id)!.clientWidth
+      )
+    )
+
+  for (const [width, reducedMotion] of [
+    [1339, 'no-preference'],
+    [1400, 'no-preference'],
+    [1479, 'no-preference'],
+    [1479, 'reduce']
+  ] as const) {
+    await test.step(`${width}px, reduced motion: ${reducedMotion}`, async () => {
+      await page.emulateMedia({ reducedMotion })
+      await app.setMainWindowSize(width, 928)
+      await expect.poll(() => page.evaluate(() => innerWidth)).toBe(width)
+      const before = await widths()
+      await left.getByRole('button', { name: 'Collapse conversation panel' }).click()
+      await expect(left).toHaveJSProperty('clientWidth', 0)
+      await expect(restoreConversation).toBeInViewport()
+      await sidebarToggle.click()
+
+      // A transient full-width frame is possible even when registration later resets the layout.
+      const sample = await page.evaluate(
+        () =>
+          new Promise<{ final: number[]; rebound: number[] | null }>((resolve) => {
+            const panels = ['left-panel', 'main-content', 'right-panel-resizable'].map((id) =>
+              document.getElementById(id)!
+            )
+            const start = performance.now()
+            let reachedFullWidth = false
+            let rebound: number[] | null = null
+            const observe = (): void => {
+              const widths = panels.map((panel) => panel.clientWidth)
+              const fullWidth = widths[0] === 0 && widths[1] === 0 && widths[2] === innerWidth
+              if (fullWidth) reachedFullWidth = true
+              else if (reachedFullWidth && !rebound) rebound = widths
+              if (performance.now() - start >= 1000) resolve({ final: widths, rebound })
+              else requestAnimationFrame(observe)
+            }
+            observe()
+          })
+      )
+      expect(sample).toEqual({ final: [0, 0, width], rebound: null })
+      await expect(right.getByRole('tab', { name: second, selected: true })).toBeVisible()
+      await expect(right.getByText(second, { exact: true }).last()).toBeVisible()
+      await expect(restoreConversation).toBeInViewport()
+
+      await restoreConversation.click()
+      await expect(sidebar).toHaveJSProperty('clientWidth', 0)
+      await expect(left.getByRole('tab', { name: activeCsv, selected: true })).toBeInViewport()
+      await expect
+        .poll(async () => Math.abs((await widths())[1] - before[1]))
+        .toBeLessThanOrEqual(1)
+      await left.getByRole('button', { name: 'Expand sidebar panel' }).click()
+      await expect(sidebarToggle).toBeInViewport()
+      await expect
+        .poll(async () =>
+          (await widths()).map((size, i) => (Math.abs(size - before[i]) <= 1 ? before[i] : size))
+        )
+        .toEqual(before)
+      await expect(left.getByTestId('preview-card-header')).toContainText(activeCsv)
+      await expect(left.getByRole('cell', { name: '42', exact: true })).toBeVisible()
+      await expect(right.getByRole('tab', { name: second, selected: true })).toBeVisible()
+      await expect(right.getByText(second, { exact: true }).last()).toBeVisible()
+    })
+  }
 })
 
 test('collapses the sidebar independently and restores conversation before sidebar', async ({

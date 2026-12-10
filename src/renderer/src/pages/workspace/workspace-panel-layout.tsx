@@ -110,7 +110,11 @@ type AnimatedResizablePanelOptions = {
   minOpenSize: number
   requestVersion?: number
   onPanelStateChange: (state: ResizablePanelState) => boolean | void
-  applySize?: (panel: PanelImperativeHandle, percentage: number) => void
+  applySize?: (
+    panel: PanelImperativeHandle,
+    percentage: number,
+    direction: PanelAnimationDirection
+  ) => void
   onPixelWidthChange?: (width: number) => void
   collapseFocusTargetRef: React.RefObject<HTMLButtonElement | null>
 }
@@ -168,7 +172,7 @@ const useAnimatedResizablePanel = ({
         if (currentPanel !== panel || animationRevisionRef.current !== revision) return false
 
         const percentage = Number(size.toFixed(3))
-        if (applySize) applySize(currentPanel, percentage)
+        if (applySize) applySize(currentPanel, percentage, direction)
         else currentPanel.resize(`${percentage}%`)
         return true
       }
@@ -417,20 +421,35 @@ const useWorkspacePanelLayout = (
   }, [])
 
   const groupRef = useRef<GroupImperativeHandle | null>(null)
-  const resizeSidebar = useCallback((panel: PanelImperativeHandle, percentage: number) => {
-    const group = groupRef.current
-    const layout = group?.getLayout()
-    // The default resize gives freed space to the adjacent conversation, even when it is closed.
-    if (group && layout?.['main-content'] === 0) {
-      group.setLayout({
-        ...layout,
-        'left-panel': percentage,
-        'right-panel-resizable': 100 - percentage
-      })
-    } else {
+  const sidebarSpaceInPreview = useRef(false)
+  const resizeSidebar = useCallback(
+    (panel: PanelImperativeHandle, percentage: number, direction: PanelAnimationDirection) => {
+      const group = groupRef.current
+      const layout = group?.getLayout()
+      const conversationSize = layout?.['main-content']
+      if (group && layout && conversationSize !== undefined) {
+        const conversationClosed = conversationSize === 0
+        if (direction === 'closing') sidebarSpaceInPreview.current = conversationClosed
+        const nextPreviewSize = Number((100 - conversationSize - percentage).toFixed(3))
+        // Let the preview give back the sidebar's space even if the conversation has reopened.
+        if (
+          conversationClosed ||
+          (sidebarSpaceInPreview.current &&
+            layout['right-panel-resizable'] > 0 &&
+            nextPreviewSize >= PREVIEW_PANEL_MIN_OPEN_SIZE)
+        ) {
+          group.setLayout({
+            ...layout,
+            'left-panel': percentage,
+            'right-panel-resizable': nextPreviewSize
+          })
+          return
+        }
+      }
       panel.resize(`${percentage}%`)
-    }
-  }, [])
+    },
+    []
+  )
   const sidebar = useAnimatedResizablePanel({
     enabled: !isMobile,
     applySize: resizeSidebar,
@@ -855,7 +874,9 @@ const WorkspacePanelLayout = ({
           className={cn(
             'min-w-0 flex-1 has-[>[data-separator=active]]:cursor-grabbing! [&:has(>[data-separator=active])_[data-resize-cursor]]:cursor-grabbing!',
             !isMobile && '-mr-[10px]',
-            bothCollapsed && '-ml-[10px] [&>[data-separator]]:hidden'
+            // The layout library sorts panels by offset on re-registration. Keep the two
+            // 1px separators in flow and offset them to preserve the full-width preview.
+            bothCollapsed && '-ml-[12px] [&>[data-separator]]:invisible'
           )}
         >
           {!isMobile ? (
