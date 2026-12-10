@@ -1432,6 +1432,7 @@ export const useWorkspaceComposerUploadController = ({
           updateDraftTransfers(draftKey, (current) =>
             current.filter((candidate) => candidate.transferId !== transfer.transferId)
           )
+          schedulePersistDraft(draftKey)
         })
     },
     [
@@ -1441,6 +1442,7 @@ export const useWorkspaceComposerUploadController = ({
       docRef,
       markChanged,
       removePastedText,
+      schedulePersistDraft,
       updateDraftTransfers,
       uploads
     ]
