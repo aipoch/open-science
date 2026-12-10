@@ -235,6 +235,7 @@ const useAnimatedResizablePanel = ({
 
   const onResize = useCallback(
     (panelSize: PanelSize, previousPanelSize: PanelSize | undefined): void => {
+      if (!enabled) return
       onPixelWidthChange?.(panelSize.inPixels)
 
       const isNearCollapsedSize = panelSize.asPercentage <= PANEL_COLLAPSED_THRESHOLD
@@ -263,7 +264,14 @@ const useAnimatedResizablePanel = ({
         animatePanelSize(Math.max(lastOpenSizeRef.current, minOpenSize), 'opening')
       }
     },
-    [animatePanelSize, collapseFocusTargetRef, minOpenSize, onPanelStateChange, onPixelWidthChange]
+    [
+      animatePanelSize,
+      collapseFocusTargetRef,
+      enabled,
+      minOpenSize,
+      onPanelStateChange,
+      onPixelWidthChange
+    ]
   )
 
   // Synchronize restored state on first layout without introducing an entrance animation.
@@ -271,8 +279,14 @@ const useAnimatedResizablePanel = ({
     if (!enabled) {
       animationRevisionRef.current += 1
       animationRef.current?.stop()
-      if (animationFrameRef.current !== null) window.cancelAnimationFrame(animationFrameRef.current)
+      animationRef.current = null
+      if (animationFrameRef.current !== null) {
+        window.cancelAnimationFrame(animationFrameRef.current)
+        animationFrameRef.current = null
+      }
       animationDirectionRef.current = null
+      // A remounted panel may restore the layout from before the animation finished.
+      hasSyncedInitialSizeRef.current = false
       return
     }
     const shouldAnimate = hasSyncedInitialSizeRef.current
@@ -418,6 +432,7 @@ const useWorkspacePanelLayout = (
     }
   }, [])
   const sidebar = useAnimatedResizablePanel({
+    enabled: !isMobile,
     applySize: resizeSidebar,
     panelState: sidebarState,
     requestVersion: sidebarOpenRequest,

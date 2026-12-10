@@ -72,6 +72,8 @@ test('keeps the sidebar collapsed beside a CSV preview and a conversation', asyn
   await expect(right.getByText(second, { exact: true }).last()).toBeVisible()
 
   const sidebar = page.locator('#left-panel')
+  const sidebarWidth = (): Promise<number> => sidebar.evaluate((node) => node.clientWidth)
+  const openedWidth = await sidebarWidth()
   const collapseSidebar = sidebar.getByRole('button', { name: 'Collapse sidebar panel' })
   const restoreSidebar = left.getByRole('button', { name: 'Expand sidebar panel' })
   await page.emulateMedia({ reducedMotion: 'no-preference' })
@@ -81,6 +83,18 @@ test('keeps the sidebar collapsed beside a CSV preview and a conversation', asyn
   await expect(collapseSidebar).toHaveCount(0)
   await expect(left.getByTestId('preview-card-header')).toContainText(files[1])
   await expect(right.getByText(second, { exact: true }).last()).toBeVisible()
+
+  await restoreSidebar.click()
+  await expect.poll(sidebarWidth).toBeGreaterThanOrEqual(openedWidth - 1)
+  await collapseSidebar.click()
+  // Cross the responsive breakpoint while the desktop sidebar is closing.
+  await app.setMainWindowZoomFactor(2)
+  await expect(sidebar).toHaveCount(0)
+  await app.setMainWindowZoomFactor(1)
+  await expect(sidebar).toHaveJSProperty('clientWidth', 0, { timeout: 5000 })
+  await expect(restoreSidebar).toBeInViewport()
+  await expect(right.getByText(second, { exact: true }).last()).toBeVisible()
+
   await restoreSidebar.click()
   await expect(collapseSidebar).toBeInViewport()
   await expect(left.getByRole('tab', { name: files[1], selected: true })).toBeVisible()
