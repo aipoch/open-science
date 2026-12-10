@@ -1555,17 +1555,17 @@ test('adapts the case library to wide windows and fills the viewport before wait
 test('keeps homepage cases directly below projects on tall viewports and fills the viewport before waiting for scroll', async ({
   page
 }) => {
-  const many = Array.from({ length: 19 }, (_, index) => ({
+  const many = Array.from({ length: 30 }, (_, index) => ({
     ...catalog[index % catalog.length],
     name: `case-${index + 1}`,
     title: `Research example ${index + 1}`
   }))
   await page.route('**/usecases/manifest.json', (route) => route.fulfill({ json: many }))
-  await page.setViewportSize({ width: 1100, height: 900 })
+  await page.setViewportSize({ width: 1100, height: 700 })
   await page.goto('/home-use-cases.html?long')
   const section = page.getByRole('region', { name: 'Use Cases', exact: true })
   const cards = section.getByRole('article')
-  await expect(cards.first()).toBeVisible()
+  await expect(cards).toHaveCount(6)
   const measureGap = async (): Promise<{
     gap: number
     paddingTop: string
@@ -1592,6 +1592,7 @@ test('keeps homepage cases directly below projects on tall viewports and fills t
   expect(normalLayout.gap).toBeGreaterThanOrEqual(24)
   expect(normalLayout.gap).toBeLessThanOrEqual(56)
   expect(normalLayout.paddingTop).toBe('')
+  expect(normalLayout.marginTop).toBeGreaterThanOrEqual(28)
   expect(normalLayout.marginTop).toBeLessThanOrEqual(32)
 
   // Enlarging or maximizing the window must keep the gallery anchored below Projects instead of
@@ -1599,16 +1600,28 @@ test('keeps homepage cases directly below projects on tall viewports and fills t
   await page.setViewportSize({ width: 1920, height: 1440 })
   const scroll = page.locator('[data-home-scroll]')
   await expect
-    .poll(() => scroll.evaluate((element) => element.scrollHeight > element.clientHeight))
+    .poll(() =>
+      section.evaluate((element) => {
+        const viewport = element.closest('[data-home-scroll]')!
+        const lastCard = element.querySelector('article:last-of-type')
+        if (!lastCard) return false
+        return (
+          viewport.scrollHeight > viewport.clientHeight &&
+          lastCard.getBoundingClientRect().bottom > viewport.getBoundingClientRect().bottom + 80
+        )
+      })
+    )
     .toBe(true)
-  await expect.poll(() => cards.count()).toBeGreaterThan(6)
   const loaded = await cards.count()
-  expect(loaded).toBeLessThan(19)
+  expect(loaded).toBeGreaterThan(6)
+  expect(loaded).toBeLessThan(30)
+  expect(loaded % 6).toBe(0)
   const tallLayout = await measureGap()
   expect(tallLayout.gap).toBeGreaterThanOrEqual(24)
   expect(tallLayout.gap).toBeLessThanOrEqual(56)
   expect(Math.abs(tallLayout.gap - normalLayout.gap)).toBeLessThanOrEqual(2)
   expect(tallLayout.paddingTop).toBe('')
+  expect(tallLayout.marginTop).toBeGreaterThanOrEqual(28)
   expect(tallLayout.marginTop).toBeLessThanOrEqual(32)
   await expect(cards.first()).toBeInViewport({ ratio: 1 })
   const jump = page
@@ -1628,6 +1641,7 @@ test('keeps homepage cases directly below projects on tall viewports and fills t
     element.dispatchEvent(new Event('scroll'))
   })
   await expect.poll(() => scroll.evaluate((element) => element.scrollTop)).toBe(0)
+  await expect(cards).toHaveCount(loaded)
   const returnedLayout = await measureGap()
   expect(Math.abs(returnedLayout.gap - tallLayout.gap)).toBeLessThanOrEqual(2)
 
@@ -1635,12 +1649,29 @@ test('keeps homepage cases directly below projects on tall viewports and fills t
     element.scrollTop = element.scrollHeight
     element.dispatchEvent(new Event('scroll'))
   })
-  const afterFirstScroll = Math.min(loaded + 6, 19)
+  const afterFirstScroll = Math.min(loaded + 6, 30)
   await expect(cards).toHaveCount(afterFirstScroll)
-  if (afterFirstScroll < 19) {
+  let current = afterFirstScroll
+  while (current < 30) {
     await cards.last().scrollIntoViewIfNeeded()
-    await expect(cards).toHaveCount(19)
+    current = Math.min(current + 6, 30)
+    await expect(cards).toHaveCount(current)
   }
+  expect(
+    await cards.evaluateAll(
+      (elements) => new Set(elements.map((element) => element.getAttribute('aria-label'))).size
+    )
+  ).toBe(30)
+
+  // A short project list on a tall viewport must also keep cases directly below Projects.
+  await page.goto('/home-use-cases.html')
+  await expect(cards).toHaveCount(18)
+  const shortTallLayout = await measureGap()
+  expect(shortTallLayout.gap).toBeGreaterThanOrEqual(24)
+  expect(shortTallLayout.gap).toBeLessThanOrEqual(56)
+  expect(shortTallLayout.paddingTop).toBe('')
+  expect(shortTallLayout.marginTop).toBeGreaterThanOrEqual(28)
+  expect(shortTallLayout.marginTop).toBeLessThanOrEqual(32)
 })
 
 test('reflows the case library within the project panel without losing filters or overflowing', async ({

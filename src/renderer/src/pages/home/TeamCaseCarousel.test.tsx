@@ -550,4 +550,66 @@ describe('UseCaseCarousel team cases source', () => {
     await waitFor(() => expect(screen.getByText('Could not load team cases')).toBeTruthy())
     expect(screen.queryByText('Page 1 Item')).toBeNull()
   })
+
+  it('keeps home section spacing without bottom padding on team source and restores sentinel pagination when returning to official', async () => {
+    let intersect!: (isIntersecting: boolean) => void
+    vi.stubGlobal(
+      'IntersectionObserver',
+      class {
+        constructor(callback: IntersectionObserverCallback) {
+          intersect = (isIntersecting) =>
+            callback(
+              [{ isIntersecting } as IntersectionObserverEntry],
+              this as unknown as IntersectionObserver
+            )
+        }
+        observe = vi.fn()
+        disconnect = vi.fn()
+      }
+    )
+    const officialCases = Array.from({ length: 13 }, (_, index) => ({
+      slug: `official-${index + 1}`,
+      title: `Official Case ${index + 1}`,
+      imageUrl: 'https://example.test/cover.png',
+      packageUrl: 'https://example.test/official.science',
+      sha256: 'b'.repeat(64),
+      sizeBytes: 100
+    }))
+    setupWindowApi({
+      useCaseCatalog: vi.fn(async () => officialCases)
+    })
+    const scroll = document.createElement('div')
+    scroll.setAttribute('data-home-scroll', '')
+    document.body.append(scroll)
+    try {
+      const { container } = render(<UseCaseCarousel variant="home" />, { container: scroll })
+      await waitFor(() =>
+        expect(screen.getByRole('article', { name: 'Official Case 1' })).toBeTruthy()
+      )
+      const section = container.querySelector('section')
+      expect(section).toBeTruthy()
+      expect(section!.classList.contains('mt-auto')).toBe(false)
+      expect(section!.classList.contains('mt-7')).toBe(true)
+      expect(section!.classList.contains('sm:mt-8')).toBe(true)
+      expect(section!.style.paddingTop).toBe('')
+      expect(section!.getAttribute('data-home-gallery-has-more')).toBe('true')
+      expect(within(container).getAllByRole('article')).toHaveLength(6)
+
+      fireEvent.click(screen.getByTestId('use-case-source-team'))
+      await waitFor(() => expect(screen.getByText('RNA-seq Differential Expression')).toBeTruthy())
+      expect(section!.classList.contains('mt-auto')).toBe(false)
+      expect(section!.style.paddingTop).toBe('')
+      expect(section!.getAttribute('data-home-gallery-has-more')).toBe('false')
+
+      fireEvent.click(screen.getByTestId('use-case-source-official'))
+      await waitFor(() => expect(section!.getAttribute('data-home-gallery-has-more')).toBe('true'))
+      expect(within(container).getAllByRole('article')).toHaveLength(6)
+
+      await act(async () => intersect(true))
+      expect(within(container).getAllByRole('article')).toHaveLength(12)
+    } finally {
+      vi.unstubAllGlobals()
+      scroll.remove()
+    }
+  })
 })

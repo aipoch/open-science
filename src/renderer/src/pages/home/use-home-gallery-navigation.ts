@@ -117,7 +117,7 @@ export const useHomeGalleryNavigation = (): HomeGalleryNavigation => {
   const scrollToGallery = (): void => {
     const scroll = scrollRef.current
     if (!scroll || !gallery) return
-    // Land on the gallery title, not the pin padding above it.
+    // Scroll to the gallery heading's normal-flow position even after sticky positioning pins it.
     scrollTo(galleryHeadingScrollTop(galleryHeadingBar(gallery), scroll))
     // A short homepage may have no native overflow yet. Treat the navigation click as the
     // user's request to reveal the next case batch so the gallery remains reachable.

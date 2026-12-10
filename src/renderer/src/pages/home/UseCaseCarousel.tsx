@@ -112,7 +112,7 @@ export const UseCaseCarousel = ({
       setRefreshing(false)
     }
   }
-  const sentinelRef = useRef<HTMLDivElement>(null)
+  const [sentinel, setSentinel] = useState<HTMLDivElement | null>(null)
   const [pending, setPending] = useState<string>()
   const operation = usePackageOperationStore((state) => state.operation)
   const useCaseFailure = usePackageOperationStore((state) => state.useCaseFailure)
@@ -179,9 +179,7 @@ export const UseCaseCarousel = ({
   // Observe the shared homepage viewport so reaching the list end (or opening/resizing into a
   // tall viewport that already reveals the current batch end) appends one batch at a time.
   useEffect(() => {
-    if (variant !== 'home' || source !== 'official') return
-    const sentinel = sentinelRef.current
-    if (!sentinel || slugs.length >= (items?.length ?? 0)) return
+    if (!homeHasMore || source !== 'official' || !sentinel) return
     let active = true
     const root = sentinel.closest('[data-home-scroll]') as HTMLElement | null
     let cleanup = (): void => {}
@@ -200,7 +198,8 @@ export const UseCaseCarousel = ({
     const onScroll = (): void => {
       if (
         !root ||
-        root.scrollTop <= 0 ||
+        root.clientHeight <= 0 ||
+        root.scrollHeight <= 0 ||
         root.scrollTop + root.clientHeight < root.scrollHeight - 80
       )
         return
@@ -216,7 +215,7 @@ export const UseCaseCarousel = ({
       active = false
       cleanup()
     }
-  }, [variant, source, visibleKey, slugs.length, items?.length, loadMore])
+  }, [homeHasMore, source, sentinel, visibleKey, loadMore])
 
   const renderImport = (item: UseCase): React.JSX.Element => {
     const download =
@@ -595,11 +594,7 @@ export const UseCaseCarousel = ({
         <section
           ref={sectionRef}
           aria-labelledby={headingId}
-          data-home-gallery-has-more={
-            source === 'official' && (homeHasMore || slugs.length < (items?.length ?? 0))
-              ? 'true'
-              : 'false'
-          }
+          data-home-gallery-has-more={source === 'official' && homeHasMore ? 'true' : 'false'}
           className="mt-7 -mx-3 overflow-visible px-3 sm:mt-8 [&_button:enabled]:cursor-pointer"
         >
           <div className="sticky top-0 z-20 -mx-3 mb-3 flex items-center justify-between gap-4 bg-bg-10 px-3 py-2">
@@ -639,9 +634,7 @@ export const UseCaseCarousel = ({
               <div className="grid grid-cols-1 gap-3 sm:grid-cols-2 sm:gap-4 lg:grid-cols-3">
                 {renderCards(visible)}
               </div>
-              {homeHasMore || slugs.length < (items?.length ?? 0) ? (
-                <div ref={sentinelRef} className="h-px" aria-hidden="true" />
-              ) : null}
+              {homeHasMore ? <div ref={setSentinel} className="h-px" aria-hidden="true" /> : null}
             </>
           )}
         </section>

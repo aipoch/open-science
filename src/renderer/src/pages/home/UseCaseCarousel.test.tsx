@@ -15,6 +15,7 @@ import { usePreviewWorkbenchStore } from '@/stores/preview-workbench-store'
 let container: HTMLDivElement
 let root: Root
 let intersect: (isIntersecting: boolean) => void
+let observerOptions: IntersectionObserverInit | undefined
 const items = Array.from({ length: 7 }, (_, index) => ({
   name: `case-${index + 1}`,
   title: `Case ${index + 1}`,
@@ -24,11 +25,13 @@ const items = Array.from({ length: 7 }, (_, index) => ({
 beforeEach(() => {
   useNavigationStore.setState({ view: 'home', activeProjectId: undefined })
   useUseCaseGalleryStore.setState(useUseCaseGalleryStore.getInitialState(), true)
+  observerOptions = undefined
   vi.stubGlobal('IS_REACT_ACT_ENVIRONMENT', true)
   vi.stubGlobal(
     'IntersectionObserver',
     class {
-      constructor(callback: IntersectionObserverCallback) {
+      constructor(callback: IntersectionObserverCallback, options?: IntersectionObserverInit) {
+        observerOptions = options
         intersect = (isIntersecting) =>
           callback(
             [{ isIntersecting } as IntersectionObserverEntry],
@@ -238,6 +241,8 @@ it('keeps the home gallery directly below projects without viewport-bottom paddi
     expect(section!.classList.contains('mt-7')).toBe(true)
     expect(section!.classList.contains('sm:mt-8')).toBe(true)
     expect(section!.style.paddingTop).toBe('')
+    expect(section!.getAttribute('data-home-gallery-has-more')).toBe('true')
+    expect(observerOptions).toEqual({ root: scroll, rootMargin: '0px 0px 80px 0px' })
     expect(ui.getAllByRole('article')).toHaveLength(6)
 
     // In a tall viewport at scrollTop = 0, sentinel intersection appends immediately without
@@ -248,6 +253,86 @@ it('keeps the home gallery directly below projects without viewport-bottom paddi
       scroll.dispatchEvent(new Event('scroll'))
     })
     expect(ui.getAllByRole('article')).toHaveLength(12)
+    expect(section!.getAttribute('data-home-gallery-has-more')).toBe('true')
+
+    await act(async () => intersect(true))
+    expect(ui.getAllByRole('article')).toHaveLength(18)
+    await act(async () => intersect(true))
+    expect(ui.getAllByRole('article')).toHaveLength(19)
+    expect(section!.getAttribute('data-home-gallery-has-more')).toBe('false')
+  } finally {
+    scroll.remove()
+  }
+})
+
+it('applies the home scroll fallback boundary and guards unmeasured containers', async () => {
+  const catalog = Array.from({ length: 19 }, (_, index) => ({
+    ...items[0],
+    name: `case-${index + 1}`,
+    title: `Case ${index + 1}`
+  }))
+  vi.mocked(window.api.sessions.useCaseCatalog).mockResolvedValue(parseUseCases(catalog))
+  const scroll = document.createElement('div')
+  scroll.setAttribute('data-home-scroll', '')
+  let scrollTop = 100
+  let clientHeight = 500
+  let scrollHeight = 1600
+  Object.defineProperty(scroll, 'scrollTop', {
+    configurable: true,
+    get: () => scrollTop,
+    set: (value: number) => {
+      scrollTop = value
+    }
+  })
+  Object.defineProperty(scroll, 'clientHeight', {
+    configurable: true,
+    get: () => clientHeight
+  })
+  Object.defineProperty(scroll, 'scrollHeight', {
+    configurable: true,
+    get: () => scrollHeight
+  })
+  document.body.append(scroll)
+  scroll.append(container)
+  try {
+    await render()
+    const ui = within(container)
+    expect(ui.getAllByRole('article')).toHaveLength(6)
+
+    // Scroll far from the bottom does not append.
+    await act(async () => {
+      scroll.dispatchEvent(new Event('scroll'))
+    })
+    expect(ui.getAllByRole('article')).toHaveLength(6)
+
+    // Hidden or unmeasured scroll containers (0 height) do not append.
+    clientHeight = 0
+    scrollHeight = 0
+    await act(async () => {
+      scroll.dispatchEvent(new Event('scroll'))
+    })
+    expect(ui.getAllByRole('article')).toHaveLength(6)
+
+    // Scrolling within the 80px bottom margin appends one batch, and a concurrent intersection
+    // in the same tick does not double-append.
+    clientHeight = 500
+    scrollHeight = 1600
+    scrollTop = 1050
+    await act(async () => {
+      scroll.dispatchEvent(new Event('scroll'))
+      intersect(true)
+    })
+    expect(ui.getAllByRole('article')).toHaveLength(12)
+
+    // A scroll event dispatched at scrollTop = 0 on a tall container whose content fits within
+    // the 80px margin (such as navigation jump dispatch) also appends the next batch.
+    scrollTop = 0
+    clientHeight = 1400
+    scrollHeight = 1440
+    await act(async () => {
+      scroll.dispatchEvent(new Event('scroll'))
+    })
+    expect(ui.getAllByRole('article')).toHaveLength(18)
   } finally {
     scroll.remove()
   }
