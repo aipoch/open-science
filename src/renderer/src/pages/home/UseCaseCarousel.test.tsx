@@ -203,8 +203,11 @@ it('lazily opens official attachments, handles note links in the same dialog and
   )
 
   await act(async () => fireEvent.click(dialog.getByRole('link', { name: 'Open data' })))
-  expect(dialog.getByText('Case dataset')).toBeTruthy()
-  expect(dialog.queryByText('Archive instructions.')).toBeNull()
+  expect(dialog.getByRole('tab', { name: 'data.txt', selected: true })).toBeTruthy()
+  expect(dialog.getByRole('tab', { name: 'introduction.md', selected: false })).toBeTruthy()
+  const dataPanel = within(dialog.getByRole('tabpanel', { name: 'data.txt' }))
+  expect(dataPanel.getByText('Case dataset')).toBeTruthy()
+  expect(dataPanel.queryByRole('link', { name: 'Open data' })).toBeNull()
   await act(async () => fireEvent.click(dialog.getByRole('button', { name: 'archive.zip' })))
   expect(dialog.getByText("This file type isn't supported for preview")).toBeTruthy()
   expect(dialog.queryByRole('button', { name: 'Download archive.zip' })).toBeNull()
