@@ -246,6 +246,7 @@ export function TeamLiteratureView({
       if (await materialize(itemId, { includeAttachments: true })) saved += 1
     }
     markBusy(itemIds, false)
+    if (saved > 0) refresh()
     if (saved === itemIds.length) {
       notify(
         itemIds.length === 1
@@ -293,6 +294,7 @@ export function TeamLiteratureView({
     }
     markBusy(ids, false)
     setProjectBusy(false)
+    if (completed > 0) refresh()
     if (pendingProject.action === 'link') {
       if (completed === ids.length) {
         notify(
@@ -441,7 +443,9 @@ export function TeamLiteratureView({
             <ArrowLeft className="size-4" aria-hidden="true" />
             {t('Back to references')}
           </Button>
-          <h2 className="text-2xl font-semibold tracking-tight">{t('Team literature')}</h2>
+          <h2 className="text-2xl font-semibold tracking-tight">
+            {trash ? t('Team trash') : t('Team literature')}
+          </h2>
           <p className="mt-1 max-w-2xl text-sm leading-6 text-muted-foreground">
             {t('References shared with everyone in {{name}}.', {
               name: controller.orgName || t('Team')
@@ -507,26 +511,28 @@ export function TeamLiteratureView({
           className="w-full sm:w-72"
           onChange={(event) => setQuery(event.currentTarget.value)}
         />
-        <Select
-          value={target.kind === 'collection' ? target.collectionId : 'all'}
-          onValueChange={(value) =>
-            onSelectTarget(
-              value === 'all' ? { kind: 'all' } : { kind: 'collection', collectionId: value }
-            )
-          }
-        >
-          <SelectTrigger aria-label={t('Team collection')} className="w-48">
-            <SelectValue />
-          </SelectTrigger>
-          <SelectContent>
-            <SelectItem value="all">{t('All team collections')}</SelectItem>
-            {(summary?.collections ?? []).map((collection) => (
-              <SelectItem key={collection.id} value={collection.id}>
-                {collection.name}
-              </SelectItem>
-            ))}
-          </SelectContent>
-        </Select>
+        {!trash ? (
+          <Select
+            value={target.kind === 'collection' ? target.collectionId : 'all'}
+            onValueChange={(value) =>
+              onSelectTarget(
+                value === 'all' ? { kind: 'all' } : { kind: 'collection', collectionId: value }
+              )
+            }
+          >
+            <SelectTrigger aria-label={t('Team collection')} className="w-48">
+              <SelectValue />
+            </SelectTrigger>
+            <SelectContent>
+              <SelectItem value="all">{t('All team collections')}</SelectItem>
+              {(summary?.collections ?? []).map((collection) => (
+                <SelectItem key={collection.id} value={collection.id}>
+                  {collection.name}
+                </SelectItem>
+              ))}
+            </SelectContent>
+          </Select>
+        ) : null}
         <Select
           value={readingStatus}
           onValueChange={(value) => setReadingStatus(value as ReadingStatus)}
@@ -567,36 +573,40 @@ export function TeamLiteratureView({
               defaultValue_one: '{{count}} reference selected'
             })}
           </span>
-          <Button
-            type="button"
-            variant="outline"
-            size="sm"
-            disabled={showingBusy(selectedIds, busyIds)}
-            onClick={() => setPendingProject({ action: 'read', itemIds: selectedIds })}
-          >
-            <Sparkles className="size-4" aria-hidden="true" />
-            {t('Read with Agent')}
-          </Button>
-          <Button
-            type="button"
-            variant="outline"
-            size="sm"
-            disabled={showingBusy(selectedIds, busyIds)}
-            onClick={() => setPendingProject({ action: 'link', itemIds: selectedIds })}
-          >
-            <Link2 className="size-4" aria-hidden="true" />
-            {t('Link to project')}
-          </Button>
-          <Button
-            type="button"
-            variant="outline"
-            size="sm"
-            disabled={showingBusy(selectedIds, busyIds)}
-            onClick={() => void saveToPersonal(selectedIds)}
-          >
-            <Save className="size-4" aria-hidden="true" />
-            {t('Save to personal library')}
-          </Button>
+          {!trash ? (
+            <>
+              <Button
+                type="button"
+                variant="outline"
+                size="sm"
+                disabled={showingBusy(selectedIds, busyIds)}
+                onClick={() => setPendingProject({ action: 'read', itemIds: selectedIds })}
+              >
+                <Sparkles className="size-4" aria-hidden="true" />
+                {t('Read with Agent')}
+              </Button>
+              <Button
+                type="button"
+                variant="outline"
+                size="sm"
+                disabled={showingBusy(selectedIds, busyIds)}
+                onClick={() => setPendingProject({ action: 'link', itemIds: selectedIds })}
+              >
+                <Link2 className="size-4" aria-hidden="true" />
+                {t('Link to project')}
+              </Button>
+              <Button
+                type="button"
+                variant="outline"
+                size="sm"
+                disabled={showingBusy(selectedIds, busyIds)}
+                onClick={() => void saveToPersonal(selectedIds)}
+              >
+                <Save className="size-4" aria-hidden="true" />
+                {t('Save to personal library')}
+              </Button>
+            </>
+          ) : null}
           {trash ? (
             <>
               <Button
@@ -914,7 +924,7 @@ export function TeamLiteratureView({
         }}
         onPreview={onPreview}
         onLinkToProject={(itemId) => setPendingProject({ action: 'link', itemIds: [itemId] })}
-        onSaveToPersonal={(itemId) => void saveToPersonal([itemId])}
+        onSaveToPersonal={(itemId) => saveToPersonal([itemId])}
         onReadWithAgent={(itemId) => setPendingProject({ action: 'read', itemIds: [itemId] })}
       />
       <TeamProjectDialog

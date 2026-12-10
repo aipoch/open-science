@@ -470,6 +470,9 @@ const LiteratureLibraryPage = (): React.JSX.Element => {
     queueMicrotask(() => {
       if (!active) return
       setDuplicatesOpen(false)
+      setTeamOpen(false)
+      setCitationStylesOpen(false)
+      setJournalsOpen(false)
       setSection('library')
       setCollectionId(undefined)
       setProjectId(undefined)
@@ -549,6 +552,9 @@ const LiteratureLibraryPage = (): React.JSX.Element => {
     queueMicrotask(() => {
       setTeamOpen(false)
       setDuplicatesOpen(false)
+      setTeamOpen(false)
+      setCitationStylesOpen(false)
+      setJournalsOpen(false)
       setSection('library')
       setCollectionId(undefined)
       setProjectId(undefined)
@@ -563,6 +569,9 @@ const LiteratureLibraryPage = (): React.JSX.Element => {
     queueMicrotask(() => {
       setTeamOpen(false)
       setDuplicatesOpen(false)
+      setTeamOpen(false)
+      setCitationStylesOpen(false)
+      setJournalsOpen(false)
       setSection('library')
       setCollectionId(undefined)
       setProjectId(nextProjectId)
@@ -577,6 +586,9 @@ const LiteratureLibraryPage = (): React.JSX.Element => {
     queueMicrotask(() => {
       setTeamOpen(false)
       setDuplicatesOpen(false)
+      setTeamOpen(false)
+      setCitationStylesOpen(false)
+      setJournalsOpen(false)
       setSection('library')
       setSmartFilter('match')
       setSmartDecisionSource('all')
@@ -646,13 +658,6 @@ const LiteratureLibraryPage = (): React.JSX.Element => {
     duplicatesOpen
   })
 
-  const shareSelectionToTeam = useCallback((): void => {
-    const selection = selectionStore.getSnapshot()
-    const ids = selection.allMatchingSelected
-      ? items.map((item) => item.id)
-      : [...selection.selectedIds]
-    if (ids.length > 0) openShareToTeam(ids)
-  }, [items, openShareToTeam, selectionStore])
   const updateMetadataItem = useCallback(
     (updated: LiteratureItemView): void => {
       const current = detailController.getSnapshot().item
@@ -740,6 +745,15 @@ const LiteratureLibraryPage = (): React.JSX.Element => {
     const page = await hostApi.literature.search({ ...buildEntriesRequest(0), allItemIds: true })
     if (!page.itemIds) throw new Error('Literature membership is unavailable.')
     return page.itemIds.filter((id) => !excludedMatchingIds.has(id))
+  }
+  const shareSelectionToTeam = (): void => {
+    void resolveSelectedItemIds()
+      .then((ids) => {
+        if (ids.length > 0) openShareToTeam(ids)
+      })
+      .catch(() => {
+        /* 无法解析选中条目时保持当前界面。 */
+      })
   }
 
   const { setReadingStatus, readingStatusError, readingStatusPending } = useLiteratureReadingStatus(

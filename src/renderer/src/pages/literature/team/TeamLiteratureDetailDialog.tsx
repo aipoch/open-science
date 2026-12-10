@@ -92,18 +92,39 @@ type MetadataPatch = {
 }
 
 const draftItem = (draft: MetadataDraft, detail: TeamLiteratureItemDetail): MetadataPatch => {
-  const year = Number(draft.year)
+  const trimmedYear = draft.year.trim()
+  const parsedYear = Number(trimmedYear)
+  const hasValidYear =
+    trimmedYear !== '' && Number.isInteger(parsedYear) && parsedYear >= 1 && parsedYear <= 9999
+  const issuedYear = trimmedYear === '' ? null : hasValidYear ? parsedYear : detail.item.issued_year
+  const issuedText =
+    trimmedYear === ''
+      ? ''
+      : hasValidYear && parsedYear === detail.item.issued_year
+        ? detail.item.issued_text
+        : hasValidYear
+          ? trimmedYear
+          : detail.item.issued_text
+  const existingDoi = detail.item.identifiers.find(({ scheme }) => scheme.toLowerCase() === 'doi')
+  const trimmedDoi = draft.doi.trim()
   const identifiers = [
     ...detail.item.identifiers.filter(({ scheme }) => scheme.toLowerCase() !== 'doi'),
-    ...(draft.doi.trim() ? [{ scheme: 'doi', value: draft.doi.trim() }] : [])
+    ...(trimmedDoi
+      ? [
+          {
+            scheme: 'doi',
+            value: trimmedDoi,
+            ...(existingDoi?.isPrimary ? { isPrimary: true } : {})
+          }
+        ]
+      : [])
   ]
   return {
     itemType: detail.item.itemType,
     title: draft.title.trim(),
     abstract: draft.abstract,
-    issued_text: draft.year.trim() || detail.item.issued_text,
-    issued_year:
-      Number.isInteger(year) && year >= 1 && year <= 9999 ? year : detail.item.issued_year,
+    issued_text: issuedText,
+    issued_year: issuedYear,
     container_title: draft.containerTitle,
     url: draft.url,
     identifiers
@@ -146,7 +167,7 @@ export function TeamLiteratureDetailDialog({
   onChanged: () => void
   onPreview: (item: LiteraturePreviewItem) => void
   onLinkToProject: (itemId: string) => void
-  onSaveToPersonal: (itemId: string) => void
+  onSaveToPersonal: (itemId: string) => void | Promise<void>
   onReadWithAgent: (itemId: string) => void
 }>): React.JSX.Element {
   const { t, i18n } = useTranslation()
@@ -178,6 +199,7 @@ export function TeamLiteratureDetailDialog({
   const [deletingAttachment, setDeletingAttachment] = useState(false)
   const [publishingOverview, setPublishingOverview] = useState(false)
   const [overviewStatus, setOverviewStatus] = useState<string>()
+  const [savingToPersonal, setSavingToPersonal] = useState(false)
   const uploadInput = useRef<HTMLInputElement>(null)
   const mounted = useRef(true)
 
@@ -438,6 +460,13 @@ export function TeamLiteratureDetailDialog({
         setOverviewStatus(t('Generate an AI overview for the local reference first.'))
         return
       }
+      const matchingAttachment =
+        snapshot.coverage !== 'abstract' && source.document
+          ? detail.attachments.find(
+              (attachment) =>
+                attachment.kind === 'fullText' && attachment.sha256 === source.document?.checksum
+            )
+          : undefined
       const result = await controller.execute({
         action: 'patch',
         itemId: detail.item.id,
@@ -448,7 +477,7 @@ export function TeamLiteratureDetailDialog({
           model: snapshot.model,
           sections: snapshot.sections,
           ...(snapshot.mindMap ? { mind_map: snapshot.mindMap } : {}),
-          ...(detail.attachments[0]?.id ? { attachment_id: detail.attachments[0].id } : {})
+          ...(matchingAttachment ? { attachment_id: matchingAttachment.id } : {})
         }
       })
       if (!result.ok) {
@@ -508,6 +537,20 @@ export function TeamLiteratureDetailDialog({
       )
     }
     if (!detail) return null
+    const isDeleted = detail.item.status === 'deleted'
+    const handleSaveToPersonal = async (): Promise<void> => {
+      if (savingToPersonal || savingPrivate) return
+      setSavingToPersonal(true)
+      try {
+        await onSaveToPersonal(detail.item.id)
+        if (mounted.current) {
+          refreshDetail()
+          onChanged()
+        }
+      } finally {
+        if (mounted.current) setSavingToPersonal(false)
+      }
+    }
     return (
       <div className="space-y-6">
         {detail.retracted ? (
@@ -541,50 +584,52 @@ export function TeamLiteratureDetailDialog({
             </p>
             <h3 className="mt-1 text-lg font-semibold break-words">{detail.item.title}</h3>
           </div>
-          <div className="flex flex-wrap items-center gap-2">
-            <Button
-              type="button"
-              variant="outline"
-              size="sm"
-              disabled={savingPrivate}
-              onClick={() => onSaveToPersonal(detail.item.id)}
-            >
-              <Save className="size-4" aria-hidden="true" />
-              {t('Save to personal library')}
-            </Button>
-            {detail.localLink && (detail.localLink.hasRemoteUpdate || detail.has_overview) ? (
+          {!isDeleted ? (
+            <div className="flex flex-wrap items-center gap-2">
               <Button
                 type="button"
                 variant="outline"
                 size="sm"
-                disabled={savingPrivate}
-                onClick={() => void syncTeamUpdate()}
+                disabled={savingPrivate || savingToPersonal}
+                onClick={() => void handleSaveToPersonal()}
               >
-                <Download className="size-4" aria-hidden="true" />
-                {t('Sync team update')}
+                <Save className="size-4" aria-hidden="true" />
+                {t('Save to personal library')}
               </Button>
-            ) : null}
-            <Button
-              type="button"
-              variant="outline"
-              size="sm"
-              onClick={() => onLinkToProject(detail.item.id)}
-            >
-              <Link2 className="size-4" aria-hidden="true" />
-              {t('Link to project')}
-            </Button>
-            {detail.has_pdf ? (
+              {detail.localLink && (detail.localLink.hasRemoteUpdate || detail.has_overview) ? (
+                <Button
+                  type="button"
+                  variant="outline"
+                  size="sm"
+                  disabled={savingPrivate || savingToPersonal}
+                  onClick={() => void syncTeamUpdate()}
+                >
+                  <Download className="size-4" aria-hidden="true" />
+                  {t('Sync team update')}
+                </Button>
+              ) : null}
               <Button
                 type="button"
                 variant="outline"
                 size="sm"
-                onClick={() => onReadWithAgent(detail.item.id)}
+                onClick={() => onLinkToProject(detail.item.id)}
               >
-                <Sparkles className="size-4" aria-hidden="true" />
-                {t('Read with Agent')}
+                <Link2 className="size-4" aria-hidden="true" />
+                {t('Link to project')}
               </Button>
-            ) : null}
-          </div>
+              {detail.has_pdf ? (
+                <Button
+                  type="button"
+                  variant="outline"
+                  size="sm"
+                  onClick={() => onReadWithAgent(detail.item.id)}
+                >
+                  <Sparkles className="size-4" aria-hidden="true" />
+                  {t('Read with Agent')}
+                </Button>
+              ) : null}
+            </div>
+          ) : null}
         </div>
 
         {syncFeedback?.itemId === detail.item.id &&
@@ -606,7 +651,7 @@ export function TeamLiteratureDetailDialog({
             <h4 id="team-detail-metadata" className="text-sm font-semibold">
               {t('Metadata')}
             </h4>
-            {!editing ? (
+            {!editing && !isDeleted ? (
               <Button type="button" variant="ghost" size="sm" onClick={startEditing}>
                 <Pencil className="size-3.5" aria-hidden="true" />
                 {t('Edit metadata')}
@@ -762,16 +807,12 @@ export function TeamLiteratureDetailDialog({
                       variant="outline"
                       size="sm"
                       onClick={() => {
-                        const latest = conflict.current_item
-                        if (!latest) return
-                        setDetail({
-                          ...latest,
-                          cachedAttachmentIds: detail?.cachedAttachmentIds ?? []
-                        })
                         setConflict(undefined)
                         setPendingItem(undefined)
                         setDraft(undefined)
                         setEditing(false)
+                        refreshDetail()
+                        onChanged()
                       }}
                     >
                       {t('Reload latest')}
@@ -815,7 +856,7 @@ export function TeamLiteratureDetailDialog({
             <h4 id="team-detail-overview" className="text-sm font-semibold">
               {t('Shared AI overview')}
             </h4>
-            {detail.localLink ? (
+            {detail.localLink && !isDeleted ? (
               <Button
                 type="button"
                 variant="outline"
@@ -873,52 +914,54 @@ export function TeamLiteratureDetailDialog({
             <h4 id="team-detail-attachments" className="text-sm font-semibold">
               {t('Attachments')}
             </h4>
-            <div className="flex items-center gap-2">
-              <Select
-                value={uploadKind}
-                disabled={uploading}
-                onValueChange={(value) =>
-                  setUploadKind(value as 'fullText' | 'supplement' | 'other')
-                }
-              >
-                <SelectTrigger aria-label={t('Attachment kind')} className="h-8 w-32 text-xs">
-                  <SelectValue />
-                </SelectTrigger>
-                <SelectContent>
-                  <SelectItem value="fullText">{t('Full text')}</SelectItem>
-                  <SelectItem value="supplement">{t('Supplement')}</SelectItem>
-                  <SelectItem value="other">{t('Other')}</SelectItem>
-                </SelectContent>
-              </Select>
-              <input
-                ref={uploadInput}
-                type="file"
-                className="sr-only"
-                aria-label={t('Upload attachment')}
-                onChange={(event) => {
-                  const file = event.currentTarget.files?.[0]
-                  event.currentTarget.value = ''
-                  if (file) void uploadAttachment(file)
-                }}
-              />
-              <Button
-                type="button"
-                variant="outline"
-                size="sm"
-                disabled={uploading}
-                onClick={() => uploadInput.current?.click()}
-              >
-                {uploading ? (
-                  <LoaderCircle
-                    className="size-4 animate-spin motion-reduce:animate-none"
-                    aria-hidden="true"
-                  />
-                ) : (
-                  <Upload className="size-4" aria-hidden="true" />
-                )}
-                {uploading ? t('Uploading…') : t('Upload attachment')}
-              </Button>
-            </div>
+            {!isDeleted ? (
+              <div className="flex items-center gap-2">
+                <Select
+                  value={uploadKind}
+                  disabled={uploading}
+                  onValueChange={(value) =>
+                    setUploadKind(value as 'fullText' | 'supplement' | 'other')
+                  }
+                >
+                  <SelectTrigger aria-label={t('Attachment kind')} className="h-8 w-32 text-xs">
+                    <SelectValue />
+                  </SelectTrigger>
+                  <SelectContent>
+                    <SelectItem value="fullText">{t('Full text')}</SelectItem>
+                    <SelectItem value="supplement">{t('Supplement')}</SelectItem>
+                    <SelectItem value="other">{t('Other')}</SelectItem>
+                  </SelectContent>
+                </Select>
+                <input
+                  ref={uploadInput}
+                  type="file"
+                  className="sr-only"
+                  aria-label={t('Upload attachment')}
+                  onChange={(event) => {
+                    const file = event.currentTarget.files?.[0]
+                    event.currentTarget.value = ''
+                    if (file) void uploadAttachment(file)
+                  }}
+                />
+                <Button
+                  type="button"
+                  variant="outline"
+                  size="sm"
+                  disabled={uploading}
+                  onClick={() => uploadInput.current?.click()}
+                >
+                  {uploading ? (
+                    <LoaderCircle
+                      className="size-4 animate-spin motion-reduce:animate-none"
+                      aria-hidden="true"
+                    />
+                  ) : (
+                    <Upload className="size-4" aria-hidden="true" />
+                  )}
+                  {uploading ? t('Uploading…') : t('Upload attachment')}
+                </Button>
+              </div>
+            ) : null}
           </div>
           {attachmentError ? (
             <p role="alert" className="mb-2 text-sm text-danger-000">
@@ -973,7 +1016,8 @@ export function TeamLiteratureDetailDialog({
                       )}
                       {t('Preview or download')}
                     </Button>
-                    {(attachment.can_delete ?? (controller.isTeamAdmin || detail.can_delete)) ? (
+                    {!isDeleted &&
+                    (attachment.can_delete ?? (controller.isTeamAdmin || detail.can_delete)) ? (
                       <Button
                         type="button"
                         variant="ghost"
@@ -1048,7 +1092,7 @@ export function TeamLiteratureDetailDialog({
               <Textarea
                 id="team-private-note"
                 rows={3}
-                maxLength={10_000}
+                maxLength={100_000}
                 value={note}
                 disabled={savingPrivate}
                 className={dialogFormTextareaClassName}

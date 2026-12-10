@@ -187,7 +187,20 @@
     "src/renderer/src/pages/literature/detail/CitationLookupLoading.tsx",
     "src/renderer/src/pages/literature/detail/LiteratureOverviewMindMap.tsx",
     "src/renderer/src/pages/literature/detail/literature-overview-mind-map.ts",
-    "src/renderer/src/pages/literature/detail/literature-overview-mind-map.test.ts"
+    "src/renderer/src/pages/literature/detail/literature-overview-mind-map.test.ts",
+    "src/renderer/src/pages/literature/imports/LiteratureShareToTeamDialog.tsx",
+    "src/renderer/src/pages/literature/imports/LiteratureShareToTeamDialog.render.test.tsx",
+    "src/renderer/src/pages/literature/team/TeamCollectionDialog.tsx",
+    "src/renderer/src/pages/literature/team/TeamLibraryBadge.tsx",
+    "src/renderer/src/pages/literature/team/TeamLiteratureCreateDialog.tsx",
+    "src/renderer/src/pages/literature/team/TeamLiteratureDetailDialog.tsx",
+    "src/renderer/src/pages/literature/team/TeamLiteratureDetailDialog.render.test.tsx",
+    "src/renderer/src/pages/literature/team/TeamLiteratureView.tsx",
+    "src/renderer/src/pages/literature/team/TeamLiteratureView.render.test.tsx",
+    "src/renderer/src/pages/literature/team/TeamProjectDialog.tsx",
+    "src/renderer/src/pages/literature/team/TeamSidebarSection.tsx",
+    "src/renderer/src/pages/literature/team/useTeamIdentifierLookup.ts",
+    "src/renderer/src/pages/literature/team/useTeamLiterature.ts"
   ],
   "interfacePaths": [
     "src/renderer/src/pages/literature/workflows/LiteratureBatchLookupDialog.tsx",
@@ -251,7 +264,10 @@
       "src/renderer/src/pages/literature/detail/LiteratureOverviewBatch.test.tsx",
       "src/renderer/src/pages/literature/detail/citation-graph.test.ts",
       "src/renderer/src/pages/literature/detail/LiteratureCitationGraph.render.test.tsx",
-      "src/renderer/src/pages/literature/detail/literature-overview-mind-map.test.ts"
+      "src/renderer/src/pages/literature/detail/literature-overview-mind-map.test.ts",
+      "src/renderer/src/pages/literature/imports/LiteratureShareToTeamDialog.render.test.tsx",
+      "src/renderer/src/pages/literature/team/TeamLiteratureDetailDialog.render.test.tsx",
+      "src/renderer/src/pages/literature/team/TeamLiteratureView.render.test.tsx"
     ],
     "contract": [
       "src/renderer/src/pages/literature/public-boundary.architecture.test.ts",

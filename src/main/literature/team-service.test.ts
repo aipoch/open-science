@@ -1,6 +1,6 @@
-import { mkdtemp, readFile, readdir, rm, writeFile } from 'node:fs/promises'
+import { mkdir, mkdtemp, readFile, readdir, rm, writeFile } from 'node:fs/promises'
 import { tmpdir } from 'node:os'
-import { join } from 'node:path'
+import { join, resolve, sep } from 'node:path'
 import { gzipSync } from 'node:zlib'
 import type { PrismaClient } from '@prisma/client'
 import { afterEach, describe, expect, it, vi } from 'vitest'
@@ -160,6 +160,7 @@ async function fixture(
   const citationStyles = new LiteratureCitationStyleLibrary(join(root, 'local-styles'), {
     getTeamStylesDir: () => service.getActiveTeamStylesDir()
   })
+  const uploadsDir = join(root, 'uploads')
   const service = new TeamLiteratureService({
     teamAccountOwner: {
       getView: () => view,
@@ -173,6 +174,14 @@ async function fixture(
     citationStyles,
     overviews,
     contentRepository,
+    uploads: {
+      resolveManagedUploadPath: async ({ path }) => {
+        const resolved = resolve(path)
+        const prefix = resolve(uploadsDir) + sep
+        if (!resolved.startsWith(prefix)) throw new Error('outside managed uploads')
+        return resolved
+      }
+    },
     onChanged: changed,
     download: (url, signal) => fetchTeamLiteratureBlob(url, signal, download)
   })
@@ -552,7 +561,7 @@ describe('Team literature service', () => {
         sections: [{ unrelated: 1 }]
       }
     }
-    await expect(service.execute(sync)).resolves.toEqual({ ok: false, error: 'invalid-response' })
+    await expect(service.execute(sync)).resolves.toMatchObject({ ok: true })
     await expect(read('zh-Hans')).resolves.toMatchObject({ sections: results('Latest finding') })
   })
 
@@ -874,5 +883,43 @@ describe('Team literature service', () => {
       error: 'REVISION_CONFLICT',
       conflict: { current_item: current }
     })
+  })
+
+  it('restricts attachment and citation style file uploads to managed upload paths', async () => {
+    const fetch = vi.fn<typeof globalThis.fetch>(async () =>
+      json({ attachment: attachmentFor('pdf-bytes'), instant: true }, 201)
+    )
+    const { root, service } = await fixture(fetch)
+    const outsideFile = join(root, 'secret.txt')
+    await writeFile(outsideFile, 'secret')
+    await expect(
+      service.execute({
+        action: 'uploadAttachment',
+        itemId,
+        filePath: outsideFile,
+        attachmentKind: 'supplement'
+      })
+    ).resolves.toEqual({ ok: false, error: 'local-file-unavailable' })
+    await expect(
+      service.execute({
+        action: 'publishCitationStyle',
+        filePath: outsideFile
+      })
+    ).resolves.toEqual({ ok: false, error: 'local-file-unavailable' })
+    expect(fetch).not.toHaveBeenCalled()
+
+    const stagedDir = join(root, 'uploads')
+    await mkdir(stagedDir, { recursive: true })
+    const stagedFile = join(stagedDir, 'supplement.txt')
+    await writeFile(stagedFile, 'pdf-bytes')
+    await expect(
+      service.execute({
+        action: 'uploadAttachment',
+        itemId,
+        filePath: stagedFile,
+        attachmentKind: 'supplement'
+      })
+    ).resolves.toMatchObject({ ok: true, data: { instant: true } })
+    expect(fetch).toHaveBeenCalledTimes(1)
   })
 })

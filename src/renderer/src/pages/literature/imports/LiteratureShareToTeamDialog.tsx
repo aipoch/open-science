@@ -76,19 +76,29 @@ export function LiteratureShareToTeamDialog({
     if (sharing || localItemIds.length === 0) return
     setSharing(true)
     setError(undefined)
-    const response = await controller.execute({
-      action: 'shareFromLocal',
-      localItemIds: [...localItemIds],
-      ...(collectionIds.length > 0 ? { collectionIds: [...collectionIds] } : {}),
-      includeAttachments,
-      duplicatePolicy
-    })
-    setSharing(false)
-    if (!response.ok) {
-      setError(response.error)
-      return
+    const batchSize = 200
+    const combined: ShareResult['items'] = []
+    for (let offset = 0; offset < localItemIds.length; offset += batchSize) {
+      const response = await controller.execute({
+        action: 'shareFromLocal',
+        localItemIds: localItemIds.slice(offset, offset + batchSize),
+        ...(collectionIds.length > 0 ? { collectionIds: [...collectionIds] } : {}),
+        includeAttachments,
+        duplicatePolicy
+      })
+      if (!response.ok) {
+        setSharing(false)
+        if (combined.length > 0) {
+          setResult({ items: combined })
+          onShared?.()
+        }
+        setError(response.error)
+        return
+      }
+      combined.push(...response.data.items)
     }
-    setResult(response.data)
+    setSharing(false)
+    setResult({ items: combined })
     onShared?.()
   }
 

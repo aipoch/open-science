@@ -206,6 +206,7 @@ export const teamLiteratureSummarySchema = z.strictObject({
 
 export const teamLiteratureConflictDetailSchema = z.strictObject({
   current_item: teamLiteratureItemDetailSchema.optional(),
+  current_collection: teamLiteratureCollectionSchema.optional(),
   current_revision: count.optional()
 })
 
@@ -317,7 +318,7 @@ export const teamLiteratureRequestSchema = z.discriminatedUnion('action', [
         .strictObject({
           readingStatus: readingStatus.optional(),
           rating: rating.optional(),
-          personalNote: z.string().max(10_000).optional()
+          personalNote: text.optional()
         })
         .optional()
     })

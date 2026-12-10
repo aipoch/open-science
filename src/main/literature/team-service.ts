@@ -1,7 +1,8 @@
+import { randomUUID } from 'node:crypto'
 import { gzip, gunzip } from 'node:zlib'
 import { promisify } from 'node:util'
-import { readFile, readdir, rm, stat } from 'node:fs/promises'
-import { basename, isAbsolute, join } from 'node:path'
+import { readFile, readdir, rm } from 'node:fs/promises'
+import { basename, join } from 'node:path'
 import { exportJournalBundle, importJournalBundle } from '@aipoch/journal-catalog/files'
 import {
   journalBundleSchema,
@@ -30,9 +31,11 @@ import {
 } from '../../shared/team-literature'
 import { buildTeamConnectionKey } from '../../shared/team-cases'
 import { normalizeTeamServerUrl, TeamApiError, type TeamView } from '../../shared/team'
+import { DEFAULT_UPLOAD_PROJECT_ID, PENDING_UPLOAD_SESSION_ID } from '../../shared/uploads'
 import type { TeamAccountOwner } from '../settings/team-account-owner'
 import type { TeamLiteratureApiRequest } from '../settings/team-api'
 import type { ContentRepository } from '../storage/content-repository'
+import type { UploadRepository } from '../uploads/repository'
 import type { LiteratureCatalog } from './catalog'
 import type { JournalAttributes } from './journal-attributes'
 import type { LiteratureOverviewStore } from './overview'
@@ -84,6 +87,7 @@ type Dependencies = {
   citationStyles: Pick<LiteratureCitationStyleLibrary, 'importTeamCopy'>
   overviews: Pick<LiteratureOverviewStore, 'replaceShared'>
   contentRepository: Pick<ContentRepository, 'openLease' | 'withPublishedContent'>
+  uploads: Pick<UploadRepository, 'resolveManagedUploadPath'>
   onChanged?: (kind: 'connection' | 'resources' | 'library') => void
   download: TeamBlobDownload
 }
@@ -429,11 +433,8 @@ export class TeamLiteratureService {
           action: 'create',
           item: toSharedLiteratureItem(local.item, request.collectionIds),
           sources,
-          clientRequestId:
-            'share-' +
-            digest(
-              local.id + '\0' + local.metadataRevision + '\0' + (request.duplicatePolicy ?? 'reuse')
-            ),
+          // 每次共享使用独立幂等键，避免回收站恢复或后续同步修改被历史请求键短路。
+          clientRequestId: 'share-' + randomUUID(),
           duplicatePolicy: request.duplicatePolicy
         },
         run
@@ -442,10 +443,22 @@ export class TeamLiteratureService {
       const publicationCheck = literaturePublicationCheckSnapshotSchema.safeParse(
         localSources.find(({ provider }) => provider === 'crossref-publication-check')?.rawMetadata
       )
+      // 仅共享个人本地或当前团队作用域的期刊绑定，防止把其他团队的私有期刊名带入当前团队。
       const binding = remote.journal_binding
         ? undefined
-        : await db.journalItemBinding.findUnique({
-            where: { itemId: local.id },
+        : await db.journalItemBinding.findFirst({
+            where: {
+              itemId: local.id,
+              journal: {
+                entries: {
+                  some: {
+                    dataset: {
+                      OR: [{ teamLink: null }, { teamLink: { teamScopeKey: run.teamScopeKey } }]
+                    }
+                  }
+                }
+              }
+            },
             select: { journal: { select: { name: true, issnsJson: true, externalIdsJson: true } } }
           })
       const shareCheck =
@@ -470,11 +483,14 @@ export class TeamLiteratureService {
           run
         )
       for (const collectionId of new Set(request.collectionIds)) {
-        if (!remote.item.collection_ids.includes(collectionId))
+        if (!remote.item.collection_ids.includes(collectionId)) {
           await this.api(
             { action: 'patchCollection', collectionId, addItemIds: [remote.item.id] },
             run
           )
+          remote.item.collection_ids.push(collectionId)
+          remote.item.metadata_revision += 1
+        }
       }
 
       let attachmentsUploaded = 0
@@ -533,17 +549,28 @@ export class TeamLiteratureService {
     return { items }
   }
 
+  private async resolveUploadPath(filePath: string): Promise<string> {
+    try {
+      return await this.deps.uploads.resolveManagedUploadPath(
+        { path: filePath },
+        { projectId: DEFAULT_UPLOAD_PROJECT_ID, sessionId: PENDING_UPLOAD_SESSION_ID }
+      )
+    } catch {
+      throw new TeamLiteratureFailure('local-file-unavailable')
+    }
+  }
+
   private async uploadFile(
     request: Request<'uploadAttachment'>,
     run: Run
   ): Promise<TeamLiteratureResponse['uploadAttachment']> {
-    if (!isAbsolute(request.filePath)) throw new TeamLiteratureFailure('local-file-unavailable')
+    const sourcePath = await this.resolveUploadPath(request.filePath)
     const { sha256, sizeBytes } = await inspectTeamFile(
-      request.filePath,
+      sourcePath,
       TEAM_LITERATURE_FILE_LIMITS.attachment,
       run.signal
     )
-    const filename = basename(request.filePath)
+    const filename = basename(sourcePath)
     return this.upload(
       {
         item_id: request.itemId,
@@ -553,7 +580,7 @@ export class TeamLiteratureService {
         content_type: filename.toLowerCase().endsWith('.pdf') ? 'application/pdf' : undefined,
         sha256
       },
-      request.filePath,
+      sourcePath,
       sizeBytes,
       run
     )
@@ -728,14 +755,22 @@ export class TeamLiteratureService {
       run.signal.throwIfAborted()
       if (!saved) throw new TeamLiteratureFailure('local-item-unavailable')
       const source = literatureOverviewSource(saved)
-      if (!source.active) throw new TeamLiteratureFailure('local-item-unavailable')
-      const overviews = toLocalLiteratureOverviews(remote, source)
-      if (!overviews.length) throw new TeamLiteratureFailure('invalid-response')
-      await this.deps.overviews.replaceShared(
-        localItemId,
-        run.teamScopeKey + ':' + remote.item.id,
-        overviews
-      )
+      if (source.active) {
+        const overviews = toLocalLiteratureOverviews(remote, source)
+        if (overviews.length > 0) {
+          await this.deps.overviews.replaceShared(
+            localItemId,
+            run.teamScopeKey + ':' + remote.item.id,
+            overviews
+          )
+        } else {
+          // 远端共享概览结构不兼容时跳过覆盖，避免本地已落库条目被整次报错回滚。
+          log.warn('Skipped incompatible shared literature overviews during materialize', {
+            remoteItemId: remote.item.id,
+            localItemId
+          })
+        }
+      }
     }
     return { localItemId, created: !local, synced, syncedMetadataRevision }
   }
@@ -757,8 +792,19 @@ export class TeamLiteratureService {
       const existing = byRemote.get(dataset.id)
       if (existing?.remoteRevision === dataset.revision && existing.remoteSha256 === dataset.sha256)
         continue
-      await this.syncJournal(dataset, run)
-      journalsSynced++
+      try {
+        await this.syncJournal(dataset, run)
+        journalsSynced++
+      } catch (error) {
+        if (run.signal.aborted) throw error
+        // 单个期刊数据包格式不兼容或拉取失败时记录日志并跳过，避免阻塞其余期刊及引文样式同步。
+        log.warn('Skipped incompatible or unavailable team journal dataset during sync', {
+          datasetId: dataset.id,
+          source: dataset.source,
+          year: dataset.year,
+          error: error instanceof Error ? error.message : String(error)
+        })
+      }
     }
     const remoteIds = new Set(datasets.map(({ id }) => id))
     const journalsRemoved = await this.deps.journalAttributes.removeTeamDatasets(
@@ -929,16 +975,14 @@ export class TeamLiteratureService {
         run
       )
     }
-    if (!request.filePath || !isAbsolute(request.filePath))
-      throw new TeamLiteratureFailure('local-file-unavailable')
-    const file = await stat(request.filePath).catch(() => undefined)
-    if (!file?.isFile()) throw new TeamLiteratureFailure('local-file-unavailable')
-    if (file.size > LITERATURE_CSL_MAX_BYTES) throw new TeamLiteratureFailure('ASSET_TOO_LARGE')
+    if (!request.filePath) throw new TeamLiteratureFailure('local-file-unavailable')
+    const sourcePath = await this.resolveUploadPath(request.filePath)
+    await inspectTeamFile(sourcePath, LITERATURE_CSL_MAX_BYTES, run.signal)
     return this.api(
       {
         action: 'publishCitationStyle',
-        file: { path: request.filePath },
-        filename: basename(request.filePath),
+        file: { path: sourcePath },
+        filename: basename(sourcePath),
         replace: request.replace
       },
       run

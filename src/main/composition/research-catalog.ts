@@ -226,6 +226,7 @@ export async function composeResearchCatalog({
     citationStyles: literatureCitationStyles,
     overviews: overviewStore,
     contentRepository,
+    uploads: uploadRepository,
     onChanged: (kind) => {
       if (kind !== 'library') literatureCitationStyles.invalidateTeamStyles()
       if (kind === 'connection') journalAttributes.datasetsChanged()
