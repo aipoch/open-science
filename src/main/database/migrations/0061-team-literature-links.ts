@@ -1,5 +1,5 @@
 // 团队关联独立存储，现有文献和期刊表无需改列。
-export const teamLiteratureLinksMigration = {
+const teamLiteratureLinksMigration = {
   id: '0061_team_literature_links',
   statements: [
     `CREATE TABLE "TeamJournalDatasetLink" (
@@ -31,4 +31,6 @@ export const teamLiteratureLinksMigration = {
     { kind: 'table-exists', version: 1, table: 'TeamJournalDatasetLink' },
     { kind: 'table-exists', version: 1, table: 'TeamLiteratureLocalLink' }
   ] as const
-}
+} as const
+
+export { teamLiteratureLinksMigration }
