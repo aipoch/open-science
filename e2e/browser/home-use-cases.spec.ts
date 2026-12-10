@@ -78,6 +78,12 @@ test('opens a case without cover artwork from the gallery', async ({ page }) => 
   await page.route('**/usecases/manifest.json', (route) =>
     route.fulfill({ json: [{ ...catalog[0], cover: undefined }, ...catalog.slice(1)] })
   )
+  await page.route('**/case-1/intro.md', (route) =>
+    route.fulfill({
+      contentType: 'text/markdown',
+      body: '# Published findings\n\n![Research figure](figures/results.svg)'
+    })
+  )
   await page.goto('/home-use-cases.html')
   const section = page.getByRole('region', { name: 'Use Cases' })
   const card = section.getByRole('article').first()
@@ -87,7 +93,17 @@ test('opens a case without cover artwork from the gallery', async ({ page }) => 
   await button.click()
   const dialog = page.getByRole('dialog', { name: 'Case details', exact: true })
   await expect(dialog.getByRole('heading', { name: 'Published findings' })).toBeVisible()
-  await expect(dialog.locator('img')).toHaveCount(0)
+  const cover = dialog.locator('[data-case-detail-scroll] > div').first()
+  await expect(cover).toBeVisible()
+  await expect(cover.locator('img')).toHaveCount(0)
+  const figure = dialog.getByRole('img', { name: 'Research figure' })
+  await expect(figure).toHaveAttribute(
+    'src',
+    'https://statics.aipoch.com/open-science/usecases/case-1/figures/results.svg'
+  )
+  await expect
+    .poll(() => figure.evaluate((image: HTMLImageElement) => image.naturalWidth))
+    .toBeGreaterThan(0)
   await dialog.getByRole('button', { name: 'Close', exact: true }).click()
 })
 
