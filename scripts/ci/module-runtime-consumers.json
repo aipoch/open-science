@@ -1,5 +1,9 @@
 {
-  "resources/dictation.cjs": ["src/main/dictation/decoder.ts", "src/main/dictation/owner.test.ts"],
+  "resources/dictation.cjs": [
+    "src/main/dictation/decoder.ts",
+    "src/main/dictation/owner.test.ts",
+    "src/main/web-service/index.ts"
+  ],
   "src/renderer/src/pages/workspace/dictation/pcm-capture.worklet.js": [
     "src/renderer/src/pages/workspace/dictation/capture.ts"
   ],

@@ -78,6 +78,7 @@ const WEB_DOWNLOAD_TIMEOUT_MS = 5 * 60_000
 const EVENT_CONNECTION_ATTEMPTS = 8
 const EVENT_CONNECTION_IDLE_TIMEOUT_MS = 30_000
 const DOMAIN_OWNED_WEB_RPC_CHANNELS = new Set([
+  'local-models:prepare-transcription',
   'local-models:transcribe',
   'research-video:start',
   'preview-resources:export-research-video',

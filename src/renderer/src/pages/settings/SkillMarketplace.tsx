@@ -44,7 +44,8 @@ import {
 } from '../marketplace/ResourceCenterModeTabs'
 import {
   ResourceMarketplaceCardContent,
-  ResourceMarketplaceIdentity
+  ResourceMarketplaceIdentity,
+  ResourceInstalledActionLabel
 } from '../marketplace/ResourceMarketplaceIdentity'
 import {
   filterSkillMarketplace,
@@ -472,21 +473,31 @@ function MarketplaceInstallControls({
             ) : !compact ? (
               <Download className="size-4" aria-hidden="true" />
             ) : null}
-            {packagePending
-              ? pending === 'install'
-                ? t('Installing…')
-                : pending === 'preview'
-                  ? t('Loading…')
-                  : t('Uninstalling…')
-              : uninstallArmed
-                ? t('Uninstall')
-                : compact && conflict
-                  ? t('View details')
-                  : installed
-                    ? installed.canUpdate
-                      ? t('Update')
-                      : t('Installed')
-                    : t('Install')}
+            {packagePending ? (
+              pending === 'install' ? (
+                t('Installing…')
+              ) : pending === 'preview' ? (
+                t('Loading…')
+              ) : (
+                t('Uninstalling…')
+              )
+            ) : installed &&
+              !installed.canUpdate &&
+              !conflict &&
+              !installed.protected &&
+              localSkillId ? (
+              <ResourceInstalledActionLabel armed={uninstallArmed} />
+            ) : compact && conflict ? (
+              t('View details')
+            ) : installed ? (
+              installed.canUpdate ? (
+                t('Update')
+              ) : (
+                t('Installed')
+              )
+            ) : (
+              t('Install')
+            )}
           </Button>
         </ResourceDetailActions>
       ) : null}

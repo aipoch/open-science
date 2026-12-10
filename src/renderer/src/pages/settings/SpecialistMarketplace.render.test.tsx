@@ -566,6 +566,12 @@ describe('Specialist Marketplace settings', () => {
     })
 
     expect(container.textContent).toContain('Installed')
+    const installedAction = Array.from(container.querySelectorAll('button')).find(
+      (button) => button.textContent?.trim() === 'Installed'
+    )
+    expect(installedAction?.querySelector('.resource-installed-action-label')).toMatchObject({
+      dataset: { installedLabel: 'Installed', uninstallLabel: 'Uninstall' }
+    })
     fireEvent.click(
       Array.from(container.querySelectorAll('button')).find(
         (button) => button.textContent?.trim() === 'View details'
