@@ -14,21 +14,26 @@ async function capture(page: Page, info: TestInfo, label: string): Promise<void>
   await info.attach(label, { contentType: 'image/png', path })
 }
 async function upload(page: Page, names: string[]): Promise<void> {
-  await page.locator('input[type="file"][multiple]').setInputFiles(
-    names.map((name) => ({
-      name,
-      mimeType: 'text/markdown',
-      buffer: Buffer.from(`# ${name}\n\nResearch notes.`)
-    }))
-  )
+  await page
+    .locator('input[type="file"][multiple]')
+    .setInputFiles(
+      names.map((name) =>
+        name.endsWith('.csv')
+          ? { name, mimeType: 'text/csv', buffer: Buffer.from('Year,Count\n2026,42\n') }
+          : { name, mimeType: 'text/markdown', buffer: Buffer.from(`# ${name}\n\nResearch notes.`) }
+      )
+    )
   for (const name of names)
     await expect(page.getByRole('button', { name: `Remove attachment ${name}` })).toBeVisible()
 }
-async function openPair(page: Page): Promise<{ left: Locator; right: Locator }> {
+async function openPair(
+  page: Page,
+  files = [evidenceFile]
+): Promise<{ left: Locator; right: Locator }> {
   const left = page.locator('#main-content'),
     right = page.locator('#right-panel-resizable')
   await createProjectViaUi(page, 'Paired conversations')
-  await upload(page, [evidenceFile])
+  await upload(page, files)
   await submitPromptViaUi(page, first)
   await expect(left.getByText(reply, { exact: true })).toBeVisible()
   await page.getByRole('button', { name: 'New', exact: true }).click()
@@ -39,6 +44,47 @@ async function openPair(page: Page): Promise<{ left: Locator; right: Locator }> 
   await expect(right.getByText(second, { exact: true }).last()).toBeVisible()
   return { left, right }
 }
+
+test('keeps the sidebar collapsed beside a CSV preview and a conversation', async ({ app }) => {
+  await app.completeOnboarding()
+  const page = await app.configureFakeAgent()
+  await app.setMainWindowSize(1479, 928)
+  const files = ['data_table1_annual_counts.csv', 'data_table2_annual_counts.csv']
+  const { left, right } = await openPair(page, files)
+  for (const name of files)
+    await left.getByRole('button', { name: `Preview uploaded attachment ${name}` }).click()
+  for (const name of files) {
+    const source = await right.getByRole('tab', { name, exact: true }).boundingBox()
+    if (!source) throw new Error('Expected a visible file tab')
+    await page.mouse.move(source.x + 8, source.y + 8)
+    await page.mouse.down()
+    await page.mouse.move(source.x - 12, source.y + 8, { steps: 4 })
+    await page.mouse.move(source.x - 20, source.y + 8)
+    const target = left.getByRole('tablist')
+    await target.hover({ position: { x: 20, y: 12 } })
+    await target.hover({ position: { x: 22, y: 12 } })
+    await page.mouse.up()
+    await expect(left.getByRole('tab', { name, selected: true })).toBeVisible()
+  }
+  await right.getByRole('tab', { name: second, exact: true }).click()
+  await expect(left.getByTestId('preview-card-header')).toContainText(files[1])
+  await expect(left.getByRole('cell', { name: '42', exact: true })).toBeVisible()
+  await expect(right.getByText(second, { exact: true }).last()).toBeVisible()
+
+  const sidebar = page.locator('#left-panel')
+  const collapseSidebar = sidebar.getByRole('button', { name: 'Collapse sidebar panel' })
+  const restoreSidebar = left.getByRole('button', { name: 'Expand sidebar panel' })
+  await page.emulateMedia({ reducedMotion: 'no-preference' })
+  await collapseSidebar.click()
+  await expect(sidebar).toHaveJSProperty('clientWidth', 0)
+  await expect(restoreSidebar).toBeInViewport()
+  await expect(collapseSidebar).toHaveCount(0)
+  await expect(left.getByTestId('preview-card-header')).toContainText(files[1])
+  await expect(right.getByText(second, { exact: true }).last()).toBeVisible()
+  await restoreSidebar.click()
+  await expect(collapseSidebar).toBeInViewport()
+  await expect(left.getByRole('tab', { name: files[1], selected: true })).toBeVisible()
+})
 
 test('collapses the sidebar independently and restores conversation before sidebar', async ({
   app

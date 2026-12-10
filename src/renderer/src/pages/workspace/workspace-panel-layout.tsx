@@ -238,18 +238,17 @@ const useAnimatedResizablePanel = ({
       onPixelWidthChange?.(panelSize.inPixels)
 
       const isNearCollapsedSize = panelSize.asPercentage <= PANEL_COLLAPSED_THRESHOLD
+      const measuredState = isNearCollapsedSize ? 'collapsed' : 'open'
       const animationDirection = animationDirectionRef.current
-      const isOpeningAnimationResize =
-        animationDirection === 'opening' &&
-        (previousPanelSize === undefined ||
-          panelSize.asPercentage >= previousPanelSize.asPercentage)
-      const isClosingAnimationResize =
-        animationDirection === 'closing' &&
-        (previousPanelSize === undefined ||
-          panelSize.asPercentage <= previousPanelSize.asPercentage)
-
-      if (isNearCollapsedSize && isOpeningAnimationResize) return
-      if (!isNearCollapsedSize && isClosingAnimationResize) return
+      const animationState = animationDirection === 'opening' ? 'open' : 'collapsed'
+      if (animationDirection && measuredState !== animationState) {
+        // Layout measurements can fluctuate during motion without a user resizing the pane.
+        const pixelDelta = panelSize.inPixels - (previousPanelSize?.inPixels ?? panelSize.inPixels)
+        const isOppositeDrag =
+          separatorRef.current?.dataset.separator === 'active' &&
+          (animationDirection === 'opening' ? pixelDelta < 0 : pixelDelta > 0)
+        if (!isOppositeDrag) return
+      }
 
       if (!isNearCollapsedSize && animationDirection === null) {
         lastOpenSizeRef.current = panelSize.asPercentage
@@ -259,7 +258,7 @@ const useAnimatedResizablePanel = ({
         collapseFocusTargetRef.current?.focus()
       }
 
-      const accepted = onPanelStateChange(isNearCollapsedSize ? 'collapsed' : 'open')
+      const accepted = onPanelStateChange(measuredState)
       if (isNearCollapsedSize && accepted === false) {
         animatePanelSize(Math.max(lastOpenSizeRef.current, minOpenSize), 'opening')
       }

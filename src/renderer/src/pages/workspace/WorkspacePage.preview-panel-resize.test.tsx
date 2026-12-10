@@ -1054,7 +1054,7 @@ describe('WorkspacePage preview panel resize sync', () => {
     expect(container.querySelector('aside')?.getAttribute('data-mobile-open')).toBe('false')
   })
 
-  it('keeps an explicit open request when expand animation emits a near-zero resize', async () => {
+  it('keeps an explicit open request through near-zero resizes until a drag closes it', async () => {
     await renderPage()
 
     const toggleButton = getPreviewToggle()
@@ -1073,6 +1073,9 @@ describe('WorkspacePage preview panel resize sync', () => {
 
     expect(usePreviewWorkbenchStore.getState().panelState).toBe('open')
 
+    container
+      .querySelector('[aria-label="Resize right panel"]')
+      ?.setAttribute('data-separator', 'active')
     await act(async () => {
       workspacePageHarness.previewOnResize?.(
         { asPercentage: 0, inPixels: 0 },
@@ -1330,6 +1333,9 @@ describe('WorkspacePage preview panel resize sync', () => {
     })
     expect(getSidebarToggle().getAttribute('aria-expanded')).toBe('false')
     expect(workspacePageHarness.sidebarOnResize).toBeTypeOf('function')
+    container
+      .querySelector('[aria-label="Resize left panel"]')
+      ?.setAttribute('data-separator', 'active')
     await act(async () => {
       workspacePageHarness.sidebarOnResize?.({ asPercentage: 10, inPixels: 100 }, 'left-panel', {
         asPercentage: 9,
@@ -1338,6 +1344,22 @@ describe('WorkspacePage preview panel resize sync', () => {
     })
 
     expect(getSidebarToggle().getAttribute('aria-expanded')).toBe('true')
+  })
+
+  it('keeps closing the sidebar when a layout measurement reports a larger percentage', async () => {
+    await renderPage()
+    await act(async () => {
+      getSidebarToggle().dispatchEvent(new MouseEvent('click', { bubbles: true }))
+    })
+
+    await act(async () => {
+      workspacePageHarness.sidebarOnResize?.({ asPercentage: 2.005, inPixels: 29 }, 'left-panel', {
+        asPercentage: 2.004,
+        inPixels: 29
+      })
+    })
+
+    expect(getSidebarToggle().getAttribute('aria-expanded')).toBe('false')
   })
 
   it('does not resize a detached sidebar panel during an in-flight animation', async () => {
