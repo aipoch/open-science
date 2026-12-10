@@ -1,12 +1,55 @@
-import { spawnSync } from 'node:child_process'
+import { spawn, spawnSync } from 'node:child_process'
 import { mkdtemp, rm, writeFile } from 'node:fs/promises'
 import { tmpdir } from 'node:os'
 import { join, resolve } from 'node:path'
 import { expect, it, vi } from 'vitest'
+import { openDictationDecoder } from './decoder'
 import { createDictationOwner } from './owner'
 import { selectDictationEngines } from './models'
 import { ApplicationCallerLeaseRegistry } from '../caller-lifecycle'
 import { createElectronCallerContext, createWebCallerContext } from '../caller-context'
+
+vi.mock('node:child_process', { spy: true })
+vi.mock('../runtime-metadata', async (importOriginal) => ({
+  ...(await importOriginal<typeof import('../runtime-metadata')>()),
+  runtimeMetadata: () => ({ applicationPath: process.cwd() })
+}))
+
+it('starts the dictation decoder without opening a Windows console', async () => {
+  const intercepted = new Error('Decoder launch intercepted')
+  vi.mocked(spawn).mockImplementationOnce(() => {
+    throw intercepted
+  })
+  const model = {
+    revision: 'test',
+    assets: ['tokens.txt', 'model.int8.onnx'].map((file) => ({
+      file,
+      path: resolve(file),
+      size: 1,
+      sha256: '0'.repeat(64)
+    })),
+    release: vi.fn()
+  }
+
+  await expect(openDictationDecoder(model, new AbortController().signal, 'auto')).rejects.toBe(
+    intercepted
+  )
+  expect(spawn).toHaveBeenCalledWith(
+    process.execPath,
+    [
+      resolve('resources/dictation.cjs'),
+      expect.stringMatching(/[/\\]sherpa-onnx\.node$/),
+      'auto',
+      resolve('tokens.txt'),
+      resolve('model.int8.onnx')
+    ],
+    expect.objectContaining({
+      windowsHide: true,
+      serialization: 'advanced',
+      stdio: ['ignore', 'ignore', 'ignore', 'ipc']
+    })
+  )
+})
 
 it('keeps the newest usable engine when the next release raises its macOS minimum', () => {
   const revisions = [

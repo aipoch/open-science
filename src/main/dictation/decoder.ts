@@ -1,4 +1,4 @@
-import { fork } from 'node:child_process'
+import { spawn } from 'node:child_process'
 import { createHash } from 'node:crypto'
 import { mkdtemp, readFile, rm, writeFile } from 'node:fs/promises'
 import { tmpdir } from 'node:os'
@@ -40,12 +40,17 @@ export async function openDictationDecoder(
     const files = extension
       ? ['base-tokens.txt', 'base-encoder.int8.onnx', 'base-decoder.int8.onnx']
       : ['tokens.txt', 'model.int8.onnx']
-    const child = fork(
-      join(root, 'resources', 'dictation.cjs'),
-      [join(directory, 'sherpa-onnx.node'), language, ...files.map(asset)],
+    const child = spawn(
+      process.execPath,
+      [
+        join(root, 'resources', 'dictation.cjs'),
+        join(directory, 'sherpa-onnx.node'),
+        language,
+        ...files.map(asset)
+      ],
       {
         cwd: directory,
-        execArgv: [],
+        windowsHide: true,
         serialization: 'advanced',
         stdio: ['ignore', 'ignore', 'ignore', 'ipc'],
         env: {
