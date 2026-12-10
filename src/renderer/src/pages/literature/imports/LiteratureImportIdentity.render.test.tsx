@@ -183,16 +183,27 @@ it.each(['existing', 'conflict'] as const)(
       fireEvent.click(screen.getByRole('button', { name: 'Show all rows' }))
       expect(onPreviewSelection).not.toHaveBeenCalled()
     }
+    const summary = screen.getByText('New references').parentElement?.parentElement
     fireEvent.click(screen.getByText(item.title))
     const submit = screen.getByRole('button', { name: 'Import selected' }) as HTMLButtonElement
     expect(submit.disabled).toBe(true)
-    expect(screen.getByText('Checking selected references…')).not.toBeNull()
-    expect(screen.queryByText('New references')).toBeNull()
+    const checkingLabels = screen.getAllByText('Checking selected references…')
+    expect(checkingLabels).toHaveLength(2)
+    const visibleCheckingLabel = checkingLabels.find(
+      (element) => !element.classList.contains('sr-only')
+    )!
+    expect(submit.parentElement?.contains(visibleCheckingLabel)).toBe(true)
+    expect(visibleCheckingLabel.closest('.overflow-y-auto')).toBeNull()
+    expect(visibleCheckingLabel.parentElement?.classList.contains('invisible')).toBe(false)
+    expect(checkingLabels.find((element) => element.classList.contains('sr-only'))).toBeTruthy()
+    expect(screen.getByText('New references').parentElement?.parentElement).toBe(summary)
+    expect(summary?.className).toContain('min-h-8')
     expect(onPreviewSelection).toHaveBeenCalledWith({ content: 'source' }, [1])
     fireEvent.click(screen.getByRole('button', { name: 'Check all' }))
     fireEvent.click(screen.getByRole('checkbox', { name: 'Select reference 1: Imported paper' }))
     expect(onPreviewSelection).toHaveBeenCalledTimes(2)
     await act(async () => completions[0]({ ...preview, entries: [] }))
+    expect(screen.getByText('New references').parentElement?.parentElement).toBe(summary)
     expect(submit.disabled).toBe(true)
     onPreviewSelection.mockRejectedValueOnce(new Error('preview unavailable'))
     fireEvent.click(screen.getByRole('button', { name: 'Check all' }))
@@ -208,6 +219,8 @@ it.each(['existing', 'conflict'] as const)(
       })
     )
     await waitFor(() => expect(submit.disabled).toBe(false))
+    expect(visibleCheckingLabel.isConnected).toBe(true)
+    expect(visibleCheckingLabel.parentElement?.classList.contains('invisible')).toBe(true)
     expect(screen.getByText('1 of 2 selected')).not.toBeNull()
     expect(screen.getByText('New references').parentElement?.textContent).toBe('1New references')
     expect(screen.queryByText('Existing')).toBeNull()
