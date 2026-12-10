@@ -1126,6 +1126,46 @@ describe('KernelProcessLifecycleOwner', () => {
     await expect(readFile(replReceipt.path, 'utf8')).resolves.toContain(replReceipt.receiptId)
   })
 
+  it('skips unrecognized process keys during targeted recovery while keeping them fenced', async () => {
+    root = await mkdtemp(join(tmpdir(), 'kernel-process-target-env-unknown-'))
+    const first = new KernelProcessLifecycleOwner({ storageRoot: root, ownerInstanceId: 'owner-a' })
+    const unknownActiveReceipt = first.recordSpawned(
+      first.beginSpawn({
+        laneKey: 'lane-unknown-active',
+        processKey: 'julia:other-env',
+        kernelEpochId: 'epoch-unknown-active'
+      }),
+      { pid: 4104, posixBirthToken: 'birth-unknown-active' }
+    )
+    const unknownPendingIntent = first.beginSpawn({
+      laneKey: 'lane-unknown-pending',
+      processKey: 'custom:other-env',
+      kernelEpochId: 'epoch-unknown-pending'
+    })
+    const probe = vi.fn(async () => 'dead' as const)
+    const terminate = vi.fn(async () => ({ reaped: false }))
+    const restarted = new KernelProcessLifecycleOwner({
+      storageRoot: root,
+      ownerInstanceId: 'owner-b',
+      controller: { probe, terminate }
+    })
+
+    await restarted.recover({
+      allowUnverifiedReceipts: true,
+      targetEnvironment: 'default-python'
+    })
+
+    expect(probe).not.toHaveBeenCalled()
+    expect(terminate).not.toHaveBeenCalled()
+    expect(restarted.hasReceiptsForEnvironment('default-python')).toBe(true)
+    await expect(readFile(unknownActiveReceipt.path, 'utf8')).resolves.toContain(
+      unknownActiveReceipt.receiptId
+    )
+    await expect(readFile(unknownPendingIntent.path, 'utf8')).resolves.toContain(
+      unknownPendingIntent.record.receiptId
+    )
+  })
+
   it.skipIf(process.platform !== 'darwin')(
     'treats a missing macOS process group as dead without a boot token',
     async () => {

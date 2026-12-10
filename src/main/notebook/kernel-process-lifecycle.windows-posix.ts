@@ -124,7 +124,7 @@ type KernelProcessRecoveryOptions = Readonly<{
   // Scoped recovery only needs to verify receipts that could fence this lane. Omit this for the
   // strict global recovery used before environment mutation.
   targetLaneKey?: string
-  // Targeted environment recovery only needs to verify receipts that could fence this environment.
+  // Targeted environment recovery only settles receipts explicitly matching this environment.
   targetEnvironment?: string
 }>
 
@@ -478,10 +478,14 @@ class KernelProcessLifecycleOwner {
     return name
   }
 
-  private recordMatchesEnvironment(record: KernelProcessRecord, environment: string): boolean {
+  private recordMatchesEnvironment(
+    record: KernelProcessRecord,
+    environment: string,
+    { includeUnknown = false }: { includeUnknown?: boolean } = {}
+  ): boolean {
     if (record.processKey === 'repl') return false
     const [kind, nameInReceipt] = record.processKey.split(':', 2)
-    if ((kind !== 'python' && kind !== 'r') || !nameInReceipt) return true
+    if ((kind !== 'python' && kind !== 'r') || !nameInReceipt) return includeUnknown
     return this.normalizeEnvironment(nameInReceipt) === this.normalizeEnvironment(environment)
   }
 
@@ -504,7 +508,8 @@ class KernelProcessLifecycleOwner {
         ) {
           continue
         }
-        if (this.recordMatchesEnvironment(record, environment)) return true
+        if (this.recordMatchesEnvironment(record, environment, { includeUnknown: true }))
+          return true
       }
       return false
     } catch (error) {
