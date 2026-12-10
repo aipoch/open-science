@@ -1073,6 +1073,59 @@ describe('KernelProcessLifecycleOwner', () => {
     expect(await readdir(join(root, 'runtime', 'kernel-processes'))).toEqual([])
   })
 
+  it('recovers only receipts matching targetEnvironment when allowUnverifiedReceipts is enabled', async () => {
+    root = await mkdtemp(join(tmpdir(), 'kernel-process-target-env-'))
+    const first = new KernelProcessLifecycleOwner({ storageRoot: root, ownerInstanceId: 'owner-a' })
+    const pyReceipt = first.recordSpawned(
+      first.beginSpawn({
+        laneKey: 'lane-py',
+        processKey: 'python:default-python',
+        kernelEpochId: 'epoch-py'
+      }),
+      { pid: 4101, posixBirthToken: 'birth-py' }
+    )
+    const rReceipt = first.recordSpawned(
+      first.beginSpawn({
+        laneKey: 'lane-r',
+        processKey: 'r:default-r',
+        kernelEpochId: 'epoch-r'
+      }),
+      { pid: 4102, posixBirthToken: 'birth-r' }
+    )
+    const replReceipt = first.recordSpawned(
+      first.beginSpawn({
+        laneKey: 'lane-repl',
+        processKey: 'repl',
+        kernelEpochId: 'epoch-repl'
+      }),
+      { pid: 4103, posixBirthToken: 'birth-repl' }
+    )
+    const probedKeys: string[] = []
+    const restarted = new KernelProcessLifecycleOwner({
+      storageRoot: root,
+      ownerInstanceId: 'owner-b',
+      controller: {
+        probe: vi.fn(async (record) => {
+          probedKeys.push(record.processKey)
+          return record.processKey === 'python:default-python' ? 'dead' : 'unknown'
+        }),
+        terminate: vi.fn(async () => ({ reaped: false }))
+      }
+    })
+
+    await restarted.recover({
+      allowUnverifiedReceipts: true,
+      targetEnvironment: 'default-python'
+    })
+
+    expect(probedKeys).toEqual(['python:default-python'])
+    expect(restarted.hasReceiptsForEnvironment('default-python')).toBe(false)
+    expect(restarted.hasReceiptsForEnvironment('default-r')).toBe(true)
+    await expect(readFile(pyReceipt.path, 'utf8')).rejects.toMatchObject({ code: 'ENOENT' })
+    await expect(readFile(rReceipt.path, 'utf8')).resolves.toContain(rReceipt.receiptId)
+    await expect(readFile(replReceipt.path, 'utf8')).resolves.toContain(replReceipt.receiptId)
+  })
+
   it.skipIf(process.platform !== 'darwin')(
     'treats a missing macOS process group as dead without a boot token',
     async () => {

@@ -1389,7 +1389,7 @@ class NotebookRuntimeService {
       sessions: () => this.sessions.values(),
       ensureRecovered: () => this.ensureRecovered(),
       assertPrefixRecoverable: (prefix) => this.assertPrefixRecoverable(prefix),
-      hasUnreapedKernelProcesses: (environment) => this.hasUnreapedKernelProcesses(environment),
+      hasUnreapedKernelProcesses: (environment) => this.recheckUnreapedKernelProcesses(environment),
       environmentOperations: this.environmentOperations,
       runtimeRepair: this.runtimeRepair,
       isAgentEnvironmentCreationEnabled: this.agentEnvironmentCreationEnabled,
@@ -1413,7 +1413,7 @@ class NotebookRuntimeService {
       mirrorProbe: options.mirrorProbe,
       resolvePackageMirror: options.getPackageMirror,
       ensureRecovered: (laneKey) => this.ensureRecovered(laneKey),
-      hasUnsettledKernelCleanup: (environment) => this.hasUnsettledKernelCleanup(environment),
+      hasUnsettledKernelCleanup: (environment) => this.recheckUnsettledKernelCleanup(environment),
       loadSession: (request) => this.sessionLifecycle.ensure(request),
       findSession: (sessionId) => this.sessions.get(this.sessionLifecycle.rootLane(sessionId)),
       sessions: () => this.sessions.values(),
@@ -3825,6 +3825,26 @@ class NotebookRuntimeService {
     return this.kernelProcessLifecycle.hasReceiptsForEnvironment(environment)
   }
 
+  private async recoverKernelProcessesForEnvironment(environment: string): Promise<void> {
+    try {
+      await this.kernelProcessLifecycle.recover({
+        allowUnverifiedReceipts: true,
+        targetEnvironment: environment
+      })
+    } catch (error) {
+      this.runtimeLogger.warn('Notebook kernel process recovery failed', {
+        lane: `env:${environment}`,
+        ...errorLogFields(error)
+      })
+    }
+  }
+
+  private async recheckUnreapedKernelProcesses(environment: string): Promise<boolean> {
+    if (!this.hasUnreapedKernelProcesses(environment)) return false
+    await this.recoverKernelProcessesForEnvironment(environment)
+    return this.hasUnreapedKernelProcesses(environment)
+  }
+
   private hasUnsettledKernelCleanup(environment: string): boolean {
     // Installers can run alongside current idle interpreters. A detached or previous-owner
     // interpreter may still be executing outside the environment lease.
@@ -3841,6 +3861,12 @@ class NotebookRuntimeService {
       }
     }
     return this.kernelProcessLifecycle.hasReceiptsForEnvironment(environment, { activeEpochIds })
+  }
+
+  private async recheckUnsettledKernelCleanup(environment: string): Promise<boolean> {
+    if (!this.hasUnsettledKernelCleanup(environment)) return false
+    await this.recoverKernelProcessesForEnvironment(environment)
+    return this.hasUnsettledKernelCleanup(environment)
   }
 
   async prepareRuntimeRepair(
@@ -3866,12 +3892,16 @@ class NotebookRuntimeService {
     } else {
       binding = await this.runtimeBindingOwner.requireManagedDefault(language, target.runtimeId)
     }
-    if (
+    const hasPreviousOwner = (): boolean =>
       this.kernelProcessLifecycle.hasReceiptsForEnvironment(environment, {
         previousOwnerOnly: true
       })
-    )
-      throw new Error('Notebook processes using this environment could not be stopped.')
+    if (hasPreviousOwner()) {
+      await this.recoverKernelProcessesForEnvironment(environment)
+      if (hasPreviousOwner()) {
+        throw new Error('Notebook processes using this environment could not be stopped.')
+      }
+    }
     await this.runtimeRepair.prepareExplicitRepair(language, binding)
   }
 
