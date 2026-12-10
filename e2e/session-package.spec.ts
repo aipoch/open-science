@@ -1433,6 +1433,13 @@ test('commits supplemental files and Markdown only after confirming the package 
   await expect(newCategory).toBeFocused()
   await newCategory.click()
   await newCategoryInput.fill('Discarded category')
+  await expect(cancelCategory).toHaveText('Cancel')
+  await expect(cancelCategory).toHaveAttribute('data-variant', 'secondary')
+  const restingCancelBackground = await cancelCategory.evaluate(
+    (button) => getComputedStyle(button).backgroundColor
+  )
+  await cancelCategory.hover()
+  await expect(cancelCategory).not.toHaveCSS('background-color', restingCancelBackground)
   await cancelCategory.click()
   await expect(newCategoryInput).toHaveCount(0)
   await expect(newCategory).toBeFocused()
@@ -1475,7 +1482,6 @@ test('commits supplemental files and Markdown only after confirming the package 
   await expect(newCategoryInput).toHaveValue('')
   await newCategoryInput.press('Tab')
   await expect(cancelCategory).toBeFocused()
-  await expect(page.getByRole('tooltip')).toHaveText('Cancel')
   await page.keyboard.press('Escape')
   await expect(newCategoryInput).toHaveCount(0)
   await expect(newSubcategory).toBeFocused()

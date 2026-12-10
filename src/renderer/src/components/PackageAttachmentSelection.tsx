@@ -11,8 +11,7 @@ import {
   Paperclip,
   Pencil,
   Trash2,
-  Upload,
-  X
+  Upload
 } from 'lucide-react'
 import { Tabs, ToggleGroup } from 'radix-ui'
 import { redactSensitiveText } from '@aipoch/diagnostics'
@@ -1166,7 +1165,6 @@ export function PackageAttachmentSelection({
   const attachmentsLabel = t('Attachments')
   const uploadFilesLabel = t('Upload files')
   const createSubcategoryLabel = t('New subcategory')
-  const cancelCategoryLabel = t('Cancel')
   const folderUploadTip = t(
     'Upload or drop folders to keep up to four folder levels. Files in deeper folders appear directly in the fourth level.'
   )
@@ -1278,8 +1276,8 @@ export function PackageAttachmentSelection({
         onChange={(event) => setCategory(event.currentTarget.value)}
         className={cn(categoryInputClassName, 'flex-[1_1_6rem]')}
       />
-      {/* Keep both actions together when an indented form needs to wrap. */}
-      <div className="ms-auto flex max-w-full items-center gap-2">
+      {/* Keep actions aligned at the end as indented forms wrap. */}
+      <div className="ms-auto flex max-w-full flex-wrap items-center justify-end gap-2">
         <Button
           data-attachment-category-editor
           type="submit"
@@ -1289,24 +1287,16 @@ export function PackageAttachmentSelection({
         >
           {t('Confirm')}
         </Button>
-        <TooltipProvider>
-          <Tooltip>
-            <TooltipTrigger asChild>
-              <Button
-                data-attachment-category-editor
-                type="button"
-                variant="ghost"
-                size="icon-sm"
-                aria-label={cancelCategoryLabel}
-                className="text-muted-foreground"
-                onClick={closeCategoryEditor}
-              >
-                <X aria-hidden="true" />
-              </Button>
-            </TooltipTrigger>
-            <TooltipContent>{cancelCategoryLabel}</TooltipContent>
-          </Tooltip>
-        </TooltipProvider>
+        <Button
+          data-attachment-category-editor
+          type="button"
+          variant="secondary"
+          size="sm"
+          className="h-auto min-h-7 min-w-0 shrink whitespace-normal"
+          onClick={closeCategoryEditor}
+        >
+          {t('Cancel')}
+        </Button>
       </div>
     </form>
   )
