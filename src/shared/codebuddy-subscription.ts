@@ -60,8 +60,9 @@ export type CodeBuddyAuthMode = 'shared' | 'isolated'
 
 export type CodeBuddyAccountRequest = {
   mode?: CodeBuddyAuthMode
+  signInAttemptId?: string
   site: CodeBuddySite
-  action: 'login' | 'logout' | 'cancel' | 'status' | 'refresh'
+  action: 'login' | 'logout' | 'cancel' | 'status' | 'refresh' | 'activate'
 }
 
 export const codeBuddySiteForId = (id: string): CodeBuddySite | undefined =>
@@ -79,8 +80,17 @@ export function readCodeBuddyAccountRequest(
     (input.site !== 'internal' && input.site !== 'external') ||
     (input.mode !== undefined &&
       (input.action !== 'login' || !['shared', 'isolated'].includes(input.mode))) ||
-    !['login', 'logout', 'cancel', 'status', 'refresh'].includes(input.action)
+    (input.signInAttemptId !== undefined &&
+      (input.action !== 'cancel' ||
+        typeof input.signInAttemptId !== 'string' ||
+        !input.signInAttemptId)) ||
+    !['login', 'logout', 'cancel', 'status', 'refresh', 'activate'].includes(input.action)
   )
     throw new Error('Invalid CodeBuddy account request.')
-  return { site: input.site, action: input.action, ...(input.mode && { mode: input.mode }) }
+  return {
+    site: input.site,
+    action: input.action,
+    ...(input.mode && { mode: input.mode }),
+    ...(input.signInAttemptId && { signInAttemptId: input.signInAttemptId })
+  }
 }

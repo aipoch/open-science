@@ -714,6 +714,7 @@ export type InstallPiRequest = {
 
 export type InstallCodeBuddyRequest = {
   source: 'managed'
+  signInAttemptId?: string
 }
 
 export type CodexInstallSource = Exclude<ClaudeInstallSource, 'official-script'>

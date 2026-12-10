@@ -333,6 +333,7 @@ describe('Settings backend ownership architecture', () => {
 
   it('locks repository and provider account facade operations', () => {
     expect(publicOperationsOf(settingsPaths.repository, 'SettingsRepository')).toEqual([
+      'activateCodeBuddyAccount',
       'addComputeGrant',
       'addCustomServer',
       'addOnboardingKiloProvider',

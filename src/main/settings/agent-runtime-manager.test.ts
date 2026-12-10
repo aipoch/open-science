@@ -946,6 +946,25 @@ describe('AgentRuntimeManager', () => {
     expect(updated.codebuddyVersion).toBeUndefined()
   })
 
+  it('keeps a supported CodeBuddy executable outside discovery paths', async () => {
+    const savedPath = join(storageRoot, 'saved-codebuddy')
+    await writeFile(savedPath, '', { mode: 0o755 })
+    await repository.setCodeBuddyInfo(savedPath, CODEBUDDY_VERSION)
+    manager = createManager({
+      codebuddyDetectDeps: {
+        env: {},
+        homePath: '/home',
+        platform: 'linux',
+        isExecutable: async () => false,
+        getVersion: async (candidate) => (candidate === savedPath ? CODEBUDDY_VERSION : undefined),
+        resolveNpmBinDirs: async () => []
+      }
+    })
+
+    await manager.detectCodeBuddy()
+    expect((await repository.getSettings()).codebuddyPath).toBe(savedPath)
+  })
+
   it('revalidates a saved CodeBuddy executable before launching it', async () => {
     const savedPath = join(storageRoot, 'saved', 'codebuddy')
     await mkdir(dirname(savedPath), { recursive: true })
@@ -968,7 +987,7 @@ describe('AgentRuntimeManager', () => {
     await expect(manager.resolveCodeBuddyExecutable(savedPath)).rejects.toThrow(
       'CodeBuddy executable not found'
     )
-    expect(getVersion).toHaveBeenCalledWith(savedPath)
+    expect(getVersion).toHaveBeenCalledWith(savedPath, undefined)
   })
 
   it('preserves cached runtime records when live detection misses but their paths still exist', async () => {

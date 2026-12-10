@@ -1475,7 +1475,7 @@ class ProviderAccountsModule {
 
   private async runCodeBuddy(
     site: CodeBuddySite,
-    action: Exclude<CodeBuddyAccountRequest['action'], 'cancel'>,
+    action: Exclude<CodeBuddyAccountRequest['action'], 'cancel' | 'activate'>,
     signal: AbortSignal,
     mode: CodeBuddyAuthMode = 'isolated'
   ): ReturnType<typeof runCodeBuddyAuth> {
@@ -1500,6 +1500,12 @@ class ProviderAccountsModule {
     }
     const identity = codeBuddyAccounts[site]
     return this.withCodeBuddyOperation(site, action, async (signal) => {
+      if (action === 'activate') {
+        await this.repository.activateCodeBuddyAccount(identity.id, (provider) =>
+          this.resolveActiveModel(provider)
+        )
+        return { ok: true, category: 'ok' }
+      }
       const before = await this.repository.getSettings()
       const prior = before.providers.find((provider) => provider.id === identity.id)
       if (prior && prior.type !== 'codebuddy-subscription')
