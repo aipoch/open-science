@@ -79,9 +79,10 @@ it('shares personal references with private reading data excluded', async () => 
     />
   )
 
+  expect(screen.getByText(/Team · Helix Lab/)).not.toBeNull()
   expect(
     screen.getByText(
-      'Personal reading status, rating, personal notes, and PDF annotations are excluded automatically.'
+      'Personal reading status, rating, personal notes, and Open-Science PDF annotations are excluded. Original PDF files are uploaded unchanged, including any annotations embedded inside the file.'
     )
   ).not.toBeNull()
   expect(

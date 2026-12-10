@@ -264,17 +264,19 @@ export function useTeamLiterature(options?: {
     setSyncing(true)
     setResourceError(undefined)
     void sync.request.then((result) => {
-      if (resourceSyncs.get(connectionKey) === sync) {
-        if (result.ok) sync.finished = true
+      const isLatest = resourceSyncs.get(connectionKey) === sync
+      const incomplete = Boolean(result.ok && result.data.failedJournalIds?.length)
+      if (isLatest) {
+        if (result.ok && !incomplete) sync.finished = true
         else resourceSyncs.delete(connectionKey)
       }
-      if (!current) return
+      if (!current || !isLatest) return
       setSyncing(false)
       if (!result.ok) {
         if (result.error !== 'cancelled') setResourceError(result.error)
         return
       }
-      if (resourceSyncs.get(connectionKey) !== sync) return
+      if (incomplete) setResourceError('unavailable')
       setSyncedResources(result.data)
       optionsRef.current?.onResourcesSynced?.(result.data)
     })

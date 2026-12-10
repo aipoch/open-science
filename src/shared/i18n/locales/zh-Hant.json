@@ -9373,7 +9373,6 @@
     "Overwrite with my changes": "以我的變更覆寫",
     "Parent collection": "上層合集",
     "Personal note": "個人筆記",
-    "Personal reading status, rating, personal notes, and PDF annotations are excluded automatically.": "個人閱讀狀態、評分、個人筆記和 PDF 註解會自動排除。",
     "Population": "人群",
     "Preview or download": "預覽或下載",
     "Private reading details": "私人閱讀資訊",
@@ -9490,6 +9489,7 @@
     "Newspaper article": "報紙文章",
     "Magazine article": "雜誌文章",
     "{{count}} synced team styles cannot be used in Open-Science_other": "{{count}} 個已同步的團隊樣式無法在 Open-Science 中使用",
-    "Only independent CSL 1.0 styles with citation and bibliography sections are supported (dependent CSL styles are not supported): {{styles}}": "僅支援同時包含引文與參考文獻區段的獨立 CSL 1.0 樣式（尚不支援相依型 CSL 樣式）：{{styles}}"
+    "Only independent CSL 1.0 styles with citation and bibliography sections are supported (dependent CSL styles are not supported): {{styles}}": "僅支援同時包含引文與參考文獻區段的獨立 CSL 1.0 樣式（尚不支援相依型 CSL 樣式）：{{styles}}",
+    "Personal reading status, rating, personal notes, and Open-Science PDF annotations are excluded. Original PDF files are uploaded unchanged, including any annotations embedded inside the file.": "個人閱讀狀態、評分、個人筆記與 Open-Science PDF 註解會自動排除。原始 PDF 檔案會按原樣上傳，包含檔案內部原本嵌入的任何註解。"
   }
 }

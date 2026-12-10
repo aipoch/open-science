@@ -363,7 +363,10 @@ const LiteratureLibraryPage = (): React.JSX.Element => {
   const [journalsVisited, setJournalsVisited] = useState(false)
   const [teamOpen, setTeamOpen] = useState(false)
   const [teamTarget, setTeamTarget] = useState<TeamLiteratureTarget>({ kind: 'all' })
-  const [shareItemIds, setShareItemIds] = useState<string[]>()
+  const [sharePending, setSharePending] = useState<{
+    connectionKey: string
+    itemIds: string[]
+  }>()
   const closeJournals = useCallback(() => setJournalsOpen(false), [])
   const pdfInputRef = useRef<HTMLInputElement>(null)
   const importPdfInputRef = useRef<HTMLInputElement>(null)
@@ -430,6 +433,30 @@ const LiteratureLibraryPage = (): React.JSX.Element => {
     }
   })
 
+  // 团队登录状态或组织切换时，立即关闭未确认的共享弹窗并刷新引文样式（移除旧团队样式）。
+  const previousTeamConnectionRef = useRef(team.connectionKey)
+  useEffect(() => {
+    if (previousTeamConnectionRef.current === team.connectionKey) return
+    previousTeamConnectionRef.current = team.connectionKey
+    setSharePending(undefined)
+    setCitationStyles((current) => {
+      if (!current) return current
+      const next = current.filter(({ source }) => source !== 'team')
+      if (!next.some(({ id }) => id === citationStyleRef.current)) citationStyleRef.current = 'apa'
+      return next.length === current.length ? current : next
+    })
+    let active = true
+    void hostApi.literature.citationStyles({ kind: 'list' }).then(
+      ({ styles }) => {
+        if (active) updateCitationStyles(styles)
+      },
+      () => undefined
+    )
+    return () => {
+      active = false
+    }
+  }, [hostApi.literature, team.connectionKey, updateCitationStyles])
+
   const openTeamLibrary = useCallback(
     (target: TeamLiteratureTarget): void => {
       setCitationStylesOpen(false)
@@ -445,9 +472,9 @@ const LiteratureLibraryPage = (): React.JSX.Element => {
   const openShareToTeam = useCallback(
     (itemIds: string[]): void => {
       if (!team.isAuthenticated || itemIds.length === 0) return
-      setShareItemIds(itemIds)
+      setSharePending({ connectionKey: team.connectionKey, itemIds })
     },
-    [team.isAuthenticated]
+    [team.connectionKey, team.isAuthenticated]
   )
 
   const [removedDetailItemId, setRemovedDetailItemId] = useState<string>()
@@ -3167,12 +3194,16 @@ const LiteratureLibraryPage = (): React.JSX.Element => {
         ) : null}
         {batchProjectFormDialog.dialog}
         <LiteratureShareToTeamDialog
-          open={shareItemIds !== undefined && team.isAuthenticated}
+          open={
+            sharePending !== undefined &&
+            sharePending.connectionKey === team.connectionKey &&
+            team.isAuthenticated
+          }
           controller={team}
-          localItemIds={shareItemIds ?? []}
+          localItemIds={sharePending?.itemIds ?? []}
           collections={team.summary?.collections ?? []}
           describeItem={(itemId) => items.find((item) => item.id === itemId)?.item.title}
-          onClose={() => setShareItemIds(undefined)}
+          onClose={() => setSharePending(undefined)}
           onShared={() => {
             void team.refreshSummary()
             setLibraryCountRevision((value) => value + 1)

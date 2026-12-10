@@ -63,14 +63,14 @@ export function LiteratureShareToTeamDialog({
 
   useEffect(() => {
     if (!open) return
-    // eslint-disable-next-line react-hooks/set-state-in-effect -- 每次打开对话框都重置共享选项。
+    // eslint-disable-next-line react-hooks/set-state-in-effect -- 每次打开或切换团队连接都重置共享选项。
     setCollectionIds([])
     setDuplicatePolicy('update-existing')
     setIncludeAttachments(true)
     setSharing(false)
     setError(undefined)
     setResult(undefined)
-  }, [open])
+  }, [open, controller.connectionKey])
 
   const share = async (): Promise<void> => {
     if (sharing || localItemIds.length === 0) return
@@ -129,7 +129,9 @@ export function LiteratureShareToTeamDialog({
                 {t('Share to team library')}
               </Dialog.Title>
               <Dialog.Description className={dialogDescriptionClassName}>
-                {t('Choose how these references join the shared team library.')}
+                {controller.orgName
+                  ? `${t('Team · {{name}}', { name: controller.orgName })} · ${t('Choose how these references join the shared team library.')}`
+                  : t('Choose how these references join the shared team library.')}
               </Dialog.Description>
             </div>
             <Button
@@ -285,7 +287,7 @@ export function LiteratureShareToTeamDialog({
                 </div>
                 <p className="rounded-lg bg-muted/50 px-3 py-2 text-xs leading-5 text-muted-foreground">
                   {t(
-                    'Personal reading status, rating, personal notes, and PDF annotations are excluded automatically.'
+                    'Personal reading status, rating, personal notes, and Open-Science PDF annotations are excluded. Original PDF files are uploaded unchanged, including any annotations embedded inside the file.'
                   )}
                 </p>
               </>

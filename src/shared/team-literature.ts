@@ -416,7 +416,8 @@ export const teamLiteratureResponses = {
     journalsSynced: count,
     journalsRemoved: count,
     stylesSynced: count,
-    stylesRemoved: count
+    stylesRemoved: count,
+    failedJournalIds: z.array(id).optional()
   }),
   importJournalDatasetToLocal: z.strictObject({ datasetId: localId, created: z.boolean() }),
   importCitationStyleToLocal: z.strictObject({ styleId: localId }),

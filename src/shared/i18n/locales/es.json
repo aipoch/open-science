@@ -9745,7 +9745,6 @@
     "Overwrite with my changes": "Sobrescribir con mis cambios",
     "Parent collection": "Colección principal",
     "Personal note": "Nota personal",
-    "Personal reading status, rating, personal notes, and PDF annotations are excluded automatically.": "El estado de lectura personal, la valoración, las notas personales y las anotaciones del PDF se excluyen automáticamente.",
     "Population": "Población",
     "Preview or download": "Previsualizar o descargar",
     "Private reading details": "Datos de lectura privados",
@@ -9886,6 +9885,7 @@
     "{{count}} synced team styles cannot be used in Open-Science_one": "{{count}} estilo del equipo sincronizado no se puede usar en Open-Science",
     "{{count}} synced team styles cannot be used in Open-Science_many": "{{count}} estilos del equipo sincronizados no se pueden usar en Open-Science",
     "{{count}} synced team styles cannot be used in Open-Science_other": "{{count}} estilos del equipo sincronizados no se pueden usar en Open-Science",
-    "Only independent CSL 1.0 styles with citation and bibliography sections are supported (dependent CSL styles are not supported): {{styles}}": "Solo se admiten estilos CSL 1.0 independientes con secciones de citas y bibliografía (no se admiten estilos CSL dependientes): {{styles}}"
+    "Only independent CSL 1.0 styles with citation and bibliography sections are supported (dependent CSL styles are not supported): {{styles}}": "Solo se admiten estilos CSL 1.0 independientes con secciones de citas y bibliografía (no se admiten estilos CSL dependientes): {{styles}}",
+    "Personal reading status, rating, personal notes, and Open-Science PDF annotations are excluded. Original PDF files are uploaded unchanged, including any annotations embedded inside the file.": "El estado de lectura personal, la valoración, las notas personales y las anotaciones de PDF de Open-Science se excluyen. Los archivos PDF originales se suben sin cambios, incluidas las anotaciones incrustadas en el archivo."
   }
 }

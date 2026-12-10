@@ -779,24 +779,43 @@ it('shows local and current Team datasets and isolates cached rows and journal i
   ).resolves.toMatchObject({ candidates: [] })
 
   scope = firstScope
+  const retainedBefore = await client.journal.findFirstOrThrow({
+    where: { name: 'Imaginary Team Journal' },
+    select: { id: true }
+  })
+  await service.importTeamDataset(
+    {
+      ...dataset,
+      rows: [
+        row({ name: 'Imaginary Team Journal', aliases: [], issns: [], values: { signal: '9' } })
+      ]
+    },
+    { ...first, remoteRevision: 2 },
+    signal
+  )
+  const retainedAfter = await client.journal.findFirstOrThrow({
+    where: { name: 'Imaginary Team Journal' },
+    select: { id: true }
+  })
+  expect(retainedAfter.id).toBe(retainedBefore.id)
   await service.importTeamDataset(
     {
       ...dataset,
       rows: [row({ name: 'Replacement Journal', aliases: [], issns: [], values: { signal: '8' } })]
     },
-    { ...first, remoteId: 'replacement', remoteRevision: 2 },
+    { ...first, remoteId: 'replacement', remoteRevision: 3 },
     signal
   )
   expect((await active()).find(({ scope }) => scope === 'team')).toMatchObject({
     id: teamDataset.id,
-    revision: 2,
+    revision: 3,
     count: 1
   })
   expect(
     await client.teamJournalDatasetLink.findUnique({
       where: { datasetId: teamDataset.id }
     })
-  ).toMatchObject({ remoteId: 'replacement', remoteRevision: 2 })
+  ).toMatchObject({ remoteId: 'replacement', remoteRevision: 3 })
   expect(await client.journal.count({ where: { name: 'Imaginary Team Journal' } })).toBe(0)
 
   scope = null

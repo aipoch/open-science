@@ -139,7 +139,7 @@ function adaptStore(
       return (
         await client.$queryRaw<
           IdentityRow[]
-        >`SELECT j.* FROM "Journal" j WHERE ${visibleJournal(getScope(), importing?.excludeDataset)}`
+        >`SELECT j.* FROM "Journal" j WHERE ${visibleJournal(getScope())}`
       ).map(identity)
     },
     async listDatasets() {

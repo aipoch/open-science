@@ -9745,7 +9745,6 @@
     "Overwrite with my changes": "Remplacer par mes modifications",
     "Parent collection": "Collection parente",
     "Personal note": "Note personnelle",
-    "Personal reading status, rating, personal notes, and PDF annotations are excluded automatically.": "Le statut de lecture personnel, la note, les notes personnelles et les annotations PDF sont automatiquement exclus.",
     "Population": "Population",
     "Preview or download": "Aperçu ou téléchargement",
     "Private reading details": "Détails de lecture privés",
@@ -9886,6 +9885,7 @@
     "{{count}} synced team styles cannot be used in Open-Science_one": "{{count}} style d’équipe synchronisé ne peut pas être utilisé dans Open-Science",
     "{{count}} synced team styles cannot be used in Open-Science_many": "{{count}} styles d’équipe synchronisés ne peuvent pas être utilisés dans Open-Science",
     "{{count}} synced team styles cannot be used in Open-Science_other": "{{count}} styles d’équipe synchronisés ne peuvent pas être utilisés dans Open-Science",
-    "Only independent CSL 1.0 styles with citation and bibliography sections are supported (dependent CSL styles are not supported): {{styles}}": "Seuls les styles CSL 1.0 indépendants comprenant des sections de citation et de bibliographie sont pris en charge (les styles CSL dépendants ne sont pas pris en charge) : {{styles}}"
+    "Only independent CSL 1.0 styles with citation and bibliography sections are supported (dependent CSL styles are not supported): {{styles}}": "Seuls les styles CSL 1.0 indépendants comprenant des sections de citation et de bibliographie sont pris en charge (les styles CSL dépendants ne sont pas pris en charge) : {{styles}}",
+    "Personal reading status, rating, personal notes, and Open-Science PDF annotations are excluded. Original PDF files are uploaded unchanged, including any annotations embedded inside the file.": "Le statut de lecture personnel, la note, les notes personnelles et les annotations PDF d’Open-Science sont exclus. Les fichiers PDF d’origine sont téléversés tels quels, y compris les annotations intégrées dans le fichier."
   }
 }

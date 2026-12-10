@@ -9373,7 +9373,6 @@
     "Overwrite with my changes": "自分の変更で上書き",
     "Parent collection": "親コレクション",
     "Personal note": "個人メモ",
-    "Personal reading status, rating, personal notes, and PDF annotations are excluded automatically.": "個人の閲覧状態、評価、個人メモ、PDF の注釈は自動的に除外されます。",
     "Population": "対象集団",
     "Preview or download": "プレビューまたはダウンロード",
     "Private reading details": "非公開の閲覧情報",
@@ -9490,6 +9489,7 @@
     "Newspaper article": "新聞記事",
     "Magazine article": "雑誌記事",
     "{{count}} synced team styles cannot be used in Open-Science_other": "同期済みのチームスタイル {{count}} 件は Open-Science で使用できません",
-    "Only independent CSL 1.0 styles with citation and bibliography sections are supported (dependent CSL styles are not supported): {{styles}}": "引用と参考文献の両方のセクションを含む独立した CSL 1.0 スタイルのみ対応しています（従属 CSL スタイルには非対応）：{{styles}}"
+    "Only independent CSL 1.0 styles with citation and bibliography sections are supported (dependent CSL styles are not supported): {{styles}}": "引用と参考文献の両方のセクションを含む独立した CSL 1.0 スタイルのみ対応しています（従属 CSL スタイルには非対応）：{{styles}}",
+    "Personal reading status, rating, personal notes, and Open-Science PDF annotations are excluded. Original PDF files are uploaded unchanged, including any annotations embedded inside the file.": "個人の閲覧状態、評価、個人メモ、および Open-Science の PDF 注釈は自動的に除外されます。元の PDF ファイルは変更されずにアップロードされるため、ファイル自体に埋め込まれた注釈はそのまま含まれます。"
   }
 }

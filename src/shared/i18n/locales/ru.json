@@ -9908,7 +9908,6 @@
     "Overwrite with my changes": "Перезаписать моими изменениями",
     "Parent collection": "Родительская коллекция",
     "Personal note": "Личная заметка",
-    "Personal reading status, rating, personal notes, and PDF annotations are excluded automatically.": "Личный статус чтения, оценка, личные заметки и аннотации PDF исключаются автоматически.",
     "Population": "Популяция",
     "Preview or download": "Предпросмотр или скачивание",
     "Private reading details": "Личные данные чтения",
@@ -10061,6 +10060,7 @@
     "{{count}} synced team styles cannot be used in Open-Science_few": "{{count}} синхронизированных стиля команды нельзя использовать в Open-Science",
     "{{count}} synced team styles cannot be used in Open-Science_many": "{{count}} синхронизированных стилей команды нельзя использовать в Open-Science",
     "{{count}} synced team styles cannot be used in Open-Science_other": "{{count}} синхронизированного стиля команды нельзя использовать в Open-Science",
-    "Only independent CSL 1.0 styles with citation and bibliography sections are supported (dependent CSL styles are not supported): {{styles}}": "Поддерживаются только независимые стили CSL 1.0 с разделами цитирования и библиографии (зависимые стили CSL не поддерживаются): {{styles}}"
+    "Only independent CSL 1.0 styles with citation and bibliography sections are supported (dependent CSL styles are not supported): {{styles}}": "Поддерживаются только независимые стили CSL 1.0 с разделами цитирования и библиографии (зависимые стили CSL не поддерживаются): {{styles}}",
+    "Personal reading status, rating, personal notes, and Open-Science PDF annotations are excluded. Original PDF files are uploaded unchanged, including any annotations embedded inside the file.": "Личный статус чтения, оценка, личные заметки и аннотации PDF в Open-Science исключаются. Исходные PDF-файлы загружаются без изменений, включая любые встроенные в файл аннотации."
   }
 }

@@ -81,6 +81,7 @@ import {
   callable,
   ELECTRON,
   EVENT,
+  LOCAL,
   RUNTIME_VALIDATED,
   WEB,
   type AcpListener,
@@ -242,7 +243,7 @@ export const contracts = {
   >()('literature', ['literature:search', WEB, undefined, undefined, RUNTIME_VALIDATED]),
   'literature.team': callable<TeamLiteratureCommand>()('literature', [
     'literature:team',
-    WEB,
+    LOCAL,
     undefined,
     undefined,
     RUNTIME_VALIDATED

@@ -436,6 +436,39 @@ export class TeamLiteratureService {
       const sources = toSharedLiteratureSources(
         localSources.filter(({ provider }) => provider !== 'team-literature')
       )
+      // 在向服务端创建文献之前预检本地附件存在性、校验和及体积限制，避免半途失败留下孤立条目。
+      const preparedAttachments: Array<{
+        attachment: (typeof local.attachments)[number]
+        version: (typeof local.attachments)[number]['versions'][number]
+        contentBlobId: string
+      }> = []
+      if (request.includeAttachments) {
+        for (const attachment of local.attachments) {
+          const version = attachment.versions[0]
+          if (!version) continue
+          if (version.sizeBytes > TEAM_LITERATURE_FILE_LIMITS.attachment)
+            throw new TeamLiteratureFailure('ASSET_TOO_LARGE')
+          const row = await db.literatureAttachmentVersion.findUnique({
+            where: { id: version.id },
+            select: { contentBlobId: true }
+          })
+          if (!row) throw new TeamLiteratureFailure('local-file-unavailable')
+          const lease = await contentRepository.openLease(row.contentBlobId).catch(() => {
+            throw new TeamLiteratureFailure('local-file-unavailable')
+          })
+          try {
+            if (
+              lease.checksum !== version.checksum ||
+              lease.size !== version.sizeBytes ||
+              !lease.path
+            )
+              throw new TeamLiteratureFailure('local-file-unavailable')
+          } finally {
+            await lease.close()
+          }
+          preparedAttachments.push({ attachment, version, contentBlobId: row.contentBlobId })
+        }
+      }
       const remote = await this.api(
         {
           action: 'create',
@@ -503,18 +536,18 @@ export class TeamLiteratureService {
 
       let attachmentsUploaded = 0
       if (request.includeAttachments) {
-        for (const attachment of local.attachments) {
-          const version = attachment.versions[0]
-          if (!version) continue
+        for (const { attachment, version, contentBlobId } of preparedAttachments) {
           const fields: Extract<
             TeamLiteratureApiRequest,
             { action: 'uploadAttachment' }
           >['fields'] = {
             item_id: remote.item.id,
             attachment_kind:
-              attachment.kind === 'fullText' || attachment.kind === 'supplement'
-                ? attachment.kind
-                : ('other' as const),
+              attachment.kind === 'fullText'
+                ? 'fullText'
+                : attachment.kind === 'supplementary' || attachment.kind === 'supplement'
+                  ? 'supplement'
+                  : ('other' as const),
             filename: version.filename,
             title: attachment.title,
             content_type: version.contentType,
@@ -522,12 +555,7 @@ export class TeamLiteratureService {
             page_count: version.pageCount
           }
           if (matchAttachment(remote.attachments, fields)) continue
-          const row = await db.literatureAttachmentVersion.findUnique({
-            where: { id: version.id },
-            select: { contentBlobId: true }
-          })
-          if (!row) throw new TeamLiteratureFailure('local-file-unavailable')
-          const lease = await contentRepository.openLease(row.contentBlobId).catch(() => {
+          const lease = await contentRepository.openLease(contentBlobId).catch(() => {
             throw new TeamLiteratureFailure('local-file-unavailable')
           })
           try {
@@ -769,8 +797,10 @@ export class TeamLiteratureService {
         )
       )
       for (const attachment of remote.attachments) {
-        const key = JSON.stringify([attachment.kind, attachment.filename, attachment.sha256])
-        if (present.has(key)) continue
+        const localKind = attachment.kind === 'supplement' ? 'supplementary' : attachment.kind
+        const key = JSON.stringify([localKind, attachment.filename, attachment.sha256])
+        const legacyKey = JSON.stringify([attachment.kind, attachment.filename, attachment.sha256])
+        if (present.has(key) || present.has(legacyKey)) continue
         const file = await this.ensureAttachment(attachment, run)
         run.signal.throwIfAborted()
         await contentRepository.withPublishedContent(
@@ -786,7 +816,7 @@ export class TeamLiteratureService {
               {
                 itemId: localItemId,
                 contentBlobId: content.id,
-                kind: attachment.kind,
+                kind: localKind,
                 title: attachment.title,
                 filename: file.filename,
                 contentType: file.contentType || 'application/octet-stream',
@@ -850,6 +880,7 @@ export class TeamLiteratureService {
     let journalsSynced = 0
     let stylesSynced = 0
     let stylesRemoved = 0
+    const failedJournalIds: string[] = []
     for (const dataset of datasets) {
       const existing = byRemote.get(dataset.id)
       if (existing?.remoteRevision === dataset.revision && existing.remoteSha256 === dataset.sha256)
@@ -859,6 +890,7 @@ export class TeamLiteratureService {
         journalsSynced++
       } catch (error) {
         if (run.signal.aborted) throw error
+        failedJournalIds.push(dataset.id)
         // 单个期刊数据包格式不兼容或拉取失败时记录日志并跳过，避免阻塞其余期刊及引文样式同步。
         log.warn('Skipped incompatible or unavailable team journal dataset during sync', {
           datasetId: dataset.id,
@@ -894,7 +926,13 @@ export class TeamLiteratureService {
         stylesRemoved++
       }
     }
-    return { journalsSynced, journalsRemoved, stylesSynced, stylesRemoved }
+    return {
+      journalsSynced,
+      journalsRemoved,
+      stylesSynced,
+      stylesRemoved,
+      ...(failedJournalIds.length > 0 ? { failedJournalIds } : {})
+    }
   }
 
   private async cacheStyle(
