@@ -69,7 +69,7 @@ _9 décembre 2026_
 
 ## Un dossier de recherche à partager, un film à découvrir
 
-Transmettez un [paquet `.science`](https://aipoch.com/docs/guides/research-packages/) avec les branches de conversation, les versions de fichiers, les traces du Notebook et les vérifications de votre choix. Les destinataires peuvent importer le paquet dans leur projet et consulter le dossier en lecture seule pour remonter d’une figure ou d’un tableau aux données utilisées. Les vérifications sont celles de l’expéditeur. Dans l’application de bureau, créez une bifurcation pour obtenir une copie modifiable.
+Transmettez un [paquet `.science`](https://aipoch.com/docs/guides/research-packages/) avec les branches de conversation, les versions de fichiers, les traces du Notebook et les vérifications de votre choix. Vous pouvez y joindre des fichiers complémentaires. Les destinataires peuvent importer le paquet dans leur projet et consulter le dossier en lecture seule pour remonter d’une figure ou d’un tableau aux données utilisées. Les vérifications sont celles de l’expéditeur. Dans l’application de bureau, créez une bifurcation pour obtenir une copie modifiable.
 
 Présentez ce travail dans un [film de recherche](https://aipoch.com/docs/guides/research-films/). Dans l’application de bureau, générez le film à partir d’une branche de conversation terminée. Le modèle configuré prépare la présentation à partir de la session enregistrée et le film comporte une narration en anglais. Visionnez le film puis téléchargez le lecteur HTML ou exportez un MP4. Le paquet `.science` peut aussi contenir le lecteur d’un film déjà généré pour une branche incluse.
 
@@ -147,7 +147,7 @@ L’ancien onglet Modèle devient **Capacités locales** et regroupe l’extract
 
 | Tâche                             | Marche à suivre                                                                                                                                                               |
 | --------------------------------- | ----------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
-| Examiner la littérature           | Importez des références Zotero, sélectionnez les articles selon vos critères et consultez le PDF original pour vérifier un résultat.                                          |
+| Examiner la littérature           | Importez depuis Zotero ou recherchez et importez des articles depuis PubMed. Sélectionnez-les selon vos critères et vérifiez les résultats dans les PDF originaux.            |
 | Analyser des données              | Exécutez Python ou R dans un Notebook et examinez les tableaux et figures à côté des fichiers sources.                                                                        |
 | Retrouver l’origine d’un résultat | Consultez les entrées, le code et l’historique d’une version dans la vue de provenance. Relancez le calcul si la procédure, les entrées et l’environnement sont disponibles.  |
 | Transmettre un résultat           | Partagez un [paquet `.science`](#share-your-research) pour permettre l’examen des étapes et des versions de fichiers utilisées.                                               |
