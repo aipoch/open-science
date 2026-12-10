@@ -8,9 +8,11 @@ import {
   readFileSync,
   writeFileSync
 } from 'node:fs'
-import { join, resolve } from 'node:path'
-import { spawnSync } from 'node:child_process'
+import { dirname, join, relative, resolve } from 'node:path'
+import { execFileSync, spawnSync } from 'node:child_process'
 import { pathToFileURL } from 'node:url'
+
+const downloadedReports = 'test-results/downloaded-e2e'
 
 export function timingRows(report) {
   const rows = []
@@ -49,7 +51,18 @@ function files(root) {
   })
 }
 
-export function mergeReports(root = 'test-results/downloaded-e2e') {
+function extractReportArchives(root) {
+  // The Actions streaming extractor can reject valid ZIPs. Keep its download digest
+  // check and extract the completed archives with the runner's system unzip.
+  for (const archive of files(root)) {
+    const destination = join(downloadedReports, dirname(relative(root, archive)))
+    console.log(`Extracting E2E report archive: ${relative(root, archive)}`)
+    mkdirSync(destination, { recursive: true })
+    execFileSync('unzip', ['-q', resolve(archive), '-d', destination], { stdio: 'inherit' })
+  }
+}
+
+export function mergeReports(root = downloadedReports) {
   const paths = files(root)
   const blobs = paths.filter((path) => path.endsWith('.zip') && path.includes('blob-report'))
   if (blobs.length === 0) throw new Error('No E2E blob reports were uploaded.')
@@ -95,5 +108,7 @@ export function mergeReports(root = 'test-results/downloaded-e2e') {
   if (run.status !== 0) throw new Error('E2E report merge failed.')
 }
 
-if (process.argv[1] && import.meta.url === pathToFileURL(resolve(process.argv[1])).href)
+if (process.argv[1] && import.meta.url === pathToFileURL(resolve(process.argv[1])).href) {
+  if (process.argv[2]) extractReportArchives(process.argv[2])
   mergeReports()
+}
