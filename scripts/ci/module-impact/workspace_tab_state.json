@@ -1,0 +1,18 @@
+{
+  "ownerPaths": [
+    "src/renderer/src/stores/workspace-tabs-store.test.ts",
+    "src/renderer/src/stores/workspace-tabs-store.ts"
+  ],
+  "interfacePaths": ["src/renderer/src/stores/workspace-tabs-store.ts"],
+  "consumerModules": ["workspace_tabs", "renderer_state", "renderer_preview_state"],
+  "testFiles": {
+    "owner": ["src/renderer/src/stores/workspace-tabs-store.test.ts"],
+    "contract": [],
+    "consumer": [
+      "src/renderer/src/stores/navigation-store.test.ts",
+      "src/renderer/src/stores/preview-workbench-store.test.ts"
+    ]
+  },
+  "capabilityOverlays": ["renderer_state"],
+  "fallbackCapability": "renderer_view"
+}

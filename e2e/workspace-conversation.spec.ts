@@ -1681,10 +1681,16 @@ test.describe('Notebook memory recovery from a new message', () => {
 
 test('moves session and preview tabs through the opposite tab strip and keeps the two composers independent', async ({
   app
-}) => {
+}, testInfo) => {
   await app.completeOnboarding()
   const page = await app.configureFakeAgent()
   await app.setMainWindowSize(1400, 900)
+  const capture = async (name: string): Promise<void> => {
+    await testInfo.attach(name, {
+      body: await page.screenshot({ scale: 'css' }),
+      contentType: 'image/png'
+    })
+  }
   await createProject(page)
   const main = page.locator('#main-content'),
     right = page.locator('#right-panel-resizable')
@@ -1693,7 +1699,11 @@ test('moves session and preview tabs through the opposite tab strip and keeps th
   await editor(main).fill('First conversation for paired tabs')
   await main.getByRole('button', { name: 'Send message', exact: true }).click()
   await expect(main.getByText(AGENT_REPLY, { exact: true })).toBeVisible()
+  await expect(main.getByTestId('conversation-tab-strip')).toHaveCount(0)
+  await capture('01-single-session')
   await page.getByRole('button', { name: 'New', exact: true }).click()
+  await expect(main.getByTestId('conversation-tab-strip').getByRole('tab')).toHaveCount(2)
+  await capture('02-new-conversation')
   await editor(main).fill('Second conversation for paired tabs')
   await main.getByRole('button', { name: 'Send message', exact: true }).click()
   await expect(main.getByText(AGENT_REPLY, { exact: true })).toBeVisible()
@@ -1702,14 +1712,25 @@ test('moves session and preview tabs through the opposite tab strip and keeps th
   const leftStrip = main.getByTestId('conversation-tab-strip'),
     rightStrip = right.getByTestId('preview-tab-strip')
   await expect(leftStrip.getByRole('tab')).toHaveCount(2)
+  await expect(rightStrip.getByRole('tab', { name: 'Files', selected: true })).toBeVisible()
+  await capture('03-open-preview')
+  await leftStrip.getByRole('tab').first().click()
+  await expect(
+    main.getByText('First conversation for paired tabs', { exact: true }).last()
+  ).toBeVisible()
+  await capture('04-switch-session')
+  await leftStrip.getByRole('tab').last().click()
+  await expect(editor(main)).toHaveText('Second session draft')
   await leftStrip.getByRole('tab', { selected: true }).dragTo(rightStrip)
   await expect(leftStrip).toHaveCount(0)
   await expect(editor(right)).toHaveText('Second session draft')
   await editor(main).fill('First session draft')
+  await capture('05-session-in-preview')
   await editor(right).fill('Follow-up in the right session')
   await right.getByRole('button', { name: 'Send message', exact: true }).click()
   await expect(right.getByText('Follow-up in the right session', { exact: true })).toBeVisible()
   await expect(editor(main)).toHaveText('First session draft')
+  await capture('06-send-from-right')
   await editor(right).fill('Newer draft edited in the right pane')
   const moveIntoTemporaryStrip = async (tab: typeof main): Promise<void> => {
     const source = await tab.boundingBox()
@@ -1726,6 +1747,7 @@ test('moves session and preview tabs through the opposite tab strip and keeps th
   }
   await moveIntoTemporaryStrip(rightStrip.getByRole('tab', { selected: true }))
   await expect(editor(main)).toHaveText('Newer draft edited in the right pane')
+  await capture('07-draft-moved-back')
   await leftStrip.getByRole('tab', { selected: true }).dragTo(rightStrip)
   await expect(editor(main)).toHaveText('First session draft')
   const file = rightStrip.getByRole('tab', { name: 'Files', exact: true })
@@ -1736,13 +1758,21 @@ test('moves session and preview tabs through the opposite tab strip and keeps th
   await page.mouse.move(box.x - 14, box.y + 8, { steps: 4 })
   await page.mouse.move(box.x - 22, box.y + 8)
   await expect(leftStrip).toHaveAttribute('data-tab-drop-target', 'conversation')
+  const target = await leftStrip.boundingBox()
+  if (!target) throw new Error('Missing receiving strip')
+  await page.mouse.move(target.x + 20, target.y + 10, { steps: 5 })
+  await capture('08-temporary-drop-strip')
   await page.keyboard.press('Escape')
   await page.mouse.up()
   await expect(leftStrip).toHaveCount(0)
+  await capture('09-escape-cancelled')
   await file.dragTo(editor(main))
   await expect(file).toBeVisible()
+  await expect(leftStrip).toHaveCount(0)
+  await capture('10-outside-cancelled')
   await moveIntoTemporaryStrip(file)
   await expect(leftStrip.getByRole('tab', { name: 'Files', selected: true })).toBeVisible()
+  await capture('11-preview-in-conversation')
   const width = async (pane: typeof main): Promise<number> => (await pane.boundingBox())?.width ?? 0
   const sidebar = page.locator('#left-panel')
   const sidebarWidth = await width(sidebar)
@@ -1751,12 +1781,20 @@ test('moves session and preview tabs through the opposite tab strip and keeps th
   await expect.poll(async () => (await main.boundingBox())?.width ?? 0).toBeLessThan(2)
   await expect.poll(() => width(right)).toBeGreaterThan(contentWidth - 4)
   expect(Math.abs((await width(sidebar)) - sidebarWidth)).toBeLessThan(4)
+  await capture('12-conversation-collapsed')
   await page.getByRole('button', { name: 'Expand conversation panel' }).click()
   await expect(leftStrip).toBeVisible()
+  await expect
+    .poll(async () => Math.abs((await width(main)) + (await width(right)) - contentWidth))
+    .toBeLessThan(4)
+  await capture('13-conversation-restored')
   const previewToggle = page.getByTestId('workspace-preview-toggle')
   await previewToggle.click()
   await expect.poll(() => width(right)).toBeLessThan(2)
   await expect.poll(() => width(main)).toBeGreaterThan(contentWidth - 4)
+  await capture('14-preview-collapsed')
   await previewToggle.click()
   await expect(editor(right)).toHaveText('Newer draft edited in the right pane')
+  await expect.poll(() => width(right)).toBeGreaterThan(300)
+  await capture('15-preview-restored')
 })

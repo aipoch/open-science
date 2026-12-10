@@ -1104,13 +1104,7 @@ const PreviewPanelSurface = ({
           </div>
         ) : null}
         {notice && noticeTarget ? createPortal(notice, noticeTarget) : notice}
-        <div
-          ref={setLocalBody}
-          className={cn(
-            'min-h-0 min-w-0 flex-1',
-            (activeItem?.type === 'file' || activeItem?.type === 'source') && 'pl-2 pr-1'
-          )}
-        >
+        <div ref={setLocalBody} className="min-h-0 min-w-0 flex-1">
           {!activeItem ? (
             <PreviewActiveContent
               key={activeContentKey}
@@ -1193,6 +1187,7 @@ const PreviewPanelSurface = ({
               <PaneContentHost
                 key={item.id}
                 active={isActivePanel}
+                className={item.type === 'file' || item.type === 'source' ? 'pl-2 pr-1' : undefined}
                 target={presentation ? presentation.slots[pane || 'preview'].body : localBody}
               >
                 {renderContent()}

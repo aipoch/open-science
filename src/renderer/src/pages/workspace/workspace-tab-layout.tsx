@@ -144,10 +144,12 @@ export function WorkspaceStrip({
 export function PaneContentHost({
   target,
   active,
+  className = '',
   children
 }: {
   target: HTMLElement | null
   active: boolean
+  className?: string
   children: ReactNode
 }): React.JSX.Element {
   const [host] = useState(() => document.createElement('div'))
@@ -159,8 +161,8 @@ export function PaneContentHost({
   }, [host, target])
   useLayoutEffect(() => {
     host.toggleAttribute('hidden', !active)
-    host.setAttribute('class', 'h-full min-h-0')
-  }, [host, active])
+    host.setAttribute('class', `h-full min-h-0 ${className}`)
+  }, [host, active, className])
   useLayoutEffect(() => () => host.remove(), [host])
   return createPortal(children, host)
 }
