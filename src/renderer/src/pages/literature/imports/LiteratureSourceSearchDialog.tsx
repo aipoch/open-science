@@ -801,7 +801,7 @@ export function LiteratureSourceSearchDialog({
                 side="top"
                 align="start"
                 collisionPadding={{
-                  top: window.api?.platform === 'win32' ? 44 : 8,
+                  top: api.platform === 'win32' ? 44 : 8,
                   right: 8,
                   bottom: 8,
                   left: 8
