@@ -1,5 +1,6 @@
 {
   "ownerPaths": [
+    "src/renderer/src/pages/workspace/workspace-draft-settings.ts",
     "src/renderer/src/pages/workspace/WorkspacePage.tsx",
     "src/renderer/src/pages/workspace/notebook-preview-availability.ts",
     "src/renderer/src/pages/workspace/workspace-panel-layout.tsx",
@@ -36,6 +37,7 @@
     "src/renderer/src/pages/workspace/WorkspacePage.compute-entry.test.tsx"
   ],
   "interfacePaths": [
+    "src/renderer/src/pages/workspace/workspace-draft-settings.ts",
     "src/renderer/src/pages/workspace/WorkspacePage.tsx",
     "src/renderer/src/components/JobDetailModal.tsx",
     "src/renderer/src/components/JobStatusBadge.tsx",

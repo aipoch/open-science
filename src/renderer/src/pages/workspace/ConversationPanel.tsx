@@ -384,6 +384,7 @@ type ConversationPanelView = {
   sessionLoadError?: string
   onRetrySessionLoad?: () => void
   authenticationRecovery?: AgentAuthenticationRecovery
+  onComposerFocus?: () => void
   composerFocusKey?: string
   canEditDraft: boolean
   canEditLocalDraft?: boolean
@@ -2760,6 +2761,7 @@ const ConversationPanel = ({
                       </section>
                     ) : (
                       <form
+                        onFocusCapture={view.onComposerFocus}
                         ref={composerFormRef}
                         aria-hidden={ordinaryComposerBlocked || undefined}
                         data-testid="ordinary-composer-form"

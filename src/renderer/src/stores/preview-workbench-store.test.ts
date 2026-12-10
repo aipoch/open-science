@@ -156,6 +156,48 @@ describe('preview workbench store', () => {
     expect(usePreviewWorkbenchStore.getState().items.map((item) => item.id)).toEqual(['a', 'b'])
   })
 
+  it('applies an approved file removal while the other dirty pane is awaiting confirmation', () => {
+    const project = 'two-dirty-files'
+    const store = usePreviewWorkbenchStore.getState()
+    store.activateProject(project)
+    for (const [id, pane] of [
+      ['left', 'conversation'],
+      ['right', 'preview']
+    ] as const) {
+      store.upsertAndActivateItem(
+        {
+          id,
+          projectId: project,
+          sessionId: 'session',
+          type: 'file',
+          title: id,
+          name: id,
+          path: `/${id}`,
+          format: 'text'
+        },
+        undefined,
+        pane
+      )
+    }
+    const confirmations = new Map<string, () => boolean | void>()
+    for (const id of ['left', 'right']) {
+      previewLeaveGuards.register(`workbench:${project}:${id}`, (confirm) => {
+        confirmations.set(id, confirm)
+        return false
+      })
+    }
+    const fileIds = (): string[] => usePreviewWorkbenchStore.getState().items.map((item) => item.id)
+    expect(store.activateProject(project, { items: [], panelState: 'collapsed' })).toBe(false)
+    expect(fileIds()).toEqual(['left', 'right'])
+    expect([...confirmations.keys()]).toEqual(['left'])
+    expect(confirmations.get('left')?.()).toBe(true)
+    expect([...confirmations.keys()]).toEqual(['left', 'right'])
+    expect(fileIds()).toEqual(['right'])
+    expect(usePreviewWorkbenchStore.getState().activeItemId).toBe('right')
+    expect(confirmations.get('right')?.()).toBe(true)
+    expect(fileIds()).toEqual([])
+  })
+
   it('refreshes a file tab recency timestamp when it becomes active', () => {
     const store = usePreviewWorkbenchStore.getState()
     store.upsertAndActivateItem({

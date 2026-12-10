@@ -1,0 +1,236 @@
+import { expect, type Locator, type Page, type TestInfo } from '@playwright/test'
+import { test } from './fixtures/electron-app'
+import { createProjectViaUi } from './fixtures/project'
+import { submitPromptViaUi } from './fixtures/conversation'
+
+const reply = 'Deterministic reply: Summarize the deterministic fixture.'
+const first = 'Review the initial findings'
+const second = 'Prepare a follow-up'
+const evidenceFile = 'workspace-evidence.md'
+const editor = (pane: Locator): Locator => pane.getByRole('textbox', { name: 'Ask anything' })
+async function capture(page: Page, info: TestInfo, label: string): Promise<void> {
+  const path = info.outputPath(`${label}.png`)
+  await page.screenshot({ path, animations: 'disabled' })
+  await info.attach(label, { contentType: 'image/png', path })
+}
+async function upload(page: Page, names: string[]): Promise<void> {
+  await page.locator('input[type="file"][multiple]').setInputFiles(
+    names.map((name) => ({
+      name,
+      mimeType: 'text/markdown',
+      buffer: Buffer.from(`# ${name}\n\nResearch notes.`)
+    }))
+  )
+  for (const name of names)
+    await expect(page.getByRole('button', { name: `Remove attachment ${name}` })).toBeVisible()
+}
+async function openPair(page: Page): Promise<{ left: Locator; right: Locator }> {
+  const left = page.locator('#main-content'),
+    right = page.locator('#right-panel-resizable')
+  await createProjectViaUi(page, 'Paired conversations')
+  await upload(page, [evidenceFile])
+  await submitPromptViaUi(page, first)
+  await expect(left.getByText(reply, { exact: true })).toBeVisible()
+  await page.getByRole('button', { name: 'New', exact: true }).click()
+  await submitPromptViaUi(page, second)
+  await expect(left.getByText(reply, { exact: true })).toBeVisible()
+  await page.getByRole('button', { name: 'Files', exact: true }).click()
+  await left.getByRole('tab', { selected: true }).dragTo(right.getByRole('tablist'))
+  await expect(right.getByText(second, { exact: true }).last()).toBeVisible()
+  return { left, right }
+}
+
+test('routes session and file mentions to the editing pane and preserves its peer on close', async ({
+  app
+}, info) => {
+  await app.completeOnboarding()
+  const page = await app.configureFakeAgent()
+  await app.setMainWindowSize(1400, 900)
+  const { left, right } = await openPair(page)
+  await editor(left).pressSequentially('#')
+  const choices = page.getByRole('listbox')
+  await expect(choices.getByRole('option', { name: new RegExp(second) })).toBeVisible()
+  await expect(choices.getByRole('option', { name: new RegExp(first) })).toHaveCount(0)
+  await capture(page, info, '06-session-mention')
+  await page.keyboard.press('Escape')
+  await left.getByRole('button', { name: 'Edit message' }).click()
+  const edit = left.getByRole('textbox', { name: 'Edit message' })
+  await edit.fill('')
+  await edit.pressSequentially('#')
+  await expect(choices.getByRole('option', { name: new RegExp(second) })).toBeVisible()
+  await expect(choices.getByRole('option', { name: new RegExp(first) })).toHaveCount(0)
+  await capture(page, info, '07-edit-history-mention')
+  await page.keyboard.press('Escape')
+  await left.getByRole('button', { name: 'Cancel', exact: true }).click()
+  await editor(left).fill('Left draft remains here')
+  await editor(right).click()
+  await page.keyboard.press('ControlOrMeta+k')
+  const search = page.getByRole('dialog', { name: 'Global search' })
+  await search.getByRole('combobox').fill(evidenceFile)
+  await search.locator('[data-category="uploads"]').click()
+  await search.getByRole('option').hover()
+  await search.getByRole('button', { name: `Mention ${evidenceFile}` }).click()
+  await expect(editor(right)).toContainText(evidenceFile)
+  await expect(editor(left)).toHaveText('Left draft remains here')
+  await capture(page, info, '05-search-mention')
+  await right.getByRole('tab', { selected: true }).press('Delete')
+  await expect(right.getByRole('tab', { name: 'Files', selected: true })).toBeVisible()
+  await expect(left.getByRole('region', { name: 'Conversation' })).toContainText(first)
+  await expect(editor(left)).toHaveText('Left draft remains here')
+  await capture(page, info, '02-close-peer')
+})
+
+test('mentions a file in a focused session while its peer is an unsent draft', async ({
+  app
+}, info) => {
+  await app.completeOnboarding()
+  const page = await app.configureFakeAgent()
+  await app.setMainWindowSize(1400, 900)
+  const { left, right } = await openPair(page)
+  await page.getByRole('button', { name: 'New', exact: true }).click()
+  await editor(left).fill('Unsent peer draft')
+  await editor(right).click()
+  await page.keyboard.press('ControlOrMeta+k')
+  const search = page.getByRole('dialog', { name: 'Global search' })
+  await search.getByRole('combobox').fill(evidenceFile)
+  await search.locator('[data-category="uploads"]').click()
+  await search.getByRole('option').hover()
+  await search.getByRole('button', { name: `Mention ${evidenceFile}` }).click()
+  await expect(editor(right)).toContainText(evidenceFile)
+  await expect(editor(left)).toHaveText('Unsent peer draft')
+  await capture(page, info, '08-search-with-unsent-peer')
+})
+
+test('restores messages into both visible conversations after restarting', async ({
+  app
+}, info) => {
+  await app.completeOnboarding()
+  let page = await app.configureFakeAgent()
+  await app.setMainWindowSize(1400, 900)
+  await openPair(page)
+  page = await app.restart()
+  await page
+    .getByRole('region', { name: 'Recent sessions' })
+    .getByRole('button', { name: new RegExp(second) })
+    .click()
+  for (const [id, prompt] of [
+    ['main-content', first],
+    ['right-panel-resizable', second]
+  ]) {
+    const log = page.locator(`#${id}`).getByRole('region', { name: 'Conversation' })
+    await expect(log).toContainText(prompt)
+    await expect(log).toContainText(reply)
+  }
+  await capture(page, info, '04-restart-histories')
+})
+
+test('keeps unsent agent controls with their draft through first send', async ({ app }, info) => {
+  await app.completeOnboarding()
+  let page = await app.configureFakeAgent()
+  await createProjectViaUi(page, 'Draft settings')
+  let controls = page.getByTestId('composer-controls-trigger')
+  await controls.click()
+  await page.getByRole('menuitem', { name: 'Auto-review', exact: true }).click()
+  await page.keyboard.press('Escape')
+  await page.getByRole('button', { name: 'New', exact: true }).click()
+  await expect(controls).toHaveAttribute('aria-label', /auto-review Off/)
+  await page.getByTestId('conversation-tab-strip').getByRole('tab').first().click()
+  await expect(controls).toHaveAttribute('aria-label', /auto-review On/)
+  await page.getByRole('textbox', { name: 'Ask anything' }).fill(first)
+  page = await app.restart()
+  await page.getByText('Draft settings', { exact: true }).first().click()
+  await page.getByTestId('conversation-tab-strip').getByRole('tab').first().click()
+  controls = page.getByTestId('composer-controls-trigger')
+  await expect(page.getByRole('textbox', { name: 'Ask anything' })).toHaveText(first)
+  await expect(controls).toHaveAttribute('aria-label', /auto-review On/)
+  await controls.click()
+  await capture(page, info, '03-draft-controls')
+  await page.keyboard.press('Escape')
+  await submitPromptViaUi(page, first)
+  await expect
+    .poll(() =>
+      page.evaluate(async () =>
+        (await window.api.sessions.loadAll()).sessions.some((s) => s.autoReviewEnabled === true)
+      )
+    )
+    .toBe(true)
+})
+
+test('protects a dirty file in the other pane during a preview revision conflict', async ({
+  app
+}, info) => {
+  await app.completeOnboarding()
+  const page = await app.configureFakeAgent()
+  await app.setMainWindowSize(1400, 900)
+  await createProjectViaUi(page, 'Concurrent preview edits')
+  const peer = 'reference-notes.md'
+  await upload(page, [evidenceFile, peer])
+  await submitPromptViaUi(page, first)
+  await expect(page.getByText(reply, { exact: true })).toBeVisible()
+  const left = page.locator('#main-content'),
+    right = page.locator('#right-panel-resizable')
+  for (const name of [evidenceFile, peer])
+    await left.getByRole('button', { name: `Preview uploaded attachment ${name}` }).click()
+  const source = right.getByRole('tab', { name: evidenceFile })
+  const pos = await source.boundingBox()
+  if (!pos) throw new Error('Expected a visible file tab')
+  await page.mouse.move(pos.x + 10, pos.y + 10)
+  await page.mouse.down()
+  await page.mouse.move(pos.x - 16, pos.y + 10, { steps: 5 })
+  await page.mouse.move(pos.x - 24, pos.y + 10)
+  const target = left.getByRole('tablist')
+  await target.hover({ position: { x: 18, y: 12 } })
+  await target.hover({ position: { x: 20, y: 12 } })
+  await page.mouse.up()
+  await left.getByRole('button', { name: `Edit ${evidenceFile}`, exact: true }).click()
+  const text = left.getByRole('textbox', { name: `Edit ${evidenceFile} source` })
+  const draft = '# Unpublished findings\n\nKeep these edits.'
+  await text.fill(draft)
+  await right.getByRole('tab', { name: peer }).click()
+  const projectId = await page.evaluate(
+    async () => (await window.api.sessions.loadAll()).sessions[0].projectId
+  )
+  await expect
+    .poll(() =>
+      page.evaluate(
+        async (id) => (await window.api.preview.load({ projectId: id }))?.state.items.length,
+        projectId
+      )
+    )
+    .toBe(2)
+  await expect
+    .poll(() =>
+      page.evaluate(
+        async ({ projectId, name, peer }) => {
+          const saved = await window.api.preview.load({ projectId })
+          if (
+            !saved ||
+            saved.state.items.find((item) => item.id === saved.state.activeItemId)?.name !== peer
+          )
+            return false
+          return (
+            (
+              await window.api.preview.save({
+                projectId,
+                expectedRevision: saved.revision,
+                state: {
+                  ...saved.state,
+                  items: saved.state.items.filter((item) => item.name !== name)
+                }
+              })
+            ).status === 'saved'
+          )
+        },
+        { projectId, name: evidenceFile, peer }
+      )
+    )
+    .toBe(true)
+  await page.getByTestId('workspace-preview-toggle').click()
+  const confirm = page.getByTestId('discard-preview-changes-confirmation')
+  await expect(confirm).toBeVisible()
+  await capture(page, info, '01-dirty-preview')
+  await confirm.getByRole('button', { name: 'Cancel', exact: true }).click()
+  await expect(text).toHaveValue(draft)
+  await left.getByRole('button', { name: 'Cancel', exact: true }).click()
+  await confirm.getByRole('button', { name: 'Discard changes', exact: true }).click()
+})

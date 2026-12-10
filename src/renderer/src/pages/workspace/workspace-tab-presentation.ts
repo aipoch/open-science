@@ -183,6 +183,15 @@ export function useTabPresentation(
       const next = useWorkspaceTabs.getState().projects[project]
       if (pane && layout[pane].active === key) {
         const fallback = next[pane].active ?? next[otherPane(pane)].active
+        if (
+          key.startsWith('session:') &&
+          useSessionStore.getState().selectedSessionId === tabId(key) &&
+          fallback?.startsWith('preview:')
+        ) {
+          const peer = next[otherPane(pane)].active
+          if (peer?.startsWith('session:')) useSessionStore.getState().selectSession(tabId(peer))
+          else if (peer?.startsWith('draft:')) useSessionStore.getState().clearSelection()
+        }
         if (fallback) select(fallback)
         else select(draftTab(project), 'conversation')
       }

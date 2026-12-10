@@ -44,6 +44,7 @@ export type MarketplaceListSnapshot = {
 // Workspace owns the mutable composer draft. It projects only the capability Global Search needs,
 // avoiding a second draft model or cross-Project mention handoff.
 export type ArtifactMentionAvailability = {
+  draftKey?: string
   projectId: string
   canMention: boolean
 }
@@ -99,6 +100,7 @@ type NavigationStore = {
   pendingWslSetupAfterProjectCreation: boolean
   // A same-Project Artifact selected from global search. WorkspacePage consumes it once and appends
   // its immutable Version reference to the currently active composer draft.
+  pendingArtifactMentionTarget?: string
   pendingArtifactMention: ProjectFileItem | undefined
   // One user-level Literature Item selected outside Workspace Preview. Library consumes this once
   // and opens its detail without encoding transient UI selection into a route or persisted state.
@@ -191,7 +193,7 @@ type NavigationStore = {
   requestWslSetupProjectCreation: () => void
   consumeProjectCreation: () => void
   consumeWslSetupProjectCreation: () => void
-  requestArtifactMention: (file: ProjectFileItem) => void
+  requestArtifactMention: (file: ProjectFileItem, target?: string) => void
   consumeArtifactMention: () => ProjectFileItem | undefined
   consumeLiteratureItem: (expectedItemId?: string) => string | undefined
   consumeLiteratureLibrarySection: () => 'library' | undefined
@@ -695,16 +697,21 @@ export const useNavigationStore = create<NavigationStore>((set, get) => ({
 
   // Mentions never route between Projects. Keeping this guard at the Navigation boundary prevents a
   // dialog caller from leaking an Artifact locator into whichever composer happens to mount next.
-  requestArtifactMention: (file) =>
+  requestArtifactMention: (file, target) =>
     set((state) =>
-      state.view === 'workspace' && state.activeProjectId === file.projectId
-        ? { pendingArtifactMention: file }
+      state.view === 'workspace' &&
+      state.activeProjectId === file.projectId &&
+      (!target || state.artifactMentionAvailability?.draftKey === target)
+        ? {
+            pendingArtifactMention: file,
+            pendingArtifactMentionTarget: target ?? state.artifactMentionAvailability?.draftKey
+          }
         : state
     ),
 
   consumeArtifactMention: () => {
     const file = get().pendingArtifactMention
-    set({ pendingArtifactMention: undefined })
+    set({ pendingArtifactMention: undefined, pendingArtifactMentionTarget: undefined })
     return file
   },
 

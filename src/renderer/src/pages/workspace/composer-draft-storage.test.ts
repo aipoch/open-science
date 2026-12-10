@@ -4,6 +4,9 @@ import {
   configureComposerDraftStorage,
   readComposerDraft,
   writeComposerDraft,
+  writeComposerDraftSettings,
+  readComposerDraftSettings,
+  removeComposerDraftSettings,
   revokeComposerDraftStorage,
   removeComposerDrafts,
   flushComposerDrafts,
@@ -42,6 +45,26 @@ describe('composer refresh storage', () => {
     writeComposerDraft('project', 'session', draft(''))
     configureComposerDraftStorage('desktop-profile', 'profile')
     expect(readComposerDraft('project', 'session', 'retry')).toBeUndefined()
+  })
+  it('retains settings across empty content writes and clears them when a draft key is reused', () => {
+    const key = 'new:project'
+    const settings = {
+      permission: 'ask' as const,
+      autoReview: true,
+      enabledHosts: ['host'],
+      selectedHosts: ['host'],
+      delegation: 'deny' as const
+    }
+    configureComposerDraftStorage('profile', 'profile')
+    writeComposerDraftSettings('project', key, settings)
+    writeComposerDraft('project', key, draft(''))
+    configureComposerDraftStorage('profile', 'profile')
+    expect(readComposerDraftSettings('project', key)).toEqual(settings)
+    expect(readComposerDraft('project', key, 'retry')).toBeUndefined()
+    removeComposerDraftSettings('project', key)
+    configureComposerDraftStorage('profile', 'profile')
+    expect(readComposerDraftSettings('project', key)).toBeUndefined()
+    expect(flushComposerDrafts().count).toBe(0)
   })
   it('restores long paste text, pending states and receipts without trusting saved attachment paths', () => {
     configureComposerDraftStorage('host/principal')

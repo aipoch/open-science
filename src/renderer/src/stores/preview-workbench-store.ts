@@ -543,18 +543,20 @@ export const usePreviewWorkbenchStore = create<PreviewWorkbenchStore>((set, get)
     const initial = get()
     // Deferred restore callbacks must not overwrite a later tab action or another restore.
     let expected = initial
-    const activate = (): boolean => {
+    const restoreIsCurrent = (): boolean => {
       const current = get()
-      if (
-        restored &&
-        (current.activeProjectId !== expected.activeProjectId ||
-          current.items !== expected.items ||
-          current.activeItemId !== expected.activeItemId ||
-          current.panelState !== expected.panelState ||
-          current.openRequestVersion !== expected.openRequestVersion ||
-          current.byProject[projectId] !== expected.byProject[projectId])
+      return (
+        !restored ||
+        (current.activeProjectId === expected.activeProjectId &&
+          current.items === expected.items &&
+          current.activeItemId === expected.activeItemId &&
+          current.panelState === expected.panelState &&
+          current.openRequestVersion === expected.openRequestVersion &&
+          current.byProject[projectId] === expected.byProject[projectId])
       )
-        return false
+    }
+    const activate = (): boolean => {
+      if (!restoreIsCurrent()) return false
       return applyRestore(() => {
         set((state) => {
           if (state.activeProjectId === projectId) {
@@ -626,35 +628,64 @@ export const usePreviewWorkbenchStore = create<PreviewWorkbenchStore>((set, get)
         projectId,
         initial.pendingPdfContextByProject[projectId]
       )
-      const currentFile = initial.items.find(
-        (item) => item.id === initial.activeItemId && item.type === 'file'
-      )
-      const nextFile = target.items.find((item) => item.id === initial.activeItemId)
-      const leavesFile =
-        currentFile?.type === 'file' &&
-        (target.activeItemId !== initial.activeItemId ||
-          target.panelState !== initial.panelState ||
-          nextFile?.type !== 'file' ||
-          nextFile.source !== currentFile.source ||
-          nextFile.managedFileId !== currentFile.managedFileId ||
-          nextFile.artifactId !== currentFile.artifactId ||
-          nextFile.selectedVersionId !== currentFile.selectedVersionId ||
-          (!currentFile.managedFileId && nextFile.path !== currentFile.path))
-      if (leavesFile && !previewLeaveGuards.request(activeWorkbenchGuardScope(initial), activate)) {
-        // Merge remote changes outside the dirty file without replacing its editor or selection.
-        applyRestore(() => {
-          set({
-            ...target,
-            items: [...target.items.filter((item) => item.id !== currentFile.id), currentFile],
-            activeItemId: initial.activeItemId,
-            panelState: initial.panelState
+      const protectedFiles = initial.items.filter((file) => {
+        if (file.type !== 'file') return false
+        const layout = useWorkspaceTabs.getState().projects[projectId]
+        const pane = layout && tabPane(layout, previewTab(file.id))
+        const visible = pane && layout[pane].active === previewTab(file.id)
+        const selected = file.id === initial.activeItemId
+        if (!visible && !selected) return false
+        const next = target.items.find((item) => item.id === file.id)
+        return (
+          (selected && target.activeItemId !== initial.activeItemId) ||
+          (pane !== 'conversation' && target.panelState !== initial.panelState) ||
+          next?.type !== 'file' ||
+          next.source !== file.source ||
+          next.managedFileId !== file.managedFileId ||
+          next.artifactId !== file.artifactId ||
+          next.selectedVersionId !== file.selectedVersionId ||
+          (!file.managedFileId && next.path !== file.path)
+        )
+      })
+      if (protectedFiles.length) {
+        const requestFile = (index: number): boolean => {
+          if (!restoreIsCurrent()) return false
+          const file = protectedFiles[index]
+          if (!file) return activate()
+          let advanced = false
+          let deferred = false
+          const allowed = previewLeaveGuards.request(
+            workbenchPreviewGuardScope(projectId, file.id),
+            () => {
+              if (!restoreIsCurrent()) return false
+              advanced = true
+              const allApproved = requestFile(index + 1)
+              // This editor can discard its changes even if its peer still needs confirmation.
+              return allApproved || deferred
+            }
+          )
+          if (advanced) return allowed
+          deferred = true
+          // This file is awaiting a decision. Files already approved can adopt the remote state.
+          const pending = protectedFiles.slice(index)
+          const pendingIds = new Set(pending.map((item) => item.id))
+          applyRestore(() => {
+            set({
+              ...target,
+              items: [...target.items.filter((item) => !pendingIds.has(item.id)), ...pending],
+              activeItemId:
+                initial.activeItemId && pendingIds.has(initial.activeItemId)
+                  ? initial.activeItemId
+                  : (target.activeItemId ?? file.id),
+              panelState: initial.panelState
+            })
+            return true
           })
-          return true
-        })
-        expected = get()
-        return false
+          expected = get()
+          return false
+        }
+        return requestFile(0)
       }
-      if (leavesFile) return true
     }
     return initial.activeProjectId !== projectId && !skipGuard
       ? previewLeaveGuards.requestAll(activate)

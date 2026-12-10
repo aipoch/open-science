@@ -1,3 +1,9 @@
+import { registerSessionHistoryReader } from '@/lib/session-persistence/session-history-visibility'
+import {
+  createTabDraftSettings,
+  DraftSettingsContext,
+  useDraftSetting
+} from './workspace-draft-settings'
 import { previewLeaveGuards, workbenchPreviewGuardScope } from '@/stores/preview-leave-guard'
 import {
   draftTab,
@@ -15,7 +21,10 @@ import {
 } from '@/stores/workspace-tabs-store'
 import { useProjectTabLayout } from './workspace-tab-presentation'
 import { useMediaQuery } from '@/hooks/useMediaQuery'
-import { WorkspaceComposerDraftsProvider } from './workspace-composer-drafts'
+import {
+  useWorkspaceComposerDrafts,
+  WorkspaceComposerDraftsProvider
+} from './workspace-composer-drafts'
 import { usesUploadReferences } from '../../../../shared/uploads'
 import { canDownloadArtifacts } from './browser-artifact-download'
 import { TEAM_PROVIDER_TYPE } from '../../../../shared/team'
@@ -214,6 +223,8 @@ type OwnerProps = WorkspacePageProps & {
   paneTab?: WorkspaceTab
   primaryPane: WorkspacePane
   layoutTabs: WorkspaceTabs
+  ownsMentionTarget: boolean
+  onComposerFocus: () => void
   secondary?: boolean
   secondaryConversation?: React.ReactNode
 }
@@ -231,40 +242,96 @@ const WorkspacePage = (props: WorkspacePageProps): React.JSX.Element => {
   // Runtime admission and recovery can replace the selected identity before layout reconciliation.
   // Use that identity immediately to keep the first-send panel and one-shot draft prefills alive.
   const selectedTab = selected && sessionTab(selected)
+  const bindingReplaced = useSessionStore(
+    (state) =>
+      !!singleChat?.startsWith('session:') &&
+      !state.sessions.some((session) => session.id === tabId(singleChat))
+  )
   const primary =
     !mobile && leftChat && rightChat
       ? leftChat
-      : selectedTab && (!singleChat || !tabPane(layout, selectedTab) || mobile)
+      : selectedTab &&
+          (!singleChat ||
+            ((singleChat.startsWith('draft:') || bindingReplaced) &&
+              !tabPane(layout, selectedTab)) ||
+            mobile)
         ? selectedTab
         : !selected && !singleChat?.startsWith('draft:')
           ? draftTab(project)
           : (singleChat ?? draftTab(project))
+  const { settingsByTab: draftSettings } = useWorkspaceComposerDrafts()
+  const settingsFor = (
+    tab?: WorkspaceTab
+  ): ReturnType<typeof createTabDraftSettings>['store'] | undefined => {
+    if (!tab?.startsWith('draft:')) return undefined
+    let settings = draftSettings.get(tab)
+    if (!settings) {
+      settings = createTabDraftSettings(project, newConversationDraftKeyFor(tabId(tab)))
+      draftSettings.set(tab, settings)
+    }
+    return settings.store
+  }
+  useEffect(() => {
+    for (const tab of draftSettings.keys()) {
+      if (
+        !Object.values(useWorkspaceTabs.getState().projects).some((projectTabs) =>
+          tabPane(projectTabs, tab)
+        )
+      ) {
+        draftSettings.get(tab)?.dispose()
+        draftSettings.delete(tab)
+      }
+    }
+  }, [draftSettings, layout])
+  const revision = useNavigationStore((state) => state.explicitNavigationRevision)
+  const [focus, setFocus] = useState<{ tab: WorkspaceTab; revision: number; selected?: string }>()
+  const focusedTab =
+    focus?.revision === revision &&
+    focus.selected === selected &&
+    (focus.tab === primary || focus.tab === rightChat)
+      ? focus.tab
+      : undefined
+  const mentionTarget =
+    focusedTab ?? (selectedTab && selectedTab === rightChat ? rightChat : primary)
+  const focusComposer = (tab?: WorkspaceTab): void => {
+    if (tab && focusedTab !== tab) setFocus({ tab, revision, selected })
+  }
   const secondaryConversation =
     !mobile && leftChat && rightChat ? (
-      <WorkspaceComposerDraftsProvider>
-        <WorkspaceConversationOwner
-          {...props}
-          paneTab={rightChat}
-          primaryPane="preview"
-          layoutTabs={layout}
-          secondary
-        />
-      </WorkspaceComposerDraftsProvider>
+      <DraftSettingsContext.Provider value={settingsFor(rightChat)}>
+        <WorkspaceComposerDraftsProvider>
+          <WorkspaceConversationOwner
+            {...props}
+            paneTab={rightChat}
+            ownsMentionTarget={mentionTarget === rightChat}
+            onComposerFocus={() => focusComposer(rightChat)}
+            primaryPane="preview"
+            layoutTabs={layout}
+            secondary
+          />
+        </WorkspaceComposerDraftsProvider>
+      </DraftSettingsContext.Provider>
     ) : undefined
   return (
-    <WorkspaceConversationOwner
-      {...props}
-      primaryPane={primaryPane}
-      layoutTabs={layout}
-      paneTab={primary ?? (selected ? sessionTab(selected) : undefined)}
-      secondaryConversation={secondaryConversation}
-    />
+    <DraftSettingsContext.Provider value={settingsFor(primary || undefined)}>
+      <WorkspaceConversationOwner
+        {...props}
+        primaryPane={primaryPane}
+        ownsMentionTarget={mentionTarget === primary}
+        onComposerFocus={() => focusComposer(primary || undefined)}
+        layoutTabs={layout}
+        paneTab={primary ?? (selected ? sessionTab(selected) : undefined)}
+        secondaryConversation={secondaryConversation}
+      />
+    </DraftSettingsContext.Provider>
   )
 }
 const WorkspaceConversationOwner = ({
   paneTab,
   primaryPane,
   layoutTabs,
+  ownsMentionTarget,
+  onComposerFocus,
   secondary = false,
   secondaryConversation,
   isSessionPersistenceHydrated,
@@ -293,9 +360,7 @@ const WorkspaceConversationOwner = ({
   const pendingWslSupportPrefill = useNavigationStore((state) =>
     secondary ? undefined : state.pendingWslSupportPrefill
   )
-  const pendingArtifactMention = useNavigationStore((state) =>
-    secondary ? undefined : state.pendingArtifactMention
-  )
+
   const consumeCustomizePrefill = useNavigationStore((state) => state.consumeCustomizePrefill)
   const consumeLiteratureReviewPrefill = useNavigationStore(
     (state) => state.consumeLiteratureReviewPrefill
@@ -352,10 +417,22 @@ const WorkspaceConversationOwner = ({
   const specialistCatalogLoaded = useSpecialistStore((state) => state.isLoaded)
   const loadSpecialists = useSpecialistStore((state) => state.load)
   const selectedSessionId = paneTab?.startsWith('session:') ? tabId(paneTab) : undefined
+  useEffect(() => {
+    return selectedSessionId ? registerSessionHistoryReader(selectedSessionId) : undefined
+  }, [selectedSessionId])
   const newConversationDraftKey = newConversationDraftKeyFor(
     paneTab?.startsWith('draft:') ? tabId(paneTab) : scopedProjectId
   )
   const currentDraftKey = selectedSessionId ?? newConversationDraftKey
+  const pendingArtifactMention = useNavigationStore((state) =>
+    state.pendingArtifactMentionTarget
+      ? state.pendingArtifactMentionTarget === currentDraftKey
+        ? state.pendingArtifactMention
+        : undefined
+      : ownsMentionTarget
+        ? state.pendingArtifactMention
+        : undefined
+  )
   const clearSelection = useSessionStore((state) => state.clearSelection)
   const setAutoReviewEnabled = useSessionStore((state) => state.setAutoReviewEnabled)
   const setFixLoopActive = useSessionStore((state) => state.setFixLoopActive)
@@ -465,25 +542,18 @@ const WorkspaceConversationOwner = ({
     onSessionSizeLimit
   )
 
-  const [newConversationPermissionProfile, setNewConversationPermissionProfile] =
-    useState<PermissionProfileId>(defaultPermissionProfile)
-  // Draft auto-review state for a not-yet-created conversation. Auto-review defaults off, so a new
-  // conversation starts disabled; the user can toggle it on before sending. On send it is stamped
-  // onto the created session through the Conversation submit transaction.
-  const [newConversationAutoReviewEnabled, setNewConversationAutoReviewEnabled] = useState(false)
-  const [newConversationMemoryPreference, setNewConversationMemoryPreference] = useState<
-    boolean | undefined
-  >()
+  const [permissionOverride, setNewConversationPermissionProfile] = useDraftSetting('permission')
+  const newConversationPermissionProfile = permissionOverride ?? defaultPermissionProfile
+  const [newConversationAutoReviewEnabled, setNewConversationAutoReviewEnabled] =
+    useDraftSetting('autoReview')
+  const [newConversationMemoryPreference, setNewConversationMemoryPreference] =
+    useDraftSetting('memory')
   const newConversationMemoryEnabled =
     isGlobalMemoryEnabled && (newConversationMemoryPreference ?? true)
-  // Draft compute hosts for a not-yet-created conversation. Cleared when a new conversation draft
-  // is started, and stamped onto the session by the Conversation submit transaction.
-  const [newConversationEnabledComputeHosts, setNewConversationEnabledComputeHosts] = useState<
-    string[]
-  >([])
-  const [newConversationSelectedComputeHosts, setNewConversationSelectedComputeHosts] = useState<
-    string[]
-  >([])
+  const [newConversationEnabledComputeHosts, setNewConversationEnabledComputeHosts] =
+    useDraftSetting('enabledHosts')
+  const [newConversationSelectedComputeHosts, setNewConversationSelectedComputeHosts] =
+    useDraftSetting('selectedHosts')
   const [notebookReferences, setNotebookReferences] = useState<
     Record<string, NotebookSessionReference>
   >({})
@@ -998,28 +1068,31 @@ const WorkspaceConversationOwner = ({
   const handleReviewUpdate = useReviewStore((state) => state.handleReviewUpdate)
   const canMentionArtifact =
     canEditDraft && docArtifactCount(draftDoc) < MAX_COMPOSER_ARTIFACT_MENTIONS
-  // Make the composer-owned mention capability available to Global Search without exposing its draft.
-  // The value is transient and Project-scoped; cleanup prevents a stale Project from accepting an
-  // Artifact after navigation.
   useEffect(() => {
-    if (secondary) return
-    if (!activeProjectId) {
-      setArtifactMentionAvailability(undefined)
-      return
-    }
+    if (!ownsMentionTarget || !activeProjectId) return
     setArtifactMentionAvailability({
       projectId: activeProjectId,
+      draftKey: currentDraftKey,
       canMention: canMentionArtifact
     })
-    return () => setArtifactMentionAvailability(undefined)
-  }, [secondary, activeProjectId, canMentionArtifact, setArtifactMentionAvailability])
+    return () => {
+      if (useNavigationStore.getState().artifactMentionAvailability?.draftKey === currentDraftKey)
+        setArtifactMentionAvailability(undefined)
+    }
+  }, [
+    ownsMentionTarget,
+    activeProjectId,
+    currentDraftKey,
+    canMentionArtifact,
+    setArtifactMentionAvailability
+  ])
 
   // Global Search can only request a same-Project mention. Consume it once in the composer owner so
   // a palette never reaches into this page's local draft state or carries a reference across routing.
   useEffect(() => {
     if (!pendingArtifactMention) return
     const file = consumeArtifactMention()
-    if (!file || file.projectId !== activeProjectId || !canEditDraft) return
+    if (!file || file.projectId !== activeProjectId || !canMentionArtifact) return
 
     changeComposerDraftDoc(
       appendArtifactMention(draftDoc, {
@@ -1034,7 +1107,7 @@ const WorkspaceConversationOwner = ({
     )
   }, [
     activeProjectId,
-    canEditDraft,
+    canMentionArtifact,
     changeComposerDraftDoc,
     consumeArtifactMention,
     draftDoc,
@@ -1317,8 +1390,6 @@ const WorkspaceConversationOwner = ({
     }
   }, [activeSessionId, activeSessionCwd, activeSessionProjectId])
 
-  const resetNewConversationDelegation = delegationControl.resetNewConversation
-
   // Keeps New as a local draft reset after persistence hydration has selected restored sessions.
   const openNewConversation = (targetPane: WorkspacePane = 'conversation'): void => {
     if (!isSessionPersistenceReady) return
@@ -1331,15 +1402,7 @@ const WorkspaceConversationOwner = ({
       clearActionError()
       sessionController.actions.clearExportError()
       setAttachmentError(null)
-      setNewConversationPermissionProfile(defaultPermissionProfile)
-      setNewConversationAutoReviewEnabled(false)
-      setNewConversationMemoryPreference(undefined)
-      setNewConversationEnabledComputeHosts([])
-      setNewConversationSelectedComputeHosts([])
-      resetNewConversationDelegation()
-      resetNewConversationConfiguration()
       useNavigationStore.getState().recordUserNavigation()
-      sessionController.actions.resetNewConversationSpecialist()
       const existing = useWorkspaceTabs.getState().projects[scopedProjectId] ?? emptyWorkspaceTabs
       const first = draftTab(scopedProjectId)
       const key =
@@ -1806,6 +1869,7 @@ const WorkspaceConversationOwner = ({
               ? () => retrySessionLoad(activeSession.projectId, activeSession.id)
               : undefined,
           composerFocusKey: currentDraftKey,
+          onComposerFocus,
           canEditDraft,
           canEditLocalDraft,
           sendPreparing: activeSessionHasSendPreparation,

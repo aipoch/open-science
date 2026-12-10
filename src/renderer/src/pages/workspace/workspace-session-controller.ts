@@ -1,3 +1,4 @@
+import { useDraftSetting } from './workspace-draft-settings'
 import { compareHandoffEventOrder } from '../../../../shared/handoff-lifecycle'
 import {
   useCallback,
@@ -168,9 +169,8 @@ const useWorkspaceSessionController = ({
     (state) => state.markSpecialistSwitchResetRequired
   )
   const enqueueSessionArchive = useArchiveUndoStore((state) => state.enqueueSession)
-  const [newConversationSpecialistId, setNewConversationSpecialistId] = useState<
-    string | undefined
-  >(undefined)
+  const [newConversationSpecialistId, setNewConversationSpecialistId] =
+    useDraftSetting('specialist')
   const [pendingSpecialists, setPendingSpecialists] = useState<Record<string, string | undefined>>(
     {}
   )
