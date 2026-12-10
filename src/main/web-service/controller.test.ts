@@ -337,20 +337,20 @@ describe('createWebServiceController', () => {
     try {
       await mkdir(join(root, 'app.asar.unpacked', 'resources'), { recursive: true })
       await writeFile(join(root, 'app.asar.unpacked', 'resources', 'dictation.cjs'), '')
-      const appInfo = () => ({
+      const appInfo = {
         appPath: join(root, 'app.asar'),
         appName: 'Open-Science',
         appVersion: '9.9.9',
         versions: { electron: 'e', chrome: 'c', node: 'n' },
         pid: 4242
-      })
+      }
       for (const [engine, worker] of [
         [true, true],
         [false, true],
         [true, false]
       ] as const) {
         const { controller, lastOptions } = makeController(
-          { appInfo: () => ({ ...appInfo(), appPath: worker ? appInfo().appPath : root }) },
+          { appInfo: () => ({ ...appInfo, appPath: worker ? appInfo.appPath : root }) },
           vi.fn(),
           undefined,
           { dictationAvailable: engine }
