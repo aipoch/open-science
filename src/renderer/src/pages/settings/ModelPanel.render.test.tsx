@@ -63,10 +63,30 @@ beforeEach(async () => {
 afterEach(() => {
   act(() => root.unmount())
   container.remove()
+  document.documentElement.removeAttribute('data-open-science-web-events')
   vi.unstubAllGlobals()
   vi.useRealTimers()
 })
 describe('model settings A tabs', () => {
+  it('lets the local browser download the base speech model from Local capabilities', async () => {
+    document.documentElement.setAttribute('data-open-science-web-events', '')
+    vi.stubGlobal('api', { localModels: { ...api, transcribe: vi.fn() } })
+    await act(async () => root.render(<Harness />))
+
+    const voiceCard = [...container.querySelectorAll('[data-slot="local-model-card"]')].find(
+      (card) => card.textContent?.includes('Offline voice input')
+    )
+    expect(voiceCard?.textContent).toContain('Not installed')
+    const install = [...(voiceCard?.querySelectorAll('button') ?? [])].find(
+      (button) => button.textContent === 'Install'
+    )
+    expect(install).toBeDefined()
+    await act(async () => install!.click())
+    expect(api.install).toHaveBeenCalledExactlyOnceWith('speech-recognition')
+    expect(voiceCard?.textContent).toContain('Downloading…')
+    expect(api.getSnapshot).not.toHaveBeenCalledWith('speech-recognition-whisper')
+  })
+
   it('uses the shared update progress display for speed, percentage and reconnecting', async () => {
     vi.useFakeTimers()
     snapshot = {
