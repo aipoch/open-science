@@ -353,39 +353,46 @@ const useSpecialistStore = create<SpecialistStore>((set) => ({
 
 export { useSpecialistStore }
 
-type SpecialistMarketplaceInstallState = {
-  operationKey?: string
+type SpecialistMarketplaceInstallOperation = {
   progressId?: string
   busy: boolean
   progress?: MarketplaceDownloadProgress
   preview?: MarketplaceInstallPreview
   candidateToken?: string
-  setOperation: (operationKey: string, progressId: string) => void
-  setBusy: (busy: boolean) => void
-  setProgress: (progress?: MarketplaceDownloadProgress) => void
-  setPreview: (preview?: MarketplaceInstallPreview) => void
-  setCandidateToken: (candidateToken?: string) => void
+}
+
+type SpecialistMarketplaceInstallState = {
+  operations: Record<string, SpecialistMarketplaceInstallOperation>
+  setOperation: (key: string, progressId: string) => void
+  updateOperation: (key: string, patch: Partial<SpecialistMarketplaceInstallOperation>) => void
+  reportProgress: (progress: MarketplaceDownloadProgress) => void
   reset: () => void
 }
 
 export const useSpecialistMarketplaceInstallStore = create<SpecialistMarketplaceInstallState>(
   (set) => ({
-    busy: false,
-    setOperation: (operationKey, progressId) =>
-      set({ operationKey, progressId, busy: true, progress: undefined, preview: undefined }),
-    setBusy: (busy) => set({ busy }),
-    setProgress: (progress) => set({ progress }),
-    setPreview: (preview) => set({ preview }),
-    setCandidateToken: (candidateToken) => set({ candidateToken }),
-    reset: () =>
-      set({
-        operationKey: undefined,
-        progressId: undefined,
-        busy: false,
-        progress: undefined,
-        preview: undefined,
-        candidateToken: undefined
-      })
+    operations: {},
+    setOperation: (key, progressId) =>
+      set((state) => ({
+        operations: { ...state.operations, [key]: { progressId, busy: true } }
+      })),
+    updateOperation: (key, patch) =>
+      set((state) => ({
+        operations: {
+          ...state.operations,
+          [key]: { ...(state.operations[key] ?? { busy: false }), ...patch }
+        }
+      })),
+    reportProgress: (progress) =>
+      set((state) => {
+        const key = `marketplace-release:${progress.sourceId}:${progress.specialistId}:${progress.version}`
+        const operation = state.operations[key]
+        if (!operation?.busy || operation.progressId !== progress.progressId) return state
+        return {
+          operations: { ...state.operations, [key]: { ...operation, progress } }
+        }
+      }),
+    reset: () => set({ operations: {} })
   })
 )
 

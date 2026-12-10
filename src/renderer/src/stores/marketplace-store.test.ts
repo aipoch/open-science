@@ -116,6 +116,36 @@ describe('marketplace store', () => {
     expect(state().snapshot).toEqual(snapshot('github-fresh'))
     expect(state().isRefreshing).toBe(false)
   })
+  it('keeps an installation receipt when an older catalog response arrives later', async () => {
+    const value: MarketplaceSnapshot = {
+      ...snapshot('github-example'),
+      specialists: [
+        {
+          sourceId: 'github-example',
+          sourceName: 'Example Marketplace',
+          sourceTrust: 'user-approved',
+          id: 'example',
+          displayName: 'Example',
+          summary: '',
+          publisher: { id: 'example', name: 'Example' },
+          version: '1.0.0'
+        }
+      ]
+    }
+    useMarketplaceStore.setState({ snapshot: value })
+    const stale = deferred<MarketplaceSnapshot>()
+    setListMarketplaceApi(vi.fn().mockReturnValue(stale.promise))
+    const pending = state().refresh()
+    state().recordInstallation('github-example', 'example', '1.0.0')
+    stale.resolve(value)
+    await pending
+    expect(state().snapshot?.specialists[0]).toMatchObject({
+      installedVersion: '1.0.0',
+      updateAvailable: false
+    })
+    expect(state().isRefreshing).toBe(false)
+  })
+
   it('reports preserved corrupt data separately from a network failure and clears it after repair', async () => {
     setListMarketplaceApi(
       vi.fn().mockRejectedValue(new Error('MARKETPLACE_DOCUMENT_INTEGRITY: pending installations'))

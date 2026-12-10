@@ -20,6 +20,7 @@ type MarketplaceStoreData = {
 
 type MarketplaceStoreActions = {
   refresh: (options?: { forceRefresh?: boolean }) => Promise<void>
+  recordInstallation: (sourceId: string, specialistId: string, version: string) => void
 }
 
 type MarketplaceStore = MarketplaceStoreData & MarketplaceStoreActions
@@ -31,6 +32,24 @@ export const useMarketplaceStore = create<MarketplaceStore>((set) => ({
   isRefreshing: false,
   lastRefreshFailed: false,
   integrityFailed: false,
+
+  recordInstallation: (sourceId, specialistId, version) => {
+    // A successful mutation is newer than any list request already in flight.
+    latestRefreshRequest += 1
+    set((state) => ({
+      isRefreshing: false,
+      snapshot: state.snapshot
+        ? {
+            ...state.snapshot,
+            specialists: state.snapshot.specialists.map((item) =>
+              item.sourceId === sourceId && item.id === specialistId
+                ? { ...item, installedVersion: version, updateAvailable: item.version !== version }
+                : item
+            )
+          }
+        : undefined
+    }))
+  },
 
   refresh: async (options) => {
     // Defensive: keep the view inert if a host surface omits this capability.

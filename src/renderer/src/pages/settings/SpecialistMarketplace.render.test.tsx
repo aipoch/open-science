@@ -8,6 +8,7 @@ import { SpecialistMarketplace, type SpecialistMarketplaceView } from './Special
 import { resetMarketplaceStoreForTests, useMarketplaceStore } from '../../stores/marketplace-store'
 import {
   resetSpecialistMarketplaceInstallStoreForTests,
+  useSpecialistMarketplaceInstallStore,
   useSpecialistStore
 } from '../../stores/specialist-store'
 import type { MarketplaceSnapshot } from '../../../../shared/specialist-marketplace'
@@ -285,6 +286,112 @@ describe('Specialist Marketplace settings', () => {
     })
     expect(onNavigate).toHaveBeenLastCalledWith({ kind: 'list' })
     expect(useMarketplaceStore.getState().snapshot?.specialists[0].installedVersion).toBe('1.0.0')
+  })
+
+  it('keeps concurrent installs independent through background completion and delayed catalog refresh', async () => {
+    const listingA = snapshot.specialists[0]
+    const listingB = { ...listingA, id: 'second-specialist', displayName: 'Second Specialist' }
+    const catalog = { ...snapshot, specialists: [listingA, listingB] }
+    window.api.specialist.listMarketplace = vi.fn().mockResolvedValue(catalog)
+    window.api.specialist.getMarketplaceRelease = vi.fn().mockImplementation(async (request) => ({
+      ...release,
+      specialistId: request.specialistId,
+      version: request.version
+    }))
+    const first =
+      deferred<Awaited<ReturnType<typeof window.api.specialist.prepareMarketplaceInstall>>>()
+    const second =
+      deferred<Awaited<ReturnType<typeof window.api.specialist.prepareMarketplaceInstall>>>()
+    window.api.specialist.prepareMarketplaceInstall = vi
+      .fn()
+      .mockReturnValueOnce(first.promise)
+      .mockReturnValueOnce(second.promise)
+    window.api.specialist.installMarketplace = vi.fn().mockResolvedValue({
+      status: 'installed',
+      specialist: { id: listingA.id },
+      provenanceLinked: true
+    })
+    window.api.specialist.onMarketplaceDownloadProgress = vi.fn(() => vi.fn())
+    const onNavigate = vi.fn()
+    const detail = (id: string): SpecialistMarketplaceView => ({
+      kind: 'marketplace-release' as const,
+      sourceId: listingA.sourceId,
+      id,
+      version: '1.0.0',
+      installRequested: true
+    })
+    const render = async (view: SpecialistMarketplaceView): Promise<void> => {
+      await act(async () =>
+        root.render(
+          <SpecialistMarketplace
+            key={view.kind === 'marketplace-release' ? view.id : view.kind}
+            view={view}
+            onNavigate={onNavigate}
+          />
+        )
+      )
+    }
+    await render(detail(listingA.id))
+    await render(detail(listingB.id))
+    await render({ kind: 'marketplace' })
+    const buttons = (): HTMLButtonElement[] => [
+      ...container.querySelectorAll<HTMLButtonElement>('.skill-marketplace-install-action')
+    ]
+    const ids = vi
+      .mocked(window.api.specialist.prepareMarketplaceInstall)
+      .mock.calls.map(([request]) => request.progressId)
+    expect(ids[0]).not.toBe(ids[1])
+    await act(async () => {
+      for (const [index, listing] of [listingA, listingB].entries()) {
+        useSpecialistMarketplaceInstallStore.getState().reportProgress({
+          sourceId: listing.sourceId,
+          specialistId: listing.id,
+          version: listing.version,
+          progressId: ids[index],
+          transferred: index === 0 ? 100 : 40,
+          total: 100,
+          percent: index === 0 ? 100 : 40
+        })
+      }
+    })
+    expect(buttons().map((button) => button.textContent)).toEqual(['Installing…', 'Installing…'])
+    expect(buttons()[0].classList.contains('w-28')).toBe(true)
+    expect(buttons()[0].querySelector<HTMLElement>('[aria-hidden="true"]')?.style.width).toBe(
+      '100%'
+    )
+    expect(buttons()[1].querySelector<HTMLElement>('[aria-hidden="true"]')?.style.width).toBe('40%')
+    const secondButton = buttons()[1]
+    const mutations = vi.fn()
+    const observer = new MutationObserver(mutations)
+    observer.observe(secondButton, { childList: true, subtree: true, attributes: true })
+    const refresh = deferred<MarketplaceSnapshot>()
+    vi.mocked(window.api.specialist.listMarketplace).mockReturnValueOnce(refresh.promise)
+    await act(async () =>
+      first.resolve({
+        release,
+        package: { candidateToken: 'first', diagnostics: [], installable: true }
+      })
+    )
+    expect(buttons()[0].textContent).toContain('Installing…')
+    expect(buttons()[1]).toBe(secondButton)
+    expect(buttons()[1].textContent).toBe('Installing…')
+    expect(mutations).not.toHaveBeenCalled()
+    observer.disconnect()
+    // Even an old snapshot must not undo a successful installation receipt.
+    await act(async () => refresh.resolve(catalog))
+    expect(buttons()[0].textContent).toBe('Installed')
+    expect(buttons()[1].textContent).toBe('Installing…')
+    expect(onNavigate).not.toHaveBeenCalled()
+    await act(async () => buttons()[1].click())
+    expect(onNavigate).toHaveBeenLastCalledWith(
+      expect.objectContaining({
+        kind: 'marketplace-release',
+        id: listingB.id
+      })
+    )
+    await render(detail(listingB.id))
+    expect(window.api.specialist.prepareMarketplaceInstall).toHaveBeenCalledTimes(2)
+    await act(async () => second.reject(new Error('download failed')))
   })
 
   it('filters Marketplace cards with trust and update filters', async () => {
