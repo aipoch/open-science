@@ -74,6 +74,23 @@ test('opens whole cards with mouse and keyboard without overlay actions', async 
   expect(await page.evaluate(() => document.documentElement.scrollWidth <= innerWidth)).toBe(true)
 })
 
+test('opens a case without cover artwork from the gallery', async ({ page }) => {
+  await page.route('**/usecases/manifest.json', (route) =>
+    route.fulfill({ json: [{ ...catalog[0], cover: undefined }, ...catalog.slice(1)] })
+  )
+  await page.goto('/home-use-cases.html')
+  const section = page.getByRole('region', { name: 'Use Cases' })
+  const card = section.getByRole('article').first()
+  await expect(section.getByRole('article')).toHaveCount(6)
+  await expect(card.locator('img')).toHaveCount(0)
+  const button = card.getByRole('button', { name: 'Research example 1', exact: true })
+  await button.click()
+  const dialog = page.getByRole('dialog', { name: 'Case details', exact: true })
+  await expect(dialog.getByRole('heading', { name: 'Published findings' })).toBeVisible()
+  await expect(dialog.locator('img')).toHaveCount(0)
+  await dialog.getByRole('button', { name: 'Close', exact: true }).click()
+})
+
 test('appends six cases per scroll without replacing cards or repeating the final batch', async ({
   page
 }, info) => {
