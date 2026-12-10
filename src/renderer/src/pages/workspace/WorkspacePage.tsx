@@ -237,19 +237,28 @@ const WorkspacePage = (props: WorkspacePageProps): React.JSX.Element => {
     right = layout.preview.active
   const rightChat = right && !right.startsWith('preview:') ? right : undefined
   const leftChat = left && !left.startsWith('preview:') ? left : undefined
-  const primaryPane = !mobile && !leftChat && rightChat ? 'preview' : 'conversation'
-  const singleChat = leftChat ?? rightChat
+  const selectedTab = selected && sessionTab(selected)
+  // A preview hides the left conversation. Keep its owner on the left so switching tabs
+  // doesn't replace the right conversation and discard its in-progress message edits.
+  const ownedLeftChat =
+    leftChat ??
+    (!mobile && rightChat && left?.startsWith('preview:')
+      ? selectedTab && layout.conversation.tabs.includes(selectedTab)
+        ? selectedTab
+        : layout.conversation.tabs.find((tab) => !tab.startsWith('preview:'))
+      : undefined)
+  const primaryPane = !mobile && !ownedLeftChat && rightChat ? 'preview' : 'conversation'
+  const singleChat = ownedLeftChat ?? rightChat
   // Runtime admission and recovery can replace the selected identity before layout reconciliation.
   // Use that identity immediately to keep the first-send panel and one-shot draft prefills alive.
-  const selectedTab = selected && sessionTab(selected)
   const bindingReplaced = useSessionStore(
     (state) =>
       !!singleChat?.startsWith('session:') &&
       !state.sessions.some((session) => session.id === tabId(singleChat))
   )
   const primary =
-    !mobile && leftChat && rightChat
-      ? leftChat
+    !mobile && ownedLeftChat && rightChat
+      ? ownedLeftChat
       : selectedTab &&
           (!singleChat ||
             ((singleChat.startsWith('draft:') || bindingReplaced) &&
@@ -288,16 +297,18 @@ const WorkspacePage = (props: WorkspacePageProps): React.JSX.Element => {
   const focusedTab =
     focus?.revision === revision &&
     focus.selected === selected &&
-    (focus.tab === primary || focus.tab === rightChat)
+    ((focus.tab === primary && (mobile || !left?.startsWith('preview:'))) ||
+      focus.tab === rightChat)
       ? focus.tab
       : undefined
   const mentionTarget =
-    focusedTab ?? (selectedTab && selectedTab === rightChat ? rightChat : primary)
+    focusedTab ??
+    (!mobile && rightChat && (!leftChat || selectedTab === rightChat) ? rightChat : primary)
   const focusComposer = (tab?: WorkspaceTab): void => {
     if (tab && focusedTab !== tab) setFocus({ tab, revision, selected })
   }
   const secondaryConversation =
-    !mobile && leftChat && rightChat ? (
+    !mobile && ownedLeftChat && rightChat ? (
       <DraftSettingsContext.Provider value={settingsFor(rightChat)}>
         <WorkspaceComposerDraftsProvider>
           <WorkspaceConversationOwner

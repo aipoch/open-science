@@ -40,6 +40,45 @@ async function openPair(page: Page): Promise<{ left: Locator; right: Locator }> 
   return { left, right }
 }
 
+test('keeps an in-progress message edit when the opposite pane switches tabs', async ({
+  app
+}, info) => {
+  await app.completeOnboarding()
+  const page = await app.configureFakeAgent()
+  await app.setMainWindowSize(1400, 900)
+  const { left, right } = await openPair(page)
+  const switchPeer = async (
+    editing: Locator,
+    switching: Locator,
+    session: string
+  ): Promise<void> => {
+    await editing.getByRole('button', { name: 'Edit message' }).click()
+    const input = editing.getByRole('textbox', { name: 'Edit message' })
+    await input.fill('Keep this unsaved edit')
+    for (const name of ['Files', session, 'Files', session]) {
+      const tab = switching.getByRole('tab', { name, exact: true })
+      await tab.click()
+      await expect(tab).toHaveAttribute('aria-selected', 'true')
+      await expect(input).toHaveText('Keep this unsaved edit')
+    }
+  }
+  await switchPeer(left, right, second)
+  await left.getByRole('button', { name: 'Cancel', exact: true }).click()
+  const source = await right.getByRole('tab', { name: 'Files' }).boundingBox()
+  if (!source) throw new Error('Expected a visible Files tab')
+  await page.mouse.move(source.x + 8, source.y + 8)
+  await page.mouse.down()
+  await page.mouse.move(source.x - 12, source.y + 8, { steps: 4 })
+  await page.mouse.move(source.x - 20, source.y + 8)
+  const target = left.getByRole('tablist')
+  await target.hover({ position: { x: 20, y: 12 } })
+  await target.hover({ position: { x: 22, y: 12 } })
+  await page.mouse.up()
+  await left.getByRole('tab', { name: first, exact: true }).click()
+  await switchPeer(right, left, first)
+  await capture(page, info, '09-peer-message-edit')
+})
+
 test('routes session and file mentions to the editing pane and preserves its peer on close', async ({
   app
 }, info) => {

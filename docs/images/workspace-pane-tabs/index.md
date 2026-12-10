@@ -107,3 +107,7 @@ Electron E2E captures from the pane interactions and regressions. The regression
 ### Search with unsent peer
 
 ![08-search-with-unsent-peer](regressions/08-search-with-unsent-peer.png)
+
+### Peer message edit after tab switches
+
+![The unsaved edit stays open in the right conversation after switching the left pane between Files and its conversation twice](regressions/09-peer-message-edit.png)
