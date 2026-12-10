@@ -413,6 +413,18 @@ function CitationStylesContent({
   const teamStyles = styles?.filter(({ source }) => source === 'team') ?? []
   const refreshingTeam = team?.summaryLoading || team?.status === 'syncing'
   const teamRefreshError = team?.summaryError ?? team?.resourceError
+  const loadedTeamStyleIds = new Set(teamStyles.map(({ id }) => id))
+  const unsupportedTeamStyles =
+    styles !== undefined &&
+    team?.isAuthenticated &&
+    team.summary &&
+    !refreshingTeam &&
+    !teamRefreshError &&
+    team.status === 'synced'
+      ? team.summary.citation_styles.filter(
+          (remote) => !loadedTeamStyleIds.has(`team:${remote.sha256}`)
+        )
+      : []
   const imported = styles?.filter(({ source }) => source === 'custom') ?? []
 
   const renderStyle = (style: LiteratureCitationStyleView): React.JSX.Element => {
@@ -819,11 +831,31 @@ function CitationStylesContent({
                     ) : null}
                   </div>
                 </div>
+                {unsupportedTeamStyles.length > 0 ? (
+                  <ErrorNotice
+                    inline
+                    role="status"
+                    tone="amber"
+                    className={teamStyles.length > 0 ? 'mb-3' : undefined}
+                    title={t('{{count}} synced team styles cannot be used in Open-Science', {
+                      count: unsupportedTeamStyles.length,
+                      defaultValue_one: '{{count}} synced team style cannot be used in Open-Science'
+                    })}
+                    description={t(
+                      'Only independent CSL 1.0 styles with citation and bibliography sections are supported (dependent CSL styles are not supported): {{styles}}',
+                      {
+                        styles: unsupportedTeamStyles
+                          .map(({ title, style_id }) => title.trim() || style_id)
+                          .join(', ')
+                      }
+                    )}
+                  />
+                ) : null}
                 {teamStyles.length > 0 ? (
                   <ul className="divide-y divide-border-300/80 overflow-hidden rounded-xl border border-border-300/80 bg-bg-000">
                     {teamStyles.map(renderStyle)}
                   </ul>
-                ) : (
+                ) : unsupportedTeamStyles.length === 0 ? (
                   <div className="flex min-h-28 items-center gap-3 rounded-xl border border-dashed border-border-300/80 px-5 py-4">
                     <FileText
                       className="size-5 shrink-0 text-muted-foreground"
@@ -841,7 +873,7 @@ function CitationStylesContent({
                       </p>
                     </div>
                   </div>
-                )}
+                ) : null}
               </section>
             ) : null}
 

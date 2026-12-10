@@ -9320,6 +9320,8 @@
     "{{count}} references saved to your personal library._other": "{{count}} 件の文献を個人ライブラリに保存しました。",
     "{{count}} references selected_other": "{{count}} 件の文献を選択中",
     "Newspaper article": "新聞記事",
-    "Magazine article": "雑誌記事"
+    "Magazine article": "雑誌記事",
+    "{{count}} synced team styles cannot be used in Open-Science_other": "同期済みのチームスタイル {{count}} 件は Open-Science で使用できません",
+    "Only independent CSL 1.0 styles with citation and bibliography sections are supported (dependent CSL styles are not supported): {{styles}}": "引用と参考文献の両方のセクションを含む独立した CSL 1.0 スタイルのみ対応しています（従属 CSL スタイルには非対応）：{{styles}}"
   }
 }

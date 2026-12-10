@@ -9702,6 +9702,10 @@
     "{{count}} references selected_many": "{{count}} références sélectionnées",
     "{{count}} references selected_other": "{{count}} références sélectionnées",
     "Newspaper article": "Article de journal",
-    "Magazine article": "Article de magazine"
+    "Magazine article": "Article de magazine",
+    "{{count}} synced team styles cannot be used in Open-Science_one": "{{count}} style d’équipe synchronisé ne peut pas être utilisé dans Open-Science",
+    "{{count}} synced team styles cannot be used in Open-Science_many": "{{count}} styles d’équipe synchronisés ne peuvent pas être utilisés dans Open-Science",
+    "{{count}} synced team styles cannot be used in Open-Science_other": "{{count}} styles d’équipe synchronisés ne peuvent pas être utilisés dans Open-Science",
+    "Only independent CSL 1.0 styles with citation and bibliography sections are supported (dependent CSL styles are not supported): {{styles}}": "Seuls les styles CSL 1.0 indépendants comprenant des sections de citation et de bibliographie sont pris en charge (les styles CSL dépendants ne sont pas pris en charge)\u00a0: {{styles}}"
   }
 }

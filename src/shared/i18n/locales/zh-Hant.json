@@ -9320,6 +9320,8 @@
     "{{count}} references saved to your personal library._other": "已將 {{count}} 篇文獻儲存至個人文獻庫。",
     "{{count}} references selected_other": "已選取 {{count}} 篇文獻",
     "Newspaper article": "報紙文章",
-    "Magazine article": "雜誌文章"
+    "Magazine article": "雜誌文章",
+    "{{count}} synced team styles cannot be used in Open-Science_other": "{{count}} 個已同步的團隊樣式無法在 Open-Science 中使用",
+    "Only independent CSL 1.0 styles with citation and bibliography sections are supported (dependent CSL styles are not supported): {{styles}}": "僅支援同時包含引文與參考文獻區段的獨立 CSL 1.0 樣式（尚不支援相依型 CSL 樣式）：{{styles}}"
   }
 }

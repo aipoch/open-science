@@ -9320,6 +9320,8 @@
     "{{count}} references saved to your personal library._other": "已将 {{count}} 篇文献保存到个人文献库。",
     "{{count}} references selected_other": "已选择 {{count}} 篇文献",
     "Newspaper article": "报纸文章",
-    "Magazine article": "杂志文章"
+    "Magazine article": "杂志文章",
+    "{{count}} synced team styles cannot be used in Open-Science_other": "{{count}} 个已同步的团队样式无法在 Open-Science 中使用",
+    "Only independent CSL 1.0 styles with citation and bibliography sections are supported (dependent CSL styles are not supported): {{styles}}": "仅支持同时包含引文和参考文献部分的独立 CSL 1.0 样式（暂不支持依赖型 CSL 样式）：{{styles}}"
   }
 }

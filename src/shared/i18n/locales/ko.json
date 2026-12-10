@@ -9318,6 +9318,8 @@
     "{{count}} references saved to your personal library._other": "개인 라이브러리에 문헌 {{count}}개를 저장했습니다.",
     "{{count}} references selected_other": "문헌 {{count}}개 선택됨",
     "Newspaper article": "신문 기사",
-    "Magazine article": "잡지 기사"
+    "Magazine article": "잡지 기사",
+    "{{count}} synced team styles cannot be used in Open-Science_other": "동기화된 팀 스타일 {{count}}개는 Open-Science에서 사용할 수 없습니다",
+    "Only independent CSL 1.0 styles with citation and bibliography sections are supported (dependent CSL styles are not supported): {{styles}}": "인용 및 참고문헌 섹션이 모두 포함된 독립형 CSL 1.0 스타일만 지원합니다(종속형 CSL 스타일은 지원하지 않음): {{styles}}"
   }
 }

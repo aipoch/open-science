@@ -437,3 +437,68 @@ it.each([false, true])(
     }
   }
 )
+
+it('warns when synced team citation styles cannot be loaded by Open-Science', async () => {
+  const previousApi = window.api
+  const unsupportedRemote = {
+    id: 'remote-style-dependent',
+    style_id: 'http://www.zotero.org/styles/interfaces-dependent',
+    title: 'Interfaces Dependent Style',
+    summary: '',
+    rights: '',
+    sha256: 'b'.repeat(64),
+    size_bytes: 931,
+    created_at: '2024-01-01T00:00:00.000Z',
+    updated_at: '2024-01-01T00:00:00.000Z'
+  }
+  const citationStyles = vi.fn(async () => ({ styles: [] }))
+  const execute = vi.fn(async (request: TeamLiteratureRequest) => {
+    if (request.action === 'summary') {
+      return {
+        ok: true,
+        data: {
+          ...teamSummary,
+          role: 'member',
+          citation_styles: [...teamSummary.citation_styles, unsupportedRemote]
+        }
+      }
+    }
+    return { ok: true, data: {} }
+  })
+  useSettingsStore.setState({
+    team: { state: 'authenticated', orgId: 'org-1', accountId: 'member-user' }
+  })
+  window.api = { literature: { citationStyles, team: execute } } as unknown as Window['api']
+  try {
+    const view = render(
+      <CitationStylesView
+        styles={[
+          { id: 'apa', title: 'APA', source: 'built-in' },
+          { id: teamStyleId, title: 'Team APA', source: 'team' }
+        ]}
+        onBack={vi.fn()}
+        onStylesChange={vi.fn()}
+      />
+    )
+    expect(
+      await screen.findByText('1 synced team style cannot be used in Open-Science')
+    ).not.toBeNull()
+    expect(screen.getByText(/Interfaces Dependent Style/)).not.toBeNull()
+    expect(screen.getByText('Team APA')).not.toBeNull()
+
+    // When no synced team styles could be loaded, show the warning instead of the empty-state copy.
+    view.rerender(
+      <CitationStylesView
+        styles={[{ id: 'apa', title: 'APA', source: 'built-in' }]}
+        onBack={vi.fn()}
+        onStylesChange={vi.fn()}
+      />
+    )
+    expect(
+      await screen.findByText('2 synced team styles cannot be used in Open-Science')
+    ).not.toBeNull()
+    expect(screen.queryByText('No team citation styles')).toBeNull()
+  } finally {
+    window.api = previousApi
+  }
+})
