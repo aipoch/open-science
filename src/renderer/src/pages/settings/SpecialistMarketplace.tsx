@@ -558,6 +558,31 @@ const SpecialistMarketplace = ({
     setInstallErrorCode(undefined)
   }
 
+  const installedRelease =
+    view.kind === 'marketplace-release'
+      ? installedSpecialists.find((specialist) => specialist.id === view.id)
+      : undefined
+  const installedVersion =
+    marketplaceInstallListing !== undefined
+      ? marketplaceInstallListing.installedVersion
+      : view.kind === 'marketplace-release'
+        ? view.installedVersion
+        : undefined
+  const updateAvailable =
+    marketplaceInstallListing !== undefined
+      ? marketplaceInstallListing.updateAvailable
+      : view.kind === 'marketplace-release'
+        ? (view.updateAvailable ?? false)
+        : false
+  const releaseStatus: MarketplacePresentationStatus =
+    view.kind !== 'marketplace-release' || !installedVersion
+      ? 'available'
+      : installedRelease?.kind !== 'reviewer' && installedRelease?.setupPending
+        ? 'setup-incomplete'
+        : updateAvailable
+          ? 'update-available'
+          : 'installed'
+
   const install = async (selection?: {
     skillIds: string[]
     connectorIds: string[]
@@ -729,30 +754,6 @@ const SpecialistMarketplace = ({
   )
   const marketplacePreviewBlocked =
     installPreview?.package.diagnostics.some((item) => item.severity === 'error') ?? false
-  const installedRelease =
-    view.kind === 'marketplace-release'
-      ? installedSpecialists.find((specialist) => specialist.id === view.id)
-      : undefined
-  const installedVersion =
-    marketplaceInstallListing !== undefined
-      ? marketplaceInstallListing.installedVersion
-      : view.kind === 'marketplace-release'
-        ? view.installedVersion
-        : undefined
-  const updateAvailable =
-    marketplaceInstallListing !== undefined
-      ? marketplaceInstallListing.updateAvailable
-      : view.kind === 'marketplace-release'
-        ? (view.updateAvailable ?? false)
-        : false
-  const releaseStatus: MarketplacePresentationStatus =
-    view.kind !== 'marketplace-release' || !installedVersion
-      ? 'available'
-      : installedRelease?.kind !== 'reviewer' && installedRelease?.setupPending
-        ? 'setup-incomplete'
-        : updateAvailable
-          ? 'update-available'
-          : 'installed'
   const installNeedsAttention =
     installPreview !== undefined &&
     (marketplacePreviewBlocked ||
