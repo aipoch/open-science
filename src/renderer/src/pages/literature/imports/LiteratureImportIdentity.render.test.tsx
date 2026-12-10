@@ -187,7 +187,10 @@ it.each(['existing', 'conflict'] as const)(
     fireEvent.click(screen.getByText(item.title))
     const submit = screen.getByRole('button', { name: 'Import selected' }) as HTMLButtonElement
     expect(submit.disabled).toBe(true)
-    expect(screen.getByText('Checking selected references…')).not.toBeNull()
+    const checkingLabels = screen.getAllByText('Checking selected references…')
+    expect(checkingLabels).toHaveLength(2)
+    expect(checkingLabels.find((element) => !element.classList.contains('sr-only'))).toBeTruthy()
+    expect(checkingLabels.find((element) => element.classList.contains('sr-only'))).not.toBeNull()
     expect(screen.getByText('New references').parentElement?.parentElement).toBe(summary)
     expect(summary?.className).toContain('min-h-8')
     expect(onPreviewSelection).toHaveBeenCalledWith({ content: 'source' }, [1])

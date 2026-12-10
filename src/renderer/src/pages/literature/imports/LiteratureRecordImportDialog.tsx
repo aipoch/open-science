@@ -603,6 +603,15 @@ export const LiteratureRecordImportDialog = ({
                     </span>
                   </div>
                 ) : null}
+                {selectionPending ? (
+                  <div className="flex shrink-0 items-center gap-1.5 whitespace-nowrap text-xs text-muted-foreground">
+                    <LoaderCircle
+                      className="size-3.5 animate-spin motion-reduce:animate-none"
+                      aria-hidden="true"
+                    />
+                    <span aria-hidden="true">{t('Checking selected references…')}</span>
+                  </div>
+                ) : null}
               </div>
             ) : null}
             {!recordImport.preview.imported ? (
