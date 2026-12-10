@@ -1,12 +1,96 @@
-import { spawnSync } from 'node:child_process'
-import { mkdtemp, rm, writeFile } from 'node:fs/promises'
+import { spawn, spawnSync } from 'node:child_process'
+import { createHash } from 'node:crypto'
+import { mkdir, mkdtemp, rm, stat, writeFile } from 'node:fs/promises'
 import { tmpdir } from 'node:os'
 import { join, resolve } from 'node:path'
 import { expect, it, vi } from 'vitest'
+import { openDictationDecoder } from './decoder'
 import { createDictationOwner } from './owner'
 import { selectDictationEngines } from './models'
 import { ApplicationCallerLeaseRegistry } from '../caller-lifecycle'
 import { createElectronCallerContext, createWebCallerContext } from '../caller-context'
+import { runtimeMetadata } from '../runtime-metadata'
+
+vi.mock('node:child_process', { spy: true })
+vi.mock('../runtime-metadata', { spy: true })
+
+it('hides the Windows console, exchanges PCM and text, and cleans up the dictation worker', async () => {
+  const temp = await mkdtemp(join(tmpdir(), 'dictation-launch-'))
+  const applicationPath = join(temp, 'app.asar')
+  const resourcesPath = join(temp, 'app.asar.unpacked', 'resources')
+  const workerPath = join(resourcesPath, 'dictation.cjs')
+  const addon = Buffer.from('test engine')
+  const addonPath = join(temp, 'sherpa-onnx.node')
+  const tokensPath = join(temp, 'tokens.txt')
+  const modelPath = join(temp, 'model.int8.onnx')
+  const signal = new AbortController().signal
+  const model = {
+    revision: 'test',
+    assets: [
+      {
+        file: 'sherpa-onnx.node',
+        path: addonPath,
+        size: addon.length,
+        sha256: createHash('sha256').update(addon).digest('hex')
+      },
+      ...['tokens.txt', 'model.int8.onnx'].map((file) => ({
+        file,
+        path: join(temp, file),
+        size: 1,
+        sha256: '0'.repeat(64)
+      }))
+    ],
+    release: vi.fn()
+  }
+
+  try {
+    await mkdir(resourcesPath, { recursive: true })
+    await writeFile(addonPath, addon)
+    await writeFile(
+      workerPath,
+      `
+      const { readFileSync } = require('node:fs')
+      const engine = readFileSync(process.argv[2], 'utf8')
+      process.on('message', (pcm) => {
+        process.send(pcm.length ? engine + ': ' + pcm.readInt16LE() : {})
+      })
+      `
+    )
+    vi.mocked(runtimeMetadata).mockReturnValueOnce({
+      version: '1.0.0',
+      locale: 'en',
+      packaged: true,
+      applicationPath,
+      homePath: temp,
+      downloadsPath: temp,
+      resourcesPath
+    })
+    const decoder = await openDictationDecoder(model, signal, 'auto')
+    const [, , options] = vi.mocked(spawn).mock.lastCall!
+    const workerDirectory = String(options?.cwd)
+    try {
+      expect(spawn).toHaveBeenLastCalledWith(
+        process.execPath,
+        [workerPath, join(workerDirectory, 'sherpa-onnx.node'), 'auto', tokensPath, modelPath],
+        expect.objectContaining({
+          windowsHide: true,
+          serialization: 'advanced',
+          stdio: ['ignore', 'ignore', 'ignore', 'ipc']
+        })
+      )
+      const pending = decoder.decode(Buffer.from([42, 0]))
+      await expect(decoder.decode(Buffer.from([43, 0]))).rejects.toThrow('unavailable')
+      await expect(pending).resolves.toBe('test engine: 42')
+      await expect(decoder.decode(Buffer.alloc(0))).rejects.toThrow('Speech recognition failed.')
+      await expect(decoder.decode(Buffer.from([43, 0]))).resolves.toBe('test engine: 43')
+    } finally {
+      await decoder.close()
+    }
+    await expect(stat(workerDirectory)).rejects.toMatchObject({ code: 'ENOENT' })
+  } finally {
+    await rm(temp, { recursive: true, force: true })
+  }
+})
 
 it('keeps the newest usable engine when the next release raises its macOS minimum', () => {
   const revisions = [
