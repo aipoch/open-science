@@ -224,8 +224,10 @@ describe('Auto operation completeness against real tool registrations', () => {
         // for its dispatch. The registered tools, RPC methods and Auto dispositions are unchanged.
         // Reviewed: list_authorized_directories drops the internal record revision from its result
         // schema and projection. Its RPC method, input schema and Auto disposition are unchanged.
+        // Reviewed: the advertised Notebook catalog includes WSL setup tools for the managed
+        // OpenCode route. Tool schemas, RPC dispatch and authorization paths are unchanged.
         'notebook/mcp-server.ts':
-          'f614f7e931a6d4e0bdc9db01f33f76d45c03167a3715f783a95cf6b23b60eeb8',
+          '9800540e5b5f0c6e1c1bcbd87aebb23a3da8079551ba86fa6083f0a80c011bf8',
 
         // Reviewed: explicit decisions take precedence over legacy approval and still reach
         // the existing Plan authorization checks. Decisions mixed with Plan content are rejected.
