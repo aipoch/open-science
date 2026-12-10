@@ -203,6 +203,7 @@ const SpecialistMarketplace = ({
   const [installErrorCode, setInstallErrorCode] = useState<SpecialistInstallFailureCode>()
   const [installRecoveryPending, setInstallRecoveryPending] = useState(false)
   const [downloadProgress, setDownloadProgress] = useState<MarketplaceDownloadProgress>()
+  const progressIdRef = useRef<string | undefined>(undefined)
   const [skillConflictResolutions, setSkillConflictResolutions] =
     useState<SkillConflictResolutionMap>({})
   const sourceCandidateTokenRef = useRef<string | undefined>(undefined)
@@ -253,7 +254,8 @@ const SpecialistMarketplace = ({
       if (
         progress.sourceId === view.sourceId &&
         progress.specialistId === view.id &&
-        progress.version === view.version
+        progress.version === view.version &&
+        progress.progressId === progressIdRef.current
       )
         setDownloadProgress(progress)
     }
@@ -452,7 +454,10 @@ const SpecialistMarketplace = ({
     setInstallError(undefined)
     setInstallErrorCode(undefined)
     const currentPreview = selection ? undefined : installPreview
-    if (!currentPreview) setDownloadProgress(undefined)
+    if (!currentPreview) {
+      progressIdRef.current = globalThis.crypto.randomUUID()
+      setDownloadProgress(undefined)
+    }
     try {
       const preview =
         currentPreview ??
@@ -460,6 +465,7 @@ const SpecialistMarketplace = ({
           sourceId: view.sourceId,
           specialistId: view.id,
           version: view.version,
+          progressId: progressIdRef.current,
           selectedSkillIds: selection?.skillIds ?? [...selectedSkillIds],
           selectedConnectorIds: selection?.connectorIds ?? [...selectedConnectorIds]
         }))

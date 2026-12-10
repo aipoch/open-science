@@ -927,6 +927,11 @@ const SpecialistsPanel = ({
     return (
       <>
         <SpecialistMarketplace
+          key={
+            view.kind === 'marketplace-release'
+              ? `${view.kind}:${view.sourceId}:${view.id}:${view.version}`
+              : view.kind
+          }
           view={view}
           onNavigate={onNavigate}
           addAction={<SpecialistAddMenu onNavigate={onNavigate} />}

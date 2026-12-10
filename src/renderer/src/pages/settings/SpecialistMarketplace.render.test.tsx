@@ -251,6 +251,7 @@ describe('Specialist Marketplace settings', () => {
       sourceId: 'github-example',
       specialistId: 'example-specialist',
       version: '1.0.0',
+      progressId: expect.any(String),
       selectedSkillIds: ['analysis'],
       selectedConnectorIds: ['optional', 'required']
     })
@@ -894,6 +895,7 @@ describe('Specialist Marketplace settings', () => {
       sourceId: 'github-example',
       specialistId: 'example-specialist',
       version: '2.0.0',
+      progressId: expect.any(String),
       selectedSkillIds: ['analysis-skill'],
       selectedConnectorIds: []
     })
@@ -901,6 +903,7 @@ describe('Specialist Marketplace settings', () => {
       sourceId: 'github-example',
       specialistId: 'example-specialist',
       version: '2.0.0',
+      progressId: expect.any(String),
       selectedSkillIds: [],
       selectedConnectorIds: []
     })
@@ -1029,6 +1032,7 @@ describe('Specialist Marketplace settings', () => {
         sourceId: 'github-example',
         specialistId: 'example-specialist',
         version: '2.0.0',
+        progressId: '',
         transferred: 50,
         total: 100,
         percent: 50
@@ -1073,6 +1077,9 @@ describe('Specialist Marketplace settings', () => {
 
       const progress = container.querySelector('[role="progressbar"]')
       expect(progress?.getAttribute('data-indeterminate')).toBe('true')
+      sample.progressId = vi.mocked(
+        window.api.specialist.prepareMarketplaceInstall
+      ).mock.calls[0][0].progressId!
 
       await act(async () => {
         if (surface === 'desktop') reportProgress?.(sample)
@@ -1099,6 +1106,101 @@ describe('Specialist Marketplace settings', () => {
       })
     }
   )
+
+  it('ignores progress from an installation closed before a retry', async () => {
+    const first =
+      deferred<Awaited<ReturnType<typeof window.api.specialist.prepareMarketplaceInstall>>>()
+    const second =
+      deferred<Awaited<ReturnType<typeof window.api.specialist.prepareMarketplaceInstall>>>()
+    const listeners: Array<
+      Parameters<typeof window.api.specialist.onMarketplaceDownloadProgress>[0]
+    > = []
+    window.api.specialist.getMarketplaceRelease = vi.fn().mockResolvedValue(release)
+    window.api.specialist.onMarketplaceDownloadProgress = vi.fn((listener) => {
+      listeners.push(listener)
+      return vi.fn()
+    })
+    window.api.specialist.prepareMarketplaceInstall = vi
+      .fn()
+      .mockReturnValueOnce(first.promise)
+      .mockReturnValueOnce(second.promise)
+    const detail = {
+      kind: 'marketplace-release' as const,
+      sourceId: 'github-example',
+      id: 'example-specialist',
+      version: '2.0.0'
+    }
+    const render = async (key: string): Promise<void> => {
+      await act(async () => {
+        root.render(
+          <SpecialistMarketplace
+            key={key}
+            view={key === 'closed' ? { kind: 'marketplace' } : detail}
+            onNavigate={vi.fn()}
+          />
+        )
+      })
+    }
+    const clickInstall = async (): Promise<void> => {
+      await act(async () => {
+        fireEvent.click(
+          Array.from(container.querySelectorAll('button')).find((button) =>
+            button.textContent?.includes('Install Specialist')
+          )!
+        )
+      })
+    }
+
+    await render('first')
+    await clickInstall()
+    const firstId = vi.mocked(window.api.specialist.prepareMarketplaceInstall).mock.calls[0][0]
+      .progressId
+    await render('closed')
+    await render('retry')
+    await clickInstall()
+    const secondId = vi.mocked(window.api.specialist.prepareMarketplaceInstall).mock.calls[1][0]
+      .progressId
+    expect(secondId).not.toBe(firstId)
+
+    await act(async () => {
+      listeners.forEach((listener) =>
+        listener({
+          sourceId: detail.sourceId,
+          specialistId: detail.id,
+          version: detail.version,
+          progressId: secondId,
+          transferred: 60,
+          total: 100,
+          percent: 60
+        })
+      )
+    })
+    expect(container.querySelector('[role="progressbar"]')?.getAttribute('aria-valuenow')).toBe(
+      '60'
+    )
+    await act(async () => {
+      listeners.forEach((listener) =>
+        listener({
+          sourceId: detail.sourceId,
+          specialistId: detail.id,
+          version: detail.version,
+          progressId: firstId,
+          transferred: 10,
+          total: 100,
+          percent: 10
+        })
+      )
+    })
+    expect(container.querySelector('[role="progressbar"]')?.getAttribute('aria-valuenow')).toBe(
+      '60'
+    )
+
+    await act(async () => {
+      first.reject(new Error('old download ended'))
+      second.reject(new Error('retry ended'))
+      await Promise.allSettled([first.promise, second.promise])
+    })
+  })
 
   it('shows the specific package validation reason and blocks installation', async () => {
     window.api.specialist.getMarketplaceRelease = vi.fn().mockResolvedValue(release)
