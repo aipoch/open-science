@@ -84,6 +84,11 @@ describe('tool result clearing', () => {
     meter.admitted(request('r', messages))
     const clearing = createToolResultClearing(40_000, meter)
 
+    expect(clearing.project(messages, true)[2].content).toEqual([
+      { type: 'text', text: expect.stringContaining('read_tool_result') }
+    ])
+    expect(clearing.project(messages.slice(0, 3))[2]).toBe(messages[2])
+
     const view = clearing.project(messages)
     const results = view.filter((message) => message.role === 'tool')
     const cleared = results.filter((message) =>

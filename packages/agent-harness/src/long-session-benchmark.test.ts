@@ -41,6 +41,8 @@ type BenchmarkResult = {
   steps: Sample[]
 }
 const SUMMARY = 'Summarize the inspection task and retain evidence references.'
+const CHECKPOINT =
+  '## Goal\nInspect records.\n## Progress\nPrior inspections completed.\n## Evidence\nPrior evidence remains in the host.\n## Next\nContinue inspections.'
 const percentile = (values: number[], fraction: number): number =>
   [...values].sort((a, b) => a - b)[Math.ceil(values.length * fraction) - 1] ?? 0
 const round = (value: number): number => Math.round(value * 100) / 100
@@ -165,10 +167,7 @@ async function workload(
     const answer = last.role === 'tool' ? /^value=(\d+)\n/.exec(last.content)?.[1] : undefined
     if (!summary && !record && !answer) throw new Error('Fixture lost the active task or result')
     const delta = summary
-      ? {
-          content:
-            '## Goal\nInspect records.\n## Progress\nPrior inspections completed.\n## Evidence\nPrior evidence remains in the host.\n## Next\nContinue inspections.'
-        }
+      ? { content: CHECKPOINT }
       : record
         ? {
             tool_calls: [
@@ -244,9 +243,17 @@ async function workload(
               )
           ) {
             expect(expectedMain).toBeDefined()
-            expect(request.messages.slice(0, -1)).toEqual(
-              expectedMain!.messages.slice(0, request.messages.length - 1)
-            )
+            const expectedPrefix = expectedMain!.messages.slice(0, request.messages.length - 1)
+            if (expectedPrefix[0]?.role === 'summary') {
+              expectedPrefix[0] = {
+                id: expectedPrefix[0].id,
+                role: 'user',
+                content: [
+                  { type: 'text', text: `<previous-summary>\n${CHECKPOINT}\n</previous-summary>` }
+                ]
+              }
+            }
+            expect(request.messages.slice(0, -1)).toEqual(expectedPrefix)
             const encodeOnly = createChatCompletionsModel({
               endpoint: 'https://fixture.invalid/chat/completions',
               model: route,
@@ -262,7 +269,7 @@ async function workload(
             for await (const event of encodeOnly.stream(
               {
                 ...expectedMain!,
-                messages: expectedMain!.messages.slice(0, request.messages.length - 1)
+                messages: expectedPrefix
               },
               signal
             )) {

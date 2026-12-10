@@ -38,7 +38,8 @@ import {
   HARNESS_TOOL_LESS,
   HARNESS_TRACE_ENABLED,
   HARNESS_TRACE_READINESS_METHOD,
-  HARNESS_USER_TEXT_RANGE
+  HARNESS_USER_TEXT_RANGE,
+  type HarnessConfig
 } from './config'
 import { AgentMcpHttpHost } from '../acp/mcp-http-host'
 import { createArtifactSaveFixture } from '../artifacts/save-test-fixtures'
@@ -67,9 +68,16 @@ afterEach(async () => {
   for (const close of cleanup.splice(0).reverse()) await close()
 })
 
-it.each(['completed', 'failed', 'cancelled'] as const)(
+it.each([
+  'completed',
+  'authentication_error',
+  'rate_limit_exceeded',
+  'network',
+  'cancelled'
+] as const)(
   'publishes automatic compaction as the host %s lifecycle without leaking its summary',
   async (outcome) => {
+    const providerFailure = outcome !== 'completed' && outcome !== 'cancelled'
     let summaryResponse: ServerResponse | undefined
     const model = await modelServer((body, response) => {
       if (
@@ -119,15 +127,21 @@ it.each(['completed', 'failed', 'cancelled'] as const)(
     expect((await prompt(f.connection, other.sessionId, 'hello')).stopReason).toBe('end_turn')
     if (outcome === 'cancelled')
       await f.connection.agent.notify(acp.methods.agent.session.cancel, { sessionId })
+    else if (outcome === 'network') summaryResponse!.destroy()
+    else if (providerFailure)
+      summaryResponse!.end(
+        `data: ${JSON.stringify({ error: { type: outcome, message: outcome } })}\n\n`
+      )
     else
       finish(
         summaryResponse!,
-        outcome === 'failed'
-          ? 'PRIVATE INVALID SUMMARY'
-          : '## Goal\nContinue.\n## Progress\nPRIVATE SUMMARY.\n## Evidence\nRetained.\n## Next\nContinue.'
+        '## Goal\nContinue.\n## Progress\nPRIVATE SUMMARY.\n## Evidence\nRetained.\n## Next\nContinue.'
       )
     const result = await settled
-    if (outcome === 'failed') expect(result).toHaveProperty('error')
+    if (providerFailure)
+      expect(result).toMatchObject({
+        error: { data: outcome === 'network' ? { adapterCode: 'network' } : { code: outcome } }
+      })
     else
       expect(result).toMatchObject({
         value: { stopReason: outcome === 'cancelled' ? 'cancelled' : 'end_turn' }
@@ -136,7 +150,7 @@ it.each(['completed', 'failed', 'cancelled'] as const)(
     expect(events).toHaveLength(2)
     expect(events[1]).toMatchObject({
       sessionId,
-      status: outcome,
+      status: providerFailure ? 'failed' : outcome,
       toolCallId: events[0].toolCallId
     })
     expect(JSON.stringify(f.updates)).not.toContain('PRIVATE')
@@ -155,7 +169,357 @@ it.each(['completed', 'failed', 'cancelled'] as const)(
 type WireRequest = {
   messages: { role: string; content?: unknown }[]
   tools?: { function: { name: string } }[]
+  max_tokens?: number
 }
+
+it.each([
+  'recovered',
+  'capped',
+  'truncated twice',
+  'missing finish',
+  'rejected parameters',
+  'rejected payload'
+] as const)(
+  'keeps the same ACP turn and completed tool effect when automatic compaction is %s',
+  async (outcome) => {
+    const managed = await mcpServer()
+    const reasoning = 'prior-provider-thinking'
+    const largeWindow = outcome === 'recovered' || outcome === 'truncated twice'
+    const image = Buffer.from('historical-compaction-image').toString('base64')
+    let seeded = false
+    let summaries = 0
+    const streamDelta = (response: ServerResponse, delta: object): void => {
+      response.write(
+        `data: ${JSON.stringify({ choices: [{ index: 0, delta, finish_reason: null }] })}\n\n`
+      )
+    }
+    const model = await modelServer((body, response) => {
+      const tail = String(body.messages.at(-1)?.content)
+      if (tail.startsWith('Create a compact continuation checkpoint')) {
+        summaries++
+        if ((outcome === 'recovered' || outcome === 'rejected parameters') && summaries === 2) {
+          finish(
+            response,
+            '## Goal\nContinue.\n## Progress\nAppend completed.\n## Evidence\nReceipt retained.\n## Next\nAnswer.'
+          )
+        } else if (outcome === 'rejected parameters' || outcome === 'rejected payload') {
+          response.writeHead(outcome === 'rejected parameters' ? 400 : 413, {
+            'content-type': 'application/json'
+          })
+          response.end(
+            JSON.stringify({
+              error: {
+                type: 'invalid_request_error',
+                message:
+                  outcome === 'rejected parameters' ? 'Unsupported parameter' : 'Request too large'
+              }
+            })
+          )
+        } else {
+          streamDelta(response, { content: 'partial checkpoint' })
+          if (outcome === 'missing finish') {
+            response.end('data: [DONE]\n\n')
+            return
+          }
+          const terminal = {
+            choices: [{ index: 0, delta: {}, finish_reason: 'length' }],
+            usage: { prompt_tokens: 100, completion_tokens: body.max_tokens }
+          }
+          response.end(`data: ${JSON.stringify(terminal)}\n\ndata: [DONE]\n\n`)
+        }
+      } else if (!seeded) {
+        streamDelta(response, { reasoning_content: reasoning })
+        finish(response, 'ready')
+      } else if (
+        body.messages.some((message) => message.role === 'tool') ||
+        body.messages.some((message) =>
+          /Append completed\.|Automatic fallback checkpoint/.test(String(message.content))
+        )
+      ) {
+        finish(response, 'answer after compaction')
+      } else {
+        streamDelta(response, {
+          content: 'p'.repeat(largeWindow ? 80_000 : 22_000),
+          reasoning_content: reasoning
+        })
+        const append = body.tools!.find(({ function: offered }) =>
+          offered.name.endsWith('__append')
+        )!
+        finish(response, '', append.function.name)
+      }
+    })
+    const parameters = { thinking: { type: 'enabled' }, reasoning_effort: 'high' }
+    const seed = await fixture(
+      model.endpoint,
+      undefined,
+      true,
+      { contextWindow: 256_000, parameters },
+      { images: true }
+    )
+    const { sessionId } = await seed.connection.agent.request(acp.methods.agent.session.new, {
+      cwd: seed.directory,
+      mcpServers: [managed.config]
+    })
+    const first = await seed.connection.agent.request(acp.methods.agent.session.prompt, {
+      sessionId,
+      prompt: [
+        { type: 'text', text: 'x'.repeat(largeWindow ? 110_000 : 17_000) },
+        { type: 'image', mimeType: 'image/png', data: image }
+      ]
+    })
+    expect(first.stopReason).toBe('end_turn')
+    for (const size of largeWindow ? [25_000, 25_000] : [8_000, 8_000])
+      expect((await prompt(seed.connection, sessionId, 'x'.repeat(size))).stopReason).toBe(
+        'end_turn'
+      )
+    await seed.connection.agent.request(acp.methods.agent.session.close, { sessionId })
+    const store = createJournalAgentStore({ directory: join(seed.directory, 'checkpoints') })
+    const history = (await store.load(sessionId))!.messages
+    const f = await fixture(
+      model.endpoint,
+      seed.directory,
+      true,
+      {
+        contextWindow: largeWindow ? 65_536 : 16_384,
+        parameters,
+        compactionParameters: { thinking: { type: 'disabled' } },
+        ...(outcome === 'capped' && { maxOutputTokens: 2048 })
+      },
+      { images: true }
+    )
+    await f.connection.agent.request(acp.methods.agent.session.resume, {
+      sessionId,
+      cwd: seed.directory,
+      mcpServers: [managed.config]
+    })
+    const start = model.requests.length
+    seeded = true
+    const response = await prompt(f.connection, sessionId, 'Continue the task.')
+    expect(response.stopReason).toBe('end_turn')
+    const expectedBudgets = {
+      recovered: [8192, 16_384],
+      capped: [2048],
+      'truncated twice': [8192, 16_384],
+      'missing finish': [4096, 4096],
+      'rejected parameters': [4096, 4096],
+      'rejected payload': [4096]
+    }[outcome]
+    const fallbackReason = {
+      recovered: undefined,
+      capped: 'length',
+      'truncated twice': 'length',
+      'missing finish': 'missing-finish',
+      'rejected parameters': undefined,
+      'rejected payload': 'input-budget'
+    }[outcome]
+    const usage = await harnessTurnAdapter.begin({
+      providerSessionId: sessionId,
+      cwd: f.directory
+    })
+    const facts = await usage.finalize({ response })
+    if (outcome === 'recovered')
+      expect(facts).toMatchObject({ modelTurnCount: 4, turnUsage: { outputTokens: 8222 } })
+    if (outcome === 'missing finish' || outcome === 'rejected payload') {
+      expect(facts.modelCalls).toHaveLength(2)
+      expect(facts.turnUsage).toBeUndefined()
+    }
+    const requests = model.requests.slice(start)
+    const summaryRequests = requests.slice(1, -1)
+    expect(requests[0]).toMatchObject(parameters)
+    expect(JSON.stringify(requests[0].messages)).toContain(reasoning)
+    expect(JSON.stringify(requests[0].messages)).toContain(image)
+    expect(summaryRequests.map((request) => request.max_tokens)).toEqual(expectedBudgets)
+    for (const [index, request] of summaryRequests.entries()) {
+      if (outcome === 'rejected parameters' && index === 1)
+        expect(request).toMatchObject(parameters)
+      else {
+        expect(request).toMatchObject({ thinking: { type: 'disabled' } })
+        expect(request).not.toHaveProperty('reasoning_effort')
+      }
+      expect(request.tools ?? []).toEqual([])
+      expect(JSON.stringify(request.messages)).not.toContain(reasoning)
+      expect(JSON.stringify(request.messages)).toContain('[Historical image omitted]')
+      expect(JSON.stringify(request.messages)).not.toContain(image)
+    }
+    expect(managed.calls).toEqual(['append'])
+    const state = (await store.load(sessionId))!
+    expect(state.messages.slice(0, history.length)).toEqual(history)
+    expect(state.compactions).toHaveLength(1)
+    if (fallbackReason)
+      expect(JSON.stringify(state.compactions)).toContain('Automatic fallback checkpoint')
+    const summaryReceipts = state.requests.filter((request) => request.purpose === 'compaction')
+    if (outcome === 'recovered')
+      expect(summaryReceipts[0]).toMatchObject({
+        status: 'failed',
+        usage: { inputTokens: 100, outputTokens: 8192 }
+      })
+    expect(summaryReceipts.map(({ status }) => status)).toEqual(
+      outcome === 'rejected parameters'
+        ? ['completed']
+        : expectedBudgets.map((_, i) =>
+            outcome === 'recovered' && i === 1 ? 'completed' : 'failed'
+          )
+    )
+    expect(summaryReceipts.every(({ modelId }) => modelId === 'compaction:provider:test')).toBe(
+      true
+    )
+    const activities = f.updates
+      .map(({ update }) => update)
+      .filter((update) => update._meta?.contextCompaction)
+    expect(activities).toMatchObject([
+      { status: 'in_progress' },
+      {
+        status: 'completed',
+        ...(fallbackReason && {
+          _meta: {
+            contextCompaction: { fallback: { kind: 'extractive', reason: fallbackReason } }
+          }
+        })
+      }
+    ])
+  }
+)
+
+it.each([
+  { historyBytes: 104_000, hasRoom: true },
+  { historyBytes: 132_000, hasRoom: false }
+])(
+  'budgets an automatic summary in a 32k window with $historyBytes history bytes',
+  async ({ historyBytes, hasRoom }) => {
+    const checkpoint =
+      '## Goal\nContinue.\n## Progress\nHistory reviewed.\n## Evidence\nRetained.\n## Next\nAnswer.'
+    const model = await modelServer((body, response) => {
+      const tail = String(body.messages.at(-1)?.content)
+      finish(
+        response,
+        tail.startsWith('Create a compact continuation checkpoint') ? checkpoint : 'answer'
+      )
+    })
+    const seed = await fixture(model.endpoint, undefined, true, 65_536)
+    const { sessionId } = await seed.connection.agent.request(acp.methods.agent.session.new, {
+      cwd: seed.directory,
+      mcpServers: []
+    })
+    expect((await prompt(seed.connection, sessionId, 'x'.repeat(historyBytes))).stopReason).toBe(
+      'end_turn'
+    )
+    expect((await prompt(seed.connection, sessionId, 'r'.repeat(24_000))).stopReason).toBe(
+      'end_turn'
+    )
+    await seed.connection.agent.request(acp.methods.agent.session.close, { sessionId })
+    const f = await fixture(model.endpoint, seed.directory, true, 32_768)
+    await f.connection.agent.request(acp.methods.agent.session.resume, {
+      sessionId,
+      cwd: f.directory,
+      mcpServers: []
+    })
+
+    const start = model.requests.length
+    expect((await prompt(f.connection, sessionId, 'Continue the task.')).stopReason).toBe(
+      'end_turn'
+    )
+    const requests = model.requests.slice(start)
+    expect(requests).toHaveLength(hasRoom ? 2 : 1)
+    if (hasRoom) {
+      expect(requests[0].messages.at(-1)?.content).toContain(
+        'Create a compact continuation checkpoint'
+      )
+      expect(requests[0].max_tokens).toBeGreaterThan(0)
+      expect(requests[0].max_tokens).toBeLessThan(7372)
+    } else {
+      expect(f.updates.map(({ update }) => update._meta?.contextCompaction)).toContainEqual(
+        expect.objectContaining({
+          fallback: { kind: 'extractive', reason: 'input-budget' }
+        })
+      )
+    }
+    expect(requests.at(-1)?.messages).toContainEqual(
+      expect.objectContaining({
+        content: hasRoom ? checkpoint : expect.stringContaining('Automatic fallback checkpoint')
+      })
+    )
+
+    const state = await createJournalAgentStore({
+      directory: join(f.directory, 'checkpoints')
+    }).load(sessionId)
+    expect(state?.compactions).toHaveLength(1)
+    expect(state?.requests.filter(({ purpose }) => purpose === 'compaction')).toMatchObject(
+      hasRoom ? [{ status: 'completed' }] : []
+    )
+  }
+)
+
+it('keeps the summary thinking override after an HTTP 400 context overflow', async () => {
+  const isSummary = (request: WireRequest): boolean =>
+    String(request.messages.at(-1)?.content).startsWith('Create a compact continuation checkpoint')
+  let summaries = 0
+  const model = await modelServer((body, response) => {
+    if (!isSummary(body)) {
+      finish(response, 'Answer.')
+      return
+    }
+    if (summaries++ === 0) {
+      response.writeHead(400, { 'content-type': 'application/json' })
+      response.end(
+        JSON.stringify({
+          error: {
+            type: 'invalid_request_error',
+            message: 'Input rejected.',
+            details: 'The maximum context length is 16384 tokens.'
+          }
+        })
+      )
+      return
+    }
+    finish(
+      response,
+      '## Goal\nContinue.\n## Progress\nReady.\n## Evidence\nPreserved.\n## Next\nAnswer.'
+    )
+  })
+  const parameters = { thinking: { type: 'enabled' }, reasoning_effort: 'high' }
+  const seed = await fixture(model.endpoint, undefined, true, {
+    contextWindow: 128_000,
+    parameters
+  })
+  const { sessionId } = await seed.connection.agent.request(acp.methods.agent.session.new, {
+    cwd: seed.directory,
+    mcpServers: []
+  })
+  for (const size of [40_000, 9_000])
+    expect((await prompt(seed.connection, sessionId, 'x'.repeat(size))).stopReason).toBe('end_turn')
+  await seed.connection.agent.request(acp.methods.agent.session.close, { sessionId })
+
+  const compactionParameters = { thinking: { type: 'disabled' } }
+  const f = await fixture(model.endpoint, seed.directory, true, {
+    contextWindow: 16_384,
+    parameters,
+    compactionParameters
+  })
+  await f.connection.agent.request(acp.methods.agent.session.resume, {
+    sessionId,
+    cwd: f.directory,
+    mcpServers: []
+  })
+  expect((await prompt(f.connection, sessionId, 'Continue.')).stopReason).toBe('end_turn')
+  expect(model.requests.filter(isSummary)).toMatchObject([compactionParameters])
+  const activities = f.updates.map(({ update }) => update._meta?.contextCompaction).filter(Boolean)
+  expect(activities).toMatchObject([
+    { reason: 'automatic' },
+    { fallback: { kind: 'extractive', reason: 'input-budget' } }
+  ])
+
+  expect((await prompt(f.connection, sessionId, 'z'.repeat(20_000))).stopReason).toBe('end_turn')
+  const summaryRequests = model.requests.filter(isSummary)
+  expect(summaryRequests).toMatchObject([compactionParameters, compactionParameters])
+  expect(summaryRequests.every((request) => !Object.hasOwn(request, 'reasoning_effort'))).toBe(true)
+  const state = await createJournalAgentStore({
+    directory: join(f.directory, 'checkpoints')
+  }).load(sessionId)
+  expect(state?.requests.filter((request) => request.purpose === 'compaction')).toMatchObject([
+    { status: 'failed', modelId: 'compaction:provider:test' },
+    { status: 'completed', modelId: 'compaction:provider:test' }
+  ])
+})
 
 it('retrieves a large MCP result through the session reader with no repeated effect or extra permission', async () => {
   const original = 'x'.repeat(30000) + 'EXACT_MIDDLE=42' + 'y'.repeat(30000)
@@ -211,7 +575,8 @@ async function modelServer(
     if (request.url?.endsWith('/messages'))
       expect(request.headers['x-api-key']).toBe('local-test-token')
     else expect(request.headers.authorization).toBe('Bearer local-test-token')
-    response.writeHead(200, { 'content-type': 'text/event-stream', ...headers?.() })
+    response.setHeader('content-type', 'text/event-stream')
+    for (const [name, value] of Object.entries(headers?.() ?? {})) response.setHeader(name, value)
     if (reply) reply(body, response)
     else finish(response, 'answer')
   })
@@ -327,7 +692,12 @@ async function fixture(
   endpoint: string,
   existing?: string,
   allow: boolean | (() => Promise<boolean>) = true,
-  contextWindow = 32768,
+  modelConfig:
+    | number
+    | (Pick<HarnessConfig, 'contextWindow'> &
+        Partial<
+          Pick<HarnessConfig, 'maxOutputTokens' | 'parameters' | 'compactionParameters'>
+        >) = 32768,
   inputCapabilities?: { images?: boolean; files?: boolean; audio?: boolean; video?: boolean },
   token = 'local-test-token',
   tracing?: HarnessTracing,
@@ -401,8 +771,8 @@ async function fixture(
         model: 'test',
         modelIdentity: 'provider:test',
         teamUsage,
-        contextWindow,
-        inputCapabilities
+        inputCapabilities,
+        ...(typeof modelConfig === 'number' ? { contextWindow: modelConfig } : modelConfig)
       }
     }
   })

@@ -66,7 +66,7 @@ export type {
   CompactionProposal
 } from './compaction'
 
-export { openAgentSession } from './session'
+export { CompactionSummaryError, openAgentSession } from './session'
 export { createMemoryAgentStore } from './memory-store'
 export { createJsonFileAgentStore } from './file-store'
 export type { JsonFileAgentStoreOptions } from './file-store'
@@ -94,6 +94,7 @@ export type {
   AgentSessionInspection,
   AgentStore,
   AgentEvent,
+  CompactionFallback,
   AgentConfiguration,
   AgentSessionOptions,
   AutomaticCompactionOptions

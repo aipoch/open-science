@@ -1005,7 +1005,7 @@ describe('standalone session capability journeys', () => {
   })
 
   it.each(['not-smaller', 'still-too-large', 'uncompactable'] as const)(
-    'stops at budget after bounded %s compaction without a main request',
+    'keeps the history boundary when a summary is %s',
     async (mode) => {
       const store = createMemoryAgentStore()
       const seed = await openAgentSession(options({ store }))
@@ -1013,13 +1013,14 @@ describe('standalone session capability journeys', () => {
       await seed.dispose()
       const dispatch = vi.fn(() => [done()])
       const summary = vi.fn(() => [done(mode === 'not-smaller' ? 'x'.repeat(4000) : 'small')])
+      const recovered = mode === 'not-smaller'
       const session = await openAgentSession(
         options({
           store,
           model: model(dispatch),
           summary: model(summary),
           compaction: {
-            inputBudget: 400,
+            inputBudget: 700,
             keepRecentItems: 1,
             maxOutputTokens: 50,
 
@@ -1027,10 +1028,10 @@ describe('standalone session capability journeys', () => {
           }
         })
       )
-      expect(
-        await session.prompt(text(mode === 'not-smaller' ? 'new' : 'large tail'.repeat(100)))
-      ).toBe('budget')
-      expect(dispatch).not.toHaveBeenCalled()
+      expect(await session.prompt(text(recovered ? 'new' : 'large tail'.repeat(100)))).toBe(
+        recovered ? 'complete' : 'budget'
+      )
+      expect(dispatch).toHaveBeenCalledTimes(recovered ? 1 : 0)
       expect(summary).toHaveBeenCalledTimes(mode === 'uncompactable' ? 0 : 1)
       await session.dispose()
     }
@@ -1061,6 +1062,79 @@ describe('standalone session capability journeys', () => {
     expect(summary).not.toHaveBeenCalled()
     await session.dispose()
   })
+
+  it.each([true, false])(
+    'keeps a smaller model checkpoint with an oversized retained tool result (projected=%s)',
+    async (projected) => {
+      const store = createMemoryAgentStore()
+      const result = text('Instrument readings. '.repeat(1000))
+      const execute = vi.fn(async () => ({ content: result }))
+      const work = tool({ execute })
+      const seed = await openAgentSession(
+        options({
+          store,
+          tools: [work],
+          model: model((_request, index) => [index === 1 ? call() : done()])
+        })
+      )
+      await seed.prompt(text('Earlier evidence. '.repeat(500)))
+      await seed.prompt(text('Take the reading.'))
+      await seed.dispose()
+
+      const checkpoint = summaryText('Calibration complete. Use the verified instrument reading.')
+      const answer = vi.fn<(request: ModelRequest) => ModelEvent[]>(() => [done()])
+      const events: AgentEvent[] = []
+      const session = await openAgentSession(
+        options({
+          store,
+          tools: [work],
+          model: model(answer),
+          onEvent: (event) => events.push(event),
+          transformContext: projected
+            ? async (messages) =>
+                messages.map((message) =>
+                  message.role === 'tool'
+                    ? { ...message, content: text('Stored instrument reading.') }
+                    : message
+                )
+            : undefined,
+          compaction: {
+            model: model(() => [done(checkpoint)], 'summary'),
+            inputBudget: 1000,
+            keepRecentItems: 4,
+            keepRecentTokens: 1,
+            maxOutputTokens: 128,
+            measure: (request) => JSON.stringify(request.messages).length
+          }
+        })
+      )
+      try {
+        expect(await session.prompt(text('Continue the analysis.'))).toBe(
+          projected ? 'complete' : 'budget'
+        )
+        const state = await session.snapshot()
+        expect(state.compactions).toHaveLength(1)
+        expect(state.compactions[0].summary.content).toEqual(text(checkpoint))
+        expect(state.messages.find((message) => message.role === 'tool')?.content).toEqual(result)
+        const completed = events.find(
+          (event) => event.type === 'compaction' && event.status === 'finished'
+        )
+        expect(completed).toMatchObject({ outcome: { status: 'committed', fitsBudget: projected } })
+        expect(completed).not.toHaveProperty('fallback')
+        expect(answer).toHaveBeenCalledTimes(projected ? 1 : 0)
+        if (projected) {
+          const messages = answer.mock.calls[0][0].messages
+          expect(messages[0].content).toEqual(text(checkpoint))
+          expect(messages.find((message) => message.role === 'tool')?.content).toEqual(
+            text('Stored instrument reading.')
+          )
+        }
+        expect(execute).toHaveBeenCalledOnce()
+      } finally {
+        await session.dispose()
+      }
+    }
+  )
 
   it('summarizes only the transformed compaction source, not the retained recent tail', async () => {
     const store = memory()
@@ -1137,46 +1211,98 @@ describe('standalone session capability journeys', () => {
     await session.dispose()
   })
 
+  it('omits historical media from the summary request and normalizes its reply on the first attempt', async () => {
+    const store = createMemoryAgentStore()
+    const main = model(() => [done()])
+    main.capabilities = { tools: true, images: true, files: true, audio: true, video: true }
+    const media = (['image', 'audio', 'video', 'file'] as const).map((type) => ({
+      type,
+      mimeType: 'application/octet-stream',
+      source: 'historical-media-data'.repeat(100)
+    }))
+    const seed = await openAgentSession(options({ store, model: main }))
+    await seed.prompt([...text('Keep the measurement of 42.'), ...media])
+    const original = (await seed.snapshot()).messages
+    await seed.dispose()
+
+    const summarize = vi.fn((request: ModelRequest) => {
+      expect(request.messages[0].content).toEqual([
+        ...text('Keep the measurement of 42.'),
+        ...media.map(({ type }) => ({ type: 'text', text: `[Historical ${type} omitted]` }))
+      ])
+      return [
+        done(
+          'Here is the checkpoint.\n```markdown\n### goal\nContinue.\n## PROGRESS\nMeasured.\n## evidence\n42.\n### next\nAnswer.\n```'
+        )
+      ]
+    })
+    const session = await openAgentSession(
+      options({
+        store,
+        model: main,
+        compaction: {
+          model: model(summarize, 'summary'),
+          inputBudget: 600,
+          keepRecentItems: 1,
+          maxOutputTokens: 128,
+          measure: (request) => JSON.stringify(request.messages).length
+        }
+      })
+    )
+    expect(await session.prompt(text('next'))).toBe('complete')
+    const state = await session.snapshot()
+    expect(summarize).toHaveBeenCalledOnce()
+    expect(state.messages.slice(0, original.length)).toEqual(original)
+    expect(state.compactions[0].summary.content).toEqual(
+      text('## Goal\nContinue.\n## Progress\nMeasured.\n## Evidence\n42.\n## Next\nAnswer.')
+    )
+    await session.dispose()
+  })
+
   it.each([
     'I cannot execute this task; here is code to run.',
     '## Goal\nTask.\n## Progress\nDone.\n## Evidence\nIDs.',
     '## Goal\nTask.\n## Evidence\nIDs.\n## Progress\nDone.\n## Next\nAnswer.',
     '## Goal\nTask.\n## Progress\n\n## Evidence\nIDs.\n## Next\nAnswer.'
-  ])('rejects an invalid automatic checkpoint without losing history: %s', async (invalid) => {
-    const store = createMemoryAgentStore()
-    const seed = await openAgentSession(options({ store }))
-    await seed.prompt(text('evidence '.repeat(1000)))
-    const original = (await seed.snapshot()).messages
-    await seed.dispose()
-    const dispatch = vi.fn(() => [
-      { ...done(invalid), usage: { inputTokens: 31, outputTokens: 7 } }
-    ])
-    const session = await openAgentSession(
-      options({
-        store,
-        model: model(dispatch),
-        compaction: {
-          inputBudget: 400,
-          keepRecentItems: 1,
-          maxOutputTokens: 128,
-          measure: (r) => JSON.stringify(r.messages).length
-        }
-      })
-    )
-    await expect(session.prompt(text('next'))).rejects.toThrow('Invalid continuation summary')
-    const state = await session.snapshot()
-    expect(dispatch).toHaveBeenCalledOnce()
-    expect(state.messages.slice(0, original.length)).toEqual(original)
-    expect(state.compactions).toEqual([])
-    expect(state.requests.at(-1)).toMatchObject({
-      purpose: 'compaction',
-      status: 'failed',
-      usage: { inputTokens: 31, outputTokens: 7 }
-    })
-    await session.dispose()
-  })
+  ])(
+    'retries an invalid checkpoint and wraps the remaining unstructured text: %s',
+    async (invalid) => {
+      const store = createMemoryAgentStore()
+      const seed = await openAgentSession(options({ store }))
+      await seed.prompt(text('evidence '.repeat(1000)))
+      const original = (await seed.snapshot()).messages
+      await seed.dispose()
+      const dispatch = vi.fn(() => [
+        { ...done(invalid), usage: { inputTokens: 31, outputTokens: 7 } }
+      ])
+      const session = await openAgentSession(
+        options({
+          store,
+          compaction: {
+            model: model(dispatch),
+            inputBudget: 900,
+            keepRecentItems: 1,
+            maxOutputTokens: 128,
+            measure: (r) => JSON.stringify(r.messages).length
+          }
+        })
+      )
+      expect(await session.prompt(text('next'))).toBe('complete')
+      const state = await session.snapshot()
+      expect(dispatch).toHaveBeenCalledTimes(2)
+      expect(state.messages.slice(0, original.length)).toEqual(original)
+      expect(JSON.stringify(state.compactions)).toContain('Unstructured model checkpoint')
+      expect(state.requests.filter((request) => request.purpose === 'compaction')).toMatchObject(
+        ['failed', 'completed'].map((status) => ({
+          status,
+          usage: { inputTokens: 31, outputTokens: 7 }
+        }))
+      )
+      await session.dispose()
+    }
+  )
 
-  it('rejects tools from a summary model while retaining reported usage', async () => {
+  it('recovers from unexpected summary tools and retains their reported usage', async () => {
     const store = createMemoryAgentStore()
     const seed = await openAgentSession(options({ store }))
     await seed.prompt(text('old'.repeat(1000)))
@@ -1191,24 +1317,249 @@ describe('standalone session capability journeys', () => {
           return [{ ...call(), usage: { inputTokens: 30, outputTokens: 4 } }]
         }),
         compaction: {
-          inputBudget: 400,
+          inputBudget: 600,
           keepRecentItems: 1,
           maxOutputTokens: 80,
+          retryMaxOutputTokens: 160,
           measure: (request) => JSON.stringify(request.messages).length
         }
       })
     )
-    await expect(session.prompt(text('next'))).rejects.toThrow('tool-free summary')
+    expect(await session.prompt(text('next'))).toBe('complete')
     const snapshot = await session.snapshot()
-    expect(snapshot.compactions).toEqual([])
-    expect(snapshot.requests.at(-1)).toMatchObject({
-      purpose: 'compaction',
-      status: 'failed',
-      usage: { inputTokens: 30, outputTokens: 4 }
-    })
+    expect(JSON.stringify(snapshot.compactions)).toContain('Automatic fallback checkpoint')
+    expect(snapshot.requests.filter((request) => request.purpose === 'compaction')).toMatchObject(
+      Array.from({ length: 2 }, () => ({
+        status: 'failed',
+        usage: { inputTokens: 30, outputTokens: 4 }
+      }))
+    )
     expect(execute).not.toHaveBeenCalled()
     await session.dispose()
   })
+
+  it('updates the previous checkpoint once per request across consecutive automatic compactions', async () => {
+    const previous = summaryText('Retain decision D-42 and the rejected option.')
+    const updated = summaryText('Retain decision D-42 and the rejected option. Added result R-27.')
+    const summarize = vi.fn((_request: ModelRequest, index: number): ModelEvent[] => {
+      if (index === 0) return [done(previous)]
+      if (index === 1) return []
+      return [done(`\`\`\`markdown\n${updated}\n</previous-summary>\n\`\`\``)]
+    })
+    const replies = [
+      'Initial evidence. '.repeat(100),
+      'New result R-27. ' + 'Additional evidence. '.repeat(100),
+      'Continued after both compactions.'
+    ]
+    const session = await openAgentSession(
+      options({
+        model: model((_request, index) => [done(replies[index])]),
+        compaction: {
+          model: model(summarize, 'summary'),
+          inputBudget: 900,
+          keepRecentItems: 1,
+          keepRecentTokens: 1,
+          measure: (request) => JSON.stringify(request.messages).length,
+          maxOutputTokens: 80
+        }
+      })
+    )
+    try {
+      expect(await session.prompt(text('Record the initial decision.'))).toBe('complete')
+      expect(await session.prompt(text('Gather new evidence.'))).toBe('complete')
+      expect(await session.prompt(text('Continue from those results.'))).toBe('complete')
+
+      expect(summarize).toHaveBeenCalledTimes(3)
+      const [first, update, retry] = summarize.mock.calls.map(([request]) => request)
+      expect(first.messages.at(-1)?.content).toEqual(
+        text(expect.stringContaining('Build the initial checkpoint'))
+      )
+      expect(JSON.stringify(first.messages)).not.toContain('<previous-summary>')
+      expect(update.messages[0]).toMatchObject({
+        role: 'user',
+        content: text(`<previous-summary>\n${previous}\n</previous-summary>`)
+      })
+      expect(JSON.stringify(update.messages).match(/Retain decision D-42/g)).toHaveLength(1)
+      expect(JSON.stringify(update.messages.slice(1, -1))).toContain('New result R-27.')
+      expect(update.messages.at(-1)?.content).toEqual(
+        text(
+          expect.stringContaining('Update the existing checkpoint in the previous-summary block')
+        )
+      )
+      expect(retry.messages.slice(0, -1)).toEqual(update.messages.slice(0, -1))
+      expect(retry.messages.at(-1)?.content).toEqual(
+        text(
+          expect.stringContaining('Update the existing checkpoint in the previous-summary block')
+        )
+      )
+      const state = await session.snapshot()
+      expect(state.compactions.map(({ summary }) => summary.content)).toEqual([
+        text(previous),
+        text(updated)
+      ])
+    } finally {
+      await session.dispose()
+    }
+  })
+
+  it('recovers using the previous checkpoint, historical instruction, and exact tool receipt', async () => {
+    const store = createMemoryAgentStore()
+    const execute = vi.fn(async () => ({ content: text('exact stored result') }))
+    const work = tool({ execute })
+    const measure = (request: ModelRequest): number => JSON.stringify(request.messages).length
+    const seed = await openAgentSession(
+      options({
+        store,
+        tools: [work],
+        model: model((_request, step) => [step === 2 ? call() : done()])
+      })
+    )
+    await seed.prompt(text('Earlier background. '.repeat(500)))
+    await seed.prompt(text('Keep the previous decision.'))
+    expect(
+      await seed.compact({
+        inputBudget: 1300,
+        keepRecentItems: 1,
+        measure,
+        summarize: async () => 'Previous decision D-42'
+      })
+    ).toMatchObject({ status: 'committed' })
+    await seed.prompt(text('Apply the calibration constraint. ' + 'Background '.repeat(300)))
+    const original = await seed.snapshot()
+    const invocationId = original.messages.find((message) => message.role === 'tool')!.invocationId!
+    await seed.dispose()
+
+    const session = await openAgentSession(
+      options({
+        store,
+        tools: [work],
+        compaction: {
+          model: model(() => []),
+          inputBudget: 1300,
+          keepRecentItems: 1,
+          keepRecentTokens: 1,
+          maxOutputTokens: 128,
+          measure
+        }
+      })
+    )
+    expect(await session.prompt(text('answer'))).toBe('complete')
+    const state = await session.snapshot()
+    const checkpoint = JSON.stringify(state.compactions.at(-1)?.summary)
+    expect(checkpoint).toContain('Automatic fallback checkpoint')
+    expect(checkpoint).toContain('Previous decision D-42')
+    expect(checkpoint).toContain('Apply the calibration constraint.')
+    expect(checkpoint).toContain(invocationId)
+    expect(state.messages.slice(0, original.messages.length)).toEqual(original.messages)
+    expect(execute).toHaveBeenCalledOnce()
+    await session.dispose()
+  })
+
+  it.each([
+    'recovered',
+    'capped',
+    'truncated twice',
+    'missing finish',
+    'recovered after EOF'
+  ] as const)(
+    'keeps automatic compaction requests and history consistent when %s',
+    async (outcome) => {
+      const store = createMemoryAgentStore()
+      const seed = await openAgentSession(options({ store }))
+      await seed.prompt(text('old evidence '.repeat(300)))
+      const original = (await seed.snapshot()).messages
+      await seed.dispose()
+
+      const summarize = vi.fn((request: ModelRequest, attempt: number): ModelEvent[] => {
+        if (outcome === 'missing finish' || (outcome === 'recovered after EOF' && attempt === 0))
+          return []
+        if ((outcome === 'recovered' || outcome === 'recovered after EOF') && attempt === 1) {
+          return [
+            {
+              type: 'finish',
+              reason: 'complete',
+              content: text(summaryText('Evidence retained')),
+              usage: { inputTokens: 90, outputTokens: 42 }
+            }
+          ]
+        }
+        return [
+          {
+            type: 'finish',
+            reason: 'length',
+            content: text('partial checkpoint'),
+            usage: { inputTokens: 90, outputTokens: request.maxOutputTokens }
+          }
+        ]
+      })
+      const answer = vi.fn(() => [done()])
+      const admit = vi.fn()
+      const retry = vi.fn(() => (outcome === 'capped' ? 80 : 160))
+      const events: AgentEvent[] = []
+      const session = await openAgentSession(
+        options({
+          store,
+          model: model(answer),
+          onEvent: (event) => events.push(event),
+          compaction: {
+            model: model(summarize, 'summary'),
+            inputBudget: 600,
+            keepRecentItems: 1,
+            measure: (request) => JSON.stringify(request.messages).length,
+            maxOutputTokens: 80,
+            retryMaxOutputTokens: outcome === 'truncated twice' ? 160 : retry,
+            admit
+          }
+        })
+      )
+      try {
+        const recovered = outcome === 'recovered' || outcome === 'recovered after EOF'
+        const expanded = outcome === 'recovered' || outcome === 'truncated twice'
+        const initialEof = outcome === 'missing finish' || outcome === 'recovered after EOF'
+        expect(await session.prompt(text('next'))).toBe('complete')
+        const checkpoint = await session.snapshot()
+        const attempts = checkpoint.requests.filter((request) => request.purpose === 'compaction')
+        expect(checkpoint.messages.slice(0, original.length)).toEqual(original)
+        expect(checkpoint.compactions).toHaveLength(1)
+        expect(answer).toHaveBeenCalledOnce()
+        const finished = events.find(
+          (event) => event.type === 'compaction' && event.status === 'finished'
+        )
+        if (recovered) expect(finished).not.toHaveProperty('fallback')
+        else
+          expect(finished).toMatchObject({
+            fallback: { kind: 'extractive', reason: initialEof ? 'missing-finish' : 'length' }
+          })
+        const requests = summarize.mock.calls.map(([request]) => request)
+        expect(requests.map(({ maxOutputTokens }) => maxOutputTokens)).toEqual(
+          expanded ? [80, 160] : initialEof ? [80, 80] : [80]
+        )
+        expect(admit.mock.calls.map(([request]) => request)).toEqual(requests)
+        expect(attempts.map(({ id }) => id)).toEqual(requests.map(({ requestId }) => requestId))
+        expect(attempts[0]).toMatchObject({
+          status: 'failed',
+          modelId: 'summary',
+          ...(!initialEof && { usage: { inputTokens: 90, outputTokens: 80 } })
+        })
+        if (requests.length === 2) {
+          expect(attempts[1].status).toBe(recovered ? 'completed' : 'failed')
+          expect(requests[1].requestId).not.toBe(requests[0].requestId)
+          expect(requests[1].messages.slice(0, -1)).toEqual(requests[0].messages.slice(0, -1))
+          expect(requests[1].messages.at(-1)?.content).toEqual(
+            text(
+              expect.stringContaining(
+                expanded
+                  ? 'reached its output limit and was truncated'
+                  : 'did not produce a complete checkpoint'
+              )
+            )
+          )
+        }
+      } finally {
+        await session.dispose()
+      }
+    }
+  )
 
   it('defaults to isolated memory and reopens/forks only through an explicitly shared store', async () => {
     const first = await openAgentSession(options({ store: undefined }))
