@@ -913,7 +913,8 @@ const WorkspaceConversationOwner = ({
     uploads: window.api.uploads,
     onSessionSizeLimit
   })
-  const { doc: draftDoc, error: composerError } = composer.view
+  const composerError = composer.view.error
+  const getComposerDoc = composer.view.getDoc
   const attachmentError = composerError === DISCUSSION_DRAFT_CONFLICT ? null : composerError
   const {
     changeDoc: changeComposerDraftDoc,
@@ -1184,7 +1185,8 @@ const WorkspaceConversationOwner = ({
   })
   const handleReviewUpdate = useReviewStore((state) => state.handleReviewUpdate)
   const canMentionArtifact =
-    canEditDraft && docArtifactCount(draftDoc) < MAX_COMPOSER_ARTIFACT_MENTIONS
+    canEditDraft &&
+    docArtifactCount(getComposerDoc?.() ?? composer.view.doc) < MAX_COMPOSER_ARTIFACT_MENTIONS
   useEffect(() => {
     if (!ownsMentionTarget || !activeProjectId) return
     setArtifactMentionAvailability({
@@ -1211,8 +1213,10 @@ const WorkspaceConversationOwner = ({
     const file = consumeArtifactMention()
     if (!file || file.projectId !== activeProjectId || !canMentionArtifact) return
 
+    const currentDoc = getComposerDoc?.()
+    if (!currentDoc) return
     changeComposerDraftDoc(
-      appendArtifactMention(draftDoc, {
+      appendArtifactMention(currentDoc, {
         id: file.id,
         sourceFileId: file.sourceFileId,
         name: file.name,
@@ -1227,7 +1231,7 @@ const WorkspaceConversationOwner = ({
     canMentionArtifact,
     changeComposerDraftDoc,
     consumeArtifactMention,
-    draftDoc,
+    getComposerDoc,
     pendingArtifactMention
   ])
 

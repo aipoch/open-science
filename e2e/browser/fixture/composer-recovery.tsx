@@ -1,5 +1,5 @@
 import '@/assets/main.css'
-import { useEffect, useState } from 'react'
+import { useEffect, useState, useSyncExternalStore } from 'react'
 import { createRoot } from 'react-dom/client'
 import { initI18n } from '@/i18n'
 import { WebEventRecoveryDialog } from '@/components/WebEventRecoveryDialog'
@@ -39,6 +39,7 @@ const uploads = {
     receipt === 'fixture-receipt' ? attachment : null
 }
 Object.defineProperty(window, 'api', { value: { uploads }, configurable: true })
+const noopSubscribe = (): (() => void) => () => undefined
 export const Harness = (): React.JSX.Element => {
   const [recovery, setRecovery] = useState<WebEventConnectionPhase>(
     new URLSearchParams(window.location.search).has('initial') ? 'connecting' : 'live'
@@ -72,11 +73,16 @@ export const Harness = (): React.JSX.Element => {
     supportsImageInput: true,
     uploads
   })
+  const doc = useSyncExternalStore(
+    composer.view.subscribeDoc ?? noopSubscribe,
+    composer.view.getDoc ?? (() => composer.view.doc),
+    composer.view.getDoc ?? (() => composer.view.doc)
+  )
   return (
     <main>
       <textarea
         aria-label="Draft"
-        value={docToText(composer.view.doc)}
+        value={docToText(doc)}
         onChange={(event) =>
           composer.actions.changeDoc({ nodes: [{ type: 'text', text: event.target.value }] })
         }

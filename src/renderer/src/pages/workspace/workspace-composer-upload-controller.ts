@@ -67,6 +67,7 @@ type WorkspaceComposerUploadControllerInput = {
   setActiveAnnotations: (annotations: Annotation[]) => void
   clearHistory: (draftKey: string) => void
   markChanged: (draftKey?: string) => void
+  schedulePersistDraft?: (draftKey?: string) => void
   requestCaret: (position: ComposerCaretPosition) => void
   canStageAttachments: boolean
   supportsImageInput: boolean | undefined
@@ -165,6 +166,7 @@ export const useWorkspaceComposerUploadController = ({
   setActiveAnnotations,
   clearHistory,
   markChanged,
+  schedulePersistDraft = () => undefined,
   requestCaret,
   canStageAttachments,
   supportsImageInput,
@@ -190,9 +192,19 @@ export const useWorkspaceComposerUploadController = ({
     useState<ProviderValidationSnapshot>()
   // Preview notices expire with the draft. Provider recovery keeps its existing validation baseline.
   const hasPreviewError = useRef(false)
+  const hasErrorStateRef = useRef(false)
   const setError = useCallback(
     (message: string | null, detail?: string, notice?: typeof attachmentNotice): void => {
       hasPreviewError.current = false
+      if (
+        message === null &&
+        detail === undefined &&
+        notice === undefined &&
+        !hasErrorStateRef.current
+      ) {
+        return
+      }
+      hasErrorStateRef.current = message !== null || detail !== undefined || notice !== undefined
       setAttachmentNotice(notice)
       setErrorText(message)
       setErrorDetail(detail)
@@ -639,6 +651,7 @@ export const useWorkspaceComposerUploadController = ({
         updateDraftTransfers(draftKey, (current) =>
           current.filter((transfer) => transfer.transferId !== transferId)
         )
+        schedulePersistDraft(draftKey)
         void uploads.deleteUpload({ path: attachment.path }).catch(() => undefined)
         return
       }
@@ -683,12 +696,14 @@ export const useWorkspaceComposerUploadController = ({
           : snapshot
       )
       delete transferFilesRef.current[transferId]
+      schedulePersistDraft(draftKey)
     },
     [
       activeDraftKeyRef,
       docRef,
       draftsRef,
       reconcileHistorySnapshots,
+      schedulePersistDraft,
       updateActiveAttachments,
       updateActiveTransfers,
       updateDraftDoc,
@@ -786,6 +801,7 @@ export const useWorkspaceComposerUploadController = ({
                 setError(message, detail, { title: message, description })
               }
             }
+            schedulePersistDraft(draftKey)
           } finally {
             delete controllersRef.current[transfer.transferId]
             cancelledTransfersRef.current.delete(transfer.transferId)
@@ -798,6 +814,7 @@ export const useWorkspaceComposerUploadController = ({
       commitDraftAttachment,
       restorePastedTextInline,
       reconcileFailedPastedTextUndo,
+      schedulePersistDraft,
       updateDraftTransfers,
       uploads,
       setError,

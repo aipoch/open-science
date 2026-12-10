@@ -43,6 +43,9 @@ let storage = (): Storage => sessionStorage
 let scope: string | undefined
 let drafts: StoredDraft[] = []
 let failed = false
+let lastSavedJson: string | undefined
+let batchDepth = 0
+let batchDirty = false
 const writers = new Set<() => void>()
 const draftObservers = new Set<(projectId: string, key: string, draft: ComposerDraft) => void>()
 export const observeComposerDrafts = (
@@ -81,17 +84,34 @@ const save = (): void => {
     failed = true
     return
   }
+  const serialized = JSON.stringify({ version: 1, scope, drafts })
+  if (!failed && serialized === lastSavedJson) return
   try {
-    storage().setItem(STORAGE_KEY, JSON.stringify({ version: 1, scope, drafts }))
+    storage().setItem(STORAGE_KEY, serialized)
+    lastSavedJson = serialized
     failed = false
   } catch {
     failed = true
+    lastSavedJson = undefined
     // A failed overwrite must not leave an older, possibly already-sent draft available to reload.
     // Keep the current in-memory drafts for the explicit copy fallback.
     try {
       storage().removeItem(STORAGE_KEY)
     } catch {
       /* Storage access itself may be denied. */
+    }
+  }
+}
+
+export const batchComposerDraftWrites = (fn: () => void): void => {
+  batchDepth += 1
+  try {
+    fn()
+  } finally {
+    batchDepth -= 1
+    if (batchDepth === 0 && batchDirty) {
+      batchDirty = false
+      save()
     }
   }
 }
@@ -109,6 +129,9 @@ export const configureComposerDraftStorage = (
   drafts = []
   deletedProjects.clear()
   deletedSessions.clear()
+  lastSavedJson = undefined
+  batchDepth = 0
+  batchDirty = false
   failed = !scope
   try {
     const raw = storage().getItem(STORAGE_KEY)
@@ -135,6 +158,9 @@ export const revokeComposerDraftStorage = (): void => {
   enabled = false
   scope = undefined
   drafts = []
+  lastSavedJson = undefined
+  batchDepth = 0
+  batchDirty = false
   try {
     storage().removeItem(STORAGE_KEY)
     storage().removeItem(RECOVERY_STORAGE_KEY)
@@ -256,7 +282,8 @@ export const writeComposerDraft = (projectId: string, key: string, draft: Compos
       automaticReadingEnabled: draft.automaticReadingEnabled,
       settings
     })
-  save()
+  if (batchDepth > 0) batchDirty = true
+  else save()
 }
 
 export const removeComposerDrafts = (projectId: string, key?: string): void => {

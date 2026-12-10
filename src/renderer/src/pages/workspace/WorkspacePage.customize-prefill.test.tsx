@@ -21,6 +21,11 @@ import type { ComposerDoc } from './composer/composer-doc'
 // Capture the props passed to the heavy child components so the test can observe the draft doc and
 // the new-conversation Specialist binding.
 let conversationProps: Parameters<(typeof import('./ConversationPanel'))['ConversationPanel']>[0]
+const renderCounts = {
+  sidebar: 0,
+  preview: 0,
+  conversation: 0
+}
 const panelSpecialistId = (): string | undefined =>
   conversationProps.view.activeSession?.specialistId ??
   conversationProps.specialist.view.specialist.newConversationId
@@ -57,18 +62,25 @@ vi.mock('@/lib/acp/useWorkspaceAgentRuntime', () => ({
 }))
 
 vi.mock('./WorkspaceSidebar', () => ({
-  WorkspaceSidebar: (): React.JSX.Element => <aside />
+  WorkspaceSidebar: (): React.JSX.Element => {
+    renderCounts.sidebar += 1
+    return <aside />
+  }
 }))
 
 vi.mock('./ConversationPanel', () => ({
   ConversationPanel: (props: typeof conversationProps): React.JSX.Element => {
+    renderCounts.conversation += 1
     conversationProps = props
     return <section data-testid="conversation" />
   }
 }))
 
 vi.mock('./PreviewPanel', () => ({
-  PreviewPanel: (): React.JSX.Element => <div data-testid="preview-panel" />
+  PreviewPanel: (): React.JSX.Element => {
+    renderCounts.preview += 1
+    return <div data-testid="preview-panel" />
+  }
 }))
 
 vi.mock('./EditSessionDialog', () => ({
@@ -143,6 +155,9 @@ describe('WorkspacePage customize prefill', () => {
       selectedSessionId: undefined
     })
     vi.clearAllMocks()
+    renderCounts.sidebar = 0
+    renderCounts.preview = 0
+    renderCounts.conversation = 0
     runtime.sendMessage.mockResolvedValue({ sessionId: 'sess-a', messageId: 'm1' })
     window.api = {
       acp: { getPlanProjection: vi.fn(() => Promise.resolve(null)) },
@@ -411,5 +426,28 @@ describe('WorkspacePage customize prefill', () => {
     })
     expect(conversationProps.composer.view.doc).toEqual(edited)
     expect(useNavigationStore.getState().pendingCustomizePrefill).toBeUndefined()
+  })
+
+  it('does not re-render WorkspaceSidebar, PreviewPanel, or ConversationPanel on sequential typing after the first character', async () => {
+    await renderPage()
+
+    // First non-empty edit flips the coarse empty -> non-empty state.
+    await act(async () => {
+      conversationProps.composer.actions.changeDoc({ nodes: [{ type: 'text', text: 'a' }] })
+    })
+    const baseline = { ...renderCounts }
+
+    for (let i = 2; i <= 5; i += 1) {
+      await act(async () => {
+        conversationProps.composer.actions.changeDoc({
+          nodes: [{ type: 'text', text: 'a'.repeat(i) }]
+        })
+      })
+    }
+
+    expect(renderCounts).toEqual(baseline)
+    expect(conversationProps.composer.view.doc).toEqual({
+      nodes: [{ type: 'text', text: 'aaaaa' }]
+    })
   })
 })
