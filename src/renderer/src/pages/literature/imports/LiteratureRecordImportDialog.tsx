@@ -411,6 +411,16 @@ export const LiteratureRecordImportDialog = ({
             </Button>
           ) : (
             <>
+              <div
+                aria-hidden="true"
+                className={`mr-auto flex items-center gap-1.5 text-xs text-muted-foreground ${selectionPending ? '' : 'invisible'}`}
+              >
+                <LoaderCircle
+                  className="size-3.5 shrink-0 animate-spin motion-reduce:animate-none"
+                  aria-hidden="true"
+                />
+                <span>{t('Checking selected references…')}</span>
+              </div>
               <Button
                 type="button"
                 variant="outline"
@@ -601,15 +611,6 @@ export const LiteratureRecordImportDialog = ({
                     <span className="text-xs text-muted-foreground">
                       {t('Conflicting identifiers')}
                     </span>
-                  </div>
-                ) : null}
-                {selectionPending ? (
-                  <div className="flex shrink-0 items-center gap-1.5 whitespace-nowrap text-xs text-muted-foreground">
-                    <LoaderCircle
-                      className="size-3.5 animate-spin motion-reduce:animate-none"
-                      aria-hidden="true"
-                    />
-                    <span aria-hidden="true">{t('Checking selected references…')}</span>
                   </div>
                 ) : null}
               </div>
