@@ -36,10 +36,9 @@ export type TeamCollectionDraft = Readonly<{
   parentId: string | null
 }>
 
-// 团队集合编辑器：根集合统一归一化为 null，子集合只允许挂到同一团队。
+// 新建团队合集时，顶层合集的父级为 null。
 export function TeamCollectionDialog({
   open,
-  collection,
   collections,
   saving,
   error,
@@ -47,12 +46,11 @@ export function TeamCollectionDialog({
   onSubmit
 }: Readonly<{
   open: boolean
-  collection?: TeamLiteratureCollection
   collections: readonly TeamLiteratureCollection[]
   saving: boolean
   error?: TeamLiteratureErrorCode
   onClose: () => void
-  onSubmit: (draft: TeamCollectionDraft) => Promise<boolean>
+  onSubmit: (draft: TeamCollectionDraft) => Promise<void>
 }>): React.JSX.Element {
   const { t } = useTranslation()
   const [name, setName] = useState('')
@@ -63,11 +61,11 @@ export function TeamCollectionDialog({
   useEffect(() => {
     if (!open) return
     // eslint-disable-next-line react-hooks/set-state-in-effect -- 每次打开对话框都重置本地草稿。
-    setName(collection?.name ?? '')
-    setDescription(collection?.description ?? '')
-    setParentId(collection?.parent_id ?? 'root')
+    setName('')
+    setDescription('')
+    setParentId('root')
     setLocalError(undefined)
-  }, [collection, open])
+  }, [open])
 
   const submit = async (): Promise<void> => {
     if (!name.trim()) {
@@ -75,14 +73,11 @@ export function TeamCollectionDialog({
       return
     }
     setLocalError(undefined)
-    if (
-      await onSubmit({
-        name: name.trim(),
-        description: description.trim(),
-        parentId: parentId === 'root' ? null : parentId
-      })
-    )
-      onClose()
+    await onSubmit({
+      name: name.trim(),
+      description: description.trim(),
+      parentId: parentId === 'root' ? null : parentId
+    })
   }
 
   const errorText = error
@@ -120,7 +115,7 @@ export function TeamCollectionDialog({
           >
             <div className={dialogHeaderClassName}>
               <Dialog.Title className={dialogTitleClassName}>
-                {collection ? t('Rename team collection') : t('New team collection')}
+                {t('New team collection')}
               </Dialog.Title>
               <Button
                 type="button"
@@ -166,13 +161,11 @@ export function TeamCollectionDialog({
                   </SelectTrigger>
                   <SelectContent>
                     <SelectItem value="root">{t('No parent')}</SelectItem>
-                    {collections
-                      .filter((entry) => entry.id !== collection?.id)
-                      .map((entry) => (
-                        <SelectItem key={entry.id} value={entry.id}>
-                          {entry.name}
-                        </SelectItem>
-                      ))}
+                    {collections.map((entry) => (
+                      <SelectItem key={entry.id} value={entry.id}>
+                        {entry.name}
+                      </SelectItem>
+                    ))}
                   </SelectContent>
                 </Select>
               </div>
@@ -203,7 +196,7 @@ export function TeamCollectionDialog({
                       aria-hidden="true"
                     />
                   ) : null}
-                  {saving ? t('Saving…') : collection ? t('Save') : t('Create')}
+                  {saving ? t('Saving…') : t('Create')}
                 </span>
               </Button>
             </div>

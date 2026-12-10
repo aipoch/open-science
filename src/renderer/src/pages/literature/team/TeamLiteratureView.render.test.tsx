@@ -1,7 +1,7 @@
 // @vitest-environment jsdom
 import { createLiteratureTestRenderer } from '../../../../../../test/renderer/literature'
 import { TooltipProvider } from '@/components/ui/tooltip'
-import { act, cleanup, fireEvent, screen, waitFor } from '@testing-library/react'
+import { act, cleanup, fireEvent, screen, waitFor, within } from '@testing-library/react'
 import { afterEach, beforeAll, expect, it, vi } from 'vitest'
 import { create } from 'zustand'
 import {
@@ -281,7 +281,7 @@ it('does not publish a team overview as if it were generated locally', async () 
 })
 
 it.each(['org_admin', 'member'] as const)(
-  'gates collection and trash actions for %s',
+  'keeps team collection navigation and gates creation and trash actions for %s',
   async (role) => {
     teamCommand.mockImplementation(async (request: { action: string }) => {
       if (request.action === 'summary')
@@ -299,7 +299,7 @@ it.each(['org_admin', 'member'] as const)(
                 description: '',
                 revision: 1,
                 owner_user_id: 'user-1',
-                active_item_count: 0,
+                active_item_count: 3,
                 created_at: row.item.created_at,
                 updated_at: row.item.updated_at
               }
@@ -308,6 +308,7 @@ it.each(['org_admin', 'member'] as const)(
         }
       if (request.action === 'list')
         return { ok: true, data: { total: 1, page: 1, page_size: 25, items: [row] } }
+      if (request.action === 'createCollection') return { ok: true, data: {} }
       return {
         ok: true,
         data: { journalsSynced: 0, journalsRemoved: 0, stylesSynced: 0, stylesRemoved: 0 }
@@ -322,7 +323,7 @@ it.each(['org_admin', 'member'] as const)(
             controller={controller}
             selected={trash}
             collapsed={false}
-            navButtonClassName=""
+            navButtonClassName="w-full px-3"
             onSelect={vi.fn()}
           />
           <TeamLiteratureView
@@ -337,17 +338,29 @@ it.each(['org_admin', 'member'] as const)(
     }
     render(<TeamLibrary />, { wrapper: TooltipProvider })
     expect(await screen.findByRole('button', { name: 'Team · Helix Lab' })).not.toBeNull()
-    expect(screen.getByRole('button', { name: 'Shared reading' })).not.toBeNull()
-    const collectionActions = { name: 'Collection actions for Shared reading' }
+    const collection = screen.getByRole('button', { name: 'Shared reading' })
+    const all = screen.getByRole('button', { name: 'All team literature' })
+    const trash = screen.getByRole('button', { name: 'Team trash' })
+    expect(collection.className).toBe(all.className)
+    expect(within(collection).getByText('3').className).toBe(
+      within(trash).getByText(String(summary.trash_item_count)).className
+    )
+    expect(
+      screen.queryByRole('button', { name: 'Collection actions for Shared reading' })
+    ).toBeNull()
     if (role === 'org_admin') {
-      expect(screen.getByRole('button', { name: 'New team collection' })).not.toBeNull()
-      fireEvent.keyDown(screen.getByRole('button', collectionActions), { key: 'Enter' })
-      expect(await screen.findByRole('menuitem', { name: 'Rename' })).not.toBeNull()
-      expect(screen.getByRole('menuitem', { name: 'Delete' })).not.toBeNull()
-      fireEvent.keyDown(screen.getByRole('menuitem', { name: 'Rename' }), { key: 'Escape' })
+      fireEvent.click(screen.getByRole('button', { name: 'New team collection' }))
+      const dialog = await screen.findByRole('dialog', { name: 'New team collection' })
+      fireEvent.change(within(dialog).getByRole('textbox', { name: 'Name' }), {
+        target: { value: 'New reading' }
+      })
+      fireEvent.click(within(dialog).getByRole('button', { name: 'Create' }))
+      await waitFor(() => expect(screen.queryByRole('dialog')).toBeNull())
+      expect(teamCommand).toHaveBeenCalledWith(
+        expect.objectContaining({ action: 'createCollection', name: 'New reading', parentId: null })
+      )
     } else {
       expect(screen.queryByRole('button', { name: 'New team collection' })).toBeNull()
-      expect(screen.queryByRole('button', collectionActions)).toBeNull()
     }
 
     expect(await screen.findByText('Shared paper')).not.toBeNull()

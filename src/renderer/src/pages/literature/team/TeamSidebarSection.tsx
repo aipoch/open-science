@@ -1,11 +1,4 @@
-import { ConfirmActionDialog } from '@/components/ui/confirm-action-dialog'
 import { Button } from '@/components/ui/button'
-import {
-  DropdownMenu,
-  DropdownMenuContent,
-  DropdownMenuItem,
-  DropdownMenuTrigger
-} from '@/components/ui/dropdown-menu'
 import { cn } from '@/lib/utils'
 import {
   ChevronDown,
@@ -14,7 +7,6 @@ import {
   FolderOpen,
   LibraryBig,
   LoaderCircle,
-  MoreHorizontal,
   Plus,
   RefreshCw,
   Trash2
@@ -56,7 +48,7 @@ function flattenCollections(collections: readonly TeamLiteratureCollection[]): C
 }
 
 /**
- * Sidebar 团队入口：集合树、状态指示与管理员集合操作。
+ * Sidebar 团队入口：集合树、同步状态和新建合集。
  * 未登录团队时调用方不渲染该组件，个人库保持原样。
  */
 export function TeamSidebarSection({
@@ -74,13 +66,10 @@ export function TeamSidebarSection({
 }>): React.JSX.Element | null {
   const { t } = useTranslation()
   const [open, setOpen] = useState(true)
-  const [editing, setEditing] = useState<TeamLiteratureCollection | 'new'>()
+  const [createOpen, setCreateOpen] = useState(false)
   const [saving, setSaving] = useState(false)
   const [dialogError, setDialogError] =
     useState<Parameters<typeof TeamCollectionDialog>[0]['error']>()
-  const [pendingDelete, setPendingDelete] = useState<TeamLiteratureCollection>()
-  const [deleting, setDeleting] = useState(false)
-  const [deleteError, setDeleteError] = useState<string>()
   const nodes = useMemo(
     () => flattenCollections(controller.summary?.collections ?? []),
     [controller.summary?.collections]
@@ -100,53 +89,18 @@ export function TeamSidebarSection({
           ? t('Team library offline')
           : t('Synced')
 
-  const saveCollection = async (draft: TeamCollectionDraft): Promise<boolean> => {
-    if (saving) return false
+  const saveCollection = async (draft: TeamCollectionDraft): Promise<void> => {
+    if (saving) return
     setSaving(true)
     setDialogError(undefined)
-    const result =
-      editing === 'new' || editing === undefined
-        ? await controller.execute({
-            action: 'createCollection',
-            name: draft.name,
-            description: draft.description,
-            parentId: draft.parentId
-          })
-        : await controller.execute({
-            action: 'patchCollection',
-            collectionId: editing.id,
-            name: draft.name,
-            description: draft.description,
-            parentId: draft.parentId,
-            expectedRevision: editing.revision
-          })
+    const result = await controller.execute({ action: 'createCollection', ...draft })
     setSaving(false)
     if (!result.ok) {
       setDialogError(result.error)
-      return false
-    }
-    await controller.refreshSummary()
-    setEditing(undefined)
-    return true
-  }
-
-  const deleteCollection = async (): Promise<void> => {
-    if (!pendingDelete || deleting) return
-    setDeleting(true)
-    setDeleteError(undefined)
-    const result = await controller.execute({
-      action: 'deleteCollection',
-      collectionId: pendingDelete.id
-    })
-    setDeleting(false)
-    if (!result.ok) {
-      setDeleteError(t('The team collection could not be deleted. Try again.'))
       return
     }
-    if (selected?.kind === 'collection' && selected.collectionId === pendingDelete.id)
-      onSelect({ kind: 'all' })
-    setPendingDelete(undefined)
     await controller.refreshSummary()
+    setCreateOpen(false)
   }
 
   if (collapsed) {
@@ -197,7 +151,7 @@ export function TeamSidebarSection({
               aria-label={t('New team collection')}
               onClick={() => {
                 setDialogError(undefined)
-                setEditing('new')
+                setCreateOpen(true)
               }}
             >
               <Plus className="size-4" aria-hidden="true" />
@@ -216,7 +170,7 @@ export function TeamSidebarSection({
           >
             <LibraryBig className="size-4" aria-hidden="true" />
             <span className="min-w-0 flex-1 truncate text-left">{t('All team literature')}</span>
-            <span className="text-xs tabular-nums text-muted-foreground">
+            <span className="shrink-0 text-xs tabular-nums text-muted-foreground">
               {controller.summary?.active_item_count ?? 0}
             </span>
           </button>
@@ -224,64 +178,22 @@ export function TeamSidebarSection({
         {nodes.map(({ collection, depth }) => {
           const active = selected?.kind === 'collection' && selected.collectionId === collection.id
           return (
-            <div
-              key={collection.id}
-              className="group/team-collection relative flex items-center"
-              style={{ paddingLeft: `${depth * 14}px` }}
-            >
+            <div key={collection.id} style={{ paddingInlineStart: depth * 14 }}>
               <LiteratureSidebarHint label={collection.name} collapsed={false}>
                 <button
                   type="button"
-                  className={cn(
-                    navButtonClassName,
-                    'min-w-0 flex-1 pr-1',
-                    active && 'bg-bg-300 font-medium'
-                  )}
+                  className={cn(navButtonClassName, active && 'bg-bg-300 font-medium')}
                   aria-current={active ? 'page' : undefined}
                   aria-label={collection.name}
                   onClick={() => onSelect({ kind: 'collection', collectionId: collection.id })}
                 >
                   <FolderOpen className="size-4" aria-hidden="true" />
                   <span className="min-w-0 flex-1 truncate text-left">{collection.name}</span>
-                  <span className="text-xs tabular-nums text-muted-foreground">
+                  <span className="shrink-0 text-xs tabular-nums text-muted-foreground">
                     {collection.active_item_count}
                   </span>
                 </button>
               </LiteratureSidebarHint>
-              {controller.isTeamAdmin ? (
-                <DropdownMenu modal={false}>
-                  <DropdownMenuTrigger asChild>
-                    <Button
-                      type="button"
-                      variant="ghost"
-                      size="icon-sm"
-                      className="ml-0.5 opacity-0 transition-opacity duration-150 group-hover/team-collection:opacity-100 group-focus-within/team-collection:opacity-100 focus-visible:opacity-100 motion-reduce:transition-none"
-                      aria-label={t('Collection actions for {{name}}', { name: collection.name })}
-                    >
-                      <MoreHorizontal className="size-4" aria-hidden="true" />
-                    </Button>
-                  </DropdownMenuTrigger>
-                  <DropdownMenuContent align="end">
-                    <DropdownMenuItem
-                      onSelect={() => {
-                        setDialogError(undefined)
-                        setEditing(collection)
-                      }}
-                    >
-                      {t('Rename')}
-                    </DropdownMenuItem>
-                    <DropdownMenuItem
-                      className="text-danger-000"
-                      onSelect={() => {
-                        setDeleteError(undefined)
-                        setPendingDelete(collection)
-                      }}
-                    >
-                      {t('Delete')}
-                    </DropdownMenuItem>
-                  </DropdownMenuContent>
-                </DropdownMenu>
-              ) : null}
             </div>
           )
         })}
@@ -298,7 +210,7 @@ export function TeamSidebarSection({
           >
             <Trash2 className="size-4" aria-hidden="true" />
             <span className="min-w-0 flex-1 truncate text-left">{t('Team trash')}</span>
-            <span className="text-xs tabular-nums text-muted-foreground">
+            <span className="shrink-0 text-xs tabular-nums text-muted-foreground">
               {controller.summary?.trash_item_count ?? 0}
             </span>
           </button>
@@ -337,38 +249,15 @@ export function TeamSidebarSection({
         </div>
       </div>
       <TeamCollectionDialog
-        open={editing !== undefined}
-        collection={editing === 'new' ? undefined : editing}
+        open={createOpen}
         collections={controller.summary?.collections ?? []}
         saving={saving}
         error={dialogError}
         onClose={() => {
-          if (!saving) setEditing(undefined)
+          if (!saving) setCreateOpen(false)
         }}
         onSubmit={saveCollection}
       />
-      <ConfirmActionDialog
-        open={pendingDelete !== undefined}
-        title={t('Delete team collection?')}
-        description={t(
-          'Items in this collection return to All team literature. This cannot be undone.'
-        )}
-        cancelLabel={t('Cancel')}
-        confirmLabel={t('Delete collection')}
-        loadingLabel={t('Deleting…')}
-        destructive
-        loading={deleting}
-        onCancel={() => {
-          if (!deleting) setPendingDelete(undefined)
-        }}
-        onConfirm={() => void deleteCollection()}
-      >
-        {deleteError ? (
-          <p role="alert" className="text-sm text-danger-000">
-            {deleteError}
-          </p>
-        ) : null}
-      </ConfirmActionDialog>
     </div>
   )
 }
