@@ -47,7 +47,14 @@ test('OpenCode desktop siblings isolate native skill and Notebook approvals duri
     '";var fs=require("node:fs");fs.writeFileSync("entered.txt",who);while(!fs.existsSync("continue.txt")) await new Promise(r=>setTimeout(r,80));console.log("FINISH_"+who)'
   const host = await capabilityHost(app, (body) => {
     if (!body.tools?.length) return 'Session title'
-    const marker = lastUser(body).match(/DESKTOP_PAIR_(B_BOOK|B_HOLD|NEXT|A|B)/)?.[1]
+    // Notebook can append a tool-result reminder as a user message before the final reply.
+    const marker = body.messages
+      .filter((message) => message.role === 'user')
+      .map(
+        (message) =>
+          JSON.stringify(message.content).match(/DESKTOP_PAIR_(B_BOOK|B_HOLD|NEXT|A|B)/)?.[1]
+      )
+      .findLast((value) => value !== undefined)
     if (!marker) return 'Done'
     const step = issued.get(marker) ?? 0
     issued.set(marker, step + 1)
@@ -245,6 +252,8 @@ test('OpenCode desktop siblings isolate native skill and Notebook approvals duri
         return (await read(b)).some((r) => r.text.stdout.includes('SURVIVED_B'))
       })
       .toBe(true)
+    await expect(page.getByText('FOLLOWUP_DONE', { exact: true })).toBeVisible()
+    await stoppedB()
   } finally {
     await host.close()
   }

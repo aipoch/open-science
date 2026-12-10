@@ -2449,6 +2449,7 @@ class AcpRuntime {
       session: entry.attachment.session,
       revision: entry.aggregate.specialistBindingRevision(),
       servers: this.sessionCapabilities.mcpServersFor(id),
+      managedTools: this.options.mcpHttpHost?.desktopTools,
       interaction: this.sessionInteractions.current(id)
     }
   }

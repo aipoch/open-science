@@ -11,7 +11,8 @@ import type { Tool } from '@modelcontextprotocol/sdk/types.js'
 import {
   appMcpServerAliases,
   appMcpServerNames,
-  canonicalAppMcpServerName
+  canonicalAppMcpServerName,
+  modelFacingAppMcpToolName
 } from '../agent-framework/app-mcp-names'
 import type { ResolvedAgentBackend } from '../agent-framework'
 import { LOCAL_RESOURCE_BUDGETS, readBoundedJsonBody } from '../resource-budget'
@@ -69,6 +70,48 @@ export class OpenCodeDesktopTools {
     private readonly hostAuthorization: string,
     private readonly api: Api
   ) {}
+
+  async verifyNotebook(cwd: string, mount: McpServer, signal: AbortSignal): Promise<void> {
+    if (
+      !('type' in mount) ||
+      mount.type !== 'http' ||
+      !mount.url.startsWith(new URL(this.endpoint).origin + '/mcp/notebook/') ||
+      !mount.headers.some(
+        (header) =>
+          header.name.toLowerCase() === 'authorization' && header.value === this.hostAuthorization
+      )
+    )
+      throw new Error('Invalid managed Notebook mount.')
+
+    // OpenCode 1.19.5 reports plugin-defined tools here without installing an MCP client.
+    const url = new URL('/experimental/tool/ids', this.api.baseUrl)
+    url.searchParams.set('directory', cwd)
+    const response = await fetch(url, {
+      headers: { authorization: this.api.authorization },
+      redirect: 'error',
+      signal
+    })
+    if (!response.ok) throw new Error('OpenCode plugin catalog unavailable.')
+    const ids: unknown = await response.json()
+    if (!Array.isArray(ids)) throw new Error('Invalid OpenCode plugin catalog.')
+    const pluginTools = new Set(ids)
+    await withClient(mount, signal, async (client) => {
+      let cursor: string | undefined
+      let hasRepl = false
+      do {
+        const page = await client.listTools({ cursor }, { signal })
+        for (const { name } of page.tools) {
+          if (
+            !pluginTools.has(modelFacingAppMcpToolName('opencode', 'open-science-notebook', name))
+          )
+            throw new Error('OpenCode plugin is missing a mounted Notebook tool.')
+          if (name === 'repl_execute') hasRepl = true
+        }
+        cursor = page.nextCursor
+      } while (cursor)
+      if (!hasRepl) throw new Error('Managed Notebook route did not advertise repl_execute.')
+    })
+  }
 
   private mounts(servers: readonly McpServer[]): Mount[] {
     return servers.map((server) => {
