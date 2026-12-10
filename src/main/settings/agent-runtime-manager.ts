@@ -94,7 +94,8 @@ import {
 import {
   detectCodeBuddy,
   isSupportedCodeBuddyVersion,
-  type CodeBuddyDetectDeps
+  type CodeBuddyDetectDeps,
+  type CodeBuddyDetectResult
 } from './codebuddy-detect'
 import {
   detectCodex,
@@ -1751,7 +1752,10 @@ export class AgentRuntimeManager {
     return detected.resolvedPath
   }
 
-  private async findCodeBuddy(storedPath: string | undefined, signal?: AbortSignal) {
+  private async findCodeBuddy(
+    storedPath: string | undefined,
+    signal?: AbortSignal
+  ): Promise<CodeBuddyDetectResult | undefined> {
     if (storedPath && (await this.pathExists(storedPath))) {
       const version = await this.codebuddyDetectDeps
         .getVersion(storedPath, signal)
