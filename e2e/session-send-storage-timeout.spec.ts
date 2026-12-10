@@ -82,7 +82,7 @@ for (const [phase, stop] of [
     )
     let releaseWrite: (() => Promise<void>) | undefined
     try {
-      const page = await app.completeOnboarding()
+      let page = await app.completeOnboarding()
       await app.setMainWindowSize(1280, 900)
       await page.evaluate(
         async (baseUrl) => {
@@ -314,10 +314,26 @@ for (const [phase, stop] of [
           result: 'completed'
         })
       )
+      expect(sendTrace).not.toContainEqual(
+        expect.objectContaining({
+          sendAttemptId: slow!.sendAttemptId,
+          phase: operation,
+          result: 'timed-out'
+        })
+      )
       await expect
         .poll(persisted)
         .toEqual([{ id: messageId, outcome: 'completed', attachments: [attachment] }])
       expect(requests.filter((marker) => marker === promptA)).toHaveLength(1)
+      if (phase === 'earlier-save') {
+        page = await app.restart()
+        await openProjectSession(page, projectA, a)
+        await expect(reply(page, promptA)).toBeVisible()
+        await expect(page.getByRole('heading', { name: 'Message not sent' })).toHaveCount(0)
+        await expect.poll(persisted).toEqual([
+          { id: messageId, outcome: 'completed', attachments: [attachment] }
+        ])
+      }
     } finally {
       await releaseWrite?.().catch(() => undefined)
       server.closeAllConnections()
