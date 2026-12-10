@@ -1,18 +1,28 @@
 {
   "fullTestReason": "Cross-pane presentation moves live conversation and preview surfaces, including edits, runtime admission and native drag events. Validate the new combined boundary with the full test plan.",
   "ownerPaths": [
+    "src/renderer/src/pages/workspace/workspace-draft-settings.ts",
     "src/renderer/src/pages/workspace/workspace-tab-layout.tsx",
     "src/renderer/src/pages/workspace/workspace-tab-presentation.ts"
   ],
   "interfacePaths": [
+    "src/renderer/src/pages/workspace/workspace-draft-settings.ts",
     "src/renderer/src/pages/workspace/workspace-tab-layout.tsx",
     "src/renderer/src/pages/workspace/workspace-tab-presentation.ts"
   ],
-  "consumerModules": ["workspace_page", "workspace_conversation", "workspace_previews"],
+  "consumerModules": [
+    "workspace_page",
+    "workspace_conversation",
+    "workspace_previews",
+    "workspace_session_controls"
+  ],
   "testFiles": {
     "owner": ["src/renderer/src/pages/workspace/preview-draft-lifecycle.test.tsx"],
     "contract": [],
-    "consumer": ["src/renderer/src/pages/workspace/WorkspacePage.draft-preservation.test.tsx"]
+    "consumer": [
+      "src/renderer/src/pages/workspace/WorkspacePage.draft-preservation.test.tsx",
+      "src/renderer/src/pages/workspace/workspace-session-delegation-control-owner.test.tsx"
+    ]
   },
   "capabilityOverlays": ["renderer_state"],
   "fallbackCapability": "renderer_view"

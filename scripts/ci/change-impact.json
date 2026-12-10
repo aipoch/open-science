@@ -783,7 +783,6 @@
       "role": "overlay",
       "paths": [
         "e2e/workspace-conversation.spec.ts",
-        "e2e/workspace-pane-regressions.spec.ts",
         "e2e/composed-analysis.spec.ts",
         "e2e/custom-provider-http.spec.ts",
         "e2e/workspace-files.spec.ts",
