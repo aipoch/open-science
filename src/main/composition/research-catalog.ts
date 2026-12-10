@@ -189,10 +189,11 @@ export async function composeResearchCatalog({
     .catch((error) =>
       literatureContextLog.warn('Paper overview profile cleanup failed', errorLogFields(error))
     )
+  const overviewStore = new LiteratureOverviewStore(() =>
+    join(resolveDataRoot(), 'literature', 'study-snapshots')
+  )
   const literatureOverview = new LiteratureOverviewService({
-    store: new LiteratureOverviewStore(() =>
-      join(resolveDataRoot(), 'literature', 'study-snapshots')
-    ),
+    store: overviewStore,
     catalog: literatureCatalog,
     reader: literatureDocumentReader,
     infer: async ({ prompt, systemPrompt, signal }) =>
@@ -223,6 +224,7 @@ export async function composeResearchCatalog({
     literatureCatalog,
     journalAttributes,
     citationStyles: literatureCitationStyles,
+    overviews: overviewStore,
     contentRepository,
     onChanged: (kind) => {
       if (kind !== 'library') literatureCitationStyles.invalidateTeamStyles()

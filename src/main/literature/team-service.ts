@@ -13,6 +13,7 @@ import { LITERATURE_CSL_MAX_BYTES } from '@aipoch/literature-citations/contracts
 import { literaturePublicationCheckSnapshotSchema } from '@aipoch/literature-discovery/contracts'
 import { createLogger } from '@aipoch/diagnostics/node'
 import type { Prisma, PrismaClient } from '@prisma/client'
+import { literatureOverviewSource } from '../../shared/literature-overview'
 import {
   TEAM_LITERATURE_FILE_LIMITS,
   teamLiteratureConflictDetailSchema,
@@ -34,6 +35,7 @@ import type { TeamLiteratureApiRequest } from '../settings/team-api'
 import type { ContentRepository } from '../storage/content-repository'
 import type { LiteratureCatalog } from './catalog'
 import type { JournalAttributes } from './journal-attributes'
+import type { LiteratureOverviewStore } from './overview'
 import {
   cacheTeamBlob,
   cacheTeamStyle,
@@ -47,6 +49,7 @@ import {
 import {
   sharedLiteratureObject,
   toLocalLiteratureItem,
+  toLocalLiteratureOverviews,
   toLocalLiteratureSources,
   toSharedLiteratureItem,
   toSharedLiteratureSources
@@ -79,6 +82,7 @@ type Dependencies = {
   >
   journalAttributes: Pick<JournalAttributes, 'run' | 'importTeamDataset' | 'removeTeamDatasets'>
   citationStyles: Pick<LiteratureCitationStyleLibrary, 'importTeamCopy'>
+  overviews: Pick<LiteratureOverviewStore, 'replaceShared'>
   contentRepository: Pick<ContentRepository, 'openLease' | 'withPublishedContent'>
   onChanged?: (kind: 'connection' | 'resources' | 'library') => void
   download: TeamBlobDownload
@@ -717,6 +721,21 @@ export class TeamLiteratureService {
         included: true,
         source: 'team-literature'
       })
+    }
+    if (remote.has_overview || (remote.overviews && Object.keys(remote.overviews).length > 0)) {
+      // Attachments and metadata can change the key used by the local overview panel.
+      const saved = await literatureCatalog.get(localItemId)
+      run.signal.throwIfAborted()
+      if (!saved) throw new TeamLiteratureFailure('local-item-unavailable')
+      const source = literatureOverviewSource(saved)
+      if (!source.active) throw new TeamLiteratureFailure('local-item-unavailable')
+      const overviews = toLocalLiteratureOverviews(remote, source)
+      if (!overviews.length) throw new TeamLiteratureFailure('invalid-response')
+      await this.deps.overviews.replaceShared(
+        localItemId,
+        run.teamScopeKey + ':' + remote.item.id,
+        overviews
+      )
     }
     return { localItemId, created: !local, synced, syncedMetadataRevision }
   }

@@ -302,6 +302,41 @@ async function setupDurableOverview(itemIds = ['a']): Promise<{
     })
   return { path, request, requests, infer, single }
 }
+
+it('generates the requested local overview when only a team copy is saved', async () => {
+  const { path, request, infer, single } = await setupDurableOverview()
+  await new LiteratureOverviewStore(() => path + '.results').replaceShared(
+    request.itemId,
+    'team:paper',
+    [
+      {
+        updatedAt: '2026-12-10T10:00:00Z',
+        overview: {
+          sourceKey: request.expectedSourceKey,
+          sharedLanguage: 'zh-Hans',
+          sections: {
+            question: 'Shared',
+            population: null,
+            methods: null,
+            results: null,
+            limitations: null
+          }
+        }
+      }
+    ]
+  )
+  const owner = single()
+  const batch = new LiteratureOverviewBatch(() => path, owner)
+  const job = (await batch.run({
+    action: 'start',
+    entries: [{ ...request, includeShared: true }]
+  }))!
+  const result = await batch.run({ action: 'advance', jobId: job.id })
+  expect(result?.rows[0].status).toBe('succeeded')
+  expect(infer).toHaveBeenCalledTimes(1)
+  expect(await owner.run({ ...request, mode: 'read' })).toMatchObject({ model: 'test' })
+})
+
 it('invariant: actual single-paper storage survives lost batch completion without another inference', async () => {
   const { path, request, infer, single } = await setupDurableOverview()
   const batch = new LiteratureOverviewBatch(() => path, single())

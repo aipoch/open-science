@@ -11,11 +11,19 @@ import {
   type LiteratureSourceRecordView
 } from '@aipoch/literature-library/contracts'
 import {
+  literatureOverviewMindMapSchema,
+  literatureOverviewReadySchema,
+  literatureOverviewSectionsSchema,
+  sharedLiteratureOverviewSchema,
+  type literatureOverviewSource
+} from '../../shared/literature-overview'
+import {
   teamLiteratureItemInputSchema,
   type TeamLiteratureItemDetail,
   type TeamLiteratureRequest
 } from '../../shared/team-literature'
 import { TeamLiteratureFailure } from './team-files'
+import type { SharedOverviewEntry } from './overview'
 
 type ShareRequest = Extract<TeamLiteratureRequest, { action: 'create' }>
 
@@ -154,4 +162,59 @@ export function toLocalLiteratureSources(
       rawMetadata: { metadataRevision: remote.item.metadata_revision }
     }
   ]
+}
+
+export function toLocalLiteratureOverviews(
+  remote: TeamLiteratureItemDetail,
+  source: ReturnType<typeof literatureOverviewSource>
+): SharedOverviewEntry[] {
+  // The server keeps each publisher's source and language. Keep the newest usable copy per
+  // language, with the newest overall first for readers using a different locale.
+  const views = Object.values(remote.overviews ?? {}).sort(
+    (a, b) => Date.parse(b.updated_at) - Date.parse(a.updated_at)
+  )
+  const shared = new Map<string, SharedOverviewEntry>()
+  for (const view of views) {
+    const sharedLanguage = view.language.trim()
+    const language = sharedLanguage.toLowerCase()
+    if (shared.has(language)) continue
+    const mindMap = literatureOverviewMindMapSchema.safeParse(view.mind_map).data
+    const sections = literatureOverviewSectionsSchema.safeParse(view.sections)
+    const sharedSections = sections.success
+      ? []
+      : Object.entries(view.sections).flatMap(([label, value]) =>
+          typeof value === 'string' && value.trim()
+            ? [{ label: Array.isArray(view.sections) ? undefined : label, text: value.trim() }]
+            : []
+        )
+    if (!sections.success && !sharedSections.length && !mindMap) continue
+    const coverage = literatureOverviewReadySchema.shape.coverage.safeParse(view.coverage).data
+    const attachment = remote.attachments.find(({ id }) => id === view.attachment_id)
+    const document = source.document
+    const attachmentVersionId =
+      document &&
+      attachment?.sha256 === document.checksum &&
+      attachment.size_bytes === document.sizeBytes
+        ? document.attachmentVersionId
+        : undefined
+    const overview = sharedLiteratureOverviewSchema.safeParse({
+      sourceKey: source.key,
+      sharedLanguage,
+      coverage,
+      model: typeof view.model === 'string' ? view.model.trim() || undefined : undefined,
+      sections: sections.data ?? {
+        question: null,
+        population: null,
+        methods: null,
+        results: null,
+        limitations: null
+      },
+      attachmentVersionId: coverage === 'abstract' ? undefined : attachmentVersionId,
+      mindMap,
+      ...(sharedSections.length > 0 ? { sharedSections } : {})
+    })
+    if (overview.success)
+      shared.set(language, { overview: overview.data, updatedAt: view.updated_at })
+  }
+  return [...shared.values()]
 }

@@ -6,6 +6,7 @@ const sourceKeySchema = z.string().min(1).max(4096)
 export const literatureOverviewRequestSchema = z
   .object({
     mode: z.enum(['read', 'generate']).optional(),
+    includeShared: z.boolean().optional(),
     itemId: z.string().trim().min(1).max(256),
     expectedSourceKey: sourceKeySchema,
     language: z.string().trim().min(1).max(64)
@@ -70,6 +71,15 @@ export const literatureOverviewReadySchema = z
   })
   .strict()
 
+export const sharedLiteratureOverviewSchema = literatureOverviewReadySchema.extend({
+  sharedLanguage: literatureOverviewRequestSchema.shape.language,
+  coverage: literatureOverviewReadySchema.shape.coverage.optional(),
+  model: literatureOverviewReadySchema.shape.model.optional(),
+  sharedSections: z
+    .array(z.strictObject({ label: z.string().optional(), text: z.string().min(1) }))
+    .optional()
+})
+
 export const literatureOverviewIssueSchema = z
   .object({
     sourceKey: sourceKeySchema,
@@ -85,10 +95,13 @@ export const literatureOverviewIssueSchema = z
 
 export const literatureOverviewResultSchema = z.union([
   literatureOverviewReadySchema,
+  sharedLiteratureOverviewSchema,
   literatureOverviewIssueSchema
 ])
 
-export type LiteratureOverview = z.infer<typeof literatureOverviewReadySchema>
+export type SharedLiteratureOverview = z.infer<typeof sharedLiteratureOverviewSchema>
+export type LiteratureOverview =
+  z.infer<typeof literatureOverviewReadySchema> | SharedLiteratureOverview
 export type LiteratureOverviewIssue = z.infer<typeof literatureOverviewIssueSchema>['issue']
 
 export type LiteratureOverviewRequest = z.infer<typeof literatureOverviewRequestSchema>

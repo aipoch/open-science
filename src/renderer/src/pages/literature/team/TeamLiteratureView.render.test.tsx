@@ -100,9 +100,11 @@ const useNavigationStore = Object.assign(
 )
 const useSettingsStore = create(() => ({ team }))
 const teamCommand = vi.fn()
+const getLiterature = vi.fn()
+const studySnapshot = vi.fn()
 
 const { render, renderHook } = createLiteratureTestRenderer({
-  api: { literature: { get: vi.fn(), team: teamCommand } } as never,
+  api: { literature: { get: getLiterature, studySnapshot, team: teamCommand } } as never,
   getPreviewFormatForFile: () => 'pdf',
   useProjectStore: useProjectStore as never,
   useNavigationStore: useNavigationStore as never,
@@ -207,6 +209,75 @@ it('renders team quota and rows, patches private reading status, and gates destr
       expect.objectContaining({ action: 'delete', itemId: 'item-1' })
     )
   )
+})
+
+it('can sync a shared overview even when the local bibliography is up to date', async () => {
+  const current = {
+    ...row,
+    retracted: false,
+    localLink: { localItemId: 'local-1', syncedMetadataRevision: 2, hasRemoteUpdate: false }
+  }
+  const execute = vi.fn(async (request: { action: string }) => {
+    if (request.action === 'list')
+      return { ok: true, data: { total: 1, page: 1, page_size: 25, items: [current] } }
+    if (request.action === 'get') return { ok: true, data: current }
+    if (request.action === 'materializeToLocal')
+      return {
+        ok: true,
+        data: { localItemId: 'local-1', created: false, synced: false, syncedMetadataRevision: 2 }
+      }
+    return { ok: false, error: 'unavailable' }
+  }) as unknown as TeamLiteratureController['execute']
+  render(
+    <TeamLiteratureView
+      controller={controllerWith(execute)}
+      target={target}
+      onSelectTarget={vi.fn()}
+      onBack={vi.fn()}
+      onPreview={vi.fn()}
+    />
+  )
+
+  fireEvent.click(await screen.findByRole('button', { name: /^Shared paper/ }))
+  fireEvent.click(await screen.findByRole('button', { name: 'Sync team update' }))
+  expect(await screen.findByText('Saved to your personal library.')).not.toBeNull()
+  await waitFor(() =>
+    expect(execute).toHaveBeenCalledWith({
+      action: 'materializeToLocal',
+      itemId: 'item-1',
+      syncIfOutdated: true
+    })
+  )
+})
+
+it('does not publish a team overview as if it were generated locally', async () => {
+  const execute = vi.fn(async (request: { action: string }) => {
+    if (request.action === 'list')
+      return { ok: true, data: { total: 1, page: 1, page_size: 25, items: [row] } }
+    if (request.action === 'get') return { ok: true, data: row }
+    return { ok: false, error: 'unavailable' }
+  }) as unknown as TeamLiteratureController['execute']
+  getLiterature.mockResolvedValueOnce({ id: 'local-1', metadataRevision: 1, attachments: [] })
+  studySnapshot.mockResolvedValueOnce({
+    sharedLanguage: 'zh-Hans',
+    sections: { results: 'Shared' }
+  })
+  render(
+    <TeamLiteratureView
+      controller={controllerWith(execute)}
+      target={target}
+      onSelectTarget={vi.fn()}
+      onBack={vi.fn()}
+      onPreview={vi.fn()}
+    />
+  )
+
+  fireEvent.click(await screen.findByRole('button', { name: /^Shared paper/ }))
+  fireEvent.click(await screen.findByRole('button', { name: 'Update shared AI overview' }))
+  expect(
+    await screen.findByText('Generate an AI overview for the local reference first.')
+  ).toBeTruthy()
+  expect(execute).not.toHaveBeenCalledWith(expect.objectContaining({ action: 'patch' }))
 })
 
 it.each(['org_admin', 'member'] as const)(

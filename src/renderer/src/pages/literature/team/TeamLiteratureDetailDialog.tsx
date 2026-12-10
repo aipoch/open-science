@@ -166,6 +166,10 @@ export function TeamLiteratureDetailDialog({
   const [note, setNote] = useState('')
   const [savingPrivate, setSavingPrivate] = useState(false)
   const [privateStatus, setPrivateStatus] = useState<string>()
+  const [syncFeedback, setSyncFeedback] = useState<{
+    itemId: string
+    error?: TeamLiteratureErrorCode
+  }>()
   const [attachmentBusy, setAttachmentBusy] = useState<string>()
   const [attachmentError, setAttachmentError] = useState<string>()
   const [uploading, setUploading] = useState(false)
@@ -190,6 +194,7 @@ export function TeamLiteratureDetailDialog({
       setDetail(undefined)
       setLoading(false)
       setError(undefined)
+      setSyncFeedback(undefined)
       return
     }
     let active = true
@@ -429,7 +434,7 @@ export function TeamLiteratureDetailDialog({
         expectedSourceKey: source.key,
         language: i18n.resolvedLanguage ?? i18n.language
       })
-      if (!('sections' in snapshot)) {
+      if (!('sections' in snapshot) || 'sharedLanguage' in snapshot) {
         setOverviewStatus(t('Generate an AI overview for the local reference first.'))
         return
       }
@@ -461,18 +466,17 @@ export function TeamLiteratureDetailDialog({
   }
 
   const syncTeamUpdate = async (): Promise<void> => {
-    if (!detail?.localLink) return
+    if (!detail?.localLink || savingPrivate) return
     setSavingPrivate(true)
+    setSyncFeedback(undefined)
     const result = await controller.execute({
       action: 'materializeToLocal',
       itemId: detail.item.id,
       syncIfOutdated: true
     })
     setSavingPrivate(false)
-    if (!result.ok) {
-      setPrivateStatus(errorText(result.error))
-      return
-    }
+    setSyncFeedback({ itemId: detail.item.id, ...(result.ok ? {} : { error: result.error }) })
+    if (!result.ok) return
     refreshDetail()
     onChanged()
   }
@@ -548,7 +552,7 @@ export function TeamLiteratureDetailDialog({
               <Save className="size-4" aria-hidden="true" />
               {t('Save to personal library')}
             </Button>
-            {detail.localLink?.hasRemoteUpdate ? (
+            {detail.localLink && (detail.localLink.hasRemoteUpdate || detail.has_overview) ? (
               <Button
                 type="button"
                 variant="outline"
@@ -582,6 +586,20 @@ export function TeamLiteratureDetailDialog({
             ) : null}
           </div>
         </div>
+
+        {syncFeedback?.itemId === detail.item.id &&
+          (syncFeedback.error ? (
+            <ErrorNotice
+              inline
+              role="alert"
+              tone="amber"
+              description={errorText(syncFeedback.error)}
+            />
+          ) : (
+            <p role="status" className="text-sm text-muted-foreground">
+              {t('Saved to your personal library.')}
+            </p>
+          ))}
 
         <section aria-labelledby="team-detail-metadata">
           <div className="mb-2 flex items-center justify-between gap-3">

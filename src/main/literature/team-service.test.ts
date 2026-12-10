@@ -6,6 +6,11 @@ import type { PrismaClient } from '@prisma/client'
 import { afterEach, describe, expect, it, vi } from 'vitest'
 import { literatureItemInputSchema } from '@aipoch/literature-library/contracts'
 import { LiteratureCitationStyleLibrary } from '@aipoch/literature-citations/styles'
+import {
+  literatureOverviewSource,
+  type LiteratureOverview,
+  type LiteratureOverviewResult
+} from '../../shared/literature-overview'
 import type { TeamView } from '../../shared/team'
 import { buildTeamConnectionKey } from '../../shared/team-cases'
 import type {
@@ -19,6 +24,7 @@ import { fetchTeamLiteratureBlob, TeamApi } from '../settings/team-api'
 import { ContentRepository } from '../storage/content-repository'
 import { LiteratureCatalog } from './catalog'
 import { JournalAttributes } from './journal-attributes'
+import { LiteratureOverviewService, LiteratureOverviewStore } from './overview'
 import { digest } from './team-files'
 import { TeamLiteratureService, buildTeamLiteratureScopeKey } from './team-service'
 
@@ -121,6 +127,7 @@ async function fixture(
   catalog: LiteratureCatalog
   journals: JournalAttributes
   citationStyles: LiteratureCitationStyleLibrary
+  overviews: LiteratureOverviewStore
   contentRepository: ContentRepository
   changed: ReturnType<typeof vi.fn>
   changeView: (view: TeamView) => void
@@ -149,6 +156,7 @@ async function fixture(
     () => service.getActiveTeamScopeKey()
   )
   const changed = vi.fn()
+  const overviews = new LiteratureOverviewStore(() => join(root, 'study-snapshots'))
   const citationStyles = new LiteratureCitationStyleLibrary(join(root, 'local-styles'), {
     getTeamStylesDir: () => service.getActiveTeamStylesDir()
   })
@@ -163,6 +171,7 @@ async function fixture(
     literatureCatalog: catalog,
     journalAttributes: journals,
     citationStyles,
+    overviews,
     contentRepository,
     onChanged: changed,
     download: (url, signal) => fetchTeamLiteratureBlob(url, signal, download)
@@ -179,6 +188,7 @@ async function fixture(
     catalog,
     journals,
     citationStyles,
+    overviews,
     contentRepository,
     changed,
     changeView: (next: TeamView) => {
@@ -353,6 +363,197 @@ describe('Team literature service', () => {
     })
     expect(await db.literatureItem.count()).toBe(1)
     expect(download).toHaveBeenCalledTimes(1)
+  })
+
+  it('syncs shared AI overviews, preserves their language and PDF evidence, and keeps local results', async () => {
+    const remote = detail()
+    const shareKey = 'local:sharer_001:4'
+    const pdf = '%PDF-1.7 test content'
+    const attachment: TeamLiteratureAttachment = {
+      ...attachmentFor(pdf),
+      kind: 'fullText',
+      title: 'Paper',
+      filename: 'paper.pdf',
+      content_type: 'application/pdf'
+    }
+    remote.attachments = [attachment]
+    type SharedView = NonNullable<TeamLiteratureItemDetail['overviews']>[string]
+    const view = (
+      language: string,
+      sections: LiteratureOverview['sections'],
+      updatedAt = timestamp
+    ): SharedView => ({
+      source_key: 'local:sharer_001:4',
+      language,
+      coverage: 'passages',
+      attachment_id: attachment.id,
+      model: 'team-model',
+      sections,
+      author: person,
+      updated_at: updatedAt
+    })
+    const results = (value: string): LiteratureOverview['sections'] => ({
+      question: null,
+      population: null,
+      methods: null,
+      results: value,
+      limitations: null
+    })
+    remote.has_overview = true
+    remote.overviews = {
+      [shareKey + ':zh-Hans']: {
+        ...view('zh-Hans', results('Shared finding')),
+        mind_map: {
+          question: [
+            {
+              label: 'Shared question',
+              detail: 'The question reported by the shared overview.',
+              evidence: { kind: 'abstract', quote: 'A shared overview asks one bounded question.' }
+            }
+          ],
+          population: [],
+          methods: [],
+          results: [],
+          limitations: []
+        }
+      },
+      // A non-text entry must not mask a usable copy in another language.
+      [shareKey + ':en']: {
+        ...view('en', results('Unreadable shape')),
+        sections: [1]
+      }
+    }
+    const fetch: typeof globalThis.fetch = async (url) =>
+      new URL(String(url)).pathname.endsWith('/downloads')
+        ? json({
+            ...asset(pdf),
+            url: 'https://assets.example.test/paper.pdf',
+            expires_at: timestamp,
+            filename: attachment.filename
+          })
+        : json(remote)
+    const download = vi
+      .fn<typeof globalThis.fetch>()
+      .mockImplementation(async () => new Response(pdf))
+    const { service, catalog, db, overviews } = await fixture(fetch, download)
+    const saved = await service.execute({ action: 'materializeToLocal', itemId })
+    if (!saved.ok) throw new Error('Materialize failed: ' + saved.error)
+    const { localItemId } = saved.data
+    const read = async (language: string): Promise<LiteratureOverviewResult> => {
+      const local = await catalog.get(localItemId)
+      if (!local) throw new Error('Saved reference missing')
+      return new LiteratureOverviewService({
+        store: overviews,
+        catalog: { get: (id) => catalog.get(id) },
+        reader: {
+          classificationEvidence: async () => ({ coverage: 'unavailable' as const, passages: [] })
+        },
+        infer: async () => ({ text: '', model: 'unused' })
+      }).run({
+        mode: 'read',
+        includeShared: true,
+        itemId: localItemId,
+        expectedSourceKey: literatureOverviewSource(local).key,
+        language
+      })
+    }
+    await expect(read('zh-Hans')).resolves.toMatchObject({
+      coverage: 'passages',
+      sharedLanguage: 'zh-Hans',
+      model: 'team-model',
+      sections: results('Shared finding'),
+      mindMap: { question: [{ label: 'Shared question', evidence: { kind: 'abstract' } }] }
+    })
+    const fallback = await read('en')
+    expect(fallback).toMatchObject({
+      sharedLanguage: 'zh-Hans',
+      sections: results('Shared finding')
+    })
+    expect(fallback).not.toHaveProperty('attachmentVersionId')
+
+    // No metadata revision changed. A new shared result still syncs along with the PDF.
+    remote.overviews = {
+      [shareKey + ':zh-Hans']: view('zh-Hans', results('Older finding')),
+      'local:sharer_002:4:zh-Hans': {
+        ...view('zh-Hans', results('Revised finding'), '2026-12-08T13:00:00Z'),
+        source_key: 'local:sharer_002:4',
+        mind_map: ['Invalid optional data']
+      },
+      [shareKey + ':en']: {
+        ...view('en', results('English finding')),
+        coverage: { label: 'Full article' },
+        model: { name: 'team-model' },
+        sections: ['English finding', 'Another paragraph']
+      }
+    }
+    const sync = {
+      action: 'materializeToLocal' as const,
+      itemId,
+      syncIfOutdated: true,
+      includeAttachments: true
+    }
+    vi.spyOn(overviews, 'replaceShared').mockRejectedValueOnce(new Error('Write failed'))
+    await expect(service.execute(sync)).resolves.toMatchObject({ ok: false })
+    await expect(service.execute(sync)).resolves.toMatchObject({
+      ok: true,
+      data: { localItemId, created: false, synced: false }
+    })
+    expect(download).toHaveBeenCalledTimes(1)
+    expect(await db.literatureItem.count()).toBe(1)
+    const pdfVersion = (await catalog.get(localItemId))?.attachments[0].versions[0]
+    expect(pdfVersion).toBeDefined()
+    const revised = await read('zh-Hans')
+    expect(revised).toMatchObject({
+      sections: results('Revised finding'),
+      attachmentVersionId: pdfVersion?.id
+    })
+    expect(revised).not.toHaveProperty('mindMap')
+    await expect(read('en')).resolves.toMatchObject({
+      sharedLanguage: 'en',
+      sharedSections: [{ text: 'English finding' }, { text: 'Another paragraph' }]
+    })
+
+    // A result generated on this device is kept ahead of a newer shared copy.
+    const generated = await catalog.get(localItemId)
+    if (!generated) throw new Error('Saved reference missing')
+    const sourceKey = literatureOverviewSource(generated).key
+    await overviews.write(
+      { itemId: localItemId, expectedSourceKey: sourceKey, language: 'zh-Hans' },
+      {
+        sourceKey,
+        coverage: 'abstract',
+        model: 'local-model',
+        sections: results('Generated here')
+      }
+    )
+    remote.overviews = {
+      [shareKey + ':zh-Hans']: view('zh-Hans', results('Latest finding'), '2026-12-08T14:00:00Z')
+    }
+    await expect(service.execute({ action: 'materializeToLocal', itemId })).resolves.toMatchObject({
+      ok: true
+    })
+    await expect(read('zh-Hans')).resolves.toMatchObject({
+      model: 'local-model',
+      sections: results('Generated here')
+    })
+
+    // A team metadata change moves the local source key; the shared copy follows it.
+    remote.item.metadata_revision = 2
+    await expect(
+      service.execute({ action: 'materializeToLocal', itemId, syncIfOutdated: true })
+    ).resolves.toMatchObject({ ok: true, data: { synced: true } })
+    await expect(read('zh-Hans')).resolves.toMatchObject({
+      model: 'team-model',
+      sections: results('Latest finding')
+    })
+    remote.overviews = {
+      [shareKey + ':zh-Hans']: {
+        ...view('zh-Hans', results('Unreadable shape')),
+        sections: [{ unrelated: 1 }]
+      }
+    }
+    await expect(service.execute(sync)).resolves.toEqual({ ok: false, error: 'invalid-response' })
+    await expect(read('zh-Hans')).resolves.toMatchObject({ sections: results('Latest finding') })
   })
 
   it.each([false, true])(
