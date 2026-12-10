@@ -738,6 +738,7 @@ const WorkspacePanelLayout = ({
   const presentation = useTabPresentation(projectId, tabs, slots)
   const collapsed = !isMobile && tabs.conversationCollapsed && preview.state === 'open'
   const bothCollapsed = collapsed && sidebar.state === 'collapsed'
+  const previewDividerDisabled = collapsed || preview.state === 'collapsed'
   const sidebarToggleInStrip =
     !isMobile &&
     !collapsed &&
@@ -828,7 +829,7 @@ const WorkspacePanelLayout = ({
       </div>
     )
   }
-  useNotebookOutputDragWidth(preview.separatorRef, !isMobile && preview.state === 'open')
+  useNotebookOutputDragWidth(preview.separatorRef, !isMobile && !previewDividerDisabled)
 
   return (
     <TabPresentationContext.Provider value={isMobile ? null : presentation}>
@@ -942,7 +943,7 @@ const WorkspacePanelLayout = ({
               <VerticalResizeHandle
                 elementRef={preview.separatorRef}
                 aria-label={t('Resize right panel')}
-                disabled={preview.state === 'collapsed'}
+                disabled={previewDividerDisabled}
               />
             </>
           ) : null}

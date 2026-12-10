@@ -195,6 +195,10 @@ test('collapses the sidebar independently and restores conversation before sideb
   const { left, right } = await openPair(page)
   const sidebar = page.locator('#left-panel')
   const collapseSidebar = sidebar.getByRole('button', { name: 'Collapse sidebar panel' })
+  const previewDivider = page.getByRole('separator', {
+    name: 'Resize right panel',
+    includeHidden: true
+  })
   const restoreConversation = right
     .getByTestId('preview-panel-top-bar')
     .getByRole('button', { name: 'Expand conversation panel' })
@@ -205,6 +209,10 @@ test('collapses the sidebar independently and restores conversation before sideb
 
   await left.getByRole('button', { name: 'Collapse conversation panel' }).click()
   await expect(left).toHaveJSProperty('clientWidth', 0)
+  await expect(collapseSidebar).toBeInViewport()
+  await expect(previewDivider).toHaveCSS('opacity', '0', { timeout: 3000 })
+  await expect(previewDivider).toHaveAttribute('aria-disabled', 'true')
+  await expect(previewDivider).toHaveJSProperty('clientWidth', 1)
   await capture(page, info, 'sidebar-with-preview-session')
   await collapseSidebar.click()
   await expect.poll(widths).toEqual([0, 0, viewportWidth])
@@ -221,6 +229,8 @@ test('collapses the sidebar independently and restores conversation before sideb
   await restoreConversation.click()
   await expect(collapseSidebar).toBeInViewport()
   await expect(editor(left)).toBeInViewport()
+  await expect(previewDivider).toHaveCSS('opacity', '1')
+  await expect(previewDivider).not.toHaveAttribute('aria-disabled', 'true')
 
   await sidebar.getByRole('button', { name: 'New', exact: true }).click()
   await expect(left.getByRole('tablist')).toBeVisible()
