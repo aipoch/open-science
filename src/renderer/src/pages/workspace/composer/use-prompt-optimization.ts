@@ -1,4 +1,4 @@
-import { useLayoutEffect, useRef, useState } from 'react'
+import { useEffect, useLayoutEffect, useRef, useState, useSyncExternalStore } from 'react'
 import {
   PROMPT_OPTIMIZATION_INPUT_LIMIT,
   optimizePromptResultSchema,
@@ -17,6 +17,8 @@ type Options = {
   transferIds?: readonly string[]
   sessionKey: string
   doc: ComposerDoc
+  getDoc?: () => ComposerDoc
+  subscribeDoc?: (listener: () => void) => () => void
   onChange: (doc: ComposerDoc) => void
   optimize?: (request: OptimizePromptRequest) => Promise<OptimizePromptResult>
   recordEvent?: (event: OptimizationEvent) => Promise<void>
@@ -36,22 +38,76 @@ type OptimizationState = {
   canOptimize: boolean
 }
 
+const noopSubscribe = (): (() => void) => () => undefined
+
+const promptOptimizationDocFlags = (doc: ComposerDoc): number => {
+  let hasContent = false
+  let textLength = 0
+  for (const node of doc.nodes) {
+    if (node.type === 'text') {
+      textLength += node.text.length
+      if (!hasContent && /\S/.test(node.text)) hasContent = true
+      continue
+    }
+    textLength += 80
+    if (node.type === 'slot' && !hasContent && /\S/.test(node.value || node.placeholder)) {
+      hasContent = true
+    }
+  }
+  return (hasContent ? 1 : 0) | (textLength > PROMPT_OPTIMIZATION_INPUT_LIMIT ? 2 : 0)
+}
+
 export function usePromptOptimization(options: Options): OptimizationState {
   const scope = `${options.projectId ?? ''}:${options.sessionKey}`
-  const serialized = JSON.stringify(options.doc)
-  const current = useRef({ scope, serialized, revision: 0, options })
-  // Compare committed drafts before events or async completions can apply an older result.
-  useLayoutEffect(() => {
-    const changed = current.current.scope !== scope || current.current.serialized !== serialized
-    current.current = {
-      scope,
-      serialized,
-      revision: current.current.revision + Number(changed),
-      options
-    }
-  })
+  const subscribeDoc = options.subscribeDoc ?? noopSubscribe
+  const getCurrentDoc = (): ComposerDoc => options.getDoc?.() ?? options.doc
+  const docFlags = useSyncExternalStore(
+    subscribeDoc,
+    () => promptOptimizationDocFlags(getCurrentDoc()),
+    () => promptOptimizationDocFlags(getCurrentDoc())
+  )
   const requestId = useRef(0)
   const busy = useRef(false)
+  const busySerializedRef = useRef<string | undefined>(undefined)
+  const current = useRef({
+    scope,
+    revision: 0,
+    options,
+    getDoc: getCurrentDoc
+  })
+  // Compare committed drafts while optimizing before async completions can apply an older result.
+  useLayoutEffect(() => {
+    const scopeChanged = current.current.scope !== scope
+    let revision = current.current.revision + Number(scopeChanged)
+    if (!options.subscribeDoc && busy.current) {
+      const nextSerialized = JSON.stringify(options.doc)
+      if (nextSerialized !== busySerializedRef.current) {
+        busySerializedRef.current = nextSerialized
+        revision += 1
+      }
+    }
+    current.current = {
+      scope,
+      revision,
+      options,
+      getDoc: () => options.getDoc?.() ?? options.doc
+    }
+  })
+  useEffect(() => {
+    const subscribe = options.subscribeDoc
+    if (!subscribe) return
+    return subscribe(() => {
+      if (!busy.current) return
+      const nextSerialized = JSON.stringify(current.current.getDoc())
+      if (nextSerialized !== busySerializedRef.current) {
+        busySerializedRef.current = nextSerialized
+        current.current = {
+          ...current.current,
+          revision: current.current.revision + 1
+        }
+      }
+    })
+  }, [options.subscribeDoc])
   const activeRequest = useRef<{ projectId: string; requestId: string } | undefined>(undefined)
   const abortRequest = (): void => {
     const request = activeRequest.current
@@ -60,6 +116,7 @@ export function usePromptOptimization(options: Options): OptimizationState {
       void window.api?.projects?.cancelPromptOptimization?.(request).catch(() => undefined)
     requestId.current += 1
     busy.current = false
+    busySerializedRef.current = undefined
   }
   const [pending, setPending] = useState(false)
   const [notice, setNotice] = useState<'changed' | 'failed'>()
@@ -103,7 +160,8 @@ export function usePromptOptimization(options: Options): OptimizationState {
     )
       return
     const snapshot = current.current
-    const original = snapshot.options.doc
+    const startRevision = snapshot.revision
+    const original = snapshot.getDoc()
     const prefix = `OS_REFERENCE_${crypto.randomUUID()}_`
     const references: Array<{ token: string; node: ComposerNode }> = []
     const input = original.nodes
@@ -117,6 +175,7 @@ export function usePromptOptimization(options: Options): OptimizationState {
       .join('')
     if (!input.trim() || input.length > PROMPT_OPTIMIZATION_INPUT_LIMIT) return
     busy.current = true
+    busySerializedRef.current = JSON.stringify(original)
     setPending(true)
     setNotice(undefined)
     const id = ++requestId.current
@@ -133,7 +192,7 @@ export function usePromptOptimization(options: Options): OptimizationState {
       if (id !== requestId.current || scope !== current.current.scope) return
       resultStage = 'output'
       const result = optimizePromptResultSchema.parse(response)
-      if (snapshot.revision !== current.current.revision) {
+      if (startRevision !== current.current.revision) {
         setNotice('changed')
         return
       }
@@ -175,6 +234,7 @@ export function usePromptOptimization(options: Options): OptimizationState {
       if (id === requestId.current) {
         activeRequest.current = undefined
         busy.current = false
+        busySerializedRef.current = undefined
         setPending(false)
       }
     }
@@ -215,10 +275,7 @@ export function usePromptOptimization(options: Options): OptimizationState {
     setNotice(undefined)
     successful.current = undefined
   }
-  const textLength = options.doc.nodes.reduce(
-    (size, node) => size + (node.type === 'text' ? node.text.length : 80),
-    0
-  )
+  const tooLong = (docFlags & 2) !== 0
   return {
     optimize,
     cancel,
@@ -229,16 +286,9 @@ export function usePromptOptimization(options: Options): OptimizationState {
     notice,
     diagnostics: notice === 'failed' ? diagnostics : undefined,
     canUndo: Boolean(previous),
-    tooLong: textLength > PROMPT_OPTIMIZATION_INPUT_LIMIT,
+    tooLong,
     canOptimize: Boolean(
-      options.projectId &&
-      options.modelConfiguration &&
-      options.doc.nodes.some(
-        (node) =>
-          (node.type === 'text' && node.text.trim()) ||
-          (node.type === 'slot' && (node.value || node.placeholder).trim())
-      ) &&
-      textLength <= PROMPT_OPTIMIZATION_INPUT_LIMIT
+      options.projectId && options.modelConfiguration && (docFlags & 1) !== 0 && !tooLong
     )
   }
 }

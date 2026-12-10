@@ -121,7 +121,9 @@ import {
   useLayoutEffect,
   useMemo,
   useRef,
-  useState
+  useState,
+  useSyncExternalStore,
+  type ComponentProps
 } from 'react'
 import { useTranslation } from 'react-i18next'
 import type {
@@ -194,11 +196,13 @@ import type { ComposerEditorHandle, DictationInsertion } from './composer/Compos
 import {
   appendArtifactMention,
   docFromTemplate,
+  docIsEmpty,
   docToSkillIds,
   docToText,
   pastedTextAttachmentDomId,
   pastedTextPreviewName,
   plainTextFromTemplate,
+  type ComposerDoc,
   type ComposerPastedTextNode
 } from './composer/composer-doc'
 import { type SessionReportSubject } from './error-report'
@@ -508,6 +512,53 @@ type ConversationPanelSubagents = {
   stop: () => void | Promise<void>
 }
 
+const noopSubscribeComposerDoc = (): (() => void) => () => undefined
+
+const conversationPanelDocSnapshot = (doc: ComposerDoc): string => {
+  let hasTextDraft = false
+  let hasNonEmpty = false
+  let pastedSignature = ''
+  for (const node of doc.nodes) {
+    if (node.type === 'text') {
+      if (/\S/.test(node.text)) {
+        hasTextDraft = true
+        hasNonEmpty = true
+      }
+      continue
+    }
+    hasNonEmpty = true
+    if (node.type === 'pasted-text') {
+      pastedSignature += `|${node.id}:${node.attachmentId ?? ''}:${node.transferId ?? ''}`
+    }
+  }
+  const flags = (hasTextDraft ? 1 : 0) | (hasNonEmpty ? 2 : 0)
+  return pastedSignature ? `${flags}${pastedSignature}` : String(flags)
+}
+
+type DocStoreBinding = {
+  subscribeDoc: (listener: () => void) => () => void
+  getDoc: () => ComposerDoc
+}
+
+const LiveComposerEditor = ({
+  subscribeDoc,
+  getDoc,
+  ...props
+}: Omit<ComponentProps<typeof ComposerEditor>, 'doc'> & DocStoreBinding): React.JSX.Element => {
+  const doc = useSyncExternalStore(subscribeDoc, getDoc, getDoc)
+  return <ComposerEditor {...props} doc={doc} />
+}
+
+const LiveComposerDictation = ({
+  subscribeDoc,
+  getDoc,
+  ...props
+}: Omit<ComponentProps<typeof ComposerDictation>, 'doc'> &
+  DocStoreBinding): React.JSX.Element | null => {
+  const doc = useSyncExternalStore(subscribeDoc, getDoc, getDoc)
+  return <ComposerDictation {...props} doc={doc} />
+}
+
 type ConversationPanelProps = {
   view: ConversationPanelView
   composer: Pick<WorkspaceComposerController, 'view' | 'actions'>
@@ -587,7 +638,6 @@ const ConversationPanel = ({
   const hasBookmarkEntry = Boolean(activeSession && (bookmarkCount > 0 || bookmarkLoadError))
   const {
     view: {
-      doc: draftDoc,
       annotations,
       attachments,
       transfers: attachmentTransfers,
@@ -624,6 +674,14 @@ const ConversationPanel = ({
       dismissAutomaticReading
     }
   } = composer
+  const subscribeComposerDoc = composer.view.subscribeDoc ?? noopSubscribeComposerDoc
+  const getComposerDoc = composer.view.getDoc ?? (() => composer.view.doc)
+  useSyncExternalStore(
+    subscribeComposerDoc,
+    () => conversationPanelDocSnapshot(getComposerDoc()),
+    () => conversationPanelDocSnapshot(getComposerDoc())
+  )
+  const snapshotDoc = getComposerDoc()
   const discussionAnnotations = discussionDraftAnnotations(activeSession, annotations).filter(
     (item) => replayAnnotationTarget(item)
   )
@@ -684,7 +742,12 @@ const ConversationPanel = ({
     caret?: Parameters<typeof onDraftDocChange>[1],
     userEdit = true
   ): void => {
-    if (userEdit && JSON.stringify(nextDoc) !== JSON.stringify(draftDoc))
+    const previousDoc = getComposerDoc()
+    if (
+      userEdit &&
+      previousDoc !== nextDoc &&
+      JSON.stringify(nextDoc) !== JSON.stringify(previousDoc)
+    )
       promptOptimization.edited()
     if (caret) onDraftDocChange(nextDoc, caret)
     else onDraftDocChange(nextDoc)
@@ -804,7 +867,10 @@ const ConversationPanel = ({
     : undefined
   const onReconfigureRetry = (): void => {
     if (specialist.actions.retrySpecialistSelection()) return
-    submitOptimizedDraft({ forcedSkillIds: docToSkillIds(draftDoc), mode: 'retry-reconfigure' })
+    submitOptimizedDraft({
+      forcedSkillIds: docToSkillIds(getComposerDoc()),
+      mode: 'retry-reconfigure'
+    })
   }
 
   const specialistItems = useSpecialistStore((state) => state.items)
@@ -1226,7 +1292,9 @@ const ConversationPanel = ({
           : optimizationModelConfiguration,
     attachmentIds: attachments.map(({ id }) => id),
     transferIds: attachmentTransfers.map(({ transferId }) => transferId),
-    doc: draftDoc,
+    doc: snapshotDoc,
+    getDoc: getComposerDoc,
+    subscribeDoc: subscribeComposerDoc,
     onChange: (doc) => onValidatedDraftDocChange(doc, undefined, false)
   })
 
@@ -1839,25 +1907,25 @@ const ConversationPanel = ({
     }
     if (!canEditDraft || !effectiveCanSend) return
     const flushedDoc = composerEditorHandleRef.current?.flush()
-    if (docToText(flushedDoc ?? draftDoc).trim() === '/setup-wsl') {
+    const draftDoc = flushedDoc ?? getComposerDoc()
+    if (docToText(draftDoc).trim() === '/setup-wsl') {
       void handleWslSetupCommand()
       return
     }
-    if (flushedDoc) onSendMessage(docToSkillIds(flushedDoc))
-    else onSendMessage(docToSkillIds(draftDoc))
+    onSendMessage(docToSkillIds(draftDoc))
   }
 
   // The "Your files" menu appends a linked-folder mention straight into the owned draft doc (the
   // same appendArtifactMention path Global Search uses); ComposerEditor syncs the chip into the DOM.
   const handleInsertFileReference = (reference: LinkedFolderFileReference): void => {
     if (!canEditDraft) return
-    onValidatedDraftDocChange(appendArtifactMention(draftDoc, reference))
+    onValidatedDraftDocChange(appendArtifactMention(getComposerDoc(), reference))
   }
 
   const handleBranchInNewSession = (): void => {
     if (!effectiveCanSend || !onBranchInNewSession || !canBranchInNewSession) return
     const flushedDoc = composerEditorHandleRef.current?.flush()
-    onBranchInNewSession(docToSkillIds(flushedDoc ?? draftDoc))
+    onBranchInNewSession(docToSkillIds(flushedDoc ?? getComposerDoc()))
   }
 
   const respondToPendingPlan = async (
@@ -1891,10 +1959,10 @@ const ConversationPanel = ({
     )
   }
 
-  const hasTextDraft = draftDoc.nodes.some(
+  const hasTextDraft = snapshotDoc.nodes.some(
     (node) => node.type === 'text' && node.text.trim().length > 0
   )
-  const pastedTextNodes = draftDoc.nodes.filter(
+  const pastedTextNodes = snapshotDoc.nodes.filter(
     (node): node is ComposerPastedTextNode => node.type === 'pasted-text'
   )
   const pastedTextById = new Map(pastedTextNodes.map((node) => [node.id, node]))
@@ -1935,7 +2003,7 @@ const ConversationPanel = ({
   const handlePlanFirst = (): void => {
     if (!canPlanFirst) return
     const flushedDoc = composerEditorHandleRef.current?.flush()
-    onPlanFirst(docToSkillIds(flushedDoc ?? draftDoc))
+    onPlanFirst(docToSkillIds(flushedDoc ?? getComposerDoc()))
   }
 
   const sendsSideChatDraft = hasSideChatDraft && canStartSideChat
@@ -2060,9 +2128,7 @@ const ConversationPanel = ({
           activeSession={activeSession}
           sessionImport={sessionImport}
           onStartResearch={
-            canEditDraft && !draftDoc.nodes.some((node) => node.type !== 'text' || node.text.trim())
-              ? startResearchFromTranscript
-              : undefined
+            canEditDraft && docIsEmpty(snapshotDoc) ? startResearchFromTranscript : undefined
           }
           onOpenLibraryMention={layout.onOpenLibraryMention}
           forkSourceContent={forkSourceContent}
@@ -3119,7 +3185,7 @@ const ConversationPanel = ({
                               onRemoveAnnotation(id)
                               const validation = validateAnnotations(
                                 annotations.filter((annotation) => annotation.id !== id),
-                                docToText(draftDoc)
+                                docToText(getComposerDoc())
                               )
                               onSetComposerError(
                                 validation ? annotationValidationMessage(validation, t) : null
@@ -3323,11 +3389,12 @@ const ConversationPanel = ({
 
                           <div className="relative min-w-0 flex-1">
                             {/* Draft editing waits for persistence hydration to avoid targeting the wrong session. */}
-                            <ComposerEditor
+                            <LiveComposerEditor
                               editorHandleRef={composerEditorHandleRef}
                               dictationRef={dictationEditor}
                               className={isNewConversation ? 'min-h-20' : undefined}
-                              doc={draftDoc}
+                              subscribeDoc={subscribeComposerDoc}
+                              getDoc={getComposerDoc}
                               onDocChange={onValidatedDraftDocChange}
                               onSubmit={handleSubmit}
                               onPaste={handleMessageDraftPaste}
@@ -3787,11 +3854,12 @@ const ConversationPanel = ({
                             {canEditLocalDraft &&
                               isDesktopRenderer() &&
                               window.api.localModels?.transcribe && (
-                                <ComposerDictation
+                                <LiveComposerDictation
                                   key={dictationScope}
                                   target={dictationTarget}
                                   editor={dictationEditor}
-                                  doc={draftDoc}
+                                  subscribeDoc={subscribeComposerDoc}
+                                  getDoc={getComposerDoc}
                                   onBusyChange={setDictating}
                                 />
                               )}
