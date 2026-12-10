@@ -2037,6 +2037,10 @@ class SettingsService {
   }
 
   async codeBuddyAccount(request: CodeBuddyAccountRequest): Promise<ValidateProviderResult> {
+    if (request.action === 'cancel' && request.signInAttemptId) {
+      await this.runtimeManager.cancelSignInInstall(request.signInAttemptId)
+      return { ok: true, category: 'ok' }
+    }
     return this.providers.codeBuddyAccount(request)
   }
 

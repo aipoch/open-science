@@ -9094,6 +9094,8 @@
     "Recommended": "추천",
     "No providers match your search.": "검색과 일치하는 모델 제공업체가 없습니다.",
     "{{count}} regions_other": "리전 {{count}}개",
+    "Only the CodeBuddy agent can use this subscription.": "이 구독은 CodeBuddy 에이전트에서만 사용할 수 있습니다.",
+    "Could not install CodeBuddy. Try again.": "CodeBuddy를 설치하지 못했습니다. 다시 시도하세요.",
     "Sign in with your CodeBuddy account": "CodeBuddy 계정으로 로그인",
     "Already added": "이미 추가됨",
     "Could not install Claude Code. Try again.": "Claude Code를 설치하지 못했습니다. 다시 시도하세요.",

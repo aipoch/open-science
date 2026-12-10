@@ -9462,6 +9462,8 @@
     "{{count}} regions_one": "{{count}} región",
     "{{count}} regions_many": "{{count}} regiones",
     "{{count}} regions_other": "{{count}} regiones",
+    "Only the CodeBuddy agent can use this subscription.": "Solo el agente de CodeBuddy puede usar esta suscripción.",
+    "Could not install CodeBuddy. Try again.": "No se pudo instalar CodeBuddy. Inténtelo de nuevo.",
     "Sign in with your CodeBuddy account": "Iniciar sesión con su cuenta de CodeBuddy",
     "Already added": "Ya agregado",
     "Could not install Claude Code. Try again.": "No se pudo instalar Claude Code. Vuelva a intentarlo.",

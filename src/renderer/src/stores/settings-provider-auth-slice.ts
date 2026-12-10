@@ -223,8 +223,12 @@ export const createProviderAuthSlice = <Store extends ProviderAuthHost>({
     const commands = getCommands()
     const result = await commands.codeBuddyAccount(request)
     if (request.action !== 'status' && request.action !== 'cancel') {
-      reconcileSnapshot(await commands.getSettings())
-      if (request.action !== 'refresh' || result.category === 'auth') await refreshPreflight()
+      try {
+        reconcileSnapshot(await commands.getSettings())
+        if (request.action !== 'refresh' || result.category === 'auth') await refreshPreflight()
+      } catch {
+        // The account command has already completed. Settings can reload its projection separately.
+      }
     }
     return result
   },

@@ -94,7 +94,8 @@ import {
 import {
   detectCodeBuddy,
   isSupportedCodeBuddyVersion,
-  type CodeBuddyDetectDeps
+  type CodeBuddyDetectDeps,
+  type CodeBuddyDetectResult
 } from './codebuddy-detect'
 import {
   detectCodex,
@@ -933,14 +934,12 @@ export class AgentRuntimeManager {
 
   async detectCodeBuddy(signal?: AbortSignal): Promise<void> {
     return this.trackDetection(async (operationSignal) => {
-      const detected = await detectCodeBuddy(this.codebuddyDetectDeps, operationSignal)
+      const storedPath = (await this.repository.getSettings()).codebuddyPath
+      const detected = await this.findCodeBuddy(storedPath, operationSignal)
       operationSignal.throwIfAborted()
       if (detected) {
         await this.repository.setCodeBuddyInfo(detected.resolvedPath, detected.version)
-      } else {
-        const cached = (await this.repository.getSettings()).codebuddyPath
-        if (cached) await this.repository.clearCodeBuddyInfo()
-      }
+      } else if (storedPath) await this.repository.clearCodeBuddyInfo()
     }, signal)
   }
 
@@ -1225,13 +1224,14 @@ export class AgentRuntimeManager {
   }
 
   async installCodeBuddy(
-    _request: InstallCodeBuddyRequest,
+    request: InstallCodeBuddyRequest,
     onEvent: (event: ClaudeInstallEvent) => void
   ): Promise<ClaudeInstallResult> {
     const installId = `install-codebuddy-${Date.now()}-${this.allocateSettingsIdSequence()}`
     return this.runExclusiveInstall(
       installId,
       async (signal) => {
+        this.signInInstallId = request.signInAttemptId
         const registries = await this.resolveManagedRegistries('codebuddy', signal)
         const outcome = await this.installManagedCodeBuddyImpl({
           installId,
@@ -1743,17 +1743,27 @@ export class AgentRuntimeManager {
   }
 
   async resolveCodeBuddyExecutable(storedPath: string | undefined): Promise<string> {
-    if (storedPath && (await this.pathExists(storedPath))) {
-      const version = await this.codebuddyDetectDeps.getVersion(storedPath).catch(() => undefined)
-      if (isSupportedCodeBuddyVersion(version)) return storedPath
-    }
-    const detected = await detectCodeBuddy(this.codebuddyDetectDeps)
+    const detected = await this.findCodeBuddy(storedPath)
     if (!detected) {
       throw new Error(
         'CodeBuddy executable not found. Install CodeBuddy or re-detect it in settings.'
       )
     }
     return detected.resolvedPath
+  }
+
+  private async findCodeBuddy(
+    storedPath: string | undefined,
+    signal?: AbortSignal
+  ): Promise<CodeBuddyDetectResult | undefined> {
+    if (storedPath && (await this.pathExists(storedPath))) {
+      const version = await this.codebuddyDetectDeps
+        .getVersion(storedPath, signal)
+        .catch(() => undefined)
+      signal?.throwIfAborted()
+      if (isSupportedCodeBuddyVersion(version)) return { resolvedPath: storedPath, version }
+    }
+    return detectCodeBuddy(this.codebuddyDetectDeps, signal)
   }
 
   async resolveCodexExecutable(

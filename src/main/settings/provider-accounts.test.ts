@@ -1822,6 +1822,38 @@ describe('ProviderAccountsModule', () => {
     expect(await repository.getSettings()).toEqual(before)
   })
 
+  it('activates a verified CodeBuddy subscription and its framework together', async () => {
+    const auth = vi.spyOn(codeBuddyAuth, 'runCodeBuddyAuth').mockResolvedValue({
+      authenticated: true,
+      model: 'account-model',
+      models: ['account-model']
+    })
+    try {
+      await repository.setAgentFramework('claude-code')
+      await repository.setCodeBuddyInfo('/runtime/codebuddy', '2.185.0')
+      const before = await repository.getSettings()
+      const activate = { action: 'activate', site: 'external' } as const
+      await expect(module.codeBuddyAccount(activate)).rejects.toThrow('no longer ready')
+      expect(await repository.getSettings()).toEqual(before)
+
+      await module.codeBuddyAccount({ action: 'login', site: 'external' })
+      expect((await repository.getSettings()).agentFrameworkId).toBe('claude-code')
+      expect(await module.codeBuddyAccount(activate)).toMatchObject({ ok: true })
+      expect(await repository.getSettings()).toMatchObject({
+        agentFrameworkId: 'codebuddy',
+        activeProviderId: 'builtin-codebuddy-international',
+        activeModel: 'account-model'
+      })
+      await module.deleteProvider('builtin-codebuddy-international')
+      await repository.setAgentFramework('claude-code')
+      const afterDeletion = await repository.getSettings()
+      await expect(module.codeBuddyAccount(activate)).rejects.toThrow('no longer ready')
+      expect(await repository.getSettings()).toEqual(afterDeletion)
+    } finally {
+      auth.mockRestore()
+    }
+  })
+
   it('disconnects and deletes shared CodeBuddy locally and requires an explicit reconnect', async () => {
     const auth = vi.spyOn(codeBuddyAuth, 'runCodeBuddyAuth').mockResolvedValue({
       authenticated: true,

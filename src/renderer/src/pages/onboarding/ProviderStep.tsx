@@ -44,6 +44,7 @@ import { localSettingsCommandsAvailable } from '@/lib/session-package-capabiliti
 import {
   codeBuddyAccounts,
   WORKBUDDY_PROFILE_MESSAGE,
+  type CodeBuddyAuthMode,
   type CodeBuddySite
 } from '../../../../shared/codebuddy-subscription'
 import { useFileCredentialNotice } from '../settings/use-file-credential-notice'
@@ -147,6 +148,8 @@ type QuickProviderCard = {
   accent: string
 }
 
+type QuickProviderMode = 'account' | 'key' | CodexAuthMode | CodeBuddySite
+
 const PROVIDER_ACCENTS: Partial<Record<OfficialVendorId, string>> = {
   openai: '#111111',
   anthropic: '#d97757',
@@ -203,15 +206,30 @@ const bundledModelCount = new Set(
   OFFICIAL_VENDORS.flatMap((vendor) => vendor.models.map((model) => model.id))
 ).size
 
+const CODEBUDDY_CARD: QuickProviderCard = {
+  id: 'codebuddy',
+  kindKey: 'codebuddy-subscription',
+  subscriptionKind: 'codebuddy-subscription',
+  title: 'CodeBuddy',
+  description: 'Only the CodeBuddy agent can use this subscription.',
+  subscriptionLabel: (t) => t('Sign in with your CodeBuddy account'),
+  accent: '#006eff'
+}
+
 const QUICK_PROVIDER_CARDS: QuickProviderCard[] = [
-  ...OFFICIAL_VENDORS.filter((vendor) => !vendor.requiresConnectionConfiguration).map((vendor) => ({
-    id: vendor.id,
-    kindKey: `official:${vendor.id}`,
-    title: vendor.label,
-    description: 'API key — models provided',
-    accent: PROVIDER_ACCENTS[vendor.id] ?? '#dce3ea',
-    ...QUICK_SUBSCRIPTIONS[vendor.id]
-  })),
+  ...OFFICIAL_VENDORS.filter((vendor) => !vendor.requiresConnectionConfiguration).flatMap(
+    (vendor) => {
+      const card = {
+        id: vendor.id,
+        kindKey: `official:${vendor.id}`,
+        title: vendor.label,
+        description: 'API key — models provided',
+        accent: PROVIDER_ACCENTS[vendor.id] ?? '#dce3ea',
+        ...QUICK_SUBSCRIPTIONS[vendor.id]
+      }
+      return vendor.id === 'xai' ? [card, CODEBUDDY_CARD] : [card]
+    }
+  ),
   {
     id: 'more',
     kindKey: 'custom',
@@ -266,14 +284,20 @@ const ProviderStep = ({
     if (wasShowingPicker.current && !showPicker) modelHeading.current?.focus()
     wasShowingPicker.current = showPicker
   }, [showPicker])
-  const codeBuddyLogin = useRef<CodeBuddySite | undefined>(undefined)
+  const codeBuddyLogin = useRef<{ site: CodeBuddySite } | undefined>(undefined)
   const codeBuddyAccount = useSettingsStore((state) => state.codeBuddyAccount)
-  const cancelCodeBuddy = (): void => {
-    const site = codeBuddyLogin.current
-    if (site) {
-      codeBuddyLogin.current = undefined
-      void codeBuddyAccount({ site, action: 'cancel' }).catch(() => undefined)
-    }
+  const codeBuddyFailure = (result: ValidateProviderResult, mode: CodeBuddyAuthMode): string => {
+    if (result.message === WORKBUDDY_PROFILE_MESSAGE)
+      return t('WorkBuddy profile found. Sign in to the selected site in CodeBuddy CLI.')
+    if (mode === 'shared' && result.category === 'auth')
+      return t('Sign in to the selected site in CodeBuddy CLI.')
+    return t('CodeBuddy account request failed.')
+  }
+  const cancelCodeBuddy = async (): Promise<void> => {
+    const login = codeBuddyLogin.current
+    if (!login) return
+    codeBuddyLogin.current = undefined
+    await codeBuddyAccount({ site: login.site, action: 'cancel' })
   }
   const activeModel = useSettingsStore((state) => state.activeModel)
   const existingProvider = useSettingsStore((state) =>
@@ -308,16 +332,41 @@ const ProviderStep = ({
   const waitXaiOAuthLogin = useSettingsStore((state) => state.waitXaiOAuthLogin)
   const cancelXaiOAuthLogin = useSettingsStore((state) => state.cancelXaiOAuthLogin)
 
-  const [authStage, setAuthStage] = useState<'detect' | 'install' | 'auth' | 'import'>()
+  const [authStage, setAuthStage] = useState<
+    'detect' | 'install' | 'auth' | 'import' | 'activate'
+  >()
+  const codeBuddyCardRef = useRef<HTMLElement>(null)
+  const codeBuddyFocusSite = useRef<CodeBuddySite | undefined>(undefined)
+  useEffect(() => {
+    const card = codeBuddyCardRef.current
+    const site = codeBuddyFocusSite.current
+    if (!card || !site) return
+    // Keep focus inside the card when its sign-in and cancel controls are replaced.
+    if (document.activeElement === document.body || card.contains(document.activeElement)) {
+      const selector =
+        authStage === 'auth' || authStage === 'install'
+          ? '[data-codebuddy-cancel]'
+          : `[data-codebuddy-site="${site}"]`
+      const control = card.querySelector<HTMLElement>(selector) ?? card
+      control.focus({ preventScroll: true })
+    }
+    if (!authStage) codeBuddyFocusSite.current = undefined
+  }, [authStage])
   const [installError, setInstallError] = useState<{
-    cardId: 'openai' | 'anthropic'
-    retryMode?: CodexAuthMode
+    cardId: 'openai' | 'anthropic' | 'codebuddy'
+    retryMode?: CodexAuthMode | CodeBuddySite
     failure: OnboardingFailure
   }>()
   const [quickCardId, setQuickCardId] = useState<string>()
   const progress = useSettingsStore(
     (state) =>
-      state.installStates[quickCardId === 'openai' ? 'codex' : 'claude-code'].installProgress
+      state.installStates[
+        quickCardId === 'codebuddy'
+          ? 'codebuddy'
+          : quickCardId === 'openai'
+            ? 'codex'
+            : 'claude-code'
+      ].installProgress
   )
   const preparingCodex = quickCardId === 'openai' && authStage === 'detect'
   const installing = authStage === 'install' || (preparingCodex && Boolean(progress))
@@ -420,7 +469,7 @@ const ProviderStep = ({
   useEffect(
     () => () => {
       if (codeBuddyLogin.current)
-        void codeBuddyAccount({ site: codeBuddyLogin.current, action: 'cancel' }).catch(
+        void codeBuddyAccount({ site: codeBuddyLogin.current.site, action: 'cancel' }).catch(
           () => undefined
         )
       quickAuth.current?.controller.abort()
@@ -664,23 +713,18 @@ const ProviderStep = ({
       if (value.type === 'codebuddy-subscription' && value.codeBuddySite) {
         const site = value.codeBuddySite
         const mode = value.codeBuddyAuthMode ?? 'isolated'
-        codeBuddyLogin.current = site
+        const login = { site }
+        codeBuddyLogin.current = login
         const result = await codeBuddyAccount({ action: 'login', site, mode })
-        if (!mounted.current || codeBuddyLogin.current !== site) return
+        if (!mounted.current || codeBuddyLogin.current !== login) return
         if (!result.ok) {
           setValidationOk(false)
-          setValidationMessage(
-            result.message === WORKBUDDY_PROFILE_MESSAGE
-              ? t('WorkBuddy profile found. Sign in to the selected site in CodeBuddy CLI.')
-              : mode === 'shared' && result.category === 'auth'
-                ? t('Sign in to the selected site in CodeBuddy CLI.')
-                : t('CodeBuddy account request failed.')
-          )
+          setValidationMessage(codeBuddyFailure(result, mode))
           return
         }
         const id = codeBuddyAccounts[site].id
         await setActiveProvider(id)
-        if (!mounted.current || codeBuddyLogin.current !== site) return
+        if (!mounted.current || codeBuddyLogin.current !== login) return
         onProviderSaved?.(id)
         advanceIfMounted()
         return
@@ -931,7 +975,7 @@ const ProviderStep = ({
   }
 
   const prepareQuickRuntime = async (
-    target: 'anthropic' | CodexAuthMode,
+    target: 'anthropic' | CodexAuthMode | CodeBuddySite,
     signal: AbortSignal,
     prepare: (id: string) => Promise<ClaudeInstallResult>,
     cancel: (id: string) => Promise<void>,
@@ -947,7 +991,12 @@ const ProviderStep = ({
       if (!result.ok) throw new Error(result.error || failureMessage)
     } catch (error) {
       if (!signal.aborted) {
-        const cardId = target === 'anthropic' ? 'anthropic' : 'openai'
+        const cardId =
+          target === 'internal' || target === 'external'
+            ? 'codebuddy'
+            : target === 'anthropic'
+              ? 'anthropic'
+              : 'openai'
         setInstallError({
           cardId,
           retryMode: target === 'anthropic' ? undefined : target,
@@ -1042,11 +1091,16 @@ const ProviderStep = ({
 
   const chooseQuickProvider = async (
     card: QuickProviderCard,
-    mode: 'account' | 'key' | CodexAuthMode
+    mode: QuickProviderMode
   ): Promise<void> => {
     if (quickBusy || quickAuth.current) return
 
-    const kindKey = mode === 'key' ? card.kindKey : card.subscriptionKind
+    const codeBuddySite = mode === 'internal' || mode === 'external' ? mode : undefined
+    const kindKey = codeBuddySite
+      ? codeBuddyAccounts[codeBuddySite].id
+      : mode === 'key'
+        ? card.kindKey
+        : card.subscriptionKind
     if (!kindKey || (mode !== 'key' && !operation.begin())) return
 
     const nextValue = {
@@ -1061,13 +1115,68 @@ const ProviderStep = ({
     setFormValue(nextValue)
     if (mode === 'key') return
 
-    const attempt = { controller: new AbortController(), canCancel: true }
+    const attempt = { controller: new AbortController(), canCancel: !codeBuddySite }
     const { signal } = attempt.controller
     quickAuth.current = attempt
     // Quick setup chooses the provider first, so resolve its subscription runtime before login.
     setIsSaving(true)
     setValidationMessage(undefined)
+    let activatingCodeBuddy = false
     try {
+      if (codeBuddySite) {
+        const settings = useSettingsStore.getState()
+        setAuthStage('detect')
+        await settings.detectCodeBuddy()
+        signal.throwIfAborted()
+        if (!useSettingsStore.getState().codebuddy.resolvedPath) {
+          attempt.canCancel = true
+          setAuthStage('install')
+          await prepareQuickRuntime(
+            codeBuddySite,
+            signal,
+            (id) => settings.installCodeBuddy('managed', id),
+            async (id) => {
+              await codeBuddyAccount({ action: 'cancel', site: codeBuddySite, signInAttemptId: id })
+            },
+            t('Could not install CodeBuddy. Try again.')
+          )
+        }
+
+        // Existing accounts retain their profile mode. First sign-in uses the app-owned profile.
+        const id = codeBuddyAccounts[codeBuddySite].id
+        const authMode =
+          useSettingsStore.getState().providers.find((provider) => provider.id === id)
+            ?.codeBuddyAuthMode ?? 'isolated'
+        setAuthStage('auth')
+        attempt.canCancel = true
+        const login = { site: codeBuddySite }
+        codeBuddyLogin.current = login
+        const result = await codeBuddyAccount({
+          action: 'login',
+          site: codeBuddySite,
+          mode: authMode
+        }).finally(() => {
+          if (codeBuddyLogin.current === login) codeBuddyLogin.current = undefined
+        })
+        signal.throwIfAborted()
+        if (!result.ok) {
+          setValidationOk(false)
+          setValidationMessage(codeBuddyFailure(result, authMode))
+          return
+        }
+
+        // Account verification comes before changing the user's active agent and provider.
+        attempt.canCancel = false
+        activatingCodeBuddy = true
+        setAuthStage('activate')
+        const activation = await codeBuddyAccount({ action: 'activate', site: codeBuddySite })
+        signal.throwIfAborted()
+        if (!activation.ok)
+          throw new Error(t('Could not switch active provider or model. Try again.'))
+        onProviderSaved?.(id)
+        advanceIfMounted()
+        return
+      }
       if (card.subscriptionKind === 'claude-subscription') {
         await connectQuickClaude(nextValue, signal)
         return
@@ -1097,10 +1206,13 @@ const ProviderStep = ({
       }
       setValidationOk(false)
       setValidationMessage({
-        summary:
-          card.id === 'anthropic'
-            ? t('Could not sign in to Claude. Try again.')
-            : t('Could not sign in to Codex.'),
+        summary: activatingCodeBuddy
+          ? t('Could not switch active provider or model. Try again.')
+          : codeBuddySite
+            ? t('CodeBuddy account request failed.')
+            : card.id === 'anthropic'
+              ? t('Could not sign in to Claude. Try again.')
+              : t('Could not sign in to Codex.'),
         details: onboardingErrorMessage(error, card.id)
       })
     } finally {
@@ -1122,6 +1234,8 @@ const ProviderStep = ({
       if (install) {
         await install.cancel(install.id)
         await install.settled.catch(() => undefined)
+      } else if (codeBuddyLogin.current) {
+        await cancelCodeBuddy()
       } else if (codexLoginPendingRef.current) {
         codexLoginPendingRef.current = false
         await cancelCodexLogin()
@@ -1180,6 +1294,11 @@ const ProviderStep = ({
   }
 
   if (variant === 'quick') {
+    const codeBuddyAvailable = localSettingsCommandsAvailable(
+      'codeBuddyAccount',
+      'detectCodeBuddy',
+      'installCodeBuddy'
+    )
     const retryMode = installError?.retryMode
     const installCard = installError
       ? QUICK_PROVIDER_CARDS.find((card) => card.id === installError.cardId)
@@ -1214,6 +1333,8 @@ const ProviderStep = ({
           {/* Leave room inside the scrollport for the raised card and its shadow. */}
           <div className="flex gap-4 overflow-x-auto -mt-8 px-10 pt-8 pb-6 snap-x snap-mandatory scrollbar-thin onboarding-narrow:px-[1.15rem]">
             {QUICK_PROVIDER_CARDS.map((card) => {
+              const isCodeBuddy = card.id === 'codebuddy'
+              if (isCodeBuddy && !codeBuddyAvailable) return null
               const isKeyMode = quickCardId === card.id && quickMode === 'key'
               const isAuthorizing =
                 isSaving && quickCardId === card.id && !isKeyMode && Boolean(card.subscriptionKind)
@@ -1223,6 +1344,7 @@ const ProviderStep = ({
               return (
                 <article
                   key={card.id}
+                  ref={isCodeBuddy ? codeBuddyCardRef : undefined}
                   tabIndex={-1}
                   onPointerUp={(event) => {
                     // A tap on a hybrid device reveals just this card; controls keep their own focus.
@@ -1397,7 +1519,27 @@ const ProviderStep = ({
                               {card.subscriptionLabel(t)}
                             </small>
                           ) : null}
-                          {card.subscriptionKind === 'codex-subscription' && !isAuthorizing ? (
+                          {isCodeBuddy && !isAuthorizing ? (
+                            <div className="grid grid-cols-2 gap-1.5">
+                              {(['internal', 'external'] as const).map((site) => (
+                                <Button
+                                  key={site}
+                                  type="button"
+                                  size="sm"
+                                  disabled={quickBusy}
+                                  className="h-auto min-w-0 py-1.5 text-xs whitespace-normal"
+                                  data-codebuddy-site={site}
+                                  onClick={(event) => {
+                                    if (event.currentTarget === document.activeElement)
+                                      codeBuddyFocusSite.current = site
+                                    void chooseQuickProvider(card, site)
+                                  }}
+                                >
+                                  {t(codeBuddyAccounts[site].name)}
+                                </Button>
+                              ))}
+                            </div>
+                          ) : card.subscriptionKind === 'codex-subscription' && !isAuthorizing ? (
                             <div
                               role="group"
                               aria-label={t('Codex authentication')}
@@ -1438,33 +1580,41 @@ const ProviderStep = ({
                                       ? t('Detecting…')
                                       : authStage === 'import'
                                         ? t('Importing…')
-                                        : t('Signing in…')
+                                        : authStage === 'activate'
+                                          ? t('Saving…')
+                                          : t('Signing in…')
                                   : t('Continue with {{provider}}', { provider: card.title })}
                               </Button>
-                              {isAuthorizing && authStage !== 'import' && (
-                                <Button
-                                  type="button"
-                                  variant="secondary"
-                                  aria-label={t('Cancel sign-in')}
-                                  onClick={() => void cancelQuickAuthorization()}
-                                >
-                                  <X
-                                    aria-hidden="true"
-                                    className="size-3.5 text-status-warning-dark-foreground"
-                                  />
-                                  {t('Cancel')}
-                                </Button>
-                              )}
+                              {isAuthorizing &&
+                                (isCodeBuddy
+                                  ? authStage === 'auth' || authStage === 'install'
+                                  : authStage !== 'import') && (
+                                  <Button
+                                    type="button"
+                                    variant="secondary"
+                                    aria-label={t('Cancel sign-in')}
+                                    data-codebuddy-cancel={isCodeBuddy ? '' : undefined}
+                                    onClick={() => void cancelQuickAuthorization()}
+                                  >
+                                    <X
+                                      aria-hidden="true"
+                                      className="size-3.5 text-status-warning-dark-foreground"
+                                    />
+                                    {t('Cancel')}
+                                  </Button>
+                                )}
                             </div>
                           ) : null}
-                          <button
-                            type="button"
-                            className={providerLinkClass}
-                            onClick={() => void chooseQuickProvider(card, 'key')}
-                            disabled={quickBusy}
-                          >
-                            {t('Have an API key?')}
-                          </button>
+                          {!isCodeBuddy && (
+                            <button
+                              type="button"
+                              className={providerLinkClass}
+                              onClick={() => void chooseQuickProvider(card, 'key')}
+                              disabled={quickBusy}
+                            >
+                              {t('Have an API key?')}
+                            </button>
+                          )}
                         </>
                       )}
                     </div>
@@ -1485,7 +1635,11 @@ const ProviderStep = ({
                   ? {
                       label: t('Retry'),
                       disabled: quickBusy,
-                      onClick: () => void chooseQuickProvider(installCard, retryMode)
+                      onClick: () => {
+                        if (retryMode === 'internal' || retryMode === 'external')
+                          codeBuddyFocusSite.current = retryMode
+                        void chooseQuickProvider(installCard, retryMode)
+                      }
                     }
                   : undefined
               }
@@ -1700,7 +1854,11 @@ const ProviderStep = ({
           </p>
         ) : null}
         {isSaving && formValue.type === 'codebuddy-subscription' ? (
-          <Button type="button" variant="outline" onClick={cancelCodeBuddy}>
+          <Button
+            type="button"
+            variant="outline"
+            onClick={() => void cancelCodeBuddy().catch(() => undefined)}
+          >
             {t('Cancel sign-in')}
           </Button>
         ) : isSaving && formValue.type === 'codex-isolated' ? (
