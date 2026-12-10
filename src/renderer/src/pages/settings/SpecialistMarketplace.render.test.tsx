@@ -355,7 +355,7 @@ describe('Specialist Marketplace settings', () => {
       }
     })
     expect(buttons().map((button) => button.textContent)).toEqual(['Installing…', 'Installing…'])
-    expect(buttons()[0].classList.contains('w-28')).toBe(true)
+    expect(buttons()[0].classList.contains('w-20')).toBe(true)
     expect(buttons()[0].querySelector<HTMLElement>('[aria-hidden="true"]')?.style.width).toBe(
       '100%'
     )
