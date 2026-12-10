@@ -209,6 +209,7 @@ export const createSpecialistApplicationOwner = ({
     download?: {
       progress?: MarketplaceDownloadProgress
       progressById: Map<string, MarketplaceDownloadProgress>
+      active: number
     }
     transferId?: string
     candidateToken?: string
@@ -328,9 +329,11 @@ export const createSpecialistApplicationOwner = ({
           })
         }
         const download: NonNullable<Caller['download']> = caller.download ?? {
-          progressById: new Map()
+          progressById: new Map(),
+          active: 0
         }
         caller.download = download
+        download.active += 1
         try {
           return await marketplace.prepareInstall(invocation.args[0], id, (progress) => {
             download.progress = progress
@@ -340,7 +343,8 @@ export const createSpecialistApplicationOwner = ({
           if (caller.download === download) {
             const progressId = invocation.args[0].progressId
             if (progressId) download.progressById.delete(progressId)
-            if (download.progressById.size === 0) caller.download = undefined
+            download.active -= 1
+            if (download.active === 0) caller.download = undefined
           }
         }
       }),

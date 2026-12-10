@@ -693,16 +693,61 @@ describe('Specialist Marketplace settings', () => {
     expect(onNavigate).toHaveBeenCalledWith({ kind: 'edit', id: 'example-specialist' })
   })
 
-  it('uses the live Marketplace receipt when a stale release detail is reopened', async () => {
+  it.each([false, true])(
+    'uses the live receipt when stale details reopen (auto install: %s)',
+    async (installRequested) => {
+      window.api.specialist.getMarketplaceRelease = vi.fn().mockResolvedValue(release)
+      useMarketplaceStore.setState({
+        snapshot: {
+          ...snapshot,
+          specialists: [{ ...snapshot.specialists[0], version: '2.0.0', installedVersion: '2.0.0' }]
+        }
+      })
+
+      await act(async () => {
+        root.render(
+          <SpecialistMarketplace
+            view={{
+              kind: 'marketplace-release',
+              sourceId: 'github-example',
+              id: 'example-specialist',
+              version: '2.0.0',
+              installedVersion: undefined,
+              installRequested
+            }}
+            onNavigate={vi.fn()}
+          />
+        )
+      })
+
+      expect(container.textContent).toContain('Installed')
+      expect(
+        Array.from(container.querySelectorAll('button')).find((button) =>
+          button.textContent?.includes('Manage')
+        )
+      ).toBeDefined()
+      expect(container.textContent).not.toContain('Install Specialist')
+      expect(window.api.specialist.prepareMarketplaceInstall).not.toHaveBeenCalled()
+    }
+  )
+
+  it('does not offer a newer catalog update from an older installed release detail', async () => {
     window.api.specialist.getMarketplaceRelease = vi.fn().mockResolvedValue(release)
+    const onNavigate = vi.fn()
     useMarketplaceStore.setState({
       snapshot: {
         ...snapshot,
-        specialists: [{ ...snapshot.specialists[0], installedVersion: '2.0.0' }]
+        specialists: [
+          {
+            ...snapshot.specialists[0],
+            version: '3.0.0',
+            installedVersion: '2.0.0',
+            updateAvailable: true
+          }
+        ]
       }
     })
-
-    await act(async () => {
+    await act(async () =>
       root.render(
         <SpecialistMarketplace
           view={{
@@ -710,20 +755,19 @@ describe('Specialist Marketplace settings', () => {
             sourceId: 'github-example',
             id: 'example-specialist',
             version: '2.0.0',
-            installedVersion: undefined
+            installedVersion: '2.0.0'
           }}
-          onNavigate={vi.fn()}
+          onNavigate={onNavigate}
         />
       )
-    })
-
-    expect(container.textContent).toContain('Installed')
-    expect(
-      Array.from(container.querySelectorAll('button')).find((button) =>
-        button.textContent?.includes('Manage')
+    )
+    expect(container.textContent).not.toContain('Update Specialist')
+    await act(async () =>
+      fireEvent.click(
+        [...container.querySelectorAll('button')].find((button) => button.textContent === 'Manage')!
       )
-    ).toBeDefined()
-    expect(container.textContent).not.toContain('Install Specialist')
+    )
+    expect(onNavigate).toHaveBeenCalledWith({ kind: 'edit', id: 'example-specialist' })
     expect(window.api.specialist.prepareMarketplaceInstall).not.toHaveBeenCalled()
   })
 

@@ -826,8 +826,10 @@ describe('Specialist desktop document ownership', () => {
       percent: 40
     }
     const finish: Array<() => void> = []
+    const reports: Array<() => void> = []
     f.marketplace.prepareInstall.mockImplementation((request, _owner, report) => {
-      report({ ...progress, progressId: request.progressId })
+      reports.push(() => report({ ...progress, progressId: request.progressId }))
+      if (request.progressId === 'download-a') reports.at(-1)!()
       return new Promise<void>((resolve) => finish.push(resolve))
     })
     const downloadA = f.first.invoke('specialist:marketplace-install-prepare', {
@@ -838,16 +840,14 @@ describe('Specialist desktop document ownership', () => {
     })
     await vi.waitFor(() => expect(f.marketplace.prepareInstall).toHaveBeenCalledTimes(2))
     await expect(f.first.invoke(channel, 'download-a')).resolves.toEqual(progress)
-    await expect(f.first.invoke(channel, 'download-b')).resolves.toMatchObject({
-      ...progress,
-      progressId: 'download-b'
-    })
+    await expect(f.first.invoke(channel, 'download-b')).resolves.toBeNull()
     await expect(f.second.invoke(channel, 'download-a')).resolves.toBeNull()
     const remote = await fixture()
     await expect(remote.first.invoke(channel)).rejects.toThrow('local human')
     finish[0]()
     await downloadA
     await expect(f.first.invoke(channel, 'download-a')).resolves.toBeNull()
+    reports[1]()
     await expect(f.first.invoke(channel, 'download-b')).resolves.toMatchObject({
       progressId: 'download-b'
     })

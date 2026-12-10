@@ -258,7 +258,8 @@ const SpecialistMarketplace = ({
   const marketplaceInstallListing = useMarketplaceStore((state) =>
     view.kind === 'marketplace-release'
       ? state.snapshot?.specialists.find(
-          (item) => item.sourceId === view.sourceId && item.id === view.id
+          (item) =>
+            item.sourceId === view.sourceId && item.id === view.id && item.version === view.version
         )
       : undefined
   )
@@ -566,7 +567,9 @@ const SpecialistMarketplace = ({
       view.kind !== 'marketplace-release' ||
       !canInstallSpecialist ||
       installInFlight.current ||
-      useSpecialistMarketplaceInstallStore.getState().operations[viewKey]?.busy
+      useSpecialistMarketplaceInstallStore.getState().operations[viewKey]?.busy ||
+      releaseStatus === 'installed' ||
+      releaseStatus === 'setup-incomplete'
     )
       return
     installInFlight.current = true
