@@ -197,7 +197,7 @@ type WebServerOptions = {
   token: string
   openLoginBrowser?: (url: string) => Promise<void>
   staticRoot: string
-  dictationWorkerAvailable?: boolean
+  dictationAvailable?: boolean
   applicationCommands: Pick<ApplicationCommandComposition, 'localWeb' | 'remoteWeb'>
   applicationEvents: ApplicationEventSource
   permissionApprovalPresence?: PermissionApprovalPresence
@@ -2822,8 +2822,7 @@ const startWebHttpServer = async (options: WebServerOptions): Promise<RunningWeb
           ? options.applicationCommands.localWeb
               .commandNames()
               .filter(
-                (channel) =>
-                  options.dictationWorkerAvailable !== false || !isDictationChannel(channel)
+                (channel) => options.dictationAvailable === true || !isDictationChannel(channel)
               )
           : options.applicationCommands.remoteWeb.commandNames()
         const restrictedRpcChannels = auth.ok
@@ -3096,7 +3095,7 @@ const startWebHttpServer = async (options: WebServerOptions): Promise<RunningWeb
           : undefined
         if (
           isDictationChannel(channel) &&
-          (options.dictationWorkerAvailable === false ||
+          (options.dictationAvailable !== true ||
             !auth.ok ||
             auth.queryToken ||
             request.headers.authorization ||

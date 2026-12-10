@@ -84,6 +84,7 @@ const createWebServiceController = (
     requestQuit,
     externalAccess,
     applicationEvents,
+    dictationAvailable,
     permissionApprovalPresence,
     taskAgent,
     computeHosts,
@@ -100,6 +101,7 @@ const createWebServiceController = (
     requestQuit: () => void
     externalAccess?: ExternalWebAccess
     applicationEvents: ApplicationEventSource
+    dictationAvailable: boolean
     permissionApprovalPresence?: PermissionApprovalPresence
     taskAgent: TaskAgentPort
     computeHosts?: TaskApiPorts['compute']
@@ -220,7 +222,9 @@ const createWebServiceController = (
       port,
       token,
       staticRoot: join(info.appPath, 'out', 'web'),
-      dictationWorkerAvailable: existsSync(dictationWorkerPath(info.appPath)),
+      // Only advertise the local browser controls when an engine and its worker are both usable.
+      dictationAvailable:
+        dictationAvailable === true && existsSync(dictationWorkerPath(info.appPath)),
       applicationCommands: {
         localWeb: applicationCommands.localWeb,
         remoteWeb: applicationCommands.remoteWeb
