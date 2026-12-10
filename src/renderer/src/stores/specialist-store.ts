@@ -355,6 +355,9 @@ export { useSpecialistStore }
 
 type SpecialistMarketplaceInstallOperation = {
   progressId?: string
+  error?: string
+  errorCode?: Extract<SpecialistPackageInstallResult, { status: 'failed' }>['code']
+  recoveryPending?: boolean
   busy: boolean
   progress?: MarketplaceDownloadProgress
   preview?: MarketplaceInstallPreview

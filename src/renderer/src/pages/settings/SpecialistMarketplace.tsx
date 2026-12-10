@@ -305,6 +305,9 @@ const SpecialistMarketplace = ({
   const installBusy = operation?.busy ?? false
   const installPreview = operation?.preview
   const installCandidateToken = operation?.candidateToken
+  const installError = operation?.error
+  const installErrorCode = operation?.errorCode
+  const installRecoveryPending = operation?.recoveryPending ?? false
   const downloadProgress = operation?.progress
   const marketplaceProgressRequestKey = useSpecialistMarketplaceInstallStore((state) =>
     Object.entries(state.operations)
@@ -316,24 +319,32 @@ const SpecialistMarketplace = ({
   const updateOperation = useSpecialistMarketplaceInstallStore((state) => state.updateOperation)
   const setInstallOperation = useSpecialistMarketplaceInstallStore((state) => state.setOperation)
   const reportProgress = useSpecialistMarketplaceInstallStore((state) => state.reportProgress)
-  const { setInstallBusy, setInstallPreview, setInstallCandidateToken, setDownloadProgress } =
-    useMemo(
-      () => ({
-        setInstallBusy: (busy: boolean) => updateOperation(viewKey, { busy }),
-        setInstallPreview: (preview: typeof installPreview) =>
-          updateOperation(viewKey, { preview }),
-        setInstallCandidateToken: (candidateToken: string | undefined) =>
-          updateOperation(viewKey, { candidateToken }),
-        setDownloadProgress: (progress: MarketplaceDownloadProgress | undefined) =>
-          updateOperation(viewKey, { progress })
-      }),
-      [viewKey, updateOperation]
-    )
+  const {
+    setInstallBusy,
+    setInstallPreview,
+    setInstallCandidateToken,
+    setDownloadProgress,
+    setInstallError,
+    setInstallErrorCode,
+    setInstallRecoveryPending
+  } = useMemo(
+    () => ({
+      setInstallError: (error: string | undefined) => updateOperation(viewKey, { error }),
+      setInstallErrorCode: (errorCode: SpecialistInstallFailureCode | undefined) =>
+        updateOperation(viewKey, { errorCode }),
+      setInstallRecoveryPending: (recoveryPending: boolean) =>
+        updateOperation(viewKey, { recoveryPending }),
+      setInstallBusy: (busy: boolean) => updateOperation(viewKey, { busy }),
+      setInstallPreview: (preview: typeof installPreview) => updateOperation(viewKey, { preview }),
+      setInstallCandidateToken: (candidateToken: string | undefined) =>
+        updateOperation(viewKey, { candidateToken }),
+      setDownloadProgress: (progress: MarketplaceDownloadProgress | undefined) =>
+        updateOperation(viewKey, { progress })
+    }),
+    [viewKey, updateOperation]
+  )
   const installInFlight = useRef(false)
   const startedCardInstall = useRef<string | undefined>(undefined)
-  const [installError, setInstallError] = useState<string>()
-  const [installErrorCode, setInstallErrorCode] = useState<SpecialistInstallFailureCode>()
-  const [installRecoveryPending, setInstallRecoveryPending] = useState(false)
   const [skillConflictResolutions, setSkillConflictResolutions] =
     useState<SkillConflictResolutionMap>({})
   const sourceCandidateTokenRef = useRef<string | undefined>(undefined)
@@ -594,7 +605,8 @@ const SpecialistMarketplace = ({
       installInFlight.current ||
       useSpecialistMarketplaceInstallStore.getState().operations[viewKey]?.busy ||
       releaseStatus === 'installed' ||
-      releaseStatus === 'setup-incomplete'
+      releaseStatus === 'setup-incomplete' ||
+      installRecoveryPending
     )
       return
     installInFlight.current = true
@@ -628,7 +640,7 @@ const SpecialistMarketplace = ({
       }
       const conflicts = specialistSkillConflicts(preview.package.summary?.skills)
       if (!preview.package.installable && conflicts.length === 0) {
-        setInstallError(t('The downloaded package has blocking validation errors.'))
+        setInstallError('The downloaded package has blocking validation errors.')
         return
       }
       if (
@@ -650,7 +662,7 @@ const SpecialistMarketplace = ({
         setDownloadProgress(undefined)
         setSkillConflictResolutions({})
         setInstallErrorCode(result.code)
-        setInstallError(t(specialistInstallFailureCopy(result.code).body))
+        setInstallError(specialistInstallFailureCopy(result.code).body)
         return
       }
       setInstallCandidateToken(undefined)
@@ -664,9 +676,7 @@ const SpecialistMarketplace = ({
         setDownloadProgress(undefined)
         setSkillConflictResolutions({})
         setInstallError(
-          t(
-            'This Specialist was installed, but Marketplace status is still being recovered. Return to Marketplace or restart the app to finish recovery.'
-          )
+          'This Specialist was installed, but Marketplace status is still being recovered. Return to Marketplace or restart the app to finish recovery.'
         )
         setInstallErrorCode(undefined)
         return
@@ -684,7 +694,7 @@ const SpecialistMarketplace = ({
       setSkillConflictResolutions({})
       setDownloadProgress(undefined)
       setInstallErrorCode(undefined)
-      setInstallError(t('Could not install this Specialist.'))
+      setInstallError('Could not install this Specialist.')
     } finally {
       installInFlight.current = false
       setInstallBusy(false)
@@ -693,7 +703,15 @@ const SpecialistMarketplace = ({
 
   const beginCardInstall = useEffectEvent(
     (selection: { skillIds: string[]; connectorIds: string[] }) => {
-      if (!canInstallSpecialist || startedCardInstall.current === viewKey) return
+      const retained = useSpecialistMarketplaceInstallStore.getState().operations[viewKey]
+      if (
+        !canInstallSpecialist ||
+        startedCardInstall.current === viewKey ||
+        retained?.preview ||
+        retained?.error ||
+        retained?.recoveryPending
+      )
+        return
       startedCardInstall.current = viewKey
       void install(selection)
     }
@@ -750,7 +768,16 @@ const SpecialistMarketplace = ({
     return () => {
       active = false
     }
-  }, [t, view, setDownloadProgress, setInstallPreview, viewKey])
+  }, [
+    t,
+    view,
+    setDownloadProgress,
+    setInstallPreview,
+    setInstallError,
+    setInstallErrorCode,
+    setInstallRecoveryPending,
+    viewKey
+  ])
 
   const marketplaceSkillConflicts = specialistSkillConflicts(
     installPreview?.package.summary?.skills
@@ -1407,7 +1434,7 @@ const SpecialistMarketplace = ({
               {installError ? (
                 <div className="mt-4">
                   <MarketplaceError
-                    message={installError}
+                    message={t(installError)}
                     action={
                       installErrorCode &&
                       specialistInstallFailureCopy(installErrorCode).previewAgain

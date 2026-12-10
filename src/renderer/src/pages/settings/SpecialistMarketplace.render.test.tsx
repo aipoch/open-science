@@ -1265,6 +1265,91 @@ describe('Specialist Marketplace settings', () => {
     })
   })
 
+  it.each(['preview', 'failure', 'recovery'] as const)(
+    'restores background %s state on card re-entry without another download',
+    async (outcome) => {
+      const prepared =
+        deferred<Awaited<ReturnType<typeof window.api.specialist.prepareMarketplaceInstall>>>()
+      window.api.specialist.getMarketplaceRelease = vi.fn().mockResolvedValue(release)
+      window.api.specialist.prepareMarketplaceInstall = vi.fn().mockReturnValue(prepared.promise)
+      window.api.specialist.installMarketplace =
+        outcome === 'failure'
+          ? vi.fn().mockRejectedValue(new Error('offline'))
+          : vi.fn().mockResolvedValue({
+              status: 'installed',
+              specialist: { id: 'example-specialist' },
+              provenanceLinked: false
+            })
+      const detail = {
+        kind: 'marketplace-release' as const,
+        sourceId: 'github-example',
+        id: 'example-specialist',
+        version: '2.0.0',
+        installRequested: true
+      }
+      const render = async (key: string): Promise<void> => {
+        await act(async () =>
+          root.render(
+            <SpecialistMarketplace
+              key={key}
+              view={key === 'closed' ? { kind: 'marketplace' } : detail}
+              onNavigate={vi.fn()}
+            />
+          )
+        )
+      }
+      await render('first')
+      await render('closed')
+      await act(async () =>
+        prepared.resolve({
+          release,
+          package: {
+            candidateToken: 'retained',
+            diagnostics: [],
+            installable: true,
+            ...(outcome === 'preview'
+              ? {
+                  overwrite: {
+                    id: 'example-specialist',
+                    target: 'custom',
+                    currentVersion: '1.0.0',
+                    incomingVersion: '2.0.0',
+                    modifiedSinceImport: true,
+                    hasImportBaseline: true
+                  }
+                }
+              : {})
+          }
+        })
+      )
+      await render('reopened')
+      expect(window.api.specialist.prepareMarketplaceInstall).toHaveBeenCalledOnce()
+      expect(container.textContent).toContain(
+        outcome === 'preview'
+          ? 'Replace local changes'
+          : outcome === 'failure'
+            ? 'Could not install this Specialist.'
+            : 'Marketplace status is still being recovered.'
+      )
+      if (outcome === 'preview') {
+        expect(window.api.specialist.installMarketplace).not.toHaveBeenCalled()
+        await act(async () =>
+          fireEvent.click(
+            [...container.querySelectorAll('button')].find(
+              (button) => button.textContent === 'Replace local changes'
+            )!
+          )
+        )
+        expect(window.api.specialist.prepareMarketplaceInstall).toHaveBeenCalledOnce()
+        expect(window.api.specialist.installMarketplace).toHaveBeenCalledWith({
+          candidateToken: 'retained',
+          confirmOverwrite: true,
+          skillConflictResolutions: []
+        })
+      }
+    }
+  )
+
   it.each(['desktop', 'web'])(
     'shows package download progress on %s only while preparing an install',
     async (surface) => {
