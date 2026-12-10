@@ -69,7 +69,7 @@ _9. Dezember 2026_
 
 ## Ein Forschungsprotokoll zum Teilen, ein Film zum Anschauen
 
-Geben Sie mit einem [`.science`-Paket](https://aipoch.com/docs/guides/research-packages/) ausgewählte Gesprächszweige, Dateiversionen, Notebook-Protokolle und Prüfnachweise weiter. Andere können das Paket in ihr Projekt importieren und im schreibgeschützten Protokoll eine Abbildung oder Tabelle bis zu den Eingabedaten zurückverfolgen. Die Nachweise dokumentieren die Prüfungen des Absenders. Ein Fork in der Desktop-App erstellt eine bearbeitbare Kopie.
+Geben Sie mit einem [`.science`-Paket](https://aipoch.com/docs/guides/research-packages/) ausgewählte Gesprächszweige, Dateiversionen, Notebook-Protokolle und Prüfnachweise weiter. Sie können auch ergänzende Dateien beifügen. Andere können das Paket in ihr Projekt importieren und im schreibgeschützten Protokoll eine Abbildung oder Tabelle bis zu den Eingabedaten zurückverfolgen. Die Nachweise dokumentieren die Prüfungen des Absenders. Ein Fork in der Desktop-App erstellt eine bearbeitbare Kopie.
 
 Erstellen Sie aus einem abgeschlossenen Gesprächszweig in der Desktop-App einen [Forschungsfilm](https://aipoch.com/docs/guides/research-films/). Das konfigurierte Modell erstellt die Präsentation anhand des Sitzungsprotokolls. Der Film enthält einen englischen Kommentar. Prüfen Sie den Film und laden Sie den HTML-Player herunter oder exportieren Sie eine MP4-Datei. Ein `.science`-Paket kann auch den Player eines bereits erstellten Films aus einem enthaltenen Zweig mitführen.
 
@@ -147,7 +147,7 @@ Der bisherige Einstellungsreiter „Modell“ heißt jetzt **Lokale Funktionen**
 
 | Aufgabe                   | Vorgehen                                                                                                                                                                    |
 | ------------------------- | --------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
-| Literatur prüfen          | Quellen aus Zotero importieren, Arbeiten nach eigenen Kriterien auswählen und Aussagen im Original-PDF prüfen.                                                              |
+| Literatur prüfen          | Quellen aus Zotero importieren oder in PubMed suchen und importieren. Arbeiten nach eigenen Kriterien auswählen und Aussagen im Original-PDF prüfen.                        |
 | Daten analysieren         | Python oder R im Notebook ausführen und Tabellen und Abbildungen neben den Ausgangsdateien prüfen.                                                                          |
 | Ergebnisse nachvollziehen | In der Provenienzansicht Eingaben, Code und Verlauf einer Dateiversion prüfen. Sind Rezept, Eingaben und Laufzeitumgebung vorhanden, lässt sich die Berechnung wiederholen. |
 | Ergebnisse weitergeben    | Mit einem [`.science`-Paket](#share-your-research) die Schritte und Dateiversionen hinter einem Ergebnis zugänglich machen.                                                 |

@@ -69,7 +69,7 @@ _9 de diciembre de 2026_
 
 ## Un registro de investigación para compartir, un vídeo para ver
 
-Entregue un [paquete `.science`](https://aipoch.com/docs/guides/research-packages/) con las ramas de conversación, versiones de archivos, registros del Notebook y comprobaciones que desee compartir. Quien lo reciba podrá importarlo en su proyecto y consultar el registro de solo lectura para rastrear una figura o tabla hasta sus datos de entrada. Las verificaciones corresponden a quien envía el paquete. En la aplicación de escritorio, una bifurcación crea una copia editable.
+Entregue un [paquete `.science`](https://aipoch.com/docs/guides/research-packages/) con las ramas de conversación, versiones de archivos, registros del Notebook y comprobaciones que desee compartir. También puede adjuntar archivos complementarios. Quien lo reciba podrá importarlo en su proyecto y consultar el registro de solo lectura para rastrear una figura o tabla hasta sus datos de entrada. Las verificaciones corresponden a quien envía el paquete. En la aplicación de escritorio, una bifurcación crea una copia editable.
 
 Presente el trabajo en un [vídeo de investigación](https://aipoch.com/docs/guides/research-films/). En la aplicación de escritorio, genere el vídeo a partir de una rama de conversación finalizada. El modelo configurado prepara la presentación a partir del registro y el vídeo incluye narración en inglés. Revise el vídeo y descargue el reproductor HTML o exporte un MP4. El paquete `.science` también puede incluir el reproductor de un vídeo ya generado en una de sus ramas.
 
@@ -145,14 +145,14 @@ La antigua pestaña Modelo ahora se llama **Capacidades locales** e incluye extr
 
 ## ¿Qué puede hacer con AIPOCH Open-Science?
 
-| Tarea                       | Cómo se realiza                                                                                                                                                    |
-| --------------------------- | ------------------------------------------------------------------------------------------------------------------------------------------------------------------ |
-| Revisar la bibliografía     | Importe referencias de Zotero, filtre artículos con sus criterios y consulte el PDF original para comprobar un hallazgo.                                           |
-| Analizar datos              | Ejecute Python o R en un Notebook y examine las tablas y figuras junto a sus archivos de origen.                                                                   |
-| Rastrear un resultado       | Consulte las entradas, el código y el historial de una versión en la vista de procedencia. Repita la ejecución si dispone de la receta, las entradas y el entorno. |
-| Entregar un resultado       | Comparta un [paquete `.science`](#share-your-research) para que otras personas examinen los pasos y las versiones de archivos usados.                              |
-| Ampliar un flujo de trabajo | Active conectores de datos científicos, elija habilidades integradas o instale más habilidades y especialistas desde sus catálogos.                                |
-| Elegir un modelo            | Conecte un proveedor compatible, una pasarela propia o una suscripción compatible de Claude o Codex. Los protocolos disponibles dependen del motor del agente.     |
+| Tarea                       | Cómo se realiza                                                                                                                                                        |
+| --------------------------- | ---------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| Revisar la bibliografía     | Importe referencias de Zotero o busque e importe artículos desde PubMed. Filtre los artículos con sus criterios y consulte el PDF original para comprobar un hallazgo. |
+| Analizar datos              | Ejecute Python o R en un Notebook y examine las tablas y figuras junto a sus archivos de origen.                                                                       |
+| Rastrear un resultado       | Consulte las entradas, el código y el historial de una versión en la vista de procedencia. Repita la ejecución si dispone de la receta, las entradas y el entorno.     |
+| Entregar un resultado       | Comparta un [paquete `.science`](#share-your-research) para que otras personas examinen los pasos y las versiones de archivos usados.                                  |
+| Ampliar un flujo de trabajo | Active conectores de datos científicos, elija habilidades integradas o instale más habilidades y especialistas desde sus catálogos.                                    |
+| Elegir un modelo            | Conecte un proveedor compatible, una pasarela propia o una suscripción compatible de Claude o Codex. Los protocolos disponibles dependen del motor del agente.         |
 
 <a id="rendimiento-en-benchmarks"></a>
 
