@@ -1,4 +1,5 @@
 import {
+  Check,
   ChevronDown,
   CircleHelp,
   CodeXml,
@@ -11,7 +12,8 @@ import {
   Paperclip,
   Pencil,
   Trash2,
-  Upload
+  Upload,
+  X
 } from 'lucide-react'
 import { Tabs, ToggleGroup } from 'radix-ui'
 import { redactSensitiveText } from '@aipoch/diagnostics'
@@ -1165,6 +1167,8 @@ export function PackageAttachmentSelection({
   const attachmentsLabel = t('Attachments')
   const uploadFilesLabel = t('Upload files')
   const createSubcategoryLabel = t('New subcategory')
+  const confirmCategoryLabel = t('Confirm')
+  const cancelCategoryLabel = t('Cancel')
   const folderUploadTip = t(
     'Upload or drop folders to keep up to four folder levels. Files in deeper folders appear directly in the fourth level.'
   )
@@ -1242,7 +1246,7 @@ export function PackageAttachmentSelection({
   const categoryEditorForm = categoryEditor && (
     <form
       id={categoryEditorId}
-      className="mx-2 flex min-w-0 items-center gap-2 rounded-md bg-background p-2"
+      className="mx-2 flex min-w-0 flex-wrap items-center gap-2 rounded-md bg-background p-2"
       onSubmit={(event) => {
         event.preventDefault()
         if (!canCreateCategory) return
@@ -1274,11 +1278,42 @@ export function PackageAttachmentSelection({
         placeholder={t('Category')}
         value={category}
         onChange={(event) => setCategory(event.currentTarget.value)}
-        className={categoryInputClassName}
+        className={cn(categoryInputClassName, 'flex-[1_1_6rem]')}
       />
-      <Button data-attachment-category-editor type="submit" size="sm" disabled={!canCreateCategory}>
-        {t('Confirm')}
-      </Button>
+      {/* Keep actions aligned at the end as indented forms wrap. */}
+      <div className="ms-auto flex max-w-full flex-wrap items-center justify-end gap-x-1 gap-y-2">
+        <TooltipProvider>
+          <Tooltip>
+            <TooltipTrigger asChild>
+              <Button
+                data-attachment-category-editor
+                type="submit"
+                size="icon-sm"
+                aria-label={confirmCategoryLabel}
+                disabled={!canCreateCategory}
+              >
+                <Check aria-hidden="true" />
+              </Button>
+            </TooltipTrigger>
+            <TooltipContent>{confirmCategoryLabel}</TooltipContent>
+          </Tooltip>
+          <Tooltip>
+            <TooltipTrigger asChild>
+              <Button
+                data-attachment-category-editor
+                type="button"
+                variant="secondary"
+                size="icon-sm"
+                aria-label={cancelCategoryLabel}
+                onClick={closeCategoryEditor}
+              >
+                <X aria-hidden="true" />
+              </Button>
+            </TooltipTrigger>
+            <TooltipContent>{cancelCategoryLabel}</TooltipContent>
+          </Tooltip>
+        </TooltipProvider>
+      </div>
     </form>
   )
   const renderCategories = (parentId?: string): React.JSX.Element[] =>
