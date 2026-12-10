@@ -183,16 +183,19 @@ it.each(['existing', 'conflict'] as const)(
       fireEvent.click(screen.getByRole('button', { name: 'Show all rows' }))
       expect(onPreviewSelection).not.toHaveBeenCalled()
     }
+    const summary = screen.getByText('New references').parentElement?.parentElement
     fireEvent.click(screen.getByText(item.title))
     const submit = screen.getByRole('button', { name: 'Import selected' }) as HTMLButtonElement
     expect(submit.disabled).toBe(true)
     expect(screen.getByText('Checking selected references…')).not.toBeNull()
-    expect(screen.queryByText('New references')).toBeNull()
+    expect(screen.getByText('New references').parentElement?.parentElement).toBe(summary)
+    expect(summary?.className).toContain('min-h-8')
     expect(onPreviewSelection).toHaveBeenCalledWith({ content: 'source' }, [1])
     fireEvent.click(screen.getByRole('button', { name: 'Check all' }))
     fireEvent.click(screen.getByRole('checkbox', { name: 'Select reference 1: Imported paper' }))
     expect(onPreviewSelection).toHaveBeenCalledTimes(2)
     await act(async () => completions[0]({ ...preview, entries: [] }))
+    expect(screen.getByText('New references').parentElement?.parentElement).toBe(summary)
     expect(submit.disabled).toBe(true)
     onPreviewSelection.mockRejectedValueOnce(new Error('preview unavailable'))
     fireEvent.click(screen.getByRole('button', { name: 'Check all' }))

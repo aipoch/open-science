@@ -478,14 +478,7 @@ export const LiteratureRecordImportDialog = ({
                   })}
                 </span>
                 {selectionPending ? (
-                  <span
-                    role="status"
-                    className="flex items-center gap-2 text-sm text-muted-foreground"
-                  >
-                    <LoaderCircle
-                      className="size-4 shrink-0 animate-spin motion-reduce:animate-none"
-                      aria-hidden="true"
-                    />
+                  <span role="status" className="sr-only">
                     {t('Checking selected references…')}
                   </span>
                 ) : null}
@@ -579,28 +572,23 @@ export const LiteratureRecordImportDialog = ({
               />
             ) : null}
             {referenceDetails}
-            {!selectionPending &&
-            !selectionFailed &&
-            !recordImport.preview.imported &&
-            recordImport.failedCount === undefined &&
-            (existingCount > 0 || skippedImportCount > 0 || conflictCount > 0) ? (
-              <div className="flex flex-wrap items-baseline gap-x-5 gap-y-2 border-y border-border-300/80 py-2 text-sm">
-                {newReferenceCount > 0 ? (
-                  <div>
-                    <strong className="mr-1.5 font-semibold tabular-nums">
-                      {newReferenceCount}
-                    </strong>
-                    <span className="text-xs text-muted-foreground">{t('New references')}</span>
-                  </div>
-                ) : null}
+            {!recordImport.preview.imported && recordImport.failedCount === undefined ? (
+              <div
+                aria-busy={selectionPending}
+                className="flex min-h-8 flex-nowrap items-baseline gap-x-5 overflow-x-auto border-y border-border-300/80 py-2 text-sm"
+              >
+                <div className="shrink-0 whitespace-nowrap">
+                  <strong className="mr-1.5 font-semibold tabular-nums">{newReferenceCount}</strong>
+                  <span className="text-xs text-muted-foreground">{t('New references')}</span>
+                </div>
                 {existingCount > 0 ? (
-                  <div>
+                  <div className="shrink-0 whitespace-nowrap">
                     <strong className="mr-1.5 font-semibold tabular-nums">{existingCount}</strong>
                     <span className="text-xs text-muted-foreground">{t('Existing')}</span>
                   </div>
                 ) : null}
                 {skippedImportCount > 0 ? (
-                  <div>
+                  <div className="shrink-0 whitespace-nowrap">
                     <strong className="mr-1.5 font-semibold tabular-nums">
                       {skippedImportCount}
                     </strong>
@@ -608,7 +596,7 @@ export const LiteratureRecordImportDialog = ({
                   </div>
                 ) : null}
                 {conflictCount > 0 ? (
-                  <div>
+                  <div className="shrink-0 whitespace-nowrap">
                     <strong className="mr-1.5 font-semibold tabular-nums">{conflictCount}</strong>
                     <span className="text-xs text-muted-foreground">
                       {t('Conflicting identifiers')}
