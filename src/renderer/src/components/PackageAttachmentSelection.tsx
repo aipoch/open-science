@@ -52,8 +52,8 @@ import {
   PackageAttachmentRowText
 } from './PackageAttachmentRow'
 import { PackageNoteEditor } from './PackageNoteEditor'
-import { PackageIntroductionHtml } from './PackageIntroductionHtml'
-import type { ResolvePackageIntroductionImage } from './PackageIntroductionImage'
+import { PackageIntroductionHtml } from '@/pages/workspace/previews/PackageIntroductionHtml'
+import type { ResolvePackageIntroductionImage } from '@/pages/workspace/previews/PackageIntroductionImage'
 import {
   createPackageAttachmentDraftSave,
   createPackageIntroductionEditorMemory,
@@ -67,7 +67,7 @@ import {
   type PackageAttachmentFileInput,
   type PackageAttachmentFileSelection
 } from './package-attachment-drop'
-import { PackageNoteMarkdown } from './PackageNoteMarkdown'
+import { PackageNoteMarkdown } from '@/pages/workspace/previews/PackageNoteMarkdown'
 import { noticeToneClassNames } from './ui/notice-chrome'
 import { ProgressBar } from './ui/progress-bar'
 import { packageAttachmentDescription } from '@/lib/package-attachment-description'

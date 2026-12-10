@@ -2,7 +2,7 @@ import { useTranslation } from 'react-i18next'
 import {
   PACKAGE_INTRODUCTION_HTML_MAX_BYTES,
   PackageIntroductionHtml
-} from '@/components/PackageIntroductionHtml'
+} from '../PackageIntroductionHtml'
 import { ErrorNotice } from '@/components/error-notice'
 import {
   usePackageIntroduction,

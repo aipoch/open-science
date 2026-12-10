@@ -12,7 +12,6 @@
     "src/renderer/src/components/PackageAttachmentRow.tsx",
     "src/renderer/src/components/PackageAttachmentSelection.tsx",
     "src/renderer/src/components/PackageNoteEditor.tsx",
-    "src/renderer/src/components/PackageNoteMarkdown.tsx",
     "src/renderer/src/components/PackageFileSelection.tsx",
     "src/renderer/src/components/PackageImportQueue.tsx",
     "src/renderer/src/components/PackageImportSelection.test.tsx",
@@ -24,14 +23,11 @@
     "src/renderer/src/components/session-package-import-menu-model.test.ts",
     "src/renderer/src/components/session-package-import-menu-model.ts",
     "src/renderer/src/components/PackageWebOmissions.tsx",
-    "src/renderer/src/lib/package-attachment-description.ts",
-    "src/renderer/src/components/PackageIntroductionHtml.tsx",
-    "src/renderer/src/components/PackageIntroductionImage.tsx"
+    "src/renderer/src/lib/package-attachment-description.ts"
   ],
   "interfacePaths": [
     "src/renderer/src/components/PackageAttachmentResizeHandle.tsx",
     "src/renderer/src/components/PackageFileSelection.tsx",
-    "src/renderer/src/components/PackageNoteMarkdown.tsx",
     "src/renderer/src/components/PackageImportQueue.tsx",
     "src/renderer/src/components/PackageImportSelection.tsx",
     "src/renderer/src/components/ProjectPackageDropZone.tsx",

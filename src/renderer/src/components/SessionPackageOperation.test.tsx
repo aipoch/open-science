@@ -14,7 +14,7 @@ import {
   PackageOperationIndicator
 } from './SessionPackageOperation'
 import { PackageNoteEditor } from './PackageNoteEditor'
-import { PackageNoteMarkdown } from './PackageNoteMarkdown'
+import { PackageNoteMarkdown } from '@/pages/workspace/previews/PackageNoteMarkdown'
 import { sessionExportLocked, usePackageOperationStore } from '@/stores/package-operation-store'
 import { useSettingsStore } from '@/stores/settings-store'
 import { useTeamCaseStore } from '@/stores/team-cases-store'

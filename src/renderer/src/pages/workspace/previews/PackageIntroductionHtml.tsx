@@ -3,7 +3,7 @@ import { createPortal } from 'react-dom'
 import { useTranslation } from 'react-i18next'
 import { openPackageIntroductionAnchor } from '@/lib/package-attachments/package-introduction-content'
 import { defaultTreeAdapter, parse, type DefaultTreeAdapterTypes } from 'parse5'
-import { ErrorNotice } from './error-notice'
+import { ErrorNotice } from '@/components/error-notice'
 import {
   PackageIntroductionImage,
   type ResolvePackageIntroductionImage

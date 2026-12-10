@@ -7,7 +7,7 @@ import {
 } from '../../../../shared/package-attachment'
 import { caseAttachmentPreviewPath } from '../../../../shared/case-attachments'
 import { imageAttachmentMimeType } from '../../../../shared/uploads'
-import type { ResolvePackageIntroductionImage } from '@/components/PackageIntroductionImage'
+import type { ResolvePackageIntroductionImage } from '@/pages/workspace/previews/PackageIntroductionImage'
 import { isPackageIntroductionRasterMime } from './package-introduction-content'
 import type { PreviewFileItem } from '@/stores/preview-workbench-contract'
 import { usePackageAttachments } from './use-package-attachments'

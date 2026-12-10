@@ -1,7 +1,7 @@
 import { useEffect, useState, type ComponentProps } from 'react'
 import { useTranslation } from 'react-i18next'
 import { isPackageIntroductionRasterMime } from '@/lib/package-attachments/package-introduction-content'
-import { useManagedPreviewResource } from '@/pages/workspace/previews/useManagedPreviewResource'
+import { useManagedPreviewResource } from './useManagedPreviewResource'
 
 type ImageRequest = Parameters<typeof useManagedPreviewResource>[0]
 type DraftImage = { file: File; mimeType: string }

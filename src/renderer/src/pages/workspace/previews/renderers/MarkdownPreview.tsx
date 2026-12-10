@@ -3,7 +3,7 @@ import remarkParse from 'remark-parse'
 import { unified } from 'unified'
 
 import { ErrorNotice } from '@/components/error-notice'
-import { PackageNoteMarkdown } from '@/components/PackageNoteMarkdown'
+import { PackageNoteMarkdown } from '../PackageNoteMarkdown'
 import { AgentMarkdown } from '@/components/streamdown/AgentMarkdown'
 import {
   usePackageIntroduction,

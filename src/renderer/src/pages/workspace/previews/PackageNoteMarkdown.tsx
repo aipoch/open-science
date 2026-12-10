@@ -2,7 +2,7 @@ import { createContext, useContext, useState, type ComponentProps, type ReactNod
 import { useTranslation } from 'react-i18next'
 import { openPackageIntroductionAnchor } from '@/lib/package-attachments/package-introduction-content'
 import type { ElementContent, Root } from 'hast'
-import { AgentMarkdown, type AgentMarkdownExtension } from './streamdown/AgentMarkdown'
+import { AgentMarkdown, type AgentMarkdownExtension } from '@/components/streamdown/AgentMarkdown'
 import {
   PackageIntroductionImage,
   type ResolvePackageIntroductionImage
