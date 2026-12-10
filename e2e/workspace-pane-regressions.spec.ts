@@ -40,6 +40,53 @@ async function openPair(page: Page): Promise<{ left: Locator; right: Locator }> 
   return { left, right }
 }
 
+test('collapses the sidebar independently and restores conversation before sidebar', async ({
+  app
+}, info) => {
+  await app.completeOnboarding()
+  const page = await app.configureFakeAgent()
+  await app.setMainWindowSize(1400, 900)
+  const { left, right } = await openPair(page)
+  const sidebar = page.locator('#left-panel')
+  const collapseSidebar = sidebar.getByRole('button', { name: 'Collapse sidebar panel' })
+  const restoreConversation = right
+    .getByTestId('preview-panel-top-bar')
+    .getByRole('button', { name: 'Expand conversation panel' })
+  const restoreSidebar = page.getByRole('button', { name: 'Expand sidebar panel' })
+  const viewportWidth = await page.evaluate(() => window.innerWidth)
+  const widths = (): Promise<number[]> =>
+    Promise.all([sidebar, left, right].map((panel) => panel.evaluate((node) => node.clientWidth)))
+
+  await left.getByRole('button', { name: 'Collapse conversation panel' }).click()
+  await expect(left).toHaveJSProperty('clientWidth', 0)
+  await capture(page, info, 'sidebar-with-preview-session')
+  await collapseSidebar.click()
+  await expect.poll(widths).toEqual([0, 0, viewportWidth])
+  await expect(right.getByRole('tab', { name: second, selected: true })).toBeVisible()
+  await capture(page, info, 'preview-session-only')
+
+  await restoreConversation.click()
+  await expect(editor(left)).toBeInViewport()
+  await expect(sidebar).toHaveJSProperty('clientWidth', 0)
+  await restoreSidebar.click()
+  await expect(collapseSidebar).toBeInViewport()
+  await left.getByRole('button', { name: 'Collapse conversation panel' }).click()
+  await expect(left).toHaveJSProperty('clientWidth', 0)
+  await restoreConversation.click()
+  await expect(collapseSidebar).toBeInViewport()
+  await expect(editor(left)).toBeInViewport()
+
+  await sidebar.getByRole('button', { name: 'New', exact: true }).click()
+  await expect(left.getByRole('tablist')).toBeVisible()
+  await page.getByRole('button', { name: 'Collapse preview panel' }).click()
+  await expect(right).toHaveJSProperty('clientWidth', 0)
+  await collapseSidebar.click()
+  await expect(sidebar).toHaveJSProperty('clientWidth', 0)
+  await left.getByRole('button', { name: 'Expand sidebar panel' }).click()
+  await expect(collapseSidebar).toBeInViewport()
+  await expect(right).toHaveJSProperty('clientWidth', 0)
+})
+
 test('keeps the preview tabs and file header fixed at Markdown scroll boundaries', async ({
   app
 }, info) => {

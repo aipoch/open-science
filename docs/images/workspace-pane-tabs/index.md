@@ -50,7 +50,7 @@ Electron E2E captures from the pane interactions and regressions. The regression
 
 ### Conversation collapsed
 
-![12-conversation-collapsed](interactions/12-conversation-collapsed.png)
+![Sidebar stays open beside the preview session, with the conversation restore button on the left of the preview tabs](interactions/12-conversation-collapsed.png)
 
 ### Conversation restored
 
@@ -72,7 +72,7 @@ Electron E2E captures from the pane interactions and regressions. The regression
 
 ![Files preview fills the window width with one button to restore the conversation](interactions/17-sidebar-and-conversation-collapsed.png)
 
-![A conversation moved into the preview pane fills the same width](interactions/18-full-width-session.png)
+![After collapsing the sidebar, the selected preview session fills the window and its leading button restores the conversation pane](interactions/18-full-width-session.png)
 
 ## Regression journeys
 

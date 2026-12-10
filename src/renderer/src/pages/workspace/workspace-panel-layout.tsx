@@ -16,7 +16,11 @@ import { PanelLeft, PanelRight } from 'lucide-react'
 import { FocusScope } from '@radix-ui/react-focus-scope'
 import { useCallback, useEffect, useEffectEvent, useLayoutEffect, useRef, useState } from 'react'
 import { useTranslation } from 'react-i18next'
-import type { PanelImperativeHandle, PanelSize } from 'react-resizable-panels'
+import type {
+  GroupImperativeHandle,
+  PanelImperativeHandle,
+  PanelSize
+} from 'react-resizable-panels'
 
 import { ResizablePanel, ResizablePanelGroup } from '@/components/ui/resizable'
 import { VerticalResizeHandle } from '@/components/ui/vertical-resize-handle'
@@ -106,6 +110,7 @@ type AnimatedResizablePanelOptions = {
   minOpenSize: number
   requestVersion?: number
   onPanelStateChange: (state: ResizablePanelState) => boolean | void
+  applySize?: (panel: PanelImperativeHandle, percentage: number) => void
   onPixelWidthChange?: (width: number) => void
   collapseFocusTargetRef: React.RefObject<HTMLButtonElement | null>
 }
@@ -125,6 +130,7 @@ const useAnimatedResizablePanel = ({
   defaultOpenSize,
   minOpenSize,
   requestVersion = 0,
+  applySize,
   onPanelStateChange,
   onPixelWidthChange,
   collapseFocusTargetRef
@@ -161,7 +167,9 @@ const useAnimatedResizablePanel = ({
         // Ignore motion callbacks that outlive the panel handle they were created for.
         if (currentPanel !== panel || animationRevisionRef.current !== revision) return false
 
-        currentPanel.resize(`${Number(size.toFixed(3))}%`)
+        const percentage = Number(size.toFixed(3))
+        if (applySize) applySize(currentPanel, percentage)
+        else currentPanel.resize(`${percentage}%`)
         return true
       }
 
@@ -222,7 +230,7 @@ const useAnimatedResizablePanel = ({
         })
       }
     },
-    []
+    [applySize]
   )
 
   const onResize = useCallback(
@@ -302,6 +310,7 @@ const useAnimatedResizablePanel = ({
 }
 
 type WorkspacePanelLayout = {
+  groupRef: React.RefObject<GroupImperativeHandle | null>
   isMobile: boolean
   mobileSidebar: {
     isOpen: boolean
@@ -394,7 +403,23 @@ const useWorkspacePanelLayout = (
     if (toggle) toggle.style.left = `${Math.max(0, panelWidth - SIDEBAR_TOGGLE_RIGHT_INSET)}px`
   }, [])
 
+  const groupRef = useRef<GroupImperativeHandle | null>(null)
+  const resizeSidebar = useCallback((panel: PanelImperativeHandle, percentage: number) => {
+    const group = groupRef.current
+    const layout = group?.getLayout()
+    // The default resize gives freed space to the adjacent conversation, even when it is closed.
+    if (group && layout?.['main-content'] === 0) {
+      group.setLayout({
+        ...layout,
+        'left-panel': percentage,
+        'right-panel-resizable': 100 - percentage
+      })
+    } else {
+      panel.resize(`${percentage}%`)
+    }
+  }, [])
   const sidebar = useAnimatedResizablePanel({
+    applySize: resizeSidebar,
     panelState: sidebarState,
     requestVersion: sidebarOpenRequest,
     defaultOpenSize: SIDEBAR_PANEL_DEFAULT_SIZE,
@@ -536,6 +561,7 @@ const useWorkspacePanelLayout = (
   }, [isMobile, mobileSidebarDialogRef, toggleMobileSidebar, toggleSidebar])
 
   return {
+    groupRef,
     isMobile,
     mobileSidebar: {
       isOpen: isMobileSidebarOpen,
@@ -662,7 +688,7 @@ const WorkspacePanelLayout = ({
 }: WorkspacePanelLayoutProps): React.JSX.Element => {
   const { t } = useTranslation()
   const mobileSidebarDialogRef = useRef<HTMLDivElement | null>(null)
-  const { isMobile, mobileSidebar, sidebar, preview } = useWorkspacePanelLayout(
+  const { groupRef, isMobile, mobileSidebar, sidebar, preview } = useWorkspacePanelLayout(
     previewPort,
     mobileSidebarDialogRef,
     sidebarOpenRequest
@@ -728,7 +754,10 @@ const WorkspacePanelLayout = ({
     <button
       type="button"
       ref={restoreRef}
-      className={`grid size-7 shrink-0 place-items-center rounded-md text-text-300 hover:bg-bg-200 ${bothCollapsed ? 'ml-[10px] mr-1' : 'absolute right-2 top-0 z-40'}`}
+      className={cn(
+        'mr-1 grid size-7 shrink-0 place-items-center rounded-md text-text-300 hover:bg-bg-200',
+        bothCollapsed && 'ml-[10px]'
+      )}
       aria-label={t('Expand conversation panel')}
       aria-controls="main-content"
       aria-expanded={false}
@@ -744,10 +773,10 @@ const WorkspacePanelLayout = ({
   const tabSlots = (pane: WorkspacePane): React.JSX.Element => {
     const isPreview = pane === 'preview'
     const leadingControl = isPreview
-      ? bothCollapsed && restoreConversation
+      ? restoreConversation
       : sidebarToggleInStrip && sidebar.renderToggle(true)
     const overlay =
-      !(isPreview && bothCollapsed) &&
+      !(isPreview && collapsed) &&
       tabs[pane].tabs.length === 1 &&
       !tabs[pane].active?.startsWith('preview:')
     return (
@@ -803,6 +832,7 @@ const WorkspacePanelLayout = ({
           </FocusScope>
         ) : null}
         <ResizablePanelGroup
+          groupRef={groupRef}
           orientation="horizontal"
           resizeTargetMinimumSize={{ coarse: 20, fine: 20 }}
           aria-hidden={isMobile && mobileSidebar.isOpen ? true : undefined}
@@ -918,7 +948,6 @@ const WorkspacePanelLayout = ({
             {secondaryConversation}
           </PaneContentHost>
         )}
-        {!bothCollapsed && restoreConversation}
         {!isMobile && !collapsed && hasPreviewItems ? preview.toggleButton : null}
         {!isMobile && !collapsed && sidebar.state === 'collapsed' && !sidebarToggleInStrip
           ? sidebar.renderToggle(false)
