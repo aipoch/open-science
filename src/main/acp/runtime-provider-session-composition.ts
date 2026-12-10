@@ -107,6 +107,7 @@ const composeAcpRuntimeProviderSessionOwners = (
     resolveProjectAgentContext: options.resolveProjectAgentContext,
     registerSessionSpecialist: options.notebook?.registerSessionSpecialist,
     peekClaudeReplay: (sessionId) => base.handoffContinuity.peekClaudeReplay(sessionId),
+    authorizedDirectories: options.authorizedDirectories,
     updateCwd,
     emitState,
     diagnosticContext

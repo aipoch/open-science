@@ -53,6 +53,7 @@ type AdopterHarness = {
     specialistBindingPending?: true
   ) => Promise<AcpCreateSessionResponse>
   commit: ReturnType<typeof vi.fn>
+  authorizedDirectories: { initialize: ReturnType<typeof vi.fn> }
   registerSessionSpecialist: ReturnType<typeof vi.fn>
   configure: ReturnType<typeof vi.fn>
   connection: ClientConnection
@@ -138,6 +139,7 @@ const createHarness = (
   })
   if (reservation.collision) throw reservation.collision
   const registerSessionSpecialist = vi.fn()
+  const authorizedDirectories = { initialize: vi.fn() }
   const commit = vi.fn(() => order.push('capability commit'))
   const release = vi.fn(() => {
     order.push('capability release')
@@ -202,6 +204,7 @@ const createHarness = (
         ? vi.fn(async () => options.projectAgentContext)
         : undefined,
     peekClaudeReplay: () => options.handoffAppend,
+    authorizedDirectories,
     updateCwd: () => order.push('cwd callback'),
     emitState: () => {
       order.push('state callback')
@@ -223,6 +226,7 @@ const createHarness = (
     })
   return {
     adopt,
+    authorizedDirectories,
     commit,
     registerSessionSpecialist,
     configure,
@@ -631,6 +635,14 @@ describe('AcpProviderSessionAdopter', () => {
     expect(harness.connection.agent.buildSession).not.toHaveBeenCalled()
     expect(harness.release).toHaveBeenCalledWith({ ownsStableIdentity: true })
     expect(harness.registry.lookup('stable-app-session')).toBeUndefined()
+  })
+
+  it('resets folder-access delivery so the adopted provider context is told again', async () => {
+    const harness = createHarness()
+
+    await harness.adopt()
+
+    expect(harness.authorizedDirectories.initialize).toHaveBeenCalledWith(harness.providerSession)
   })
 
   it('does not roll back publication when the state observer fails', async () => {

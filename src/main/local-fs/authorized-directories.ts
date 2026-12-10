@@ -4,7 +4,7 @@ export const AUTHORIZED_DIRECTORIES_PROMPT =
   'For local file operations, obtain authorized directories with list_authorized_directories when needed and follow its reuse rules. Prefer relevant authorized directories for discovery; respect explicit user targets and the session workspace. Use existing MCP tools for actual file operations.'
 
 export const AUTHORIZED_DIRECTORIES_DESCRIPTION =
-  'List authorized local directories, ro/rw access, and recorded grant times (legacy entries may show import time). Reuse the latest successful list across this conversation; do not query per file or turn. An application authorization-change notice invalidates it: refresh before the next local file operation. Also refresh if the list is missing from context or access is denied. This tool neither reads files nor grants access.'
+  'List the local folders you can access outside the session working directory, with read-only or read-write access. Call it when you need to confirm access — for example after a read was denied, or if the list is no longer in your context. Folder-access changes are delivered to you automatically; do not poll for them. This tool neither reads files nor grants access.'
 
 export type AuthorizedDirectoriesSnapshot = {
   revision: string
@@ -16,31 +16,70 @@ export type AuthorizedDirectoriesSnapshot = {
   }>
 }
 
-type NoticeState = { revision: string; issued: number; accepted: number }
+type AuthorizedDirectory = AuthorizedDirectoriesSnapshot['directories'][number]
 
-// A live provider attachment owns its notice baseline; no query or durable state is kept.
-export class AuthorizedDirectoryNotices {
-  private readonly sessions = new WeakMap<object, NoticeState>()
+const ACCESS_LABEL: Record<GrantedLocalRootAccess, string> = {
+  ro: 'read-only',
+  rw: 'read and write'
+}
+
+const NO_DIRECTORIES_LINE =
+  'No additional folders are authorized. Work inside the working directory. If the user asks for a file outside it, tell them the folder needs folder access granted first.'
+
+// The block is prepended to a prompt whenever the Session has not been told the current grant set.
+// Pure so formatting stays unit-testable without a database or a live provider session.
+export function formatAuthorizedDirectoriesBlock(input: {
+  cwd: string
+  directories: readonly Pick<AuthorizedDirectory, 'path' | 'access'>[]
+  changed: boolean
+}): string {
+  return [
+    '<open_science_local_access>',
+    ...(input.changed ? ['Local folder access has changed.'] : []),
+    `Current working directory: ${input.cwd}`,
+    ...(input.directories.length === 0
+      ? [NO_DIRECTORIES_LINE]
+      : [
+          'Additional folders you can access:',
+          ...input.directories.map((entry) => `- ${entry.path} (${ACCESS_LABEL[entry.access]})`)
+        ]),
+    '</open_science_local_access>'
+  ].join('\n')
+}
+
+type DeliveryState = { revision: string | undefined; issued: number; accepted: number }
+
+// A live provider attachment owns its delivery state; no query result or durable record is kept.
+// The revision only decides whether a prompt needs the block, so it never reaches the Agent.
+export class AuthorizedDirectoriesDelivery {
+  private readonly sessions = new WeakMap<object, DeliveryState>()
 
   constructor(private readonly read: () => Promise<AuthorizedDirectoriesSnapshot>) {}
 
-  async initialize(session: object): Promise<void> {
-    if (this.sessions.has(session)) return
-    const { revision } = await this.read()
-    this.sessions.set(session, { revision, issued: 0, accepted: 0 })
+  // A fresh provider context has not been told anything yet, so its next prompt re-delivers.
+  initialize(session: object): void {
+    this.sessions.delete(session)
   }
 
-  async prepareNotice(session: object): Promise<{ text: string; commit: () => void } | undefined> {
-    const state = this.sessions.get(session)
-    const { revision } = await this.read()
+  async prepare(
+    session: object,
+    cwd: string
+  ): Promise<{ text: string; commit: () => void } | undefined> {
+    const { revision, directories } = await this.read()
+    let state = this.sessions.get(session)
     if (!state) {
-      this.sessions.set(session, { revision, issued: 0, accepted: 0 })
-      return undefined
+      state = { revision: undefined, issued: 0, accepted: 0 }
+      this.sessions.set(session, state)
     }
-    if (revision === state.revision) return undefined
+    if (state.revision === revision) return undefined
     const sequence = ++state.issued
     return {
-      text: 'Local directory authorization has changed.',
+      text: formatAuthorizedDirectoriesBlock({
+        cwd,
+        directories,
+        changed: state.revision !== undefined
+      }),
+      // Only a prompt the provider actually accepted acknowledges the revision it carried.
       commit: () => {
         if (this.sessions.get(session) !== state || sequence <= state.accepted) return
         state.accepted = sequence
