@@ -127,6 +127,7 @@ const MarketplaceCardAction = ({
   canInstallSpecialist,
   canUninstall,
   uninstallBusy,
+  uninstallDisabled,
   onUninstall,
   navigate
 }: {
@@ -136,6 +137,7 @@ const MarketplaceCardAction = ({
   canInstallSpecialist: boolean
   canUninstall: boolean
   uninstallBusy?: boolean
+  uninstallDisabled?: boolean
   onUninstall?: (id: string) => void
   navigate: (installRequested?: boolean) => void
 }): React.JSX.Element => {
@@ -160,6 +162,7 @@ const MarketplaceCardAction = ({
       aria-label={activeInstall ? t('Installing…') : undefined}
       disabled={
         uninstallBusy ||
+        (canUninstall && uninstallDisabled) ||
         (isInstalled && !canUninstall && !activeInstall) ||
         ((status === 'available' || status === 'update-available' || activeInstall) &&
           !canInstallSpecialist &&
@@ -1184,6 +1187,8 @@ const SpecialistMarketplace = ({
                       : 'default'
                   }
                   disabled={
+                    installBusy ||
+                    installRecoveryPending ||
                     marketplacePreviewBlocked ||
                     !canInstallSpecialist ||
                     (marketplaceSkillConflicts.length > 0 && !marketplaceConflictsResolved)
@@ -1721,6 +1726,7 @@ const SpecialistMarketplace = ({
                         canInstallSpecialist={canInstallSpecialist}
                         canUninstall={canUninstall}
                         uninstallBusy={cardUninstallBusy}
+                        uninstallDisabled={uninstallBusy}
                         onUninstall={onUninstall}
                         navigate={navigate}
                       />

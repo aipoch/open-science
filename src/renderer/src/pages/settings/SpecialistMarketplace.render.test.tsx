@@ -693,6 +693,34 @@ describe('Specialist Marketplace settings', () => {
     expect(onNavigate).toHaveBeenCalledWith({ kind: 'edit', id: 'example-specialist' })
   })
 
+  it('disables uninstall actions while another deletion is pending but leaves installs available', async () => {
+    const installed = { ...snapshot.specialists[0], installedVersion: '1.0.0' }
+    window.api.specialist.listMarketplace = vi.fn().mockResolvedValue({
+      ...snapshot,
+      specialists: [installed, { ...snapshot.specialists[0], id: 'available' }]
+    })
+    useSpecialistStore.setState({
+      items: [{ id: installed.id, kind: 'custom', origin: 'marketplace' } as SpecialistListItem]
+    })
+    await act(async () =>
+      root.render(
+        <SpecialistMarketplace
+          view={{ kind: 'marketplace' }}
+          onNavigate={vi.fn()}
+          onUninstall={vi.fn()}
+          uninstallBusy
+          uninstallBusyId="another"
+        />
+      )
+    )
+    const buttons = [
+      ...container.querySelectorAll<HTMLButtonElement>('.skill-marketplace-install-action')
+    ]
+    expect(buttons[0].disabled).toBe(true)
+    expect(buttons[0].textContent).toBe('Installed')
+    expect(buttons[1].disabled).toBe(false)
+  })
+
   it('dismisses the uninstall preview with Escape without opening confirmation', async () => {
     window.api.specialist.listMarketplace = vi.fn().mockResolvedValue({
       ...snapshot,
@@ -1436,6 +1464,11 @@ describe('Specialist Marketplace settings', () => {
         await Promise.resolve()
       })
 
+      expect(
+        [...container.querySelectorAll('button')].find(
+          (button) => button.textContent === 'Installing…'
+        )?.disabled
+      ).toBe(true)
       const progress = container.querySelector('[role="progressbar"]')
       expect(progress?.getAttribute('data-indeterminate')).toBe('true')
       sample.progressId = vi.mocked(
