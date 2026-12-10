@@ -360,6 +360,8 @@ export class JournalAttributes extends Catalog {
                     where: { id: datasetId },
                     data: {
                       name: dataset.name,
+                      source: dataset.source,
+                      year: dataset.year,
                       fieldsJson: JSON.stringify(dataset.fields),
                       importedAt: new Date(dataset.importedAt),
                       revision: { increment: 1 }

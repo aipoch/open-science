@@ -1063,4 +1063,62 @@ describe('Team literature service', () => {
     ).resolves.toMatchObject({ ok: true })
     expect(await readdir(blobDir)).toEqual([])
   })
+
+  it('records the post-patch metadata revision when sharing publication checks', async () => {
+    const remote = detail()
+    const fetch: typeof globalThis.fetch = async (url, init) => {
+      const path = new URL(String(url)).pathname
+      if (path.endsWith('/items') && init?.method === 'POST') {
+        return json({ ...remote, reused: false }, 201)
+      }
+      if (path.endsWith('/items/' + itemId) && init?.method === 'PATCH') {
+        const patched = {
+          ...remote,
+          item: { ...remote.item, metadata_revision: 2 },
+          publication_check: JSON.parse(String(init.body)).publication_check
+        }
+        return json(patched)
+      }
+      throw new Error(`Unexpected request: ${init?.method ?? 'GET'} ${path}`)
+    }
+    const { service, catalog, db } = await fixture(fetch)
+    const local = literatureItemInputSchema.parse({
+      itemType: 'journalArticle',
+      title: 'Checked paper'
+    })
+    const {
+      itemIds: [localItemId]
+    } = await catalog.importLinkedItem(
+      local,
+      [
+        {
+          provider: 'crossref-publication-check',
+          rawMetadata: {
+            doi: '10.1000/checked',
+            checkedAt: 1700000000000,
+            notices: []
+          }
+        }
+      ],
+      async () => {}
+    )
+    await expect(
+      service.execute({
+        action: 'shareFromLocal',
+        localItemIds: [localItemId],
+        collectionIds: [],
+        includeAttachments: false,
+        duplicatePolicy: 'update-existing'
+      })
+    ).resolves.toMatchObject({ ok: true })
+    const link = await db.teamLiteratureLocalLink.findUnique({
+      where: {
+        teamScopeKey_remoteItemId: {
+          teamScopeKey: buildTeamLiteratureScopeKey(serverUrl, org),
+          remoteItemId: itemId
+        }
+      }
+    })
+    expect(link?.syncedMetadataRevision).toBe(2)
+  })
 })

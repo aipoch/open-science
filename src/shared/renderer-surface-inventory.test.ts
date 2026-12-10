@@ -199,6 +199,7 @@ const WEB_UNAVAILABLE_CHANNELS = [
 const REMOTE_LOCAL_ONLY_CHANNELS: GroupedInventory = {
   caseAttachments: ['close', 'open', 'progress', 'read'],
   connectors: ['credential-replay-pending', 'credential-respond'],
+  literature: ['team'],
   specialist: [
     'cancel-handoff',
     'create',

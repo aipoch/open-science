@@ -801,13 +801,21 @@ it('shows local and current Team datasets and isolates cached rows and journal i
   await service.importTeamDataset(
     {
       ...dataset,
+      dataset: { ...dataset.dataset, source: 'Renamed Team Source', year: definition.year + 1 },
       rows: [row({ name: 'Replacement Journal', aliases: [], issns: [], values: { signal: '8' } })]
     },
-    { ...first, remoteId: 'replacement', remoteRevision: 3 },
+    {
+      ...first,
+      remoteRevision: 3,
+      displaySource: 'Renamed Team Source'
+    },
     signal
   )
   expect((await active()).find(({ scope }) => scope === 'team')).toMatchObject({
     id: teamDataset.id,
+    source: 'team:aaaaaaaa:Renamed Team Source',
+    displaySource: 'Renamed Team Source',
+    year: definition.year + 1,
     revision: 3,
     count: 1
   })
@@ -815,11 +823,15 @@ it('shows local and current Team datasets and isolates cached rows and journal i
     await client.teamJournalDatasetLink.findUnique({
       where: { datasetId: teamDataset.id }
     })
-  ).toMatchObject({ remoteId: 'replacement', remoteRevision: 3 })
+  ).toMatchObject({
+    remoteId: first.remoteId,
+    remoteRevision: 3,
+    displaySource: 'Renamed Team Source'
+  })
   expect(await client.journal.count({ where: { name: 'Imaginary Team Journal' } })).toBe(0)
 
   scope = null
   expect((await active()).map(({ scope }) => scope)).toEqual(['local'])
-  expect(await service.removeTeamDatasets(firstScope, ['replacement'], signal)).toBe(1)
+  expect(await service.removeTeamDatasets(firstScope, [first.remoteId], signal)).toBe(1)
   expect(await client.teamJournalDatasetLink.count()).toBe(1)
 })

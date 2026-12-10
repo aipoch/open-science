@@ -505,8 +505,8 @@ export class TeamLiteratureService {
       const shareCheck =
         publicationCheck.success &&
         (!remote.publication_check || Object.keys(remote.publication_check).length === 0)
-      if (shareCheck || binding)
-        await this.api(
+      if (shareCheck || binding) {
+        const patched = await this.api(
           {
             action: 'patch',
             itemId: remote.item.id,
@@ -523,6 +523,11 @@ export class TeamLiteratureService {
           },
           run
         )
+        remote.item = patched.item
+        remote.publication_check = patched.publication_check
+        remote.journal_binding = patched.journal_binding
+        remote.attachments = patched.attachments
+      }
       for (const collectionId of new Set(request.collectionIds)) {
         if (!remote.item.collection_ids.includes(collectionId)) {
           await this.api(
