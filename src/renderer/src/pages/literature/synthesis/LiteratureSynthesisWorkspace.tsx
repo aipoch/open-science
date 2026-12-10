@@ -431,8 +431,11 @@ export function LiteratureSynthesisWorkspace({
             )
           )
         ].slice(0, 50)
-        const selected =
-          chosenIds ?? (append && onSelectReferences ? sources : await resolveSelectedItemIds())
+        let selected = chosenIds
+        if (!selected) {
+          selected = await resolveSelectedItemIds()
+          if (append && onSelectReferences && !selected.length) selected = sources
+        }
         const ids = [...new Set(selected)]
         if (append && !onSelectReferences && !ids.length) ids.push(...sources)
         if ((!ids.length || (append && ids.length > 50)) && onSelectReferences) {

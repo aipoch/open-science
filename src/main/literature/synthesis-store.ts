@@ -31,7 +31,9 @@ const readEnvelopeSchema = envelopeSchema.extend({
             z.union([
               synthesisStoredBlockSchema,
               synthesisStoredExcerptSchema
-                .extend({ sourceStatus: z.enum(['current', 'changed', 'unavailable']) })
+                .extend({
+                  sourceStatus: z.enum(['current', 'changed', 'unavailable', 'unverified'])
+                })
                 .transform(({ type, id, snapshot }) => ({ type, id, snapshot }))
             ])
           )

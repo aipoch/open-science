@@ -1519,6 +1519,27 @@ it.each([true, false])(
     expect(note.blocks).toHaveLength(56)
   }
 )
+it('seeds append selection from the active library selection before falling back to note sources', async () => {
+  const picker = vi.fn<(ids: string[]) => Promise<string[] | undefined>>(async (ids) => ids)
+  render(
+    <LiteratureSynthesisWorkspace
+      resolveSelectedItemIds={async () => ['library-selection']}
+      onSelectReferences={picker}
+      onClose={vi.fn()}
+    />
+  )
+  await openEditor()
+  fireEvent.click(screen.getByRole('button', { name: 'Append excerpts' }))
+  await vi.waitFor(() =>
+    expect(synthesis).toHaveBeenCalledWith({
+      action: 'candidates',
+      itemIds: ['library-selection'],
+      cursor: undefined,
+      limit: 100
+    })
+  )
+  expect(picker).not.toHaveBeenCalled()
+})
 it('appends the selected paper even when the note already cites 50 other papers', async () => {
   const note: SynthesisNote = {
     ...baseNote(),

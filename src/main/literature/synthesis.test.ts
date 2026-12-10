@@ -1000,37 +1000,43 @@ describe('literature synthesis persistence and provenance', () => {
     expect(await readFile(f.path, 'utf8')).toBe(durable)
   })
 
-  it('accepts legacy version-1 source statuses but omits them from subsequent durable writes', async () => {
-    const f = await fixture()
-    const legacy = await f.create()
-    await writeFile(f.path, JSON.stringify({ version: 1, notes: [legacy] }))
-    f.setSource(undefined)
-    const restarted = new LiteratureSynthesisService(
-      new LiteratureSynthesisStore(() => f.path),
-      f.sources
-    )
-    const listed = await restarted.run({ action: 'list' })
-    expect(listed.action === 'list' && listed.notes[0]?.sourceMetadata?.[0].title).toBe(
-      'Paper <img src=x>'
-    )
-    const read = await restarted.run({ action: 'read', noteId: legacy.id })
-    expect(read.action === 'read' && read.note.blocks[0]).toMatchObject({
-      sourceStatus: 'unavailable'
-    })
-    await restarted.run({
-      action: 'update',
-      noteId: legacy.id,
-      expectedRevision: 1,
-      title: legacy.title,
-      blocks: [{ type: 'excerpt', id: legacy.blocks[0].id }]
-    })
-    const durable = JSON.parse(await readFile(f.path, 'utf8'))
-    expect(durable.version).toBe(1)
-    expect(durable.notes[0].blocks[0]).not.toHaveProperty('sourceStatus')
-    expect(durable.notes[0].blocks[0].snapshot).toEqual(
-      legacy.blocks[0].type === 'excerpt' && legacy.blocks[0].snapshot
-    )
-  })
+  it.each(['unavailable', 'unverified'] as const)(
+    'accepts legacy version-1 %s source status but omits it from subsequent durable writes',
+    async (sourceStatus) => {
+      const f = await fixture()
+      const legacy = await f.create()
+      const excerpt = legacy.blocks[0]
+      if (excerpt.type !== 'excerpt') throw new Error('Expected excerpt fixture.')
+      excerpt.sourceStatus = sourceStatus
+      await writeFile(f.path, JSON.stringify({ version: 1, notes: [legacy] }))
+      f.setSource(undefined)
+      const restarted = new LiteratureSynthesisService(
+        new LiteratureSynthesisStore(() => f.path),
+        f.sources
+      )
+      const listed = await restarted.run({ action: 'list' })
+      expect(listed.action === 'list' && listed.notes[0]?.sourceMetadata?.[0].title).toBe(
+        'Paper <img src=x>'
+      )
+      const read = await restarted.run({ action: 'read', noteId: legacy.id })
+      expect(read.action === 'read' && read.note.blocks[0]).toMatchObject({
+        sourceStatus: 'unavailable'
+      })
+      await restarted.run({
+        action: 'update',
+        noteId: legacy.id,
+        expectedRevision: 1,
+        title: legacy.title,
+        blocks: [{ type: 'excerpt', id: legacy.blocks[0].id }]
+      })
+      const durable = JSON.parse(await readFile(f.path, 'utf8'))
+      expect(durable.version).toBe(1)
+      expect(durable.notes[0].blocks[0]).not.toHaveProperty('sourceStatus')
+      expect(durable.notes[0].blocks[0].snapshot).toEqual(
+        legacy.blocks[0].type === 'excerpt' && legacy.blocks[0].snapshot
+      )
+    }
+  )
 
   it('still rejects storage read failures instead of reporting unverified source status', async () => {
     const f = await fixture()
