@@ -71,7 +71,8 @@ import {
 } from '../marketplace/ResourceCenterModeTabs'
 import {
   ResourceMarketplaceIdentity,
-  ResourceMarketplaceCardContent
+  ResourceMarketplaceCardContent,
+  ResourceInstalledActionLabel
 } from '../marketplace/ResourceMarketplaceIdentity'
 import { ConnectorsNavIcon } from './connector-icons'
 import { SpecialistSkillConflictChoices } from './SpecialistSkillConflictChoices'
@@ -1572,13 +1573,15 @@ const SpecialistMarketplace = ({
                             <CheckCircle2 className="size-4" aria-hidden="true" />
                           )
                         ) : null}
-                        {status === 'installed'
-                          ? t(uninstallArmed ? 'Uninstall' : 'Installed')
-                          : status === 'setup-incomplete'
-                            ? t('Finish setup')
-                            : status === 'update-available'
-                              ? t('Update')
-                              : t('Install')}
+                        {status === 'installed' ? (
+                          <ResourceInstalledActionLabel armed={uninstallArmed} />
+                        ) : status === 'setup-incomplete' ? (
+                          t('Finish setup')
+                        ) : status === 'update-available' ? (
+                          t('Update')
+                        ) : (
+                          t('Install')
+                        )}
                       </Button>
                     }
                     status={

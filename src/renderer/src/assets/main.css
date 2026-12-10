@@ -1748,6 +1748,30 @@ html[data-windows-titlebar] .windows-app-content :is(.min-h-svh, .min-h-screen) 
   .resource-installed-actions {
     @apply mt-auto flex min-h-11 flex-wrap items-center gap-2 border-t border-border pt-3;
   }
+
+  /* Reserve both translated states so arming Uninstall cannot move the button under the pointer. */
+  .resource-installed-action-label {
+    display: grid;
+  }
+
+  .resource-installed-action-label::before,
+  .resource-installed-action-label::after,
+  .resource-installed-action-label > span {
+    grid-area: 1 / 1;
+  }
+
+  .resource-installed-action-label::before,
+  .resource-installed-action-label::after {
+    visibility: hidden;
+  }
+
+  .resource-installed-action-label::before {
+    content: attr(data-installed-label);
+  }
+
+  .resource-installed-action-label::after {
+    content: attr(data-uninstall-label);
+  }
 }
 
 /* Card identities use the catalog size without changing avatars in other surfaces. */
