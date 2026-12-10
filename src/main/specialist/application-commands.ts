@@ -564,7 +564,7 @@ const command = <const Name extends string, Args extends readonly unknown[], Res
 const commands = [
   command<
     'specialist:marketplace-download-progress-get',
-    readonly [],
+    readonly [progressId?: string],
     MarketplaceDownloadProgress | null
   >('specialist:marketplace-download-progress-get'),
   command<

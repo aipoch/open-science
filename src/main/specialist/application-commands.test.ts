@@ -6,7 +6,7 @@ import { mkdtemp, readFile, readdir, rm, writeFile } from 'node:fs/promises'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { zipSync, strToU8 } from 'fflate'
-import { afterEach, describe, expect, it, vi } from 'vitest'
+import { afterEach, describe, expect, expectTypeOf, it, vi } from 'vitest'
 import {
   createSpecialistApplicationOwner,
   registerSpecialistApplicationCommands,
@@ -816,6 +816,13 @@ describe('Specialist desktop document ownership', () => {
   it('returns concurrent Marketplace progress by ID only to the local caller that started it', async () => {
     const f = await fixture(undefined, false, 'local')
     const channel = 'specialist:marketplace-download-progress-get'
+    type ProgressCommand = Extract<
+      (typeof specialistApplicationCommandGroup.commands)[number],
+      { name: typeof channel }
+    >
+    type ProgressArgs =
+      ProgressCommand extends ApplicationCommand<string, infer Args, unknown> ? Args : never
+    expectTypeOf<ProgressArgs>().toEqualTypeOf<readonly [progressId?: string]>()
     const progress = {
       sourceId: 'source',
       specialistId: 'reviewer',
