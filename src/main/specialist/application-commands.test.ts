@@ -846,6 +846,8 @@ describe('Specialist desktop document ownership', () => {
       progressId: 'download-b'
     })
     await vi.waitFor(() => expect(f.marketplace.prepareInstall).toHaveBeenCalledTimes(2))
+    await expect(f.first.invoke(channel)).resolves.toEqual(progress)
+    await expect(f.first.invoke(channel, undefined)).resolves.toEqual(progress)
     await expect(f.first.invoke(channel, 'download-a')).resolves.toEqual(progress)
     await expect(f.first.invoke(channel, 'download-b')).resolves.toBeNull()
     await expect(f.second.invoke(channel, 'download-a')).resolves.toBeNull()

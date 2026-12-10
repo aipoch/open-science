@@ -688,7 +688,7 @@ export const registerSpecialistApplicationCommands = (
       'specialist:marketplace-source-remove': (invocation) => owner.removeSource(invocation),
       'specialist:marketplace-download-progress-get': ({ callerContext, callerLease, args }) => {
         requireLocalHumanCaller(callerContext)
-        const progressId = z.tuple([z.string().optional()]).parse(args)[0]
+        const progressId = z.union([z.tuple([]), z.tuple([z.string().optional()])]).parse(args)[0]
         return owner.getMarketplaceDownloadProgress(callerLease, progressId)
       },
       'specialist:marketplace-install-prepare': (invocation) =>
