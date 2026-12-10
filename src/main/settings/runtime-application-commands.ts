@@ -367,9 +367,7 @@ const registerRuntimeSettingsApplicationCommands = (
       'settings:codebuddy-account': ({ callerContext, args: [request] }) => {
         requireLocalCaller(callerContext, 'settings:codebuddy-account')
         const result = dependencies.workflows.codeBuddyAccount(request)
-        return request.action === 'login' ||
-          request.action === 'logout' ||
-          request.action === 'refresh'
+        return request.action !== 'status' && request.action !== 'cancel'
           ? dependencies.snapshotCommits.projectAfter(result)
           : result
       },

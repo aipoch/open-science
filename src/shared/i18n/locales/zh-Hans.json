@@ -9096,6 +9096,8 @@
     "Recommended": "推荐",
     "No providers match your search.": "没有匹配的服务商。",
     "{{count}} regions_other": "{{count}} 个区域",
+    "Only the CodeBuddy agent can use this subscription.": "此订阅仅供 CodeBuddy 智能体使用。",
+    "Could not install CodeBuddy. Try again.": "无法安装 CodeBuddy。重试。",
     "Sign in with your CodeBuddy account": "使用 CodeBuddy 账号登录",
     "Already added": "已添加",
     "Could not install Claude Code. Try again.": "无法安装 Claude Code。请重试。",

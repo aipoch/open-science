@@ -9096,6 +9096,8 @@
     "Recommended": "おすすめ",
     "No providers match your search.": "一致するプロバイダーはありません。",
     "{{count}} regions_other": "{{count}} リージョン",
+    "Only the CodeBuddy agent can use this subscription.": "このサブスクリプションは CodeBuddy エージェントでのみ使用できます。",
+    "Could not install CodeBuddy. Try again.": "CodeBuddy をインストールできませんでした。もう一度お試しください。",
     "Sign in with your CodeBuddy account": "CodeBuddy アカウントでサインイン",
     "Already added": "追加済み",
     "Could not install Claude Code. Try again.": "Claude Code をインストールできませんでした。もう一度お試しください。",

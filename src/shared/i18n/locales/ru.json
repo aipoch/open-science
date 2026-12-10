@@ -9622,6 +9622,8 @@
     "{{count}} regions_few": "{{count}} региона",
     "{{count}} regions_many": "{{count}} регионов",
     "{{count}} regions_other": "{{count}} региона",
+    "Only the CodeBuddy agent can use this subscription.": "Эту подписку может использовать только агент CodeBuddy.",
+    "Could not install CodeBuddy. Try again.": "Не удалось установить CodeBuddy. Повторите попытку.",
     "Sign in with your CodeBuddy account": "Войти с аккаунтом CodeBuddy",
     "Already added": "Уже добавлен",
     "Could not install Claude Code. Try again.": "Не удалось установить Claude Code. Попробуйте ещё раз.",

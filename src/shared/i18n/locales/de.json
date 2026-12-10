@@ -9275,6 +9275,8 @@
     "No providers match your search.": "Keine Anbieter entsprechen Ihrer Suche.",
     "{{count}} regions_one": "{{count}} Region",
     "{{count}} regions_other": "{{count}} Regionen",
+    "Only the CodeBuddy agent can use this subscription.": "Nur der CodeBuddy-Agent kann dieses Abonnement verwenden.",
+    "Could not install CodeBuddy. Try again.": "CodeBuddy konnte nicht installiert werden. Versuchen Sie es erneut.",
     "Sign in with your CodeBuddy account": "Mit Ihrem CodeBuddy-Konto anmelden",
     "Already added": "Bereits hinzugefügt",
     "Could not install Claude Code. Try again.": "Claude Code konnte nicht installiert werden. Versuchen Sie es erneut.",

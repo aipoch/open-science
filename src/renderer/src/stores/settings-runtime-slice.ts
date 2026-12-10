@@ -67,7 +67,7 @@ export type RuntimeSetupActions = {
     source?: CodexInstallSource,
     signInAttemptId?: string
   ) => Promise<ClaudeInstallResult>
-  installCodeBuddy: (source?: 'managed') => Promise<ClaudeInstallResult>
+  installCodeBuddy: (source?: 'managed', signInAttemptId?: string) => Promise<ClaudeInstallResult>
   installPi: (source?: 'managed') => Promise<ClaudeInstallResult>
   uninstallClaude: () => Promise<void>
   uninstallOpencode: () => Promise<void>
@@ -497,9 +497,9 @@ export const createRuntimeSetupSlice = <Store extends RuntimeSetupHost>({
     runRuntimeInstall(set, get, getCommands, reconcileSnapshot, 'codex', (commands) =>
       commands.installCodex({ source, ...(signInAttemptId && { signInAttemptId }) })
     ),
-  installCodeBuddy: (source = 'managed') =>
+  installCodeBuddy: (source = 'managed', signInAttemptId) =>
     runRuntimeInstall(set, get, getCommands, reconcileSnapshot, 'codebuddy', (commands) =>
-      commands.installCodeBuddy({ source })
+      commands.installCodeBuddy({ source, ...(signInAttemptId && { signInAttemptId }) })
     ),
   installPi: (source = 'managed') =>
     runRuntimeInstall(set, get, getCommands, reconcileSnapshot, 'pi', (commands) =>
