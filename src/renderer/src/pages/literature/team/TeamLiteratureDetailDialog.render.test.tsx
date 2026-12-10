@@ -8,6 +8,7 @@ import {
   type TeamLiteratureSummary
 } from '../../../../../shared/team-literature'
 import { TeamLiteratureDetailDialog } from './TeamLiteratureDetailDialog'
+import { TeamProjectDialog } from './TeamProjectDialog'
 import type { TeamLiteratureController } from './useTeamLiterature'
 
 afterEach(cleanup)
@@ -208,4 +209,106 @@ it('resolves a metadata revision conflict with the latest team revision', async 
       })
     )
   )
+})
+
+it('clears stale detail when switching to another item while loading or on error', async () => {
+  let resolveSecond!: (value: { ok: false; error: 'network' }) => void
+  const execute = vi.fn((request: { action: string; itemId?: string }) => {
+    if (request.action === 'get' && request.itemId === 'item-1') {
+      return Promise.resolve({ ok: true, data: detail })
+    }
+    if (request.action === 'get' && request.itemId === 'item-2') {
+      return new Promise((resolve) => {
+        resolveSecond = resolve
+      })
+    }
+    return Promise.resolve({ ok: false, error: 'unavailable' })
+  }) as unknown as TeamLiteratureController['execute']
+
+  const baseProps = {
+    controller: controllerWith(execute),
+    onClose: vi.fn(),
+    onChanged: vi.fn(),
+    onPreview: vi.fn(),
+    onLinkToProject: vi.fn(),
+    onSaveToPersonal: vi.fn(),
+    onReadWithAgent: vi.fn()
+  }
+  const view = render(<TeamLiteratureDetailDialog {...baseProps} itemId="item-1" />)
+  expect(await screen.findByText('The shared abstract.')).not.toBeNull()
+  expect(screen.getByRole('button', { name: 'Edit metadata' })).not.toBeNull()
+
+  view.rerender(<TeamLiteratureDetailDialog {...baseProps} itemId="item-2" />)
+  expect(screen.queryByText('The shared abstract.')).toBeNull()
+  expect(screen.queryByRole('button', { name: 'Edit metadata' })).toBeNull()
+
+  resolveSecond({ ok: false, error: 'network' })
+  expect(await screen.findByText('network')).not.toBeNull()
+  expect(screen.queryByText('The shared abstract.')).toBeNull()
+  expect(screen.queryByRole('button', { name: 'Edit metadata' })).toBeNull()
+})
+
+it('resets TeamProjectDialog selection when reopened or when the target changes', () => {
+  const onSubmit = vi.fn()
+  const onClose = vi.fn()
+  const projects = [
+    { id: 'proj-1', name: 'Project One' },
+    { id: 'proj-2', name: 'Project Two' }
+  ]
+  const view = render(
+    <TeamProjectDialog
+      open
+      projects={projects}
+      busy={false}
+      resetKey="link:item-1"
+      onClose={onClose}
+      onSubmit={onSubmit}
+    />
+  )
+
+  const submitButton = (): HTMLButtonElement =>
+    screen.getByRole('button', { name: 'Link' }) as HTMLButtonElement
+  expect(submitButton().disabled).toBe(true)
+
+  fireEvent.click(screen.getByRole('option', { name: 'Project One' }))
+  expect(submitButton().disabled).toBe(false)
+
+  // Closing and reopening clears the prior selection.
+  view.rerender(
+    <TeamProjectDialog
+      open={false}
+      projects={projects}
+      busy={false}
+      resetKey=""
+      onClose={onClose}
+      onSubmit={onSubmit}
+    />
+  )
+  view.rerender(
+    <TeamProjectDialog
+      open
+      projects={projects}
+      busy={false}
+      resetKey="link:item-2"
+      onClose={onClose}
+      onSubmit={onSubmit}
+    />
+  )
+  expect(submitButton().disabled).toBe(true)
+
+  // Removing the selected project from the active list invalidates submission.
+  fireEvent.click(screen.getByRole('option', { name: 'Project Two' }))
+  expect(submitButton().disabled).toBe(false)
+  view.rerender(
+    <TeamProjectDialog
+      open
+      projects={[{ id: 'proj-1', name: 'Project One' }]}
+      busy={false}
+      resetKey="link:item-2"
+      onClose={onClose}
+      onSubmit={onSubmit}
+    />
+  )
+  expect(submitButton().disabled).toBe(true)
+  expect(onSubmit).not.toHaveBeenCalled()
 })

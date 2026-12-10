@@ -287,6 +287,7 @@ describe('application command composition', () => {
       'literature:supplement-attachment',
       'literature:supplement-attachment-progress',
       'literature:supplements',
+      'literature:team',
       'literature:transact',
       'memory:clear-all',
       'memory:create-category',

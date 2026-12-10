@@ -41,7 +41,7 @@ import {
   Upload,
   X
 } from 'lucide-react'
-import { useEffect, useMemo, useRef, useState } from 'react'
+import { useCallback, useEffect, useMemo, useRef, useState } from 'react'
 import { useTranslation } from 'react-i18next'
 import type { TFunction } from 'i18next'
 import type { LiteraturePreviewItem } from '../renderer-host'
@@ -172,7 +172,23 @@ export function TeamLiteratureDetailDialog({
 }>): React.JSX.Element {
   const { t, i18n } = useTranslation()
   const { api: hostApi, getPreviewFormatForFile } = useLiteratureHost()
-  const [detail, setDetail] = useState<TeamDetail>()
+  const [loadedDetail, setLoadedDetail] = useState<{
+    connectionKey: string
+    itemId: string
+    detail: TeamDetail
+  }>()
+  const detail =
+    itemId &&
+    loadedDetail?.itemId === itemId &&
+    loadedDetail.connectionKey === controller.connectionKey
+      ? loadedDetail.detail
+      : undefined
+  const setDetail = useCallback(
+    (next: TeamDetail | undefined, connectionKey = controller.connectionKey): void => {
+      setLoadedDetail(next ? { connectionKey, itemId: next.item.id, detail: next } : undefined)
+    },
+    [controller.connectionKey]
+  )
   const [loading, setLoading] = useState(false)
   const [error, setError] = useState<TeamLiteratureErrorCode>()
   const [revision, setRevision] = useState(0)
@@ -202,6 +218,11 @@ export function TeamLiteratureDetailDialog({
   const [savingToPersonal, setSavingToPersonal] = useState(false)
   const uploadInput = useRef<HTMLInputElement>(null)
   const mounted = useRef(true)
+  const activeTarget = useRef({ connectionKey: controller.connectionKey, itemId })
+  const isCurrentTarget = (connectionKey: string, targetItemId: string | undefined): boolean =>
+    mounted.current &&
+    activeTarget.current.connectionKey === connectionKey &&
+    activeTarget.current.itemId === targetItemId
 
   useEffect(() => {
     mounted.current = true
@@ -211,15 +232,35 @@ export function TeamLiteratureDetailDialog({
   }, [])
 
   useEffect(() => {
+    activeTarget.current = { connectionKey: controller.connectionKey, itemId }
+    // 切换条目、切换组织或关闭弹窗时立即清空旧条目的详情与草稿状态，防止误操作旧记录。
+    // eslint-disable-next-line react-hooks/set-state-in-effect -- 目标切换时同步清理瞬态 UI 状态。
+    setLoadedDetail((current) =>
+      itemId && current?.itemId === itemId && current.connectionKey === controller.connectionKey
+        ? current
+        : undefined
+    )
+    setEditing(false)
+    setDraft(undefined)
+    setConflict(undefined)
+    setPendingItem(undefined)
+    setMetadataError(undefined)
+    setPrivateStatus(undefined)
+    setSyncFeedback(undefined)
+    setAttachmentError(undefined)
+    setAttachmentToDelete(undefined)
+    setOverviewStatus(undefined)
+    setError(undefined)
+  }, [controller.connectionKey, itemId])
+
+  useEffect(() => {
     if (!itemId) {
-      // eslint-disable-next-line react-hooks/set-state-in-effect -- 关闭详情时清空旧条目。
-      setDetail(undefined)
+      // eslint-disable-next-line react-hooks/set-state-in-effect -- 关闭详情时停止加载状态。
       setLoading(false)
-      setError(undefined)
-      setSyncFeedback(undefined)
       return
     }
     let active = true
+    const requestConnectionKey = controller.connectionKey
     setLoading(true)
     setError(undefined)
     void controller.execute({ action: 'get', itemId }).then((result) => {
@@ -229,14 +270,14 @@ export function TeamLiteratureDetailDialog({
         setError(result.error)
         return
       }
-      setDetail(result.data)
+      setDetail(result.data, requestConnectionKey)
     })
     return () => {
       active = false
     }
     // controller 对象随每次渲染重建，改用稳定成员避免重复读取。
     // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [controller.connectionKey, controller.execute, itemId, revision])
+  }, [controller.connectionKey, controller.execute, itemId, revision, setDetail])
 
   useEffect(() => {
     if (!detail) return
@@ -295,15 +336,18 @@ export function TeamLiteratureDetailDialog({
     expectedRevision: number
   ): Promise<void> => {
     if (!detail || savingMetadata) return
+    const targetItemId = detail.item.id
+    const targetConnection = controller.connectionKey
     setSavingMetadata(true)
     setMetadataError(undefined)
     const result = await controller.execute({
       action: 'patch',
-      itemId: detail.item.id,
+      itemId: targetItemId,
       expectedMetadataRevision: expectedRevision,
       item
     })
-    setSavingMetadata(false)
+    if (mounted.current) setSavingMetadata(false)
+    if (!isCurrentTarget(targetConnection, targetItemId)) return
     if (!result.ok) {
       if (result.error === 'REVISION_CONFLICT' && result.conflict?.current_item) {
         setConflict(result.conflict)
@@ -313,7 +357,7 @@ export function TeamLiteratureDetailDialog({
       setMetadataError(errorText(result.error))
       return
     }
-    setDetail(result.data)
+    setDetail(result.data, targetConnection)
     setEditing(false)
     setConflict(undefined)
     setPendingItem(undefined)
@@ -332,19 +376,22 @@ export function TeamLiteratureDetailDialog({
 
   const savePrivate = async (nextRating = rating): Promise<void> => {
     if (!detail || savingPrivate) return
+    const targetItemId = detail.item.id
+    const targetConnection = controller.connectionKey
     setSavingPrivate(true)
     setPrivateStatus(undefined)
     const result = await controller.execute({
       action: 'patch',
-      itemId: detail.item.id,
+      itemId: targetItemId,
       userState: { readingStatus, rating: nextRating, personalNote: note }
     })
-    setSavingPrivate(false)
+    if (mounted.current) setSavingPrivate(false)
+    if (!isCurrentTarget(targetConnection, targetItemId)) return
     if (!result.ok) {
       setPrivateStatus(errorText(result.error))
       return
     }
-    setDetail(result.data)
+    setDetail(result.data, targetConnection)
     setRating(result.data.user_state.rating)
     setPrivateStatus(t('Saved'))
     onChanged()
@@ -352,14 +399,17 @@ export function TeamLiteratureDetailDialog({
 
   const previewAttachment = async (attachment: TeamLiteratureAttachment): Promise<void> => {
     if (!detail || attachmentBusy) return
+    const targetItemId = detail.item.id
+    const targetConnection = controller.connectionKey
     setAttachmentBusy(attachment.id)
     setAttachmentError(undefined)
     const result = await controller.execute({
       action: 'ensureAttachmentCached',
-      itemId: detail.item.id,
+      itemId: targetItemId,
       attachmentId: attachment.id
     })
-    setAttachmentBusy(undefined)
+    if (mounted.current) setAttachmentBusy(undefined)
+    if (!isCurrentTarget(targetConnection, targetItemId)) return
     if (!result.ok) {
       setAttachmentError(errorText(result.error))
       return
@@ -384,6 +434,8 @@ export function TeamLiteratureDetailDialog({
 
   const uploadAttachment = async (file: File): Promise<void> => {
     if (!detail || uploading) return
+    const targetItemId = detail.item.id
+    const targetConnection = controller.connectionKey
     setUploading(true)
     setAttachmentError(undefined)
     const transferId = globalThis.crypto.randomUUID()
@@ -396,11 +448,12 @@ export function TeamLiteratureDetailDialog({
       uploadedPath = staged.path
       const result = await controller.execute({
         action: 'uploadAttachment',
-        itemId: detail.item.id,
+        itemId: targetItemId,
         filePath: staged.path,
         attachmentKind: uploadKind,
         title: file.name
       })
+      if (!isCurrentTarget(targetConnection, targetItemId)) return
       if (!result.ok) {
         setAttachmentError(errorText(result.error))
         return
@@ -408,7 +461,9 @@ export function TeamLiteratureDetailDialog({
       refreshDetail()
       onChanged()
     } catch {
-      setAttachmentError(t('The attachment could not be uploaded.'))
+      if (isCurrentTarget(targetConnection, targetItemId)) {
+        setAttachmentError(t('The attachment could not be uploaded.'))
+      }
     } finally {
       if (uploadedPath)
         await hostApi.uploads.deleteUpload({ path: uploadedPath }).catch(() => undefined)
@@ -418,13 +473,17 @@ export function TeamLiteratureDetailDialog({
 
   const deleteAttachment = async (): Promise<void> => {
     if (!detail || !attachmentToDelete || deletingAttachment) return
+    const targetItemId = detail.item.id
+    const targetConnection = controller.connectionKey
+    const targetAttachmentId = attachmentToDelete.id
     setDeletingAttachment(true)
     setAttachmentError(undefined)
     const result = await controller.execute({
       action: 'deleteAttachment',
-      attachmentId: attachmentToDelete.id
+      attachmentId: targetAttachmentId
     })
-    setDeletingAttachment(false)
+    if (mounted.current) setDeletingAttachment(false)
+    if (!isCurrentTarget(targetConnection, targetItemId)) return
     if (!result.ok) {
       setAttachmentError(errorText(result.error))
       setAttachmentToDelete(undefined)
@@ -437,10 +496,14 @@ export function TeamLiteratureDetailDialog({
 
   const publishOverview = async (): Promise<void> => {
     if (!detail?.localLink || publishingOverview) return
+    const targetItemId = detail.item.id
+    const targetConnection = controller.connectionKey
+    const targetAttachments = detail.attachments
     setPublishingOverview(true)
     setOverviewStatus(undefined)
     try {
       const local = await hostApi.literature.get(detail.localLink.localItemId)
+      if (!isCurrentTarget(targetConnection, targetItemId)) return
       if (!local) {
         setOverviewStatus(t('The local reference is no longer available.'))
         return
@@ -456,20 +519,21 @@ export function TeamLiteratureDetailDialog({
         expectedSourceKey: source.key,
         language: i18n.resolvedLanguage ?? i18n.language
       })
+      if (!isCurrentTarget(targetConnection, targetItemId)) return
       if (!('sections' in snapshot) || 'sharedLanguage' in snapshot) {
         setOverviewStatus(t('Generate an AI overview for the local reference first.'))
         return
       }
       const matchingAttachment =
         snapshot.coverage !== 'abstract' && source.document
-          ? detail.attachments.find(
+          ? targetAttachments.find(
               (attachment) =>
                 attachment.kind === 'fullText' && attachment.sha256 === source.document?.checksum
             )
           : undefined
       const result = await controller.execute({
         action: 'patch',
-        itemId: detail.item.id,
+        itemId: targetItemId,
         overview: {
           source_key: `local:${local.id}:${local.metadataRevision}`,
           language: i18n.resolvedLanguage ?? i18n.language,
@@ -480,31 +544,37 @@ export function TeamLiteratureDetailDialog({
           ...(matchingAttachment ? { attachment_id: matchingAttachment.id } : {})
         }
       })
+      if (!isCurrentTarget(targetConnection, targetItemId)) return
       if (!result.ok) {
         setOverviewStatus(errorText(result.error))
         return
       }
-      setDetail(result.data)
+      setDetail(result.data, targetConnection)
       setOverviewStatus(t('Shared AI overview updated.'))
       onChanged()
     } catch {
-      setOverviewStatus(t('The AI overview could not be published.'))
+      if (isCurrentTarget(targetConnection, targetItemId)) {
+        setOverviewStatus(t('The AI overview could not be published.'))
+      }
     } finally {
-      setPublishingOverview(false)
+      if (mounted.current) setPublishingOverview(false)
     }
   }
 
   const syncTeamUpdate = async (): Promise<void> => {
     if (!detail?.localLink || savingPrivate) return
+    const targetItemId = detail.item.id
+    const targetConnection = controller.connectionKey
     setSavingPrivate(true)
     setSyncFeedback(undefined)
     const result = await controller.execute({
       action: 'materializeToLocal',
-      itemId: detail.item.id,
+      itemId: targetItemId,
       syncIfOutdated: true
     })
-    setSavingPrivate(false)
-    setSyncFeedback({ itemId: detail.item.id, ...(result.ok ? {} : { error: result.error }) })
+    if (mounted.current) setSavingPrivate(false)
+    if (!isCurrentTarget(targetConnection, targetItemId)) return
+    setSyncFeedback({ itemId: targetItemId, ...(result.ok ? {} : { error: result.error }) })
     if (!result.ok) return
     refreshDetail()
     onChanged()

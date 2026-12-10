@@ -749,6 +749,7 @@ export class TeamLiteratureService {
         source: 'team-literature'
       })
     }
+    const overviewSourceId = run.teamScopeKey + ':' + remote.item.id
     if (remote.has_overview || (remote.overviews && Object.keys(remote.overviews).length > 0)) {
       // Attachments and metadata can change the key used by the local overview panel.
       const saved = await literatureCatalog.get(localItemId)
@@ -758,11 +759,7 @@ export class TeamLiteratureService {
       if (source.active) {
         const overviews = toLocalLiteratureOverviews(remote, source)
         if (overviews.length > 0) {
-          await this.deps.overviews.replaceShared(
-            localItemId,
-            run.teamScopeKey + ':' + remote.item.id,
-            overviews
-          )
+          await this.deps.overviews.replaceShared(localItemId, overviewSourceId, overviews)
         } else {
           // 远端共享概览结构不兼容时跳过覆盖，避免本地已落库条目被整次报错回滚。
           log.warn('Skipped incompatible shared literature overviews during materialize', {
@@ -771,6 +768,9 @@ export class TeamLiteratureService {
           })
         }
       }
+    } else if (remote.has_overview === false) {
+      // 远端明确无共享概览时清空该远端来源的本地共享缓存，避免继续展示已删除的旧概览。
+      await this.deps.overviews.replaceShared(localItemId, overviewSourceId, [])
     }
     return { localItemId, created: !local, synced, syncedMetadataRevision }
   }

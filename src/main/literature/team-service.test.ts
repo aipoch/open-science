@@ -563,6 +563,12 @@ describe('Team literature service', () => {
     }
     await expect(service.execute(sync)).resolves.toMatchObject({ ok: true })
     await expect(read('zh-Hans')).resolves.toMatchObject({ sections: results('Latest finding') })
+
+    // When the remote overview is authoritatively cleared, remove the cached shared copy.
+    remote.has_overview = false
+    remote.overviews = {}
+    await expect(service.execute(sync)).resolves.toMatchObject({ ok: true })
+    await expect(read('zh-Hans')).resolves.toMatchObject({ issue: 'not-generated' })
   })
 
   it.each([false, true])(

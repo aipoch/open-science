@@ -931,6 +931,9 @@ export function TeamLiteratureView({
         open={pendingProject !== undefined}
         projects={activeProjects}
         busy={projectBusy}
+        resetKey={
+          pendingProject ? `${pendingProject.action}:${pendingProject.itemIds.join(',')}` : ''
+        }
         title={pendingProject?.action === 'read' ? t('Read with Agent') : t('Link to project')}
         confirmLabel={pendingProject?.action === 'read' ? t('Start reading') : t('Link')}
         onClose={() => {

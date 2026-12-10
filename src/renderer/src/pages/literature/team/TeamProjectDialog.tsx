@@ -9,7 +9,7 @@ import {
   dialogTitleClassName
 } from '@/components/ui/dialog-chrome'
 import { FolderOpen, LoaderCircle } from 'lucide-react'
-import { useState } from 'react'
+import { useEffect, useState } from 'react'
 import { useTranslation } from 'react-i18next'
 import { cn } from '@/lib/utils'
 
@@ -18,6 +18,7 @@ export function TeamProjectDialog({
   open,
   projects,
   busy,
+  resetKey,
   title,
   confirmLabel,
   onClose,
@@ -26,6 +27,7 @@ export function TeamProjectDialog({
   open: boolean
   projects: readonly { id: string; name: string }[]
   busy: boolean
+  resetKey?: string
   title?: string
   confirmLabel?: string
   onClose: () => void
@@ -34,11 +36,25 @@ export function TeamProjectDialog({
   const { t } = useTranslation()
   const [selected, setSelected] = useState<string>()
 
+  useEffect(() => {
+    // 弹窗打开、关闭或目标文献变化时重置已选项目，避免跨条目误关联。
+    // eslint-disable-next-line react-hooks/set-state-in-effect -- 按弹窗打开周期与目标重置局部选择态。
+    setSelected(undefined)
+  }, [open, resetKey])
+
+  const validSelected =
+    selected && projects.some((project) => project.id === selected) ? selected : undefined
+
+  const handleClose = (): void => {
+    setSelected(undefined)
+    onClose()
+  }
+
   return (
     <Dialog.Root
       open={open}
       onOpenChange={(next) => {
-        if (!next && !busy) onClose()
+        if (!next && !busy) handleClose()
       }}
     >
       <Dialog.Portal>
@@ -66,11 +82,11 @@ export function TeamProjectDialog({
                     key={project.id}
                     type="button"
                     role="option"
-                    aria-selected={selected === project.id}
+                    aria-selected={validSelected === project.id}
                     disabled={busy}
                     className={cn(
                       'flex min-h-9 items-center gap-2 rounded-lg px-2 py-1.5 text-left text-sm hover:bg-muted focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-ring',
-                      selected === project.id && 'bg-muted font-medium'
+                      validSelected === project.id && 'bg-muted font-medium'
                     )}
                     onClick={() => setSelected(project.id)}
                   >
@@ -85,15 +101,15 @@ export function TeamProjectDialog({
             )}
           </div>
           <div className={dialogFooterClassName}>
-            <Button type="button" variant="ghost" disabled={busy} onClick={onClose}>
+            <Button type="button" variant="ghost" disabled={busy} onClick={handleClose}>
               {t('Cancel')}
             </Button>
             <Button
               type="button"
-              disabled={busy || !selected}
+              disabled={busy || !validSelected}
               aria-busy={busy}
               onClick={() => {
-                if (selected) onSubmit(selected)
+                if (validSelected) onSubmit(validSelected)
               }}
             >
               <span key={String(busy)} className="button-feedback">
