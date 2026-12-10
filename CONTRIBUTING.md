@@ -207,9 +207,19 @@ ci(review): unify automated AI reviews
   for example `feat(api)!: remove legacy session endpoint`.
 
 Local git hooks enforce these conventions before they reach CI. Install them once with
-`node scripts/install-git-hooks.mjs`. The `commit-msg` hook validates the subject, and the
-`pre-commit` hook runs the i18n catalog guard when `src/shared/i18n/locales/` files are staged.
-Bypass a hook with `git commit --no-verify` only when the check is a false positive.
+`npm run hooks:install` (an alias for `node scripts/install-git-hooks.mjs`). The `commit-msg`
+hook validates the subject, and the `pre-commit` hook runs the i18n catalog guard when
+`src/shared/i18n/locales/` files are staged. Bypass a hook with `git commit --no-verify` only
+when the check is a false positive.
+
+The `commit-msg` hook also sees transient messages, which the convention does not describe:
+`git commit --fixup` and `--squash` (`fixup! ...` subjects), `git commit --amend` of a merge
+commit, and reworded commits during `git rebase -i`. Use `--no-verify` for those temporary
+commits. CI validates every commit in the pull request against the same rule, so `--no-verify`
+is not an escape hatch for a message that will be pushed.
+
+The `pre-commit` i18n guard needs installed dependencies; without `node_modules` it exits with
+a message pointing at `npm install`.
 
 ## Pull Requests
 
