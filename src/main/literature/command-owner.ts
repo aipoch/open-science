@@ -1,5 +1,6 @@
 import { isResearchSourceError } from '@aipoch/research-sources/errors'
 import { literatureFailure } from '@aipoch/literature-discovery'
+import type { LiteratureSynthesisService } from './synthesis'
 import type { LiteratureOverviewBatch } from './overview-batch'
 import type { LiteratureOverviewService } from './overview'
 import type { LiteratureSourceSearch } from './source-search'
@@ -45,6 +46,7 @@ import {
 } from '../../shared/literature-collector'
 
 type LiteratureCommandServices = Readonly<{
+  literatureSynthesis: Pick<LiteratureSynthesisService, 'run'>
   literatureSourceSearch: Pick<LiteratureSourceSearch, 'run'>
   manualLiteratureSourceSearch: Pick<LiteratureSourceSearch, 'run'>
   literatureOverviewBatch: Pick<LiteratureOverviewBatch, 'run'>
@@ -91,6 +93,7 @@ type LiteratureCommandServices = Readonly<{
 }>
 
 export const createLiteratureCommandOwner = ({
+  literatureSynthesis,
   literatureSourceSearch,
   manualLiteratureSourceSearch,
   literatureOverview,
@@ -113,6 +116,7 @@ export const createLiteratureCommandOwner = ({
   literatureCollector,
   contentRepository
 }: LiteratureCommandServices): LiteratureCommandOwner => ({
+  synthesis: (request) => literatureSynthesis.run(request),
   searchSource: async (request, signal, access) => {
     try {
       const search = access === 'manual' ? manualLiteratureSourceSearch : literatureSourceSearch

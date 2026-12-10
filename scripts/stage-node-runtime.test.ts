@@ -1,7 +1,16 @@
 import { createHash } from 'node:crypto'
 import { execFileSync } from 'node:child_process'
 import { constants } from 'node:fs'
-import { access, mkdtemp, mkdir, readFile, readlink, rm, writeFile } from 'node:fs/promises'
+import {
+  access,
+  mkdtemp,
+  mkdir,
+  readFile,
+  realpath,
+  readlink,
+  rm,
+  writeFile
+} from 'node:fs/promises'
 import { tmpdir } from 'node:os'
 import { dirname, join, relative } from 'node:path'
 import { c as createTar } from 'tar'
@@ -21,7 +30,7 @@ afterEach(async () => {
   for (const path of directories.splice(0)) await rm(path, { recursive: true, force: true })
 })
 async function temporary(): Promise<string> {
-  const path = await mkdtemp(join(tmpdir(), 'node-runtime-test-'))
+  const path = await mkdtemp(join(await realpath(tmpdir()), 'node-runtime-test-'))
   directories.push(path)
   return path
 }

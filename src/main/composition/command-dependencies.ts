@@ -264,6 +264,7 @@ export function composeCommandDependencies({
     permissionGrants: settingsEffects.permissionGrantProjection,
     tags: researchCatalog.tagService,
     literature: createLiteratureCommandOwner({
+      literatureSynthesis: researchCatalog.literatureSynthesis,
       literatureSourceSearch: new LiteratureSourceSearch(
         connectorPubmedSearchProvider(connectors.connectorService)
       ),

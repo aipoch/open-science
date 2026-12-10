@@ -1,5 +1,15 @@
 import { execFileSync } from 'node:child_process'
-import { cp, mkdtemp, mkdir, readFile, readdir, rename, rm, writeFile } from 'node:fs/promises'
+import {
+  cp,
+  mkdtemp,
+  mkdir,
+  readFile,
+  realpath,
+  readdir,
+  rename,
+  rm,
+  writeFile
+} from 'node:fs/promises'
 import { createRequire } from 'node:module'
 import { tmpdir } from 'node:os'
 import { dirname, join } from 'node:path'
@@ -11,7 +21,7 @@ import {
 } from './backend-dependencies.mjs'
 
 it('isolates desktop bundles from CLI output and runs all native locales and workers without external i18next', async () => {
-  const root = await mkdtemp(join(tmpdir(), 'desktop-backend-build-'))
+  const root = await mkdtemp(join(await realpath(tmpdir()), 'desktop-backend-build-'))
   const put = async (file: string, content: string): Promise<void> => {
     await mkdir(dirname(join(root, file)), { recursive: true })
     await writeFile(join(root, file), content)

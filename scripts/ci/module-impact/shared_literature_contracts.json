@@ -13,6 +13,8 @@
     "src/shared/literature-link.test.ts",
     "src/shared/literature-overview.ts",
     "src/shared/literature-overview-batch.ts",
+    "src/shared/literature-synthesis.ts",
+    "src/shared/literature-synthesis.test.ts",
     "src/shared/literature-source-search.ts"
   ],
   "interfacePaths": [
@@ -25,6 +27,7 @@
     "src/shared/literature-link.ts",
     "src/shared/literature-overview.ts",
     "src/shared/literature-overview-batch.ts",
+    "src/shared/literature-synthesis.ts",
     "src/shared/literature-source-search.ts"
   ],
   "consumerModules": [
@@ -38,7 +41,8 @@
       "src/shared/literature.test.ts",
       "src/shared/smart-collection-rule.test.ts",
       "src/shared/literature-collector.test.ts",
-      "src/shared/literature-link.test.ts"
+      "src/shared/literature-link.test.ts",
+      "src/shared/literature-synthesis.test.ts"
     ],
     "contract": [
       "src/preload/electron-renderer-contract-adapter.test.ts",

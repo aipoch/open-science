@@ -1,3 +1,8 @@
+import {
+  literatureSynthesisContract,
+  type LiteratureSynthesisRequest,
+  type LiteratureSynthesisResult
+} from '../../shared/literature-synthesis'
 import type { OverviewBatchRequest, OverviewBatch } from '../../shared/literature-overview-batch'
 import type {
   LiteratureOverviewRequest,
@@ -78,6 +83,7 @@ import { canSatisfyHumanApproval } from '../caller-context'
 import { withDataRootWrite } from '../storage/migration-state'
 
 type LiteratureCommandOwner = Readonly<{
+  synthesis(request: LiteratureSynthesisRequest): Promise<LiteratureSynthesisResult>
   searchSource(
     request: LiteratureSourceSearchRequest,
     signal?: AbortSignal,
@@ -138,6 +144,11 @@ type LiteratureCommandOwner = Readonly<{
 }>
 
 const literatureApplicationCommands = Object.freeze({
+  synthesis: defineApplicationCommand<
+    'literature:synthesis',
+    readonly [LiteratureSynthesisRequest],
+    LiteratureSynthesisResult
+  >('literature:synthesis', literatureSynthesisContract),
   searchSource: defineApplicationCommand<
     'literature:search-source',
     readonly [LiteratureSourceSearchRequest],
@@ -284,6 +295,7 @@ const literatureApplicationCommands = Object.freeze({
 })
 
 const literatureApplicationCommandGroup = defineApplicationCommandGroup('literature', [
+  literatureApplicationCommands.synthesis,
   literatureApplicationCommands.searchSource,
   literatureApplicationCommands.getCandidateStates,
   literatureApplicationCommands.journals,
@@ -370,6 +382,7 @@ const registerLiteratureApplicationCommands = (
   }
   try {
     scope.registerGroup(literatureApplicationCommandGroup, {
+      'literature:synthesis': ({ args }) => run(() => owner.synthesis(args[0])),
       'literature:search-source': ({ args, callerLease, callerContext }) => {
         const manual =
           canSatisfyHumanApproval(callerContext) &&
