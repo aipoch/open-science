@@ -68,6 +68,10 @@ Electron E2E captures from the pane interactions and regressions. The regression
 
 ![Sidebar expand button at the left end of the tab row](interactions/16-sidebar-collapsed-in-tab-row.png)
 
+### Sidebar and conversation both collapsed
+
+![Single button to expand the conversation before the sidebar](interactions/17-sidebar-and-conversation-collapsed.png)
+
 ## Regression journeys
 
 ### Dirty preview

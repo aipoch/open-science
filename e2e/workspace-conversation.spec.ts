@@ -1742,7 +1742,32 @@ test('moves session and preview tabs through the opposite tab strip and keeps th
     0
   )
   await capture('16-sidebar-collapsed-in-tab-row')
-  await expandSidebar.click()
+  const restoreBoth = async (draft: string, takeScreenshot = false): Promise<void> => {
+    await main.getByRole('button', { name: 'Collapse conversation panel' }).click()
+    await expect.poll(() => main.evaluate((panel) => panel.clientWidth)).toBe(0)
+    const expandPanels = page.getByRole('button', { name: /^Expand (sidebar|conversation) panel$/ })
+    await expect(expandPanels).toHaveCount(1)
+    await expect(expandPanels).toHaveAccessibleName('Expand conversation panel')
+    const restoreBox = await expandPanels.boundingBox()
+    if (!restoreBox) throw new Error('Expected a visible conversation restore button')
+    const clickPoint = {
+      x: restoreBox.x + restoreBox.width / 2,
+      y: restoreBox.y + restoreBox.height / 2
+    }
+    if (takeScreenshot) await capture('17-sidebar-and-conversation-collapsed')
+    await page.mouse.click(clickPoint.x, clickPoint.y)
+    await expect.poll(() => main.evaluate((panel) => panel.clientWidth)).toBeGreaterThan(300)
+    await expect(page.locator('#left-panel')).toHaveJSProperty('clientWidth', 0)
+    await expect(expandPanels).toHaveCount(1)
+    await expect(expandPanels).toHaveAccessibleName('Expand sidebar panel')
+    await expect(editor(main)).toHaveText(draft)
+    await page.mouse.click(clickPoint.x, clickPoint.y)
+    await expect
+      .poll(() => page.locator('#left-panel').evaluate((panel) => panel.clientWidth))
+      .toBeGreaterThan(100)
+    await expect(expandPanels).toHaveCount(0)
+  }
+  await restoreBoth('Second session draft', true)
   await expect(expandSidebar).toHaveCount(0)
   await expect.poll(stripInset).toBeCloseTo(expandedInset, 0)
   await capture('03-open-preview')
@@ -1757,6 +1782,11 @@ test('moves session and preview tabs through the opposite tab strip and keeps th
   await expect(leftStrip).toHaveCount(0)
   await expect(editor(right)).toHaveText('Second session draft')
   await editor(main).fill('First session draft')
+  await page.getByRole('button', { name: 'Collapse sidebar panel' }).click()
+  await expect
+    .poll(() => page.locator('#left-panel').evaluate((panel) => panel.clientWidth))
+    .toBe(0)
+  await restoreBoth('First session draft')
   await capture('05-session-in-preview')
   await editor(right).fill('Follow-up in the right session')
   await right.getByRole('button', { name: 'Send message', exact: true }).click()

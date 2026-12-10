@@ -677,6 +677,7 @@ const WorkspacePanelLayout = ({
   }
   const presentation = useTabPresentation(projectId, tabs, slots)
   const collapsed = !isMobile && tabs.conversationCollapsed && preview.state === 'open'
+  const bothCollapsed = collapsed && sidebar.state === 'collapsed'
   const sidebarToggleInStrip =
     !isMobile &&
     !collapsed &&
@@ -716,24 +717,54 @@ const WorkspacePanelLayout = ({
     togglePreviewPanel: preview.toggle,
     openMobileSidebar: mobileSidebar.open
   })
-  const tabSlots = (pane: WorkspacePane): React.JSX.Element => (
-    <div
-      id={pane === 'preview' ? 'right-panel' : undefined}
-      className="relative flex h-full min-h-0 flex-col"
+  const focusSidebarAfterRestore = useRef(false)
+  useLayoutEffect(() => {
+    if (collapsed || !focusSidebarAfterRestore.current) return
+    focusSidebarAfterRestore.current = false
+    sidebar.toggleRef.current?.focus({ preventScroll: true })
+  }, [collapsed, sidebar.toggleRef])
+  const restoreConversation = collapsed && (
+    <button
+      type="button"
+      ref={restoreRef}
+      className={`grid size-7 shrink-0 place-items-center rounded-md text-text-300 hover:bg-bg-200 ${bothCollapsed ? 'mr-1' : 'absolute right-2 top-0 z-40'}`}
+      aria-label={t('Expand conversation panel')}
+      aria-controls="main-content"
+      aria-expanded={false}
+      title={t('Expand conversation panel')}
+      onClick={() => {
+        focusSidebarAfterRestore.current = bothCollapsed
+        setConversationState('open')
+      }}
     >
-      <div
-        data-testid={pane === 'preview' ? 'preview-panel-top-bar' : undefined}
-        className={`flex min-w-0 shrink-0 items-start pr-12 ${pane === 'conversation' && sidebarToggleInStrip ? 'pl-1' : 'pl-2'} ${tabs[pane].tabs.length === 1 && !tabs[pane].active?.startsWith('preview:') ? 'absolute inset-x-0 top-0 z-10 bg-bg-10' : ''}`}
-      >
-        {pane === 'conversation' && sidebarToggleInStrip && sidebar.renderToggle(true)}
-        <div
-          className="flex min-w-0 flex-1"
-          ref={pane === 'preview' ? setRightStrip : setLeftStrip}
-        />
-      </div>
-      <div className="min-h-0 flex-1" ref={pane === 'preview' ? setRightBody : setLeftBody} />
-    </div>
+      <PanelLeft className="size-4" />
+    </button>
   )
+  const tabSlots = (pane: WorkspacePane): React.JSX.Element => {
+    const isPreview = pane === 'preview'
+    const leadingControl = isPreview
+      ? bothCollapsed && restoreConversation
+      : sidebarToggleInStrip && sidebar.renderToggle(true)
+    const overlay =
+      !(isPreview && bothCollapsed) &&
+      tabs[pane].tabs.length === 1 &&
+      !tabs[pane].active?.startsWith('preview:')
+    return (
+      <div
+        id={isPreview ? 'right-panel' : undefined}
+        className="relative flex h-full min-h-0 flex-col"
+      >
+        <div
+          data-testid={isPreview ? 'preview-panel-top-bar' : undefined}
+          className={`flex min-w-0 shrink-0 items-start pr-12 ${leadingControl ? 'pl-1' : 'pl-2'} ${overlay ? 'absolute inset-x-0 top-0 z-10 bg-bg-10' : ''}`}
+        >
+          {leadingControl}
+          <div className="flex min-w-0 flex-1" ref={isPreview ? setRightStrip : setLeftStrip} />
+        </div>
+        <div className="min-h-0 flex-1" ref={isPreview ? setRightBody : setLeftBody} />
+      </div>
+    )
+  }
   useNotebookOutputDragWidth(preview.separatorRef, !isMobile && preview.state === 'open')
 
   return (
@@ -883,20 +914,9 @@ const WorkspacePanelLayout = ({
             {secondaryConversation}
           </PaneContentHost>
         )}
-        {collapsed && (
-          <button
-            type="button"
-            ref={restoreRef}
-            className="absolute right-2 top-0 z-40 grid size-7 place-items-center rounded-md text-text-300 hover:bg-bg-200"
-            aria-label={t('Expand conversation panel')}
-            title={t('Expand conversation panel')}
-            onClick={() => setConversationState('open')}
-          >
-            <PanelLeft className="size-4" />
-          </button>
-        )}
+        {!bothCollapsed && restoreConversation}
         {!isMobile && !collapsed && hasPreviewItems ? preview.toggleButton : null}
-        {!isMobile && sidebar.state === 'collapsed' && !sidebarToggleInStrip
+        {!isMobile && !collapsed && sidebar.state === 'collapsed' && !sidebarToggleInStrip
           ? sidebar.renderToggle(false)
           : null}
       </div>
