@@ -9297,6 +9297,7 @@
     "Another dictation is in progress.": "另一个听写正在进行。",
     "Transcription timed out. Try a shorter recording.": "转写超时。请缩短录音后重试。",
     "Microphone access was denied.": "麦克风权限被拒绝。",
+    "Allow microphone access in your browser’s site settings, then try again.": "在浏览器的网站设置中允许使用麦克风，然后重试。",
     "Stop dictation": "停止听写",
     "Voice input failed. Try again.": "语音输入失败，请重试。",
     "Allow microphone access in System Settings.": "请在系统设置中允许使用麦克风。",

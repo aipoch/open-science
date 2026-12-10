@@ -9297,6 +9297,7 @@
     "Another dictation is in progress.": "別の音声入力が進行中です。",
     "Transcription timed out. Try a shorter recording.": "文字起こしがタイムアウトしました。短めに録音してもう一度お試しください。",
     "Microphone access was denied.": "マイクへのアクセスが拒否されました。",
+    "Allow microphone access in your browser’s site settings, then try again.": "ブラウザーのサイト設定でマイクへのアクセスを許可してから、もう一度お試しください。",
     "Stop dictation": "音声入力を停止",
     "Voice input failed. Try again.": "音声入力に失敗しました。もう一度お試しください。",
     "Allow microphone access in System Settings.": "システム設定でマイクへのアクセスを許可してください。",

@@ -42,6 +42,22 @@ const suites = [
 ] as const
 
 it.each([
+  ['PR mainlines', pr.jobs.e2e_reports],
+  ['scheduled regression', workflow.jobs.e2e_reports]
+])('downloads verified report archives before extracting them for %s', (_, job) => {
+  const download = job.steps.find(({ uses }) => uses?.startsWith('actions/download-artifact@'))!
+  const merge = step(job, 'Summarize timing and merge reports')
+  expect(download.with).toMatchObject({
+    pattern: 'e2e-reports-*',
+    path: 'test-results/e2e-report-archives',
+    'skip-decompress': true
+  })
+  expect(download.with?.['digest-mismatch'] ?? 'error').toBe('error')
+  expect(merge.run).toBe('node scripts/ci/merge-e2e-reports.mjs test-results/e2e-report-archives')
+  expect(job.steps.indexOf(merge)).toBeGreaterThan(job.steps.indexOf(download))
+})
+
+it.each([
   ['PR mainlines', pr.jobs.windows_e2e_setup, 'Pack E2E setup'],
   ['scheduled regression', workflow.jobs.windows_e2e_setup, 'Pack E2E setup']
 ])('builds the candidate native sandbox after staging dependencies for %s', (_, job, consumer) => {

@@ -9479,6 +9479,7 @@
     "Another dictation is in progress.": "Eine andere Spracheingabe läuft bereits.",
     "Transcription timed out. Try a shorter recording.": "Die Transkription hat zu lange gedauert. Versuchen Sie es mit einer kürzeren Aufnahme.",
     "Microphone access was denied.": "Der Mikrofonzugriff wurde verweigert.",
+    "Allow microphone access in your browser’s site settings, then try again.": "Erlauben Sie den Mikrofonzugriff in den Website-Einstellungen Ihres Browsers und versuchen Sie es erneut.",
     "Stop dictation": "Diktat beenden",
     "Voice input failed. Try again.": "Spracheingabe fehlgeschlagen. Versuche es erneut.",
     "Allow microphone access in System Settings.": "Erlaube den Mikrofonzugriff in den Systemeinstellungen.",

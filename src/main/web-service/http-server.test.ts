@@ -3772,6 +3772,60 @@ describe('startWebHttpServer', () => {
     }
   })
 
+  it.each([true, false, undefined])(
+    'advertises and dispatches dictation only when enabled: %s',
+    async (dictationAvailable) => {
+      const staticRoot = await mkdtemp(join(tmpdir(), 'open-science-web-static-'))
+      roots.push(staticRoot)
+      const invoke = vi.fn(async () => undefined)
+      const dictationChannels = [
+        'local-models:prepare-transcription',
+        'local-models:transcribe',
+        'local-models:cancel-transcription'
+      ]
+      const modelChannels = ['local-models:get-snapshot', 'local-models:install']
+      const server = await startTestWebHttpServer({
+        host: '127.0.0.1',
+        port: 0,
+        token: 'local-token',
+        staticRoot,
+        dictationAvailable,
+        rpc: { channels: () => [...dictationChannels, ...modelChannels], invoke },
+        bootstrap: {
+          appName: 'Open-Science',
+          appVersion: '0.0.0',
+          configRoot: '/fake/root',
+          platform: 'linux',
+          versions: { electron: '1', chrome: '1', node: '1' }
+        }
+      })
+      servers.push(server)
+      const origin = `http://127.0.0.1:${server.port}`
+      const cookie = 'open_science_web_token=local-token'
+      const bootstrap = await fetch(`${origin}/api/bootstrap`, {
+        headers: { cookie }
+      })
+      expect(bootstrap.status).toBe(200)
+      const advertised = (await bootstrap.json()).rpcChannels as string[]
+      const enabled = dictationAvailable === true
+      expect(advertised).toEqual(enabled ? [...dictationChannels, ...modelChannels] : modelChannels)
+      for (const channel of dictationChannels) {
+        const result = await fetch(`${origin}/rpc/${encodeURIComponent(channel)}`, {
+          method: 'POST',
+          headers: {
+            'content-type': 'application/json',
+            origin,
+            cookie,
+            'x-open-science-dictation-page': '00000000-0000-4000-8000-000000000001'
+          },
+          body: JSON.stringify({ protocolVersion: WEB_RPC_PROTOCOL_VERSION, args: [] })
+        })
+        expect(result.status, channel).toBe(enabled ? 200 : 403)
+      }
+      expect(invoke).toHaveBeenCalledTimes(enabled ? dictationChannels.length : 0)
+    }
+  )
+
   it('keeps host-management RPC local while preserving the local Web client', async () => {
     const staticRoot = await mkdtemp(join(tmpdir(), 'open-science-web-static-'))
     roots.push(staticRoot)
@@ -3793,6 +3847,7 @@ describe('startWebHttpServer', () => {
       port: 0,
       token: 'local-token',
       staticRoot,
+      dictationAvailable: true,
       rpc,
       applicationCommands: {
         localWeb: { commandNames: () => rpcChannels, invoke: localInvoke },
@@ -3885,6 +3940,44 @@ describe('startWebHttpServer', () => {
     }
     expect(remoteInvoke).not.toHaveBeenCalled()
     expect(rpc.invoke).not.toHaveBeenCalled()
+
+    const callDictation = (
+      headers: Record<string, string>,
+      args: unknown[] = []
+    ): Promise<Response> =>
+      fetch(rpcUrl('local-models:prepare-transcription'), {
+        method: 'POST',
+        headers: { 'content-type': 'application/json', ...headers },
+        body: JSON.stringify({ protocolVersion: WEB_RPC_PROTOCOL_VERSION, args })
+      })
+    const browserHeaders = {
+      origin: new URL(bootstrapUrl).origin,
+      cookie: 'open_science_web_token=local-token',
+      'x-open-science-dictation-page': '00000000-0000-4000-8000-000000000001'
+    }
+    for (const overrides of [
+      { origin: 'https://elsewhere.invalid' },
+      { origin: '' },
+      { cookie: '' },
+      { 'x-open-science-dictation-page': '' },
+      { 'x-forwarded-for': '192.0.2.1' }
+    ] as Record<string, string>[]) {
+      expect((await callDictation({ ...browserHeaders, ...overrides })).status).toBe(403)
+    }
+    expect((await callDictation(browserHeaders, ['x'.repeat(1024)])).status).toBe(413)
+    expect(localInvoke).not.toHaveBeenCalled()
+    expect((await callDictation(browserHeaders)).status).toBe(200)
+    expect(localInvoke).toHaveBeenCalledWith(
+      'local-models:prepare-transcription',
+      expect.objectContaining({
+        callerContext: expect.objectContaining({
+          surface: 'web',
+          location: 'local',
+          dictationPage: browserHeaders['x-open-science-dictation-page']
+        })
+      })
+    )
+    localInvoke.mockClear()
 
     const localResponse = await fetch(rpcUrl('cli:install'), {
       method: 'POST',

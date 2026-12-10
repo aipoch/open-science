@@ -27,6 +27,7 @@ import {
   webRpcResponseSchema
 } from '../../shared/web-rpc-contract'
 import { WEB_CALLER_LOCATION_ATTRIBUTE } from '../../shared/web-caller-location'
+import { isDictationChannel } from '../../shared/local-models'
 import {
   WEB_EVENT_CONNECTION_STATE_EVENT,
   WEB_EVENT_CONSUMERS_READY_EVENT,
@@ -77,6 +78,8 @@ const WEB_DOWNLOAD_TIMEOUT_MS = 5 * 60_000
 const EVENT_CONNECTION_ATTEMPTS = 8
 const EVENT_CONNECTION_IDLE_TIMEOUT_MS = 30_000
 const DOMAIN_OWNED_WEB_RPC_CHANNELS = new Set([
+  'local-models:prepare-transcription',
+  'local-models:transcribe',
   'research-video:start',
   'preview-resources:export-research-video',
   'settings:test-image-model',
@@ -114,6 +117,8 @@ if (!crypto.randomUUID) {
 
 // Duplicated tabs inherit sessionStorage, but must acquire independent host leases.
 const clientId = crypto.randomUUID()
+// Keep the dictation operation scoped to this page, independently of transport reconnects.
+let dictationPage: string | undefined
 
 const listeners = new Map<string, Set<Listener>>()
 let eventConnectionController = new AbortController()
@@ -284,6 +289,9 @@ const invokeRaw = async (
       method: 'POST',
       headers: {
         'content-type': 'application/json',
+        ...(isDictationChannel(channel) && {
+          'x-open-science-dictation-page': (dictationPage ??= crypto.randomUUID())
+        }),
         'x-open-science-client': clientId
       },
       body: JSON.stringify(
@@ -364,7 +372,9 @@ const payloadClient = createRuntimePayloadClient({
 })
 const invoke = async (channel: string, args: unknown[]): Promise<unknown> =>
   rewritePreviewUrls(
-    await (supportsPayload ? payloadClient.invoke(channel, args) : invokeRaw(channel, args))
+    await (supportsPayload && !isDictationChannel(channel)
+      ? payloadClient.invoke(channel, args)
+      : invokeRaw(channel, args))
   )
 
 const rewritePreviewUrls = (value: unknown): unknown => {
