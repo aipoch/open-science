@@ -693,6 +693,40 @@ describe('Specialist Marketplace settings', () => {
     expect(onNavigate).toHaveBeenCalledWith({ kind: 'edit', id: 'example-specialist' })
   })
 
+  it('uses the live Marketplace receipt when a stale release detail is reopened', async () => {
+    window.api.specialist.getMarketplaceRelease = vi.fn().mockResolvedValue(release)
+    useMarketplaceStore.setState({
+      snapshot: {
+        ...snapshot,
+        specialists: [{ ...snapshot.specialists[0], installedVersion: '2.0.0' }]
+      }
+    })
+
+    await act(async () => {
+      root.render(
+        <SpecialistMarketplace
+          view={{
+            kind: 'marketplace-release',
+            sourceId: 'github-example',
+            id: 'example-specialist',
+            version: '2.0.0',
+            installedVersion: undefined
+          }}
+          onNavigate={vi.fn()}
+        />
+      )
+    })
+
+    expect(container.textContent).toContain('Installed')
+    expect(
+      Array.from(container.querySelectorAll('button')).find((button) =>
+        button.textContent?.includes('Manage')
+      )
+    ).toBeDefined()
+    expect(container.textContent).not.toContain('Install Specialist')
+    expect(window.api.specialist.prepareMarketplaceInstall).not.toHaveBeenCalled()
+  })
+
   it('keeps capability details collapsed while allowing every optional Skill to remain deselected', async () => {
     window.api.specialist.getMarketplaceRelease = vi.fn().mockResolvedValue({
       ...release,

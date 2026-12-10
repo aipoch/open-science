@@ -255,6 +255,13 @@ const SpecialistMarketplace = ({
   // renders the last data immediately and refreshes in the background (the status line below makes
   // that refresh visible), instead of returning to a full-screen loader for data already in hand.
   const snapshot = useMarketplaceStore((state) => state.snapshot)
+  const marketplaceInstallListing = useMarketplaceStore((state) =>
+    view.kind === 'marketplace-release'
+      ? state.snapshot?.specialists.find(
+          (item) => item.sourceId === view.sourceId && item.id === view.id
+        )
+      : undefined
+  )
   const isRefreshing = useMarketplaceStore((state) => state.isRefreshing)
   const lastRefreshFailed = useMarketplaceStore((state) => state.lastRefreshFailed)
   const integrityFailed = useMarketplaceStore((state) => state.integrityFailed)
@@ -298,8 +305,12 @@ const SpecialistMarketplace = ({
   const installPreview = operation?.preview
   const installCandidateToken = operation?.candidateToken
   const downloadProgress = operation?.progress
-  const marketplaceInstallBusy = useSpecialistMarketplaceInstallStore((state) =>
-    Object.values(state.operations).some((item) => item.busy)
+  const marketplaceProgressRequestKey = useSpecialistMarketplaceInstallStore((state) =>
+    Object.entries(state.operations)
+      .filter(([, item]) => item.busy && item.progressId)
+      .map(([key, item]) => `${key}\t${item.progressId}`)
+      .sort()
+      .join('\n')
   )
   const updateOperation = useSpecialistMarketplaceInstallStore((state) => state.updateOperation)
   const setInstallOperation = useSpecialistMarketplaceInstallStore((state) => state.setOperation)
@@ -361,15 +372,22 @@ const SpecialistMarketplace = ({
 
   useEffect(() => {
     const { onMarketplaceDownloadProgress, getMarketplaceDownloadProgress } = window.api.specialist
-    if (!marketplaceInstallBusy) return
+    if (!marketplaceProgressRequestKey) return
     if (onMarketplaceDownloadProgress) return onMarketplaceDownloadProgress(reportProgress)
     if (!getMarketplaceDownloadProgress) return
 
     let active = true
     const poll = async (): Promise<void> => {
       try {
-        const progress = await getMarketplaceDownloadProgress()
-        if (active && progress) reportProgress(progress)
+        const requests = Object.values(
+          useSpecialistMarketplaceInstallStore.getState().operations
+        ).filter((item) => item.busy && item.progressId)
+        await Promise.all(
+          requests.map(async (item) => {
+            const progress = await getMarketplaceDownloadProgress(item.progressId)
+            if (active && progress) reportProgress(progress)
+          })
+        )
       } catch {
         // A failed progress read must not interrupt the installation.
       }
@@ -380,7 +398,7 @@ const SpecialistMarketplace = ({
       active = false
       clearTimeout(timer)
     }
-  }, [marketplaceInstallBusy, reportProgress])
+  }, [marketplaceProgressRequestKey, reportProgress])
 
   // Entering the Marketplace view refreshes without forcing: the cached-root TTL in Main answers
   // from a fresh-enough cache with no network round trip. The toolbar Refresh button is the
@@ -712,12 +730,24 @@ const SpecialistMarketplace = ({
     view.kind === 'marketplace-release'
       ? installedSpecialists.find((specialist) => specialist.id === view.id)
       : undefined
+  const installedVersion =
+    marketplaceInstallListing !== undefined
+      ? marketplaceInstallListing.installedVersion
+      : view.kind === 'marketplace-release'
+        ? view.installedVersion
+        : undefined
+  const updateAvailable =
+    marketplaceInstallListing !== undefined
+      ? marketplaceInstallListing.updateAvailable
+      : view.kind === 'marketplace-release'
+        ? (view.updateAvailable ?? false)
+        : false
   const releaseStatus: MarketplacePresentationStatus =
-    view.kind !== 'marketplace-release' || !view.installedVersion
+    view.kind !== 'marketplace-release' || !installedVersion
       ? 'available'
       : installedRelease?.kind !== 'reviewer' && installedRelease?.setupPending
         ? 'setup-incomplete'
-        : view.updateAvailable
+        : updateAvailable
           ? 'update-available'
           : 'installed'
   const installNeedsAttention =

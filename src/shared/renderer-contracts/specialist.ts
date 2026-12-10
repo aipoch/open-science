@@ -105,7 +105,7 @@ export const contracts = {
     (sessionId: string) => Promise<CompletionHandoffLifecycleEvent[]>
   >()('specialist', ['specialist:get-handoff-events', LOCAL_METHOD]),
   'specialist.getMarketplaceDownloadProgress': callable<
-    () => Promise<MarketplaceDownloadProgress | null>
+    (progressId?: string) => Promise<MarketplaceDownloadProgress | null>
   >()('specialist', ['specialist:marketplace-download-progress-get', LOCAL_METHOD]),
   'specialist.getMarketplaceRelease': callable<
     (request: GetMarketplaceReleaseRequest) => Promise<MarketplaceSpecialistRelease>
