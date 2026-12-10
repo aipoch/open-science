@@ -1277,7 +1277,7 @@ export function PackageAttachmentSelection({
         className={cn(categoryInputClassName, 'flex-[1_1_6rem]')}
       />
       {/* Keep actions aligned at the end as indented forms wrap. */}
-      <div className="ms-auto flex max-w-full flex-wrap items-center justify-end gap-2">
+      <div className="ms-auto flex max-w-full flex-wrap items-center justify-end gap-x-1 gap-y-2">
         <Button
           data-attachment-category-editor
           type="submit"

@@ -1435,6 +1435,7 @@ test('commits supplemental files and Markdown only after confirming the package 
   await newCategoryInput.fill('Discarded category')
   await expect(cancelCategory).toHaveText('Cancel')
   await expect(cancelCategory).toHaveAttribute('data-variant', 'secondary')
+  await expect(cancelCategory.locator('..')).toHaveCSS('column-gap', '4px')
   const restingCancelBackground = await cancelCategory.evaluate(
     (button) => getComputedStyle(button).backgroundColor
   )
