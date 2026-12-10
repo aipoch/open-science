@@ -1433,13 +1433,22 @@ test('commits supplemental files and Markdown only after confirming the package 
   await expect(newCategory).toBeFocused()
   await newCategory.click()
   await newCategoryInput.fill('Discarded category')
-  await expect(cancelCategory).toHaveText('Cancel')
+  await expect(confirmCategory.locator('svg.lucide-check')).toBeVisible()
+  await expect(cancelCategory.locator('svg.lucide-x')).toBeVisible()
   await expect(cancelCategory).toHaveAttribute('data-variant', 'secondary')
   await expect(cancelCategory.locator('..')).toHaveCSS('column-gap', '4px')
   const restingCancelBackground = await cancelCategory.evaluate(
     (button) => getComputedStyle(button).backgroundColor
   )
-  await cancelCategory.hover()
+  await confirmCategory.hover()
+  await expect(page.getByRole('tooltip')).toHaveText('Confirm')
+  const cancelCategoryBounds = (await cancelCategory.boundingBox())!
+  await page.mouse.move(
+    cancelCategoryBounds.x + cancelCategoryBounds.width / 2,
+    cancelCategoryBounds.y + cancelCategoryBounds.height / 2,
+    { steps: 12 }
+  )
+  await expect(page.getByRole('tooltip')).toHaveText('Cancel')
   await expect(cancelCategory).not.toHaveCSS('background-color', restingCancelBackground)
   await cancelCategory.click()
   await expect(newCategoryInput).toHaveCount(0)
@@ -1483,6 +1492,7 @@ test('commits supplemental files and Markdown only after confirming the package 
   await expect(newCategoryInput).toHaveValue('')
   await newCategoryInput.press('Tab')
   await expect(cancelCategory).toBeFocused()
+  await expect(page.getByRole('tooltip')).toHaveText('Cancel')
   await page.keyboard.press('Escape')
   await expect(newCategoryInput).toHaveCount(0)
   await expect(newSubcategory).toBeFocused()
