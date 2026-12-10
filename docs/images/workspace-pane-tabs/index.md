@@ -111,3 +111,7 @@ Electron E2E captures from the pane interactions and regressions. The regression
 ### Peer message edit after tab switches
 
 ![The unsaved edit stays open in the right conversation after switching the left pane between Files and its conversation twice](regressions/09-peer-message-edit.png)
+
+### Markdown preview at the end of the document
+
+![The preview tab and file header stay visible above the last paragraph after scrolling past the end](regressions/10-markdown-scroll-boundary.png)

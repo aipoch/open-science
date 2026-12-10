@@ -40,6 +40,58 @@ async function openPair(page: Page): Promise<{ left: Locator; right: Locator }> 
   return { left, right }
 }
 
+test('keeps the preview tabs and file header fixed at Markdown scroll boundaries', async ({
+  app
+}, info) => {
+  await app.completeOnboarding()
+  const page = await app.configureFakeAgent()
+  await app.setMainWindowSize(1400, 900)
+  await createProjectViaUi(page, 'Markdown scrolling')
+  const name = 'research-notes.md'
+  const notes = Array.from({ length: 100 }, (_, i) => `Observation ${i + 1}.`).join('\n\n')
+  await page.locator('input[type="file"][multiple]').setInputFiles({
+    name,
+    mimeType: 'text/markdown',
+    buffer: Buffer.from(`# Research notes\n\n${notes}`)
+  })
+  await expect(page.getByRole('button', { name: `Remove attachment ${name}` })).toBeVisible()
+  await submitPromptViaUi(page, 'Read the attached notes')
+  await expect(page.getByText(reply, { exact: true })).toBeVisible()
+  await page.getByRole('button', { name: `Preview uploaded attachment ${name}` }).click()
+  const right = page.locator('#right-panel-resizable')
+  const tabs = right.getByTestId('preview-panel-top-bar')
+  const header = right.getByTestId('preview-card-header')
+  const body = right
+    .locator('[data-preview-text-annotation-surface] .overflow-auto')
+    .filter({ hasText: 'Observation 100.' })
+  await expect(body).toBeVisible()
+  const top = (element: Locator): Promise<number> =>
+    element.evaluate((node) => node.getBoundingClientRect().top)
+  const positions = (): Promise<[number, number]> => Promise.all([top(tabs), top(header)])
+  const initial = await positions()
+  const offset = (): Promise<number> => body.evaluate((node) => node.scrollTop)
+  const bottom = await body.evaluate((node) => node.scrollHeight - node.clientHeight)
+  expect(bottom).toBeGreaterThan(500)
+  await body.hover()
+  await page.mouse.wheel(0, bottom + 500)
+  await expect.poll(offset).toBeGreaterThanOrEqual(bottom - 1)
+  await page.mouse.wheel(0, 500)
+  await expect
+    .poll(() =>
+      right.evaluate(
+        (node) => node.firstElementChild!.scrollHeight - node.firstElementChild!.clientHeight
+      )
+    )
+    .toBe(0)
+  expect(await positions()).toEqual(initial)
+  await capture(page, info, '10-markdown-scroll-boundary')
+  await page.mouse.wheel(0, -250)
+  await expect.poll(offset).toBeLessThan(bottom - 100)
+  await page.mouse.wheel(0, -bottom)
+  await expect.poll(offset).toBe(0)
+  expect(await positions()).toEqual(initial)
+})
+
 test('keeps an in-progress message edit when the opposite pane switches tabs', async ({
   app
 }, info) => {

@@ -892,10 +892,8 @@ const WorkspacePanelLayout = ({
             onPdfContextError={onPdfContextError}
           >
             {!isMobile && tabSlots('preview')}
-            <div
-              className={isMobile ? 'h-full' : 'contents [&>#right-panel]:hidden'}
-              style={isMobile ? undefined : { height: 0, overflow: 'hidden' }}
-            >
+            {/* Desktop tabs and bodies are portaled into the pane slots above. */}
+            <div className={isMobile ? 'h-full' : 'hidden'}>
               <MobilePreviewSheet
                 isMobile={isMobile}
                 open={isPreviewPresentationActive && preview.state === 'open'}
