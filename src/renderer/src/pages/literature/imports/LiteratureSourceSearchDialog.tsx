@@ -800,6 +800,12 @@ export function LiteratureSourceSearchDialog({
               <DropdownMenuContent
                 side="top"
                 align="start"
+                collisionPadding={{
+                  top: window.api?.platform === 'win32' ? 44 : 8,
+                  right: 8,
+                  bottom: 8,
+                  left: 8
+                }}
                 className="w-72"
                 aria-label={t('Import to')}
               >
