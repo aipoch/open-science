@@ -1,4 +1,4 @@
-export { LiteratureCitationFormatter } from './citation-formatter.js'
+export { LiteratureCitationFormatter, hasTitlelessPubmedRecord } from './citation-formatter.js'
 export type {
   CitationReference,
   CitationOutputFormat,

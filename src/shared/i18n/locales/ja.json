@@ -8005,7 +8005,6 @@
     "Simplified Chinese": "簡体字中国語",
     "Traditional Chinese": "繁体字中国語",
     "When identifiers match: {{policy}}": "識別子が一致する場合：{{policy}}",
-    "Reference details could not be retrieved. Check the identifier and try again, or import a PDF or bibliography file.": "文献情報を取得できませんでした。識別子を確認して再試行するか、PDF または文献ファイルをインポートしてください。",
     "Add from identifiers or links": "識別子またはリンクから追加",
     "Review reference details": "文献情報を確認",
     "Retrieved via {{source}}.": "{{source}} から取得しました。",
@@ -8042,7 +8041,6 @@
     "Lookup results": "検索結果",
     "Pasted references": "貼り付けた参考文献",
     "References could not be prepared for import.": "参考文献をインポートする準備ができませんでした。",
-    "Lookup failed": "検索に失敗しました",
     "Paper overview": "論文の概要",
     "Generate overview": "概要を生成",
     "Generating overview…": "概要を生成中…",
@@ -9309,6 +9307,18 @@
     "If access is already enabled, quit and reopen the app.": "すでに許可している場合は、アプリを終了して開き直してください。",
     "Open System Settings → Privacy & Security → Microphone.": "「システム設定」→「プライバシーとセキュリティ」→「マイク」を開いてください。",
     "Start dictation": "音声入力を開始",
-    "Insert dictation": "音声入力のテキストを挿入"
+    "Insert dictation": "音声入力のテキストを挿入",
+    "{{source}} did not return a matching record.": "{{source}} から一致するレコードが返されませんでした。",
+    "{{source}} request timed out.": "{{source}} へのリクエストがタイムアウトしました。",
+    "Could not connect to {{source}}.": "{{source}} に接続できませんでした。",
+    "{{source}} is rate limiting requests. Try again later.": "{{source}} はリクエスト数を制限しています。しばらくしてから再試行してください。",
+    "Access to {{source}} was denied.": "{{source}} へのアクセスが拒否されました。",
+    "{{source}} returned an invalid response.": "{{source}} から無効な応答が返されました。",
+    "{{source}} returned metadata without a title.": "{{source}} からタイトルのないメタデータが返されました。",
+    "{{source}} lookup failed. Try again.": "{{source}} の検索に失敗しました。再試行してください。",
+    "Reference lookup failed. Try again.": "文献の検索に失敗しました。再試行してください。",
+    "The returned metadata has no title.": "返されたメタデータにタイトルがありません。",
+    "Metadata source": "メタデータの取得元",
+    "{{source}} is temporarily unavailable. Try again later.": "{{source}} は一時的に利用できません。しばらくしてから再試行してください。"
   }
 }

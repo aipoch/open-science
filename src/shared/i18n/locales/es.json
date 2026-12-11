@@ -8349,7 +8349,6 @@
     "Simplified Chinese": "Chino simplificado",
     "Traditional Chinese": "Chino tradicional",
     "When identifiers match: {{policy}}": "Si los identificadores coinciden: {{policy}}",
-    "Reference details could not be retrieved. Check the identifier and try again, or import a PDF or bibliography file.": "No se pudieron obtener los datos de la referencia. Compruebe el identificador e inténtelo de nuevo, o importe un PDF o un archivo bibliográfico.",
     "Add from identifiers or links": "Añadir mediante identificadores o enlaces",
     "Review reference details": "Revisar los datos de la referencia",
     "Retrieved via {{source}}.": "Datos obtenidos mediante {{source}}.",
@@ -8386,7 +8385,6 @@
     "Lookup results": "Resultados de búsqueda",
     "Pasted references": "Referencias pegadas",
     "References could not be prepared for import.": "No se pudieron preparar las referencias para importar.",
-    "Lookup failed": "Error de consulta",
     "Paper overview": "Resumen del artículo",
     "Generate overview": "Generar resumen",
     "Generating overview…": "Generando resumen…",
@@ -9681,6 +9679,18 @@
     "If access is already enabled, quit and reopen the app.": "Si ya ha permitido el acceso, cierre la aplicación y vuelva a abrirla.",
     "Open System Settings → Privacy & Security → Microphone.": "Abra Ajustes del Sistema → Privacidad y seguridad → Micrófono.",
     "Start dictation": "Iniciar dictado",
-    "Insert dictation": "Insertar dictado"
+    "Insert dictation": "Insertar dictado",
+    "{{source}} did not return a matching record.": "{{source}} no devolvió ningún registro coincidente.",
+    "{{source}} request timed out.": "Se agotó el tiempo de espera de la solicitud a {{source}}.",
+    "Could not connect to {{source}}.": "No se pudo conectar con {{source}}.",
+    "{{source}} is rate limiting requests. Try again later.": "{{source}} está limitando las solicitudes. Inténtelo de nuevo más tarde.",
+    "Access to {{source}} was denied.": "Se denegó el acceso a {{source}}.",
+    "{{source}} returned an invalid response.": "{{source}} devolvió una respuesta no válida.",
+    "{{source}} returned metadata without a title.": "{{source}} devolvió metadatos sin título.",
+    "{{source}} lookup failed. Try again.": "Falló la búsqueda en {{source}}. Inténtelo de nuevo.",
+    "Reference lookup failed. Try again.": "Falló la búsqueda de referencias. Inténtelo de nuevo.",
+    "The returned metadata has no title.": "Los metadatos devueltos no tienen título.",
+    "Metadata source": "Fuente de metadatos",
+    "{{source}} is temporarily unavailable. Try again later.": "{{source}} no está disponible temporalmente. Inténtelo de nuevo más tarde."
   }
 }

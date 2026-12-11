@@ -5,7 +5,12 @@ export {
   type LiteratureFullTextFinderOptions
 } from './full-text-finder.js'
 export { LiteratureBatchJobs } from './batch-jobs.js'
-export { LiteratureProviderError, literatureFailure } from './provider-error.js'
+export {
+  LiteratureProviderError,
+  literatureFailure,
+  literatureLookupFailure,
+  type LiteratureLookupFailure
+} from './provider-error.js'
 export type {
   MetadataCatalog,
   FullTextCatalog,

@@ -13,7 +13,27 @@ export type CodexSessionProviderMismatchParameters = Readonly<{
 export const isCodexModelProviderId = (value: unknown): value is string =>
   typeof value === 'string' && /^[A-Za-z0-9_.-]{1,128}$/.test(value)
 
-type CommandErrorParameters = Readonly<{ macro: string }> | CodexSessionProviderMismatchParameters
+export type LiteratureMetadataLookupFailure = Readonly<{
+  source: 'crossref' | 'datacite' | 'pubmed' | 'europe-pmc' | 'arxiv' | 'provider'
+  reason:
+    | 'not-found'
+    | 'rate-limit'
+    | 'timeout'
+    | 'network'
+    | 'service-unavailable'
+    | 'authentication'
+    | 'invalid-response'
+    | 'no-title'
+    | 'unknown'
+}>
+export type LiteratureMetadataLookupParameters = Readonly<{
+  failures: readonly LiteratureMetadataLookupFailure[]
+}>
+
+type CommandErrorParameters =
+  | Readonly<{ macro: string }>
+  | CodexSessionProviderMismatchParameters
+  | LiteratureMetadataLookupParameters
 
 export const APPLICATION_COMMAND_ERROR_CODES = [
   MODEL_HTTP_DESTINATION_NOT_ALLOWED,
@@ -46,6 +66,7 @@ export const APPLICATION_COMMAND_ERROR_CODES = [
   'desktop-runtime-disconnected',
   'desktop-runtime-not-submitted',
   'literature-metadata-temporarily-unavailable',
+  'literature-metadata-lookup-failed',
   'settings-storage-unavailable',
   'settings-invalid',
   'settings-credential-unavailable',
@@ -143,9 +164,11 @@ export const toApplicationCommandErrorEnvelope = (
           error.parameters &&
           'macro' in error.parameters
             ? { parameters: { macro: error.parameters.macro } }
-            : error.code === CODEX_SESSION_PROVIDER_MISMATCH
-              ? { parameters: parseCodexSessionProviderMismatchParameters(error.parameters) }
-              : {})
+            : isLiteratureMetadataLookupErrorCode(error.code)
+              ? { parameters: parseLiteratureMetadataLookupParameters(error.parameters) }
+              : error.code === CODEX_SESSION_PROVIDER_MISMATCH
+                ? { parameters: parseCodexSessionProviderMismatchParameters(error.parameters) }
+                : {})
         }
       : error instanceof Error &&
           'code' in error &&
@@ -215,6 +238,50 @@ export const parseCodexSessionProviderMismatchParameters = (
   }
 }
 
+export const isLiteratureMetadataLookupErrorCode = (code: unknown): boolean =>
+  code === 'literature-metadata-temporarily-unavailable' ||
+  code === 'literature-metadata-lookup-failed'
+
+export const parseLiteratureMetadataLookupParameters = (
+  value: unknown
+): LiteratureMetadataLookupParameters | undefined => {
+  if (
+    !value ||
+    typeof value !== 'object' ||
+    Object.keys(value).length !== 1 ||
+    !('failures' in value) ||
+    !Array.isArray(value.failures) ||
+    value.failures.length < 1 ||
+    value.failures.length > 3
+  )
+    return undefined
+  const failures: LiteratureMetadataLookupFailure[] = []
+  for (const entry of value.failures) {
+    if (
+      !entry ||
+      typeof entry !== 'object' ||
+      Object.keys(entry).length !== 2 ||
+      !['crossref', 'datacite', 'pubmed', 'europe-pmc', 'arxiv', 'provider'].includes(
+        entry.source
+      ) ||
+      ![
+        'not-found',
+        'rate-limit',
+        'timeout',
+        'network',
+        'service-unavailable',
+        'authentication',
+        'invalid-response',
+        'no-title',
+        'unknown'
+      ].includes(entry.reason)
+    )
+      return undefined
+    failures.push({ source: entry.source, reason: entry.reason })
+  }
+  return { failures }
+}
+
 export const parseApplicationCommandError = (
   error: unknown
 ): ApplicationCommandError | undefined => {
@@ -243,6 +310,10 @@ export const parseApplicationCommandError = (
     if (error.code === CODEX_SESSION_PROVIDER_MISMATCH) {
       const mismatch = parseCodexSessionProviderMismatchParameters(parameters)
       return mismatch ? new ApplicationCommandError(error.code, error.message, mismatch) : undefined
+    }
+    if (isLiteratureMetadataLookupErrorCode(error.code) && parameters !== undefined) {
+      const lookup = parseLiteratureMetadataLookupParameters(parameters)
+      return lookup ? new ApplicationCommandError(error.code, error.message, lookup) : undefined
     }
     if (parameters !== undefined) return undefined
     return new ApplicationCommandError(error.code, error.message)

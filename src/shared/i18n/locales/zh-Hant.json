@@ -8005,7 +8005,6 @@
     "Simplified Chinese": "簡體中文",
     "Traditional Chinese": "繁體中文",
     "When identifiers match: {{policy}}": "識別碼相同時：{{policy}}",
-    "Reference details could not be retrieved. Check the identifier and try again, or import a PDF or bibliography file.": "無法取得文獻資訊。請檢查識別碼並重試，或匯入 PDF 或參考文獻檔案。",
     "Add from identifiers or links": "透過識別碼或連結新增",
     "Review reference details": "核對文獻資訊",
     "Retrieved via {{source}}.": "已透過 {{source}} 取得文獻資訊。",
@@ -8042,7 +8041,6 @@
     "Lookup results": "查詢結果",
     "Pasted references": "貼上的參考文獻",
     "References could not be prepared for import.": "無法準備要匯入的參考文獻。",
-    "Lookup failed": "查詢失敗",
     "Paper overview": "文獻速覽",
     "Generate overview": "產生速覽",
     "Generating overview…": "正在產生速覽…",
@@ -9309,6 +9307,18 @@
     "If access is already enabled, quit and reopen the app.": "若已允許存取，請結束並重新打開應用程式。",
     "Open System Settings → Privacy & Security → Microphone.": "請打開「系統設定 → 隱私權與安全性 → 麥克風」。",
     "Start dictation": "開始聽寫",
-    "Insert dictation": "插入聽寫文字"
+    "Insert dictation": "插入聽寫文字",
+    "{{source}} did not return a matching record.": "{{source}} 未傳回相符的記錄。",
+    "{{source}} request timed out.": "{{source}} 要求逾時。",
+    "Could not connect to {{source}}.": "無法連線至 {{source}}。",
+    "{{source}} is rate limiting requests. Try again later.": "{{source}} 正在限制要求頻率。請稍後再試。",
+    "Access to {{source}} was denied.": "存取 {{source}} 遭到拒絕。",
+    "{{source}} returned an invalid response.": "{{source}} 傳回了無效的回應。",
+    "{{source}} returned metadata without a title.": "{{source}} 傳回的中繼資料沒有標題。",
+    "{{source}} lookup failed. Try again.": "{{source}} 查詢失敗。請再試一次。",
+    "Reference lookup failed. Try again.": "文獻查詢失敗。請再試一次。",
+    "The returned metadata has no title.": "傳回的中繼資料沒有標題。",
+    "Metadata source": "中繼資料來源",
+    "{{source}} is temporarily unavailable. Try again later.": "{{source}} 暫時無法使用。請稍後再試。"
   }
 }

@@ -2,6 +2,10 @@
 import { act, cleanup, fireEvent, render, screen, waitFor, within } from '@testing-library/react'
 import { afterEach, beforeEach, expect, it, vi } from 'vitest'
 import { literatureItemInputSchema } from '@aipoch/literature-library/item'
+import {
+  ApplicationCommandError,
+  type LiteratureMetadataLookupFailure
+} from '../../../../../shared/application-command-contract'
 import { LiteratureLinkImportDialog } from './LiteratureLinkImportDialog'
 
 const { lookupMetadata } = vi.hoisted(() => ({ lookupMetadata: vi.fn() }))
@@ -103,7 +107,7 @@ it('shows the failed identifier in the results and allows retry', async () => {
   )
   enter('10.1234/paper')
   fireEvent.click(screen.getByRole('button', { name: 'Find references' }))
-  expect((await screen.findByRole('alert')).textContent).toContain('could not be retrieved')
+  expect((await screen.findByRole('alert')).textContent).toBe('Reference lookup failed. Try again.')
   expect(screen.queryByRole('textbox')).toBeNull()
   expect(screen.getByRole('rowheader', { name: '10.1234/paper' })).not.toBeNull()
   fireEvent.click(screen.getByRole('button', { name: 'Retry' }))
@@ -220,10 +224,10 @@ it('keeps partial failures, deduplicates identifiers, and forwards successful re
   ])
   expect(rows.map((row) => within(row).getByRole('cell').textContent)).toEqual([
     item.title,
-    'Lookup failed',
-    expect.stringContaining('Lookup failed')
+    'Use a DOI, arXiv ID, PMID, PMCID, or a supported article link.',
+    expect.stringContaining('Reference lookup failed. Try again.')
   ])
-  expect(screen.getAllByText(/Lookup failed/u)).toHaveLength(2)
+  expect(screen.queryByRole('alert')).toBeNull()
   expect(screen.queryByRole('button', { name: 'Find references' })).toBeNull()
   expect(within(rows[1]).queryByRole('button', { name: 'Retry' })).toBeNull()
   expect(within(rows[2]).getByRole('button', { name: 'Retry' })).not.toBeNull()
@@ -287,7 +291,11 @@ it('counts completed and remaining queue rows, including failures', async () => 
     within(table)
       .getAllByRole('cell')
       .map((cell) => cell.textContent)
-  expect(cells()).toEqual(['Searching…', 'Lookup failed', 'Queued'])
+  expect(cells()).toEqual([
+    'Searching…',
+    'Use a DOI, arXiv ID, PMID, PMCID, or a supported article link.',
+    'Queued'
+  ])
   expect(screen.queryByRole('textbox')).toBeNull()
   expect(screen.queryByRole('button', { name: 'View examples' })).toBeNull()
   expect(lookupMetadata.mock.calls).toEqual([['10.1234/a']])
@@ -295,7 +303,11 @@ it('counts completed and remaining queue rows, including failures', async () => 
   expect(screen.getByRole('status').textContent).toContain('Completed 2/3 · 1 remaining')
   expect(within(screen.getByRole('status')).getByText('Failed: 2')).not.toBeNull()
   expect(lookupMetadata.mock.calls).toEqual([['10.1234/a'], ['pmid:35486828']])
-  expect(cells()).toEqual(['Lookup failed', 'Lookup failed', 'Searching…'])
+  expect(cells()).toEqual([
+    'Reference lookup failed. Try again.',
+    'Use a DOI, arXiv ID, PMID, PMCID, or a supported article link.',
+    'Searching…'
+  ])
   await act(async () => finishSecond(item))
   expect(screen.getByRole('status').textContent).toBe('Failed: 2')
   expect(screen.getByRole('button', { name: 'Review references' })).not.toBeNull()
@@ -434,3 +446,142 @@ it('treats a successful single lookup as a terminal handoff even before the pare
   expect(screen.queryByRole('button', { name: 'Find references' })).toBeNull()
   expect(lookupMetadata).toHaveBeenCalledTimes(1)
 })
+
+const metadataError = (failures: LiteratureMetadataLookupFailure[]): ApplicationCommandError =>
+  new ApplicationCommandError('literature-metadata-lookup-failed', 'Private provider diagnostics', {
+    failures
+  })
+
+it.each<readonly [LiteratureMetadataLookupFailure, string]>([
+  [{ source: 'crossref', reason: 'not-found' }, 'Crossref did not return a matching record.'],
+  [
+    { source: 'datacite', reason: 'rate-limit' },
+    'DataCite is rate limiting requests. Try again later.'
+  ],
+  [{ source: 'pubmed', reason: 'timeout' }, 'PubMed request timed out.'],
+  [{ source: 'europe-pmc', reason: 'network' }, 'Could not connect to Europe PMC.'],
+  [
+    { source: 'crossref', reason: 'service-unavailable' },
+    'Crossref is temporarily unavailable. Try again later.'
+  ],
+  [{ source: 'arxiv', reason: 'authentication' }, 'Access to arXiv was denied.'],
+  [{ source: 'arxiv', reason: 'invalid-response' }, 'arXiv returned an invalid response.'],
+  [{ source: 'pubmed', reason: 'no-title' }, 'PubMed returned metadata without a title.'],
+  [{ source: 'provider', reason: 'unknown' }, 'Metadata source lookup failed. Try again.']
+])('shows the safe source and reason for a single failure: %j', async (failure, message) => {
+  lookupMetadata.mockRejectedValue(metadataError([failure]))
+  render(
+    <LiteratureLinkImportDialog onBatchResolved={vi.fn()} onClose={vi.fn()} onResolved={vi.fn()} />
+  )
+  enter('10.1234/paper')
+  fireEvent.click(screen.getByRole('button', { name: 'Find references' }))
+  expect((await screen.findByRole('alert')).textContent).toBe(message)
+  expect(screen.queryByText('Private provider diagnostics')).toBeNull()
+  expect(screen.getAllByRole('alert')).toHaveLength(1)
+  expect(screen.getByRole('button', { name: 'Retry' })).not.toBeNull()
+})
+
+it('preserves each actual fallback failure and updates only the retried row', async () => {
+  lookupMetadata
+    .mockResolvedValueOnce(item)
+    .mockRejectedValueOnce(
+      metadataError([
+        { source: 'crossref', reason: 'not-found' },
+        { source: 'datacite', reason: 'timeout' },
+        { source: 'europe-pmc', reason: 'network' }
+      ])
+    )
+    .mockRejectedValueOnce(
+      new ApplicationCommandError(
+        'literature-metadata-temporarily-unavailable',
+        'Private provider diagnostics',
+        { failures: [{ source: 'europe-pmc', reason: 'rate-limit' }] }
+      )
+    )
+    .mockResolvedValueOnce(item)
+  const onBatchResolved = vi.fn()
+  render(
+    <LiteratureLinkImportDialog
+      onBatchResolved={onBatchResolved}
+      onClose={vi.fn()}
+      onResolved={vi.fn()}
+    />
+  )
+  enter('arxiv:2401.12345\n10.1234/paper')
+  fireEvent.click(screen.getByRole('button', { name: 'Find references' }))
+  expect(
+    await screen.findByText(
+      'Crossref did not return a matching record. DataCite request timed out. Could not connect to Europe PMC.'
+    )
+  ).not.toBeNull()
+  expect(screen.queryByRole('alert')).toBeNull()
+  expect(screen.getByText(item.title)).not.toBeNull()
+  fireEvent.click(screen.getByRole('button', { name: 'Retry' }))
+  expect(
+    await screen.findByText('Europe PMC is rate limiting requests. Try again later.')
+  ).not.toBeNull()
+  expect(screen.queryByText(/Crossref did not return/u)).toBeNull()
+  expect(screen.getByText(item.title)).not.toBeNull()
+  fireEvent.click(screen.getByRole('button', { name: 'Retry' }))
+  await waitFor(() =>
+    expect(screen.queryByText('Europe PMC is rate limiting requests. Try again later.')).toBeNull()
+  )
+  fireEvent.click(screen.getByRole('button', { name: 'Review references' }))
+  expect(onBatchResolved).toHaveBeenCalledExactlyOnceWith([item, item])
+  expect(lookupMetadata.mock.calls.flat()).toEqual([
+    'arxiv:2401.12345',
+    '10.1234/paper',
+    '10.1234/paper',
+    '10.1234/paper'
+  ])
+})
+
+it('distinguishes titleless metadata from invalid input and never reviews either row', async () => {
+  lookupMetadata.mockResolvedValue({ ...item, title: '  ' })
+  const onBatchResolved = vi.fn()
+  render(
+    <LiteratureLinkImportDialog
+      onBatchResolved={onBatchResolved}
+      onClose={vi.fn()}
+      onResolved={vi.fn()}
+    />
+  )
+  enter('invalid\nPMID:35486828')
+  fireEvent.click(screen.getByRole('button', { name: 'Find references' }))
+  expect(await screen.findByText('The returned metadata has no title.')).not.toBeNull()
+  expect(
+    screen.getByText('Use a DOI, arXiv ID, PMID, PMCID, or a supported article link.')
+  ).not.toBeNull()
+  expect(screen.queryByRole('alert')).toBeNull()
+  expect(screen.queryByRole('button', { name: 'Review references' })).toBeNull()
+  expect(screen.getAllByRole('button', { name: 'Retry' })).toHaveLength(1)
+  expect(onBatchResolved).not.toHaveBeenCalled()
+})
+
+it.each([
+  new Error('https://user:secret@example.com/private?api_key=secret'),
+  {
+    code: 'literature-metadata-lookup-failed',
+    message: 'private upstream response',
+    parameters: { failures: [{ source: 'https://secret.example', reason: 'not-found' }] }
+  },
+  { code: 'command-failed', message: 'Crossref lookup timed out', parameters: undefined }
+])(
+  'uses neutral copy for unrecognized failures without showing raw diagnostics: %j',
+  async (failure) => {
+    lookupMetadata.mockRejectedValue(failure)
+    render(
+      <LiteratureLinkImportDialog
+        onBatchResolved={vi.fn()}
+        onClose={vi.fn()}
+        onResolved={vi.fn()}
+      />
+    )
+    enter('PMC12345')
+    fireEvent.click(screen.getByRole('button', { name: 'Find references' }))
+    expect((await screen.findByRole('alert')).textContent).toBe(
+      'Reference lookup failed. Try again.'
+    )
+    expect(screen.getByRole('dialog').textContent).not.toMatch(/secret|private upstream|Crossref/u)
+  }
+)

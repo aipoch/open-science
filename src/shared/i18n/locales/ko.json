@@ -8003,7 +8003,6 @@
     "Simplified Chinese": "중국어 간체",
     "Traditional Chinese": "중국어 번체",
     "When identifiers match: {{policy}}": "식별자가 일치하는 경우: {{policy}}",
-    "Reference details could not be retrieved. Check the identifier and try again, or import a PDF or bibliography file.": "문헌 정보를 가져오지 못했습니다. 식별자를 확인하고 다시 시도하거나 PDF 또는 참고 문헌 파일을 가져오세요.",
     "Add from identifiers or links": "식별자 또는 링크로 추가",
     "Review reference details": "문헌 정보 검토",
     "Retrieved via {{source}}.": "{{source}}을(를) 통해 가져왔습니다.",
@@ -8040,7 +8039,6 @@
     "Lookup results": "검색 결과",
     "Pasted references": "붙여넣은 참고문헌",
     "References could not be prepared for import.": "참고문헌 가져오기를 준비하지 못했습니다.",
-    "Lookup failed": "조회 실패",
     "Paper overview": "논문 개요",
     "Generate overview": "개요 생성",
     "Generating overview…": "개요 생성 중…",
@@ -9307,6 +9305,18 @@
     "If access is already enabled, quit and reopen the app.": "이미 접근을 허용했다면 앱을 종료한 후 다시 여세요.",
     "Open System Settings → Privacy & Security → Microphone.": "시스템 설정 → 개인정보 보호 및 보안 → 마이크를 여세요.",
     "Start dictation": "받아쓰기 시작",
-    "Insert dictation": "받아쓰기 내용 삽입"
+    "Insert dictation": "받아쓰기 내용 삽입",
+    "{{source}} did not return a matching record.": "{{source}}에서 일치하는 레코드를 반환하지 않았습니다.",
+    "{{source}} request timed out.": "{{source}} 요청 시간이 초과되었습니다.",
+    "Could not connect to {{source}}.": "{{source}}에 연결할 수 없습니다.",
+    "{{source}} is rate limiting requests. Try again later.": "{{source}}에서 요청 횟수를 제한하고 있습니다. 나중에 다시 시도하세요.",
+    "Access to {{source}} was denied.": "{{source}} 액세스가 거부되었습니다.",
+    "{{source}} returned an invalid response.": "{{source}}에서 잘못된 응답을 반환했습니다.",
+    "{{source}} returned metadata without a title.": "{{source}}에서 제목이 없는 메타데이터를 반환했습니다.",
+    "{{source}} lookup failed. Try again.": "{{source}} 검색에 실패했습니다. 다시 시도하세요.",
+    "Reference lookup failed. Try again.": "문헌 검색에 실패했습니다. 다시 시도하세요.",
+    "The returned metadata has no title.": "반환된 메타데이터에 제목이 없습니다.",
+    "Metadata source": "메타데이터 출처",
+    "{{source}} is temporarily unavailable. Try again later.": "{{source}}을(를) 일시적으로 사용할 수 없습니다. 나중에 다시 시도하세요."
   }
 }

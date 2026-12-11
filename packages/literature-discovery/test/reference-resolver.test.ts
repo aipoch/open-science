@@ -19,6 +19,83 @@ JT  - Cell
 LID - 10.1016/j.cell.2011.03.019 [doi]
 `
 
+it('reports an empty successful PubMed EFetch reply as no match and checks Europe PMC', async () => {
+  const fetchFn = vi.fn<typeof fetch>(async (input) =>
+    new URL(String(input)).hostname === 'eutils.ncbi.nlm.nih.gov'
+      ? new Response('', { headers: { 'Content-Type': 'text/plain; charset=UTF-8' } })
+      : Response.json({ resultList: { result: [] } })
+  )
+  const diagnostics = vi.fn()
+  await expect(
+    new LiteratureReferenceResolver(fetchFn).lookup('pmid:999999999', undefined, diagnostics)
+  ).rejects.toThrow()
+  expect(diagnostics.mock.calls).toEqual([
+    [{ source: 'pubmed', reason: 'not-found' }],
+    [{ source: 'europe-pmc', reason: 'not-found' }]
+  ])
+})
+
+it.each(['<html><body>Service unavailable</body></html>', 'TY  - JOUR\nTI  - A RIS record\nER  -'])(
+  'reports a successful non-MEDLINE PubMed reply as invalid (%s)',
+  async (body) => {
+    const fetchFn = vi.fn<typeof fetch>(async (input) =>
+      new URL(String(input)).hostname === 'eutils.ncbi.nlm.nih.gov'
+        ? new Response(body, { status: 200 })
+        : Response.json({ resultList: { result: [] } })
+    )
+    const diagnostics = vi.fn()
+    await expect(
+      new LiteratureReferenceResolver(fetchFn).lookup('pmid:35486828', undefined, diagnostics)
+    ).rejects.toThrow()
+    expect(diagnostics.mock.calls).toEqual([
+      [{ source: 'pubmed', reason: 'invalid-response' }],
+      [{ source: 'europe-pmc', reason: 'not-found' }]
+    ])
+  }
+)
+
+it.each([
+  ['35486828', 'no-title'],
+  ['21458665', 'not-found']
+])('attributes a titleless MEDLINE record only to its PMID (%s)', async (returnedPmid, reason) => {
+  const fetchFn = vi.fn<typeof fetch>(async (input) =>
+    new URL(String(input)).hostname === 'eutils.ncbi.nlm.nih.gov'
+      ? new Response(`PMID- ${returnedPmid}\nAB  - Abstract without a title.\n`)
+      : Response.json({ resultList: { result: [] } })
+  )
+  const diagnostics = vi.fn()
+  await expect(
+    new LiteratureReferenceResolver(fetchFn).lookup('pmid:35486828', undefined, diagnostics)
+  ).rejects.toThrow()
+  expect(diagnostics.mock.calls).toEqual([
+    [{ source: 'pubmed', reason }],
+    [{ source: 'europe-pmc', reason: 'not-found' }]
+  ])
+})
+
+it('keeps valid batch records and recovers a titleless PMID from Europe PMC', async () => {
+  const titleless = 'PMID- 12345\nAB  - Abstract without a title.\n'
+  const fetchFn = vi.fn<typeof fetch>(async (input) => {
+    const url = new URL(String(input))
+    if (url.hostname === 'eutils.ncbi.nlm.nih.gov') {
+      return new Response(
+        url.searchParams.get('id') === '12345' ? titleless : pubmedResponse + titleless
+      )
+    }
+    return Response.json({
+      resultList: { result: [{ id: '12345', source: 'MED', title: 'Recovered title' }] }
+    })
+  })
+  const records = await new LiteratureReferenceResolver(fetchFn).resolve([
+    'pmid:35486828',
+    'pmid:12345'
+  ])
+  expect(records.map(({ item }) => item.title)).toEqual(['A PubMed paper.', 'Recovered title'])
+  expect(
+    fetchFn.mock.calls.map(([input]) => new URL(String(input)).searchParams.get('id'))
+  ).toEqual(['35486828,12345', '12345', null])
+})
+
 it('rejects metadata for a shortened PMID instead of returning another paper', async () => {
   const fetchFn = vi.fn<typeof fetch>(async (input) =>
     new URL(String(input)).hostname === 'eutils.ncbi.nlm.nih.gov'
@@ -994,4 +1071,150 @@ describe('provider request budgets', () => {
       await pending
     }
   })
+})
+
+it.each([
+  ['<feed xmlns="http://www.w3.org/2005/Atom"/>', 'not-found'],
+  ['<html><body>Proxy error</body></html>', 'invalid-response'],
+  ['not xml', 'invalid-response'],
+  [
+    '<feed xmlns="http://www.w3.org/2005/Atom"><entry><id>https://arxiv.org/abs/2401.12345</id></entry></feed>',
+    'no-title'
+  ]
+])('reports controlled arXiv response diagnostics for %s', async (body, reason) => {
+  const diagnostics = vi.fn()
+  const resolver = new LiteratureReferenceResolver(
+    vi.fn<typeof fetch>().mockResolvedValue(new Response(body))
+  )
+  await expect(resolver.lookup('arxiv:2401.12345', undefined, diagnostics)).rejects.toThrow()
+  expect(diagnostics).toHaveBeenCalledExactlyOnceWith({ source: 'arxiv', reason })
+})
+
+it.each([
+  { fields: {}, reason: 'no-title' },
+  { fields: { title: '' }, reason: 'no-title' },
+  { fields: { title: 123 }, reason: 'invalid-response' }
+])('classifies Europe PMC title fields $fields as $reason', async ({ fields, reason }) => {
+  const record = { id: '12345', source: 'PMC', pmcid: 'PMC12345', ...fields }
+  const resolver = new LiteratureReferenceResolver(async () =>
+    Response.json({ resultList: { result: [record] } })
+  )
+  const diagnostics = vi.fn()
+  const lookup = resolver.lookup('pmcid:PMC12345', undefined, diagnostics)
+  if (reason === 'no-title') await expect(lookup).resolves.toMatchObject({ item: { title: '' } })
+  else await expect(lookup).rejects.toThrow()
+  expect(diagnostics).toHaveBeenCalledExactlyOnceWith({ source: 'europe-pmc', reason })
+})
+
+it('accepts a unique Europe PMC match when an unrelated record has an invalid title', async () => {
+  const result = [
+    { id: '99', source: 'PMC', pmcid: 'PMC99', title: 123 },
+    { id: '11', source: 'PMC', pmcid: 'PMC11', title: 'Requested paper' }
+  ]
+  const resolver = new LiteratureReferenceResolver(async () =>
+    Response.json({ resultList: { result } })
+  )
+  const diagnostics = vi.fn()
+  await expect(resolver.lookup('pmcid:PMC11', undefined, diagnostics)).resolves.toMatchObject({
+    item: { title: 'Requested paper' },
+    source: { provider: 'europe-pmc', externalId: '11' }
+  })
+  expect(diagnostics).not.toHaveBeenCalled()
+})
+
+it.each([
+  { reference: 'pmcid:PMC11', unrelated: { pmcid: 'PMC22', doi: 123 } },
+  { reference: 'pmid:11', unrelated: { source: 'MED', id: '22', pmcid: 123 } },
+  { reference: 'doi:10.1234/paper', unrelated: { doi: '10.1234/other', id: 123 } }
+])(
+  'matches $reference despite unrelated malformed identifiers',
+  async ({ reference, unrelated }) => {
+    const hit = { id: '11', source: 'MED', pmcid: 'PMC11', doi: '10.1234/paper', title: 'Paper' }
+    const resolver = new LiteratureReferenceResolver(async (url) =>
+      new URL(String(url)).hostname === 'www.ebi.ac.uk'
+        ? Response.json({ resultList: { result: [{ ...hit, ...unrelated }, hit] } })
+        : new Response(null, { status: 404 })
+    )
+    await expect(resolver.lookup(reference)).resolves.toMatchObject({
+      item: { title: 'Paper' },
+      source: { provider: 'europe-pmc', externalId: '11' }
+    })
+  }
+)
+
+it('reports malformed PMCID identity even alongside a valid hit', async () => {
+  const hit = { id: '11', source: 'PMC', pmcid: 'PMC11', title: 'Paper' }
+  const resolver = new LiteratureReferenceResolver(async () =>
+    Response.json({ resultList: { result: [{ ...hit, pmcid: 123 }, hit] } })
+  )
+  const diagnostics = vi.fn()
+  await expect(resolver.lookup('pmcid:PMC11', undefined, diagnostics)).rejects.toThrow()
+  expect(diagnostics).toHaveBeenCalledExactlyOnceWith({
+    source: 'europe-pmc',
+    reason: 'invalid-response'
+  })
+})
+
+it('reports ambiguous Europe PMC records as invalid metadata instead of missing records', async () => {
+  const record = { id: '12345', source: 'PMC', pmcid: 'PMC12345', title: 'A paper' }
+  const diagnostics = vi.fn()
+  const resolver = new LiteratureReferenceResolver(
+    vi
+      .fn<typeof fetch>()
+      .mockResolvedValue(new Response(JSON.stringify({ resultList: { result: [record, record] } })))
+  )
+  await expect(resolver.lookup('pmcid:PMC12345', undefined, diagnostics)).rejects.toThrow()
+  expect(diagnostics).toHaveBeenCalledExactlyOnceWith({
+    source: 'europe-pmc',
+    reason: 'invalid-response'
+  })
+})
+
+it('preserves the original provider error while reporting the actual failed sources', async () => {
+  const original = Object.assign(new Error('private network diagnostic'), { code: 'ECONNRESET' })
+  const diagnostics = vi.fn()
+  const resolver = new LiteratureReferenceResolver(
+    vi.fn<typeof fetch>().mockRejectedValue(original)
+  )
+  await expect(resolver.lookup('doi:10.1234/paper', undefined, diagnostics)).rejects.toBe(original)
+  expect(diagnostics.mock.calls).toEqual([
+    [{ source: 'crossref', reason: 'network' }],
+    [{ source: 'europe-pmc', reason: 'network' }]
+  ])
+})
+
+it.each([
+  '<feed xmlns="http://www.w3.org/2005/Atom"/>',
+  '<html><body>Proxy error</body></html>',
+  '<feed xmlns="http://www.w3.org/2005/Atom"><entry><id>https://arxiv.org/abs/2401.99999</id><title>Another paper</title></entry></feed>',
+  '<feed xmlns="http://www.w3.org/2005/Atom"><entry><id>https://arxiv.org/abs/2401.12345</id></entry></feed>',
+  '<feed xmlns="http://www.w3.org/2005/Atom"><entry><id>https://arxiv.org/abs/2401.12345</id><title>A paper</title></entry><entry><id>https://arxiv.org/abs/2401.12345</id><title>A paper</title></entry></feed>'
+])('retains the legacy Agent not-found contract for arXiv lookup rejections: %s', async (body) => {
+  const resolver = new LiteratureReferenceResolver(
+    vi.fn<typeof fetch>(async () => new Response(body))
+  )
+  await expect(resolver.resolve(['arxiv:2401.12345'])).rejects.toThrow(
+    'REFERENCE_NOT_FOUND: No metadata was found for arxiv:2401.12345.'
+  )
+})
+
+it('retains the legacy Agent not-found contract for ambiguous Europe PMC matches', async () => {
+  const record = { id: '12345', source: 'PMC', pmcid: 'PMC12345', title: 'A paper' }
+  const resolver = new LiteratureReferenceResolver(
+    vi.fn<typeof fetch>(
+      async () => new Response(JSON.stringify({ resultList: { result: [record, record] } }))
+    )
+  )
+  await expect(resolver.resolve(['pmcid:PMC12345'])).rejects.toThrow(
+    'REFERENCE_NOT_FOUND: No metadata was found for pmcid:PMC12345.'
+  )
+})
+
+it('keeps XML syntax failures outside the Agent not-found conversion', async () => {
+  const resolver = new LiteratureReferenceResolver(
+    vi.fn<typeof fetch>(async () => new Response('<feed>'))
+  )
+  await expect(resolver.resolve(['arxiv:2401.12345'])).rejects.toThrow(
+    'arXiv returned invalid metadata.'
+  )
 })
