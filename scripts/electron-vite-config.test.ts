@@ -29,13 +29,25 @@ describe('electron-vite main process dependencies', () => {
 })
 
 describe('electron-vite renderer dependency optimization', () => {
-  it('minifies the Windows x64 production renderer', () => {
-    expect(resolvedConfig.renderer?.build?.minify).toBe(
-      process.platform === 'win32' && process.arch === 'x64' ? true : undefined
-    )
-    expect(resolveConfig({ command: 'build', mode: 'development' }).renderer?.build?.minify).toBe(
-      undefined
-    )
+  it('minifies main, preload, and renderer only during production builds', () => {
+    expect(resolvedConfig.main?.build?.minify).toBe('esbuild')
+    expect(resolvedConfig.main?.esbuild).toEqual({ keepNames: true })
+    expect(resolvedConfig.preload?.build?.minify).toBe('esbuild')
+    expect(resolvedConfig.preload?.esbuild).toEqual({ keepNames: true })
+    expect(resolvedConfig.renderer?.build?.minify).toBe('esbuild')
+
+    for (const input of [
+      { command: 'build' as const, mode: 'development' },
+      { command: 'serve' as const, mode: 'development' },
+      { command: 'serve' as const, mode: 'production' }
+    ]) {
+      const nonProd = resolveConfig(input)
+      expect(nonProd.main?.build?.minify).toBeUndefined()
+      expect(nonProd.main?.esbuild).toBeUndefined()
+      expect(nonProd.preload?.build?.minify).toBeUndefined()
+      expect(nonProd.preload?.esbuild).toBeUndefined()
+      expect(nonProd.renderer?.build?.minify).toBeUndefined()
+    }
   })
 
   it('scans HTML and lazy Worker entries only during development', () => {
@@ -80,9 +92,7 @@ describe('electron-vite renderer dependency optimization', () => {
     const { minify: productionMinify, ...productionBuild } = resolvedConfig.renderer?.build ?? {}
     const { minify: developmentMinify, ...developmentBuild } = dev.renderer?.build ?? {}
     expect(developmentBuild).toEqual(productionBuild)
-    expect(productionMinify).toBe(
-      process.platform === 'win32' && process.arch === 'x64' ? true : undefined
-    )
+    expect(productionMinify).toBe('esbuild')
     expect(developmentMinify).toBe(undefined)
     expect(dev.renderer?.worker).toEqual(resolvedConfig.renderer?.worker)
   })
