@@ -1874,15 +1874,17 @@ describe('NotebookNetworkSandboxOwner', () => {
       const fixture = await mkdtemp(join(tmpdir(), 'os-command-cleanup-lock-'))
       fixtureDirectories.push(fixture)
       const { logger, records } = createCapturingLogger()
-      const owner = new NotebookNetworkSandboxOwner({
+      const options = {
         resourceRoot: '/resources',
+        configRoot: join(fixture, 'config'),
         temporaryRoot: join(fixture, 'commands'),
         getSettings: async () => DEFAULT_NOTEBOOK_NETWORK_SETTINGS,
         persistAlwaysAllow: vi.fn(),
         requestDecision: vi.fn(),
-        platform: 'win32',
+        platform: 'win32' as const,
         logger
-      })
+      }
+      const owner = new NotebookNetworkSandboxOwner(options)
       const wrapped = await owner.wrap({
         executable: process.execPath,
         args: ['-e', ''],
@@ -1919,10 +1921,17 @@ describe('NotebookNetworkSandboxOwner', () => {
         expect(output.toString()).toContain('locked')
         const transient = resource !== 'persistent-directory'
         if (transient) release = setTimeout(() => holder.stdin.end('\n'), 750)
-        await expect(wrapped.cleanup('exit', { processesTerminated: true })).resolves.toEqual({
+        const result = await wrapped.cleanup('cancel', { processesTerminated: true })
+        expect(result).toEqual({
           processesTerminated: true,
           networkClosed: true,
-          temporaryResourcesRemoved: transient
+          temporaryResourcesRemoved: transient,
+          ...(!transient
+            ? {
+                temporaryCleanupId: expect.any(String),
+                temporaryCleanupPath: expect.stringContaining(root)
+              }
+            : {})
         })
         expect(existsSync(root)).toBe(!transient)
         expect(existsSync(`${root}.receipt`)).toBe(!transient)
@@ -1935,6 +1944,23 @@ describe('NotebookNetworkSandboxOwner', () => {
               temporaryCleanupErrorCode: expect.stringMatching(/^(EBUSY|EPERM|ENOTEMPTY)$/)
             })
           })
+          const restarted = new NotebookNetworkSandboxOwner(options)
+          const request = {
+            id: result.temporaryCleanupId!,
+            projectId: 'project',
+            sessionId: 'session'
+          }
+          await expect(owner.retryConfirmedShellFileCleanup(request)).resolves.toBe(false)
+          await expect(
+            restarted.retryConfirmedShellFileCleanup({ ...request, sessionId: 'another-session' })
+          ).rejects.toThrow('does not match the requested command')
+          expect(existsSync(path)).toBe(true)
+          holder.stdin.end('\n')
+          await closed
+          await expect(restarted.retryConfirmedShellFileCleanup(request)).resolves.toBe(true)
+          expect(existsSync(root)).toBe(false)
+          expect(existsSync(`${root}.receipt`)).toBe(false)
+          await expect(restarted.retryConfirmedShellFileCleanup(request)).resolves.toBe(true)
         }
       } finally {
         clearTimeout(release)

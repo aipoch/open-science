@@ -3198,6 +3198,43 @@ if (process.argv.includes('--version')) {
           reply = await withMcpClient(context.params.sessionId, 'open-science-notebook', (client) =>
             exerciseKernelRecovery(client, prompt, toolResult)
           )
+        } else if (prompt.includes('Hold the Notebook Shell stop fixture.')) {
+          const sessionId = context.params.sessionId
+          const outcome = await Promise.race([
+            waitForSessionCancellation(sessionId).then(() => 'cancelled'),
+            withMcpClient(sessionId, 'open-science-notebook', async (client) => {
+              await client.callTool(
+                {
+                  name: 'bash_execute',
+                  arguments: {
+                    command:
+                      "Set-Content -LiteralPath (Join-Path $env:TEMP 'e2e-held-file.txt') -Value 'Notebook stop E2E'; Start-Sleep -Seconds 120"
+                  }
+                },
+                undefined,
+                { timeout: 130_000 }
+              )
+              return 'end_turn'
+            })
+          ])
+          return { stopReason: outcome }
+        } else if (prompt.includes('Check the Notebook Shell recovered.')) {
+          reply = await withMcpClient(
+            context.params.sessionId,
+            'open-science-notebook',
+            async (client) => {
+              const result = await client.callTool(
+                {
+                  name: 'bash_execute',
+                  arguments: { command: "Write-Output 'NOTEBOOK_SHELL_RECOVERED'" }
+                },
+                undefined,
+                { timeout: 120_000 }
+              )
+              if (result.isError) throw new Error(JSON.stringify(result.content))
+              return 'NOTEBOOK_SHELL_RECOVERED'
+            }
+          )
         } else if (prompt.includes('Verify Windows REPL lifecycle.')) {
           reply = await verifyWindowsReplLifecycle(context.params.sessionId)
         } else if (prompt.includes('Start busy Compute kernel.')) {

@@ -20,6 +20,8 @@ export type FailureDiagnostics = Readonly<{
   model?: string
   providerExcerpt?: string
   requestId?: string
+  notebookCleanupId?: string
+  notebookCleanupPath?: string
   providerCode?: string
   parameter?: string
   raw?: string
@@ -45,6 +47,8 @@ export type FailureFacts = Readonly<{
   model?: string
   providerExcerpt?: string
   requestId?: string
+  notebookCleanupId?: string
+  notebookCleanupPath?: string
   text?: string
 }>
 

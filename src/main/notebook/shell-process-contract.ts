@@ -1,4 +1,5 @@
 import type { NotebookExecutionRecovery } from '../../shared/execution-recovery'
+import type { NotebookStopFailure } from '../../shared/notebook-execution-error'
 import type { GrantedLocalRoot } from '../../shared/local-fs'
 import type { NotebookRunStatus, ShellRuntimeBinding } from '../../shared/notebook'
 
@@ -18,6 +19,9 @@ export type NotebookShellResult = {
   // Private evidence from the command deadline and process owner.
   timedOut?: true
   ownedTreeReaped?: boolean
+  stopFailure?: NotebookStopFailure
+  stopIdentity?: object
+  temporaryCleanupId?: string
   runtimeStatus?: 'unavailable'
   recovery?: NotebookExecutionRecovery
   errorCode?:

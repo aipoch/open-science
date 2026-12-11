@@ -10616,6 +10616,64 @@ describe('ConversationPanel unified failure notices', () => {
     expect(openSettingsToPanel).toHaveBeenCalledWith('team')
   })
 
+  it('keeps sending blocked until Notebook stop is confirmed after an empty monitor read', async () => {
+    const processId = 'original-shell'
+    const notebookCleanupId = 'original-file-cleanup'
+    const getProcessMonitor = vi.fn().mockResolvedValue({ instances: [] })
+    const terminateMonitoredProcess = vi.fn().mockRejectedValue(new Error('Target unavailable'))
+    window.api.notebook.getProcessMonitor = getProcessMonitor
+    window.api.notebook.terminateMonitoredProcess = terminateMonitoredProcess
+    const activeSession: ChatSession = {
+      ...errorSession,
+      projectId: 'project-1',
+      messages: [
+        {
+          ...planOriginMessages()[0],
+          turnOutcome: {
+            kind: 'failed',
+            settledAt: 2,
+            failure: {
+              category: 'environment',
+              reason: 'environment/notebook-stop',
+              diagnostics: { code: 'notebook-stop-files', requestId: processId, notebookCleanupId }
+            }
+          }
+        }
+      ]
+    }
+    await act(async () => {
+      renderPanel({
+        view: { activeSession },
+        conversation: { availability: { submit: true } },
+        composer: { view: { doc: docFromText('Keep unsent draft') } }
+      })
+    })
+    const send = (): HTMLButtonElement =>
+      container.querySelector<HTMLButtonElement>('[aria-label="Send message"]')!
+    const retryStop = (): HTMLButtonElement =>
+      Array.from(container.querySelectorAll('button')).find(
+        (button) => button.textContent === 'Retry stop'
+      )!
+    expect(getProcessMonitor).toHaveBeenCalledWith({
+      sourceIds: [processId, notebookCleanupId],
+      stopScope: { projectId: activeSession.projectId, sessionId: activeSession.id }
+    })
+    expect(send().disabled).toBe(true)
+    await act(async () => retryStop().click())
+    expect(terminateMonitoredProcess).toHaveBeenCalledWith({
+      id: processId,
+      notebookCleanupId,
+      projectId: activeSession.projectId,
+      sessionId: activeSession.id
+    })
+    expect(send().disabled).toBe(true)
+
+    terminateMonitoredProcess.mockResolvedValueOnce(undefined)
+    await act(async () => retryStop().click())
+    expect(send().disabled).toBe(false)
+    expect(getComposerEditor().textContent).toBe('Keep unsent draft')
+  })
+
   it('retries a failed prompt through the recovery owner and preserves the draft and attachments', async () => {
     const revise = vi.fn().mockResolvedValue({ ok: true, disposition: 'sent' })
     const resume = vi.fn()

@@ -1142,6 +1142,8 @@ const createAcpRuntime = ({
                   notebookRpcServer.setArtifactTurnBinding(sessionId, binding),
                 clearArtifactTurnBinding: (sessionId, ownerExecutionId) =>
                   notebookRpcServer.clearArtifactTurnBinding(sessionId, ownerExecutionId),
+                isShellDraining: (sessionId, ownerExecutionId) =>
+                  notebookRpcServer.isShellDraining(sessionId, ownerExecutionId),
                 prepareTurnInputs: (request) =>
                   notebookRpcServer.prepareNotebookTurnInputs(request),
                 registerTurnInputs: (request) =>

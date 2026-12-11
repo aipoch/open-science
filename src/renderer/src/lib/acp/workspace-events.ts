@@ -1251,7 +1251,9 @@ const applyWorkspaceRuntimeEvent = async (
     event.title === ACP_ARTIFACT_CLEANUP_FAILED_EVENT_TITLE &&
     event.sessionId
   ) {
-    reportWorkspaceOperationError(event.sessionId, getEventErrorText(event))
+    reportWorkspaceOperationError(event.sessionId, getEventErrorText(event), {
+      failure: event.failure?.reason === 'environment/notebook-stop' ? event.failure : undefined
+    })
     return true
   }
 
