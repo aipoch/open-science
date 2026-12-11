@@ -178,7 +178,7 @@ export class ShellCellSession {
       return this.run(request).then((result) => {
         const identity = this.monitoredProcess?.identity
         return identity && result.errorCode === 'shell-cleanup-incomplete'
-          ? { ...result, stopIdentity: identity }
+          ? Object.assign(result, { stopIdentity: identity })
           : result
       })
     })
