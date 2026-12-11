@@ -81,14 +81,13 @@ export const CloseConfirmModal = ({
   }, [onOpenChange])
 
   const reply = (choice: CloseConfirmChoice): void => {
+    if (!request || activeRequestId.current !== request.requestId) return
     activeRequestId.current = undefined
-    if (request) {
-      window.api.window.sendCloseConfirmResponse?.({
-        requestId: request.requestId,
-        choice,
-        ...(request.variant === 'close-to-tray' ? { remember } : {})
-      })
-    }
+    window.api.window.sendCloseConfirmResponse?.({
+      requestId: request.requestId,
+      choice,
+      ...(request.variant === 'close-to-tray' && choice !== 'cancel' ? { remember } : {})
+    })
     setRequest(undefined)
     onOpenChange?.(false)
   }
@@ -96,6 +95,7 @@ export const CloseConfirmModal = ({
   const dialogRequest = useRetainedDialogValue(request)
   if (!dialogRequest) return null
 
+  const isCloseToTray = dialogRequest.variant === 'close-to-tray'
   const isQuitVariant = dialogRequest.variant === 'quit'
   const isPersistenceFailure = dialogRequest.variant === 'persistence-failed'
   const hasUnsentQueue = isPersistenceFailure && queuedCount > 0
@@ -131,7 +131,10 @@ export const CloseConfirmModal = ({
       }}
     >
       <AlertDialog.Portal>
-        <AlertDialog.Overlay className={cn(dialogOverlayClassName, 'z-[60]')} />
+        <AlertDialog.Overlay
+          className={cn(dialogOverlayClassName, 'z-[60]')}
+          onClick={isCloseToTray ? () => reply('cancel') : undefined}
+        />
         <AlertDialog.Content
           className={dialogPanelClassName(
             'z-[60] flex max-h-[calc(100svh-2rem)] flex-col w-[min(420px,calc(100vw-2rem))] p-0'
@@ -186,7 +189,7 @@ export const CloseConfirmModal = ({
                   })}
                 </ul>
               ) : null}
-              {!isQuitVariant && !isPersistenceFailure ? (
+              {isCloseToTray ? (
                 <label className="mt-4 flex items-center gap-2 text-xs text-muted-foreground">
                   <input
                     type="checkbox"
@@ -232,22 +235,23 @@ export const CloseConfirmModal = ({
                   {t('Force quit', { ns: 'common' })}
                 </Button>
               </>
-            ) : isQuitVariant ? (
-              <AlertDialog.Cancel asChild>
-                <Button type="button" variant="ghost" className={dialogCancelButtonClassName}>
-                  {t('Cancel')}
-                </Button>
-              </AlertDialog.Cancel>
             ) : (
-              <Button type="button" variant="ghost" onClick={() => reply('minimize')}>
-                {t('Minimize to tray')}
-              </Button>
+              <>
+                <AlertDialog.Cancel asChild>
+                  <Button type="button" variant="ghost" className={dialogCancelButtonClassName}>
+                    {t('Cancel')}
+                  </Button>
+                </AlertDialog.Cancel>
+                {isCloseToTray ? (
+                  <Button type="button" variant="ghost" onClick={() => reply('minimize')}>
+                    {t('Minimize to tray')}
+                  </Button>
+                ) : null}
+                <Button type="button" onClick={() => reply('quit')}>
+                  {t('Quit', { context: 'verb', ns: 'common' })}
+                </Button>
+              </>
             )}
-            {!isPersistenceFailure ? (
-              <Button type="button" onClick={() => reply('quit')}>
-                {t('Quit', { context: 'verb', ns: 'common' })}
-              </Button>
-            ) : null}
           </div>
         </AlertDialog.Content>
       </AlertDialog.Portal>
