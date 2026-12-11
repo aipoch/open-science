@@ -14,6 +14,7 @@
   "scripts": {
     "format": "prettier --write .",
     "lint": "eslint --cache .",
+    "hooks:install": "node scripts/install-git-hooks.mjs",
     "pretest": "node scripts/check-prisma-client.mjs && npm run build:packages",
     "test": "vitest run",
     "test:notebook-analysis-native": "npm run test:native --prefix packages/notebook-analysis",
