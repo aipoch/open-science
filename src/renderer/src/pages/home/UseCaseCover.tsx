@@ -4,7 +4,7 @@ import { BookOpen } from 'lucide-react'
 import { loadedCovers } from './use-case-cover-cache'
 import { useUseCaseGalleryStore } from './use-case-gallery-store'
 
-type CoverState = { status: 'loading' | 'loaded' | 'error'; source: string }
+type CoverState = { status: 'loading' | 'loaded' | 'error'; source?: string }
 
 const retryFailedCover = (current: CoverState, src: string, revision: number): CoverState => {
   if (current.status !== 'error') return current
@@ -15,19 +15,18 @@ const retryFailedCover = (current: CoverState, src: string, revision: number): C
   return { status: 'loading', source: url.href }
 }
 
-export const UseCaseCover = ({ src }: { src: string }): React.JSX.Element => {
+export const UseCaseCover = ({ src }: { src?: string }): React.JSX.Element => {
   const [cover, setCover] = useState<CoverState>(() => ({
-    status: loadedCovers.has(src) ? 'loaded' : 'loading',
+    status: !src ? 'error' : loadedCovers.has(src) ? 'loaded' : 'loading',
     source: src
   }))
-  useEffect(
-    () =>
-      useUseCaseGalleryStore.subscribe((state, previous) => {
-        if (state.coverRetryRevision !== previous.coverRetryRevision)
-          setCover((current) => retryFailedCover(current, src, state.coverRetryRevision))
-      }),
-    [src]
-  )
+  useEffect(() => {
+    if (!src) return
+    return useUseCaseGalleryStore.subscribe((state, previous) => {
+      if (state.coverRetryRevision !== previous.coverRetryRevision)
+        setCover((current) => retryFailedCover(current, src, state.coverRetryRevision))
+    })
+  }, [src])
   const { status } = cover
   return (
     <>
@@ -48,20 +47,22 @@ export const UseCaseCover = ({ src }: { src: string }): React.JSX.Element => {
           </div>
         </div>
       </div>
-      <img
-        src={cover.source}
-        alt=""
-        loading={loadedCovers.has(src) ? 'eager' : 'lazy'}
-        onLoad={() => {
-          loadedCovers.add(src)
-          setCover((current) => ({ ...current, status: 'loaded' }))
-        }}
-        onError={() => {
-          loadedCovers.delete(src)
-          setCover((current) => ({ ...current, status: 'error' }))
-        }}
-        className={`relative h-full w-full object-contain transition-opacity duration-200 motion-reduce:transition-none ${status === 'loaded' ? 'opacity-100' : 'opacity-0'}`}
-      />
+      {src && (
+        <img
+          src={cover.source}
+          alt=""
+          loading={loadedCovers.has(src) ? 'eager' : 'lazy'}
+          onLoad={() => {
+            loadedCovers.add(src)
+            setCover((current) => ({ ...current, status: 'loaded' }))
+          }}
+          onError={() => {
+            loadedCovers.delete(src)
+            setCover((current) => ({ ...current, status: 'error' }))
+          }}
+          className={`relative h-full w-full object-contain transition-opacity duration-200 motion-reduce:transition-none ${status === 'loaded' ? 'opacity-100' : 'opacity-0'}`}
+        />
+      )}
     </>
   )
 }
