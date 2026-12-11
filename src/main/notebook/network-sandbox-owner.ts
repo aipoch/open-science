@@ -1188,7 +1188,11 @@ class NotebookNetworkSandboxOwner implements NotebookProcessSandbox {
             admission = 'blocked'
           }
         }
-        const result: NotebookSandboxCleanupResult = {
+        const deletionError =
+          backendComplete && temporaryCleanup.status === 'rejected'
+            ? (temporaryCleanup.reason as NodeJS.ErrnoException | undefined)
+            : undefined
+        const facts = {
           ...(admission ? { admission } : {}),
           ...(sandboxCleanup.status === 'fulfilled' && sandboxCleanup.value.processState
             ? { processState: sandboxCleanup.value.processState }
@@ -1202,6 +1206,12 @@ class NotebookNetworkSandboxOwner implements NotebookProcessSandbox {
             sandboxCleanup.value.temporaryResourcesRemoved &&
             temporaryCleanup.status === 'fulfilled'
         }
+        const result: NotebookSandboxCleanupResult = {
+          ...facts,
+          ...(deletionError && typeof deletionError.path === 'string'
+            ? { temporaryCleanupPath: deletionError.path }
+            : {})
+        }
         this.log.info('sandbox cleanup completed', {
           executionReference: invocation.executionReference,
           phase: 'sandbox-cleanup',
@@ -1211,12 +1221,11 @@ class NotebookNetworkSandboxOwner implements NotebookProcessSandbox {
           target: invocation.target?.kind ?? 'native',
           runtime: invocation.runtime,
           reason: cleanupReason,
-          ...result,
-          incompleteStageCount: Object.values(result).filter((complete) => !complete).length,
+          ...facts,
+          incompleteStageCount: Object.values(facts).filter((complete) => !complete).length,
           ...(backendComplete && temporaryCleanup.status === 'rejected'
             ? {
-                temporaryCleanupErrorCode:
-                  (temporaryCleanup.reason as NodeJS.ErrnoException)?.code ?? 'unknown'
+                temporaryCleanupErrorCode: deletionError?.code ?? 'unknown'
               }
             : {})
         })

@@ -429,6 +429,7 @@ export type AcpRuntimeNotebookOptions = {
     }
   ) => void
   clearArtifactTurnBinding?: (sessionId: string, ownerExecutionId: string) => void | Promise<void>
+  isShellDraining?: (sessionId: string, ownerExecutionId: string) => boolean
   prepareTurnInputs?: (request: {
     projectId: string
     appSessionId: string

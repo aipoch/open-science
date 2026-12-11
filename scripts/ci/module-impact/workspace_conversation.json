@@ -28,6 +28,7 @@
     "src/renderer/src/pages/workspace/EmptyConversationBanner.interaction.test.tsx",
     "src/renderer/src/pages/workspace/EmptyConversationBanner.render.test.tsx",
     "src/renderer/src/pages/workspace/EmptyConversationBanner.tsx",
+    "src/renderer/src/pages/workspace/NotebookStopNotice.tsx",
     "src/renderer/src/pages/workspace/SessionDiscussionSource.test.tsx",
     "src/renderer/src/pages/workspace/SessionDiscussionSource.tsx",
     "src/renderer/src/pages/workspace/SessionHeaderMenu.test.tsx",

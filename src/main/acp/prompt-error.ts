@@ -18,6 +18,7 @@ import {
 import { redactSensitiveText } from '@aipoch/diagnostics'
 
 import { classifyFailure } from '../../shared/failure/classify'
+import { NotebookExecutionStopError } from '../../shared/notebook-execution-error'
 import {
   CALL_STACK_LIMIT_MESSAGE,
   PROVIDER_CONNECTION_FAILED_PREFIX,
@@ -481,6 +482,13 @@ export const collectPromptFailureFacts = (
   error: unknown,
   context: PromptErrorContext = {}
 ): FailureFacts => {
+  if (error instanceof NotebookExecutionStopError && error.stop)
+    return {
+      origin: 'operation',
+      code: `notebook-stop-${error.stop.stage}`,
+      requestId: error.stop.processId,
+      text: error.message
+    }
   if (error instanceof LocalContextBudgetError)
     return {
       origin: 'operation',

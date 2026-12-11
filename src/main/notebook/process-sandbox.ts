@@ -32,6 +32,7 @@ export type NotebookSandboxCleanupResult = Readonly<{
   processState?: NotebookSandboxProcessState
   networkClosed: boolean
   temporaryResourcesRemoved: boolean
+  temporaryCleanupPath?: string
   admission?: 'blocked' | 'independent-command-allowed'
 }>
 

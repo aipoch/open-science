@@ -46,7 +46,7 @@ type Launch = (
     request: NotebookShellProcessRequest,
     onNetworkWaitChange: (waiting: boolean) => void
   ) => () => void | Promise<boolean | void>
-  retryCleanup?: () => Promise<boolean>
+  retryCleanup?: () => Promise<{ complete: boolean; failure?: NotebookShellResult['stopFailure'] }>
   annotateStderr?: (stderr: string, stdout?: string) => string
 }>
 
@@ -84,6 +84,7 @@ export class ShellCellSession {
   private lastCell?: NotebookCellPreview
   private lastPid?: number
   private lastProcessIdentity?: ChildProcessWithoutNullStreams
+  private launchIdentity?: object
   private windowsProcessControl?: WindowsShellProcessControl
   private cleanupInProgress = false
   private cleanupAttemptFailed = false
@@ -94,18 +95,20 @@ export class ShellCellSession {
         lastCell?: NotebookCellPreview
         pid?: number
         status: import('../../shared/notebook-process-monitor').NotebookProcessStatus
+        stopFailure?: NotebookShellResult['stopFailure']
       }
     | undefined {
     const failed =
       this.cleanupAttemptFailed ||
       this.processResult?.ownedTreeReaped === false ||
       this.processResult?.errorCode === 'shell-cleanup-incomplete'
-    if ((!this.isLive && !failed && !this.cleanupInProgress) || !this.lastProcessIdentity)
-      return undefined
+    const identity = this.lastProcessIdentity ?? this.launchIdentity
+    if ((!this.isLive && !failed && !this.cleanupInProgress) || !identity) return undefined
     return {
-      identity: this.lastProcessIdentity,
+      identity,
       lastCell: this.lastCell,
       pid: this.child?.pid ?? this.lastPid,
+      ...(this.processResult?.stopFailure ? { stopFailure: this.processResult.stopFailure } : {}),
       status: this.cleanupInProgress
         ? 'cleaning'
         : failed
@@ -143,7 +146,7 @@ export class ShellCellSession {
   private processResult?: NotebookShellResult
   private launchedProcess = false
   private cleanupVerified = false
-  private retryCleanup?: () => Promise<boolean>
+  private retryCleanup?: Awaited<ReturnType<Launch>>['retryCleanup']
   private executionPolicy?: { scope: string; policy: NotebookMemoryPolicyPort }
   executionMemoryPolicy(scope: string): NotebookMemoryPolicyPort | undefined {
     return this.executionPolicy?.scope === scope ? this.executionPolicy.policy : undefined
@@ -172,7 +175,12 @@ export class ShellCellSession {
     let started = false
     const next = this.tail.then(() => {
       started = true
-      return this.run(request)
+      return this.run(request).then((result) => {
+        const identity = this.monitoredProcess?.identity
+        return identity && result.errorCode === 'shell-cleanup-incomplete'
+          ? { ...result, stopIdentity: identity }
+          : result
+      })
     })
     this.tail = next
       .catch(() => undefined)
@@ -238,7 +246,9 @@ export class ShellCellSession {
         this.processResult?.errorCode !== 'shell-cleanup-incomplete')
     )
       return true
-    this.cleanupVerified = (await this.retryCleanup?.().catch(() => false)) === true
+    const retry = await this.retryCleanup?.().catch(() => undefined)
+    this.cleanupVerified = retry?.complete === true
+    if (this.processResult && retry?.failure) this.processResult.stopFailure = retry.failure
     return this.cleanupVerified
   }
 
@@ -375,6 +385,7 @@ export class ShellCellSession {
         executionStarted: false,
         ownedTreeReaped: false,
         errorCode: 'shell-cleanup-incomplete',
+        stopFailure: this.processResult?.stopFailure,
         recovery: { execution: 'not-started', retryAfter: 'cleanup-verified' }
       }
     if (this.closed || request.signal?.aborted) return cancelledResult()
@@ -457,6 +468,9 @@ export class ShellCellSession {
         this.processResult = undefined
         this.launchedProcess = false
         this.cleanupVerified = false
+        this.lastProcessIdentity = undefined
+        this.lastPid = undefined
+        this.launchIdentity = {}
         this.launchContext = context
         const control = powershell ? await this.openControl() : undefined
         const ready = Promise.withResolvers<void>()

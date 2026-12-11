@@ -1922,7 +1922,8 @@ describe('NotebookNetworkSandboxOwner', () => {
         await expect(wrapped.cleanup('exit', { processesTerminated: true })).resolves.toEqual({
           processesTerminated: true,
           networkClosed: true,
-          temporaryResourcesRemoved: transient
+          temporaryResourcesRemoved: transient,
+          ...(!transient ? { temporaryCleanupPath: expect.stringContaining(root) } : {})
         })
         expect(existsSync(root)).toBe(!transient)
         expect(existsSync(`${root}.receipt`)).toBe(!transient)

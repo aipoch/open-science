@@ -23,6 +23,7 @@ export type MonitoredKernelProcess = {
   pid?: number
   startedAt: number
   status: NotebookProcessStatus
+  stopFailure?: NotebookProcessObservation['stopFailure']
   hasLiveProcess?: () => boolean
   terminate: (force?: boolean) => Promise<void>
 }
@@ -165,6 +166,16 @@ export class NotebookProcessMonitor {
       .map((event) => ({ ...event }))
   }
 
+  stoppedSourceIds(sourceIds: ReadonlySet<string>): string[] {
+    return [
+      ...new Set(
+        this.terminationEvents.flatMap((event) =>
+          event.status === 'stopped' && sourceIds.has(event.instanceId) ? [event.instanceId] : []
+        )
+      )
+    ]
+  }
+
   private addStop(
     event: Omit<ManualKernelTermination, 'id' | 'requestedAt' | 'status'>
   ): ManualKernelTermination {
@@ -236,12 +247,24 @@ export class NotebookProcessMonitor {
     )
       throw new Error('Invalid kernel selection.')
     const resources = this.resources()
-    const selected = ids.map((id) => {
+    const selected = ids.flatMap((id) => {
       const resource = resources.find((item) => this.id(item) === id)
+      if (
+        !resource &&
+        !request.force &&
+        this.terminationEvents.some(
+          (event) =>
+            event.instanceId === id &&
+            event.projectId === request.projectId &&
+            event.sessionId === request.sessionId &&
+            event.status === 'stopped'
+        )
+      )
+        return []
       if (!resource) throw new Error('Notebook process no longer exists. Refresh the list.')
       if (resource.projectId !== request.projectId || resource.sessionId !== request.sessionId)
         throw new Error('Kernel does not belong to this session.')
-      return { id, resource }
+      return [{ id, resource }]
     })
     const results = await Promise.allSettled(
       selected.map(async ({ id, resource }) => {
@@ -278,10 +301,14 @@ export class NotebookProcessMonitor {
   constructor(private readonly resources: () => MonitoredInterpreter[]) {}
 
   private id(resource: MonitoredInterpreter): string {
-    let id = this.ids.get(resource.identity)
+    return this.idForIdentity(resource.identity)
+  }
+
+  idForIdentity(identity: object): string {
+    let id = this.ids.get(identity)
     if (!id) {
       id = randomUUID()
-      this.ids.set(resource.identity, id)
+      this.ids.set(identity, id)
     }
     return id
   }
@@ -368,6 +395,7 @@ export class NotebookProcessMonitor {
         hasLastCell: resource.lastCell !== undefined,
         lastCell: resource.lastCell,
         status: this.stopping.has(id) ? 'cleaning' : resource.status,
+        ...(resource.stopFailure ? { stopFailure: resource.stopFailure } : {}),
         processes,
         cpuCores:
           processes.length && processes.every((item) => item.cpuCores !== undefined)

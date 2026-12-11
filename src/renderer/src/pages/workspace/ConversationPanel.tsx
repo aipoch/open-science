@@ -8,6 +8,8 @@ import { ScheduleCardsProvider } from './schedules/ScheduleMessageCard'
 import { ResearchVideoButton } from '../../components/research-video-button'
 import type { TFunction } from 'i18next'
 import { ComposerNoticeSlot } from '@/components/notices/ComposerNoticeSlot'
+import { NotebookStopNotice } from './NotebookStopNotice'
+import { resolveProjectId } from '../../../../shared/project-scope'
 import type { SessionWriteIssue } from '@/lib/session-persistence/session-write-recovery'
 import { useComposerNotices } from '@/lib/composer-notice/use-composer-notices'
 import {
@@ -1109,6 +1111,31 @@ const ConversationPanel = ({
       ? state.failures?.[activeSession.id]
       : undefined
   )
+  const terminalStopFailure =
+    currentTurnOutcome?.outcome.kind === 'failed' &&
+    currentTurnOutcome.outcome.failure?.reason === 'environment/notebook-stop'
+      ? currentTurnOutcome.outcome.failure
+      : undefined
+  const operationStopFailure =
+    operationFailure?.reason === 'environment/notebook-stop' ? operationFailure : undefined
+  const notebookStopFailure = terminalStopFailure ?? operationStopFailure
+  const notebookStopKey =
+    notebookStopFailure && activeSession
+      ? JSON.stringify([
+          activeSession.id,
+          currentTurnOutcome?.promptMessageId,
+          notebookStopFailure.diagnostics.requestId,
+          notebookStopFailure.diagnostics.code
+        ])
+      : undefined
+  const [recoveredNotebookStop, setRecoveredNotebookStop] = useState<string>()
+  const [unavailableNotebookStop, setUnavailableNotebookStop] = useState<string>()
+  const notebookStopVisible = Boolean(notebookStopKey && notebookStopKey !== recoveredNotebookStop)
+  const notebookStopBlocked =
+    notebookStopVisible &&
+    notebookStopKey !== unavailableNotebookStop &&
+    Boolean(notebookStopFailure?.diagnostics.requestId) &&
+    !isRemoteWebSurface()
   const unconfirmedSendStorage = useWorkspaceOperationErrors((state) =>
     activeSession ? state.unconfirmedSendStorage[activeSession.id] === true : false
   )
@@ -1238,7 +1265,7 @@ const ConversationPanel = ({
     sessionId: activeSession?.id,
     authenticationResolved: !teamSignInExpired && view.authenticationRecovery?.required === false,
     compacting: activeSession?.compacting,
-    turn: isImported ? undefined : currentTurnOutcome,
+    turn: isImported || terminalStopFailure ? undefined : currentTurnOutcome,
     recovery: showSessionRecovery ? (sessionRecovery ?? {}) : undefined,
     legacy:
       showLegacyRunError && !showSessionRecovery
@@ -1275,6 +1302,7 @@ const ConversationPanel = ({
         code: actionErrorCode,
         message:
           checkingSend ||
+          operationStopFailure ||
           operationFailure?.acceptedSessionId ||
           (attachmentNotice && actionError === composerError)
             ? undefined
@@ -1364,6 +1392,7 @@ const ConversationPanel = ({
     !authenticationRequired &&
     !specialistSwitchInFlight &&
     !pendingInteractionFacts?.rootPermissionPending &&
+    !notebookStopBlocked &&
     !isStopping &&
     !isResuming
   const activeSpecialist = specialistId
@@ -2286,6 +2315,26 @@ const ConversationPanel = ({
                 />
               )}
               <div className={isImported ? 'px-4' : 'px-1 md:px-3'}>
+                {!isImported && isStopping && (
+                  <div role="status" className="py-2 text-sm text-muted-foreground">
+                    {t('Stopping…')}
+                  </div>
+                )}
+                {!isImported && activeSession && notebookStopFailure && notebookStopVisible && (
+                  <NotebookStopNotice
+                    key={notebookStopKey}
+                    sessionId={activeSession.id}
+                    projectId={resolveProjectId(activeSession)}
+                    failure={notebookStopFailure}
+                    onRecovered={() => setRecoveredNotebookStop(notebookStopKey)}
+                    onTargetUnavailable={() => setUnavailableNotebookStop(notebookStopKey)}
+                  />
+                )}
+                {recoveredNotebookStop && recoveredNotebookStop === notebookStopKey && (
+                  <div role="status" className="py-2 text-sm text-muted-foreground">
+                    {t('Stopped')}
+                  </div>
+                )}
                 <ComposerNoticeSlot
                   draftConflict={
                     composerError === DISCUSSION_DRAFT_CONFLICT

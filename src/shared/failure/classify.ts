@@ -8,6 +8,16 @@ import { recognizeEnvironment } from './recognizers/environment'
 import { recognizeSession } from './recognizers/session'
 
 export const classifyFailure = (facts: FailureFacts): ClassifiedFailure => {
+  if (
+    facts.origin === 'operation' &&
+    typeof facts.code === 'string' &&
+    /^notebook-stop-(process|network|files|unknown)$/.test(facts.code)
+  )
+    return {
+      category: 'environment',
+      reason: 'environment/notebook-stop',
+      diagnostics: { code: facts.code, requestId: facts.requestId }
+    }
   if (facts.origin === 'operation' && facts.code === MODEL_HTTP_DESTINATION_NOT_ALLOWED)
     return {
       category: 'configuration',

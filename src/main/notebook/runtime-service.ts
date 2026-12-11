@@ -1551,6 +1551,7 @@ class NotebookRuntimeService {
       platform: options.platform,
       shellRuntimeBinding: options.shellRuntimeBinding,
       shellProcess: this.shellProcess,
+      shellStopProcessId: (identity) => this.processMonitor.idForIdentity(identity),
       shellConcurrencyLimit: options.shellConcurrencyLimit,
       getGrantedLocalRoots: options.getGrantedLocalRoots
     })
@@ -1894,8 +1895,13 @@ class NotebookRuntimeService {
     return {
       ...snapshot,
       resourceProjectIds: [...resourceProjectIds],
-      instances: snapshot.instances.map(({ lastCell, ...item }) =>
-        sourceIds.has(item.id) ? { ...item, lastCell } : item
+      ...(sourceIds.size
+        ? { stoppedSourceIds: this.processMonitor.stoppedSourceIds(sourceIds) }
+        : {}),
+      instances: snapshot.instances.map(({ lastCell, stopFailure, ...item }) =>
+        sourceIds.has(item.id)
+          ? { ...item, lastCell, ...(stopFailure ? { stopFailure } : {}) }
+          : { ...item, ...(stopFailure ? { stopFailure: { stage: stopFailure.stage } } : {}) }
       )
     }
   }
@@ -1907,6 +1913,10 @@ class NotebookRuntimeService {
       await this.processMonitor.terminateRequest(request)
     } finally {
       release()
+      const session = this.sessions.get(
+        this.sessionLifecycle.rootLane(request.sessionId, request.projectId)
+      )
+      if (session) this.sessionLifecycle.notifyChanged(session)
     }
   }
 

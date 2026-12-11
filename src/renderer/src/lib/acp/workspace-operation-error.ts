@@ -116,6 +116,7 @@ const reportWorkspaceOperationError = (
     providerTarget?: ProviderTarget
     sendStorageTimeout?: boolean
     sendCheck?: WorkspaceSendCheck
+    failure?: ClassifiedFailure
   } & ({ operation: 'resume'; rawError: unknown } | { operation?: undefined; rawError?: unknown })
 ): void => {
   const commandError = parseApplicationCommandError(context?.rawError)
@@ -153,30 +154,32 @@ const reportWorkspaceOperationError = (
         errors: { ...errors, [sessionId]: error },
         failures: {
           ...failures,
-          [sessionId]: context?.sendStorageTimeout
-            ? { category: 'session', reason: 'session/send-storage-timeout', diagnostics: {} }
-            : {
-                ...classifyFailure({
-                  origin: 'operation',
-                  code: recovery
-                    ? recovery.recoverableTransport
-                      ? 'codex-session-transport-mismatch'
-                      : CODEX_SESSION_PROVIDER_MISMATCH
-                    : code === MODEL_HTTP_DESTINATION_NOT_ALLOWED || code?.startsWith('payload-')
-                      ? code
-                      : operation === 'resume'
-                        ? 'resume-operation'
-                        : undefined,
-                  text:
-                    context?.operation === 'resume'
-                      ? (errorDetail(context.rawError) ?? error)
-                      : error,
-                  model: context?.providerTarget?.model
-                }),
-                ...(code === 'payload-write-unconfirmed' && context?.sendCheck
-                  ? { sendCheck: context.sendCheck }
-                  : {})
-              }
+          [sessionId]:
+            context?.failure ??
+            (context?.sendStorageTimeout
+              ? { category: 'session', reason: 'session/send-storage-timeout', diagnostics: {} }
+              : {
+                  ...classifyFailure({
+                    origin: 'operation',
+                    code: recovery
+                      ? recovery.recoverableTransport
+                        ? 'codex-session-transport-mismatch'
+                        : CODEX_SESSION_PROVIDER_MISMATCH
+                      : code === MODEL_HTTP_DESTINATION_NOT_ALLOWED || code?.startsWith('payload-')
+                        ? code
+                        : operation === 'resume'
+                          ? 'resume-operation'
+                          : undefined,
+                    text:
+                      context?.operation === 'resume'
+                        ? (errorDetail(context.rawError) ?? error)
+                        : error,
+                    model: context?.providerTarget?.model
+                  }),
+                  ...(code === 'payload-write-unconfirmed' && context?.sendCheck
+                    ? { sendCheck: context.sendCheck }
+                    : {})
+                })
         },
         providerValidations: {
           ...providerValidations,

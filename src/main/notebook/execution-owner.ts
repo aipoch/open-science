@@ -188,6 +188,7 @@ type NotebookExecutionOwnerOptions = {
   logger: Pick<Logger, 'error'> & Partial<Pick<Logger, 'info'>>
   platform?: NodeJS.Platform
   shellProcess?: NotebookShellProcess
+  shellStopProcessId?: (identity: object) => string
   shellConcurrencyLimit?: number
   shellRuntimeBinding?: ShellRuntimeBinding
   getGrantedLocalRoots?: () => Promise<readonly GrantedLocalRoot[]>
@@ -1805,6 +1806,7 @@ class NotebookExecutionOwner {
         settleLifecycle = resolve
       })
       let ownedTreeReaped = true
+      let shellStop: NotebookExecutionStopError['stop']
       let lifecycleFinished = false
       const finishLifecycle = (): void => {
         if (lifecycleFinished) return
@@ -1992,6 +1994,14 @@ class NotebookExecutionOwner {
               ownedTreeReaped =
                 shellResult.ownedTreeReaped !== false &&
                 shellResult.errorCode !== 'shell-cleanup-incomplete'
+              if (!ownedTreeReaped) {
+                shellStop = {
+                  stage: shellResult.stopFailure?.stage ?? 'unknown',
+                  processId: shellResult.stopIdentity
+                    ? this.options.shellStopProcessId?.(shellResult.stopIdentity)
+                    : undefined
+                }
+              }
               const status: NotebookRunStatus = !ownedTreeReaped
                 ? 'failed'
                 : shellResult.cancelled
@@ -2060,7 +2070,8 @@ class NotebookExecutionOwner {
           })
           // Cancellation must report an unconfirmed stop to its owning turn. Ordinary launch/exit
           // cleanup failures retain the existing result and recovery instructions for their caller.
-          if (!ownedTreeReaped && lifecycleSignal.aborted) throw new NotebookExecutionStopError()
+          if (!ownedTreeReaped && lifecycleSignal.aborted)
+            throw new NotebookExecutionStopError(undefined, { stop: shellStop })
           return publicShellResult(terminalized.run, terminalized.result)
         }
       } finally {

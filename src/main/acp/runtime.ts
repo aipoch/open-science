@@ -2084,6 +2084,14 @@ class AcpRuntime {
     return this.getSnapshot()
   }
 
+  isNotebookShellDraining(sessionId: string): boolean {
+    const interaction = this.sessionInteractions.current(sessionId)
+    return Boolean(
+      interaction?.kind === 'prompt' &&
+      this.options.notebook?.isShellDraining?.(sessionId, interaction.turnToken)
+    )
+  }
+
   // Closes the agent-side session when supported, then removes local routing state.
   async deleteSession(request: AcpDeleteSessionRequest): Promise<AcpStateSnapshot> {
     this.planContinuations.clearRetry(request.sessionId)

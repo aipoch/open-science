@@ -1,3 +1,5 @@
+import type { NotebookStopFailure } from './notebook-execution-error'
+
 export type NotebookCellPreview = { code: string; truncated: boolean }
 
 export function createNotebookCellPreview(code: string): NotebookCellPreview {
@@ -16,6 +18,7 @@ export type NotebookProcessObservation = {
   kind: 'python' | 'r' | 'repl' | 'shell'
   environment?: string
   status: NotebookProcessStatus
+  stopFailure?: NotebookStopFailure
   startedAt: number
   pid?: number
   canForceClose?: boolean
@@ -49,6 +52,7 @@ export type NotebookProcessMonitorSnapshot = {
   // Local discovery only. Project resource reads still enforce Session availability.
   resourceProjectIds?: string[]
   instances: NotebookProcessObservation[]
+  stoppedSourceIds?: string[]
 }
 
 export type ManualKernelTermination = {

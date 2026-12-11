@@ -24,6 +24,15 @@ its live region. Retry indicates an in-flight request, suppresses duplicate clic
 available. Settings / Runtimes remains the local recovery destination. An unconfirmed old process
 tree still blocks unsafe runtime operations after the notice is closed.
 
+Foreground Notebook Shell stops keep the conversation's stopping state until the owned Shell
+cleanup settles. The provider cancellation deadline still applies until the provider returns a
+terminal response. A matching response during Shell cleanup leaves the turn active while cleanup
+finishes. A failed stop identifies the first unverified stage in order of process, network, and
+temporary files. When available, the file error shows the path reported by the local filesystem.
+The conversation retries the original resource through the same local process-monitor command as
+Compute. A retry completes cleanup without replaying the Notebook command. Compute remains the
+surface for force-closing a verified original process.
+
 | Situation                                                         | Presentation                                                                                            | Lifetime and recovery                                                                               |
 | ----------------------------------------------------------------- | ------------------------------------------------------------------------------------------------------- | --------------------------------------------------------------------------------------------------- |
 | Invalid input field                                               | Small inline text beside the control; link with `aria-describedby` where the field owns the error       | Until corrected or retried; no modal, timer or brand mark                                           |
