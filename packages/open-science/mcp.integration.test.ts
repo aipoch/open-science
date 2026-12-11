@@ -1483,7 +1483,13 @@ it('recovers a downstream Research group after its Core dependency connects', as
   })
   expect(projectRequests).toBe(0)
 
-  await connectMcp(agent.profile, undefined, cli, 'core')
+  const core = await connectMcp(agent.profile, undefined, cli, 'core')
+  await vi.waitFor(async () => {
+    const ready = await core.callTool({ name: 'list_capabilities' })
+    expect(ready.structuredContent).toMatchObject({
+      result: { mcp: { groups: { core: { status: 'connected' } } } }
+    })
+  })
   await vi.waitFor(async () => {
     const recovered = await research.callTool({ name: 'list_projects' })
     expect(recovered.structuredContent).toEqual({

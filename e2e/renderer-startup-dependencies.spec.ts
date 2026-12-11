@@ -59,12 +59,14 @@ test('loads Skill approval on first request and preserves queued and subsequent 
   await expect(dialog).toContainText('First Skill')
   await expect
     .poll(() => [...requestedResources])
-    .toEqual(
-      expect.arrayContaining([
-        expect.stringMatching(/^AgentMarkdown-.*\.js$/),
-        expect.stringMatching(/^SkillImportApprovalDialog-.*\.js$/)
-      ])
-    )
+    .toEqual(expect.arrayContaining([expect.stringMatching(/^SkillImportApprovalDialog-.*\.js$/)]))
+  await dialog.getByRole('button', { name: 'Preview', exact: true }).first().click()
+  const candidatePreview = page.getByRole('dialog', { name: 'First Skill', exact: true })
+  await expect(
+    candidatePreview.getByRole('heading', { level: 1, name: 'First Skill', exact: true })
+  ).toBeVisible()
+  await candidatePreview.getByRole('button', { name: 'Close preview', exact: true }).click()
+  await expect(candidatePreview).toBeHidden()
   await dialog.getByRole('button', { name: 'Cancel' }).click()
   await expect(dialog).toContainText('Second Skill')
   await dialog.getByRole('button', { name: 'Cancel' }).click()
@@ -113,15 +115,10 @@ test('loads update notes on first activation and shows fresh status after reopen
     await capsule.click()
     const dialog = page.getByRole('dialog', { name: 'Update available' })
     await expect(dialog).toBeVisible()
-    await expect(dialog).toContainText(notes)
+    await expect(dialog.getByRole('heading', { name: notes, exact: true })).toBeVisible()
     await expect
       .poll(() => [...requestedResources])
-      .toEqual(
-        expect.arrayContaining([
-          expect.stringMatching(/^AgentMarkdown-.*\.js$/),
-          expect.stringMatching(/^UpdateDialog-.*\.js$/)
-        ])
-      )
+      .toEqual(expect.arrayContaining([expect.stringMatching(/^UpdateDialog-.*\.js$/)]))
     await dialog.getByRole('button', { name: 'Close', exact: true }).click()
     await expect(dialog).toBeHidden()
   }
