@@ -1,0 +1,61 @@
+export { PACKAGE_INTRODUCTION_HTML_MAX_BYTES } from '../../../../shared/package-attachment'
+
+export const INTRODUCTION_IMAGE_MAX_BYTES = 8 * 1024 * 1024
+const rasterMimeTypes = new Set([
+  'image/png',
+  'image/jpeg',
+  'image/gif',
+  'image/webp',
+  'image/avif'
+])
+export const isPackageIntroductionRasterMime = (mime: string): boolean => rasterMimeTypes.has(mime)
+
+export function openPackageIntroductionAnchor(link: HTMLElement, destination: string): void {
+  let id: string
+  try {
+    id = decodeURIComponent(destination.slice(1))
+  } catch {
+    return
+  }
+  const introduction = link.closest('[data-package-introduction]')
+  const target = Array.from(
+    introduction?.querySelectorAll<HTMLElement>('[id],h1,h2,h3,h4,h5,h6') ?? []
+  ).find((element) => {
+    if (element.id) return element.id === id || element.id === 'user-content-' + id
+    return (
+      element.textContent
+        ?.trim()
+        .toLowerCase()
+        .replace(/[^\p{L}\p{M}\p{N}_\s-]/gu, '')
+        .replace(/\s+/g, '-') === id
+    )
+  })
+  target?.scrollIntoView?.({ block: 'nearest' })
+  if (target) {
+    target.tabIndex = -1
+    target.focus({ preventScroll: true })
+  }
+}
+
+export async function readIntroductionRasterBlob(
+  { id, size, mimeType }: { id: string; size: number; mimeType: string },
+  signal: AbortSignal
+): Promise<Blob> {
+  if (!isPackageIntroductionRasterMime(mimeType) || !size || size > INTRODUCTION_IMAGE_MAX_BYTES)
+    throw new Error('Invalid introduction image.')
+  const PREVIEW_READ_CHUNK_BYTES = 1024 * 1024
+  const bytes = new Uint8Array(size)
+  for (let begin = 0; begin < size; begin += PREVIEW_READ_CHUNK_BYTES) {
+    signal.throwIfAborted()
+    const end = Math.min(begin + PREVIEW_READ_CHUNK_BYTES, size)
+    const range = await window.api.previewResources.readRange({ resourceId: id, begin, end })
+    if (range.begin !== begin || range.end !== end || range.total !== size)
+      throw new Error('Inline image preview returned an unexpected range.')
+    // Local Web serializes the typed array as indexed JSON values.
+    const count =
+      range.data instanceof Uint8Array ? range.data.length : Object.keys(range.data).length
+    if (count !== end - begin) throw new Error('Inline image preview returned an incomplete range.')
+    for (let index = 0; index < count; index++) bytes[begin + index] = range.data[index]
+  }
+  return new Blob([bytes], { type: mimeType })
+}

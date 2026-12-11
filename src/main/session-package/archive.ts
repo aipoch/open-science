@@ -1,7 +1,8 @@
 import { MAX_UPLOAD_FILE_BYTES } from '../../shared/uploads'
 import { createHash } from 'node:crypto'
 import {
-  isPackageAttachmentName,
+  filterInactivePackageIntroduction,
+  isArchivedPackageAttachmentName,
   hasExtendedPackageAttachmentCapacity,
   hasNestedPackageAttachmentFolders,
   hasPackageResources,
@@ -101,7 +102,7 @@ export const fileChecksum = async (path: string, signal?: AbortSignal): Promise<
 export const readPackageJson = async (path: string): Promise<unknown> =>
   JSON.parse(await readFileWithinLimit(path, PACKAGE_MAX_JSON_BYTES)) as unknown
 
-export const readArchivePackageAttachments = async (
+const readRawArchivePackageAttachments = async (
   directory: string
 ): Promise<PackageAttachmentIndex> => {
   await assertPackageSourcePath(directory, 'attachment/attachment.json')
@@ -119,6 +120,11 @@ export const readArchivePackageAttachments = async (
     throw new Error('Session package attachment index is incomplete.')
   return index
 }
+
+export const readArchivePackageAttachments = async (
+  directory: string
+): Promise<PackageAttachmentIndex> =>
+  filterInactivePackageIntroduction(await readRawArchivePackageAttachments(directory))
 
 export type VerifiedArchive = {
   checksum: string
@@ -175,7 +181,9 @@ export const writePackageArchive = async (
   })
   for (const entry of manifest.inventory) addEntry(entry)
   if (manifest.requiredFeatures?.includes('attachment')) {
-    const index = await readArchivePackageAttachments(directory)
+    const index = await readRawArchivePackageAttachments(directory)
+    if (filterInactivePackageIntroduction(index) !== index)
+      throw new Error('Session package contains an unselected introduction file.')
     const path = 'attachment/attachment.json'
     addEntry({
       path,
@@ -357,7 +365,7 @@ export const readPackageArchive = async (
         const attachmentFile =
           name === 'attachment/attachment.json' ||
           (name.startsWith('attachment/') &&
-            isPackageAttachmentName(name.slice('attachment/'.length)))
+            isArchivedPackageAttachmentName(name.slice('attachment/'.length)))
         if (
           isDirectory
             ? name !== 'objects/' && name !== 'attachment/'
@@ -501,7 +509,7 @@ export const validatePackageDirectory = async (
     throw new Error('Session package attachment declaration is invalid.')
   const extendedCapacity = Boolean(manifest.requiredFeatures?.includes('attachment-capacity-v1'))
   if (attachmentDir) {
-    const index = await readArchivePackageAttachments(directory)
+    const index = await readRawArchivePackageAttachments(directory)
     if (hasExtendedPackageAttachmentCapacity(index) !== extendedCapacity)
       throw new Error('Session package attachment capacity declaration is invalid.')
     if (

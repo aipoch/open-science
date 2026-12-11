@@ -1,16 +1,23 @@
 import { createContext, useContext, useState, type ComponentProps, type ReactNode } from 'react'
 import { useTranslation } from 'react-i18next'
+import { openPackageIntroductionAnchor } from '@/lib/package-attachments/package-introduction-content'
 import type { ElementContent, Root } from 'hast'
-import { AgentMarkdown, type AgentMarkdownExtension } from './streamdown/AgentMarkdown'
+import { AgentMarkdown, type AgentMarkdownExtension } from '@/components/streamdown/AgentMarkdown'
+import {
+  PackageIntroductionImage,
+  type ResolvePackageIntroductionImage
+} from './PackageIntroductionImage'
 
 const PackageNoteLinks = createContext<{
   content: string
   open: (destination: string) => boolean
+  resolveImage?: ResolvePackageIntroductionImage
   unavailableMessage: string
 }>({ content: '', open: () => false, unavailableMessage: '' })
 const packageLinkTag = 'package-note-link'
+const packageImageTag = 'package-note-image'
 const isRelativePackageLink = (href: unknown): href is string =>
-  typeof href === 'string' && href.length > 0 && !/^(?:[a-z][a-z\d+.-]*:|\/\/|#)/i.test(href)
+  typeof href === 'string' && href.length > 0 && !/^(?:[a-z][a-z\d+.-]*:|\/)/i.test(href)
 const focusQuote = (quote: HTMLSpanElement | null): void => quote?.focus()
 
 function preparePackageNoteLinks() {
@@ -18,12 +25,17 @@ function preparePackageNoteLinks() {
     function visit(children: (Root['children'][number] | ElementContent)[]): void {
       for (const node of children) {
         if (!node || node.type !== 'element') continue
-        const { href, title } = node.properties
+        const { href, title, alt, src } = node.properties
         if (node.tagName === 'a' && isRelativePackageLink(href)) {
           // Keep the sanitized relative destination before harden resolves dot segments against
           // its dummy URL origin. The component never emits a navigable browser href.
           node.tagName = packageLinkTag
           node.properties = { destination: href, title }
+        }
+        // Leave explicit HTTP(S) images to AgentMarkdown's per-image approval gate.
+        if (node.tagName === 'img' && !(typeof src === 'string' && /^https?:\/\//i.test(src))) {
+          node.tagName = packageImageTag
+          node.properties = { destination: src, alt }
         }
         visit(node.children)
       }
@@ -65,12 +77,24 @@ function PackageNoteLink({
       title={typeof title === 'string' ? title : undefined}
       data-streamdown="link"
       className="wrap-anywhere appearance-none text-start font-medium text-primary underline"
-      onClick={() => {
-        if (!open(destination)) setFailed({ content, destination })
+      onClick={(event) => {
+        if (destination.startsWith('#'))
+          openPackageIntroductionAnchor(event.currentTarget, destination)
+        else if (!open(destination)) setFailed({ content, destination })
       }}
     >
       {children}
     </button>
+  )
+}
+
+function PackageNoteImage({ destination, alt }: Record<string, unknown>): React.JSX.Element {
+  const { resolveImage } = useContext(PackageNoteLinks)
+  return (
+    <PackageIntroductionImage
+      alt={typeof alt === 'string' ? alt : ''}
+      image={isRelativePackageLink(destination) ? resolveImage?.(destination) : undefined}
+    />
   )
 }
 
@@ -90,17 +114,20 @@ function PackageNoteFallbackLink({
 
 const packageNoteExtension: AgentMarkdownExtension = {
   allowedTags: {},
-  components: { [packageLinkTag]: PackageNoteLink },
+  components: { [packageLinkTag]: PackageNoteLink, [packageImageTag]: PackageNoteImage },
   beforeLinkHardening: preparePackageNoteLinks,
-  fallbackLink: PackageNoteFallbackLink
+  fallbackLink: PackageNoteFallbackLink,
+  fallbackImage: ({ src, alt }) => <PackageNoteImage destination={src} alt={alt} />
 }
 
 export function PackageNoteMarkdown({
   content,
-  onOpenLink
+  onOpenLink,
+  resolveImage
 }: {
   content: string
   onOpenLink: (destination: string) => boolean
+  resolveImage?: ResolvePackageIntroductionImage
 }): React.JSX.Element {
   const { t } = useTranslation()
   return (
@@ -108,10 +135,13 @@ export function PackageNoteMarkdown({
       value={{
         content,
         open: onOpenLink,
+        resolveImage,
         unavailableMessage: t('The linked attachment could not be found in this package.')
       }}
     >
-      <AgentMarkdown content={content} extension={packageNoteExtension} />
+      <div data-package-introduction="">
+        <AgentMarkdown content={content} extension={packageNoteExtension} />
+      </div>
     </PackageNoteLinks.Provider>
   )
 }

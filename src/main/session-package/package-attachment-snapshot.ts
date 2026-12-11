@@ -3,6 +3,7 @@ import { copyFile, link, mkdir, writeFile } from 'node:fs/promises'
 import { join } from 'node:path'
 import { readFileWithinLimit } from '@aipoch/durable-files'
 import {
+  filterInactivePackageIntroduction,
   packageAttachmentIndexSchema,
   packageResourceKey,
   type PackageAttachmentIndex
@@ -13,6 +14,11 @@ import {
 } from '../../shared/session-package'
 import { assertRegularStoragePath } from '../artifacts/provenance-storage'
 import { PACKAGE_MAX_JSON_BYTES } from './archive'
+
+export type PreparedAttachmentSnapshot = {
+  index: PackageAttachmentIndex
+  stagedIds: ReadonlySet<string>
+}
 
 export async function linkOrCopyPackageAttachment(from: string, to: string): Promise<void> {
   try {
@@ -30,12 +36,14 @@ export async function linkOrCopyPackageAttachment(from: string, to: string): Pro
 export async function copyPackageAttachmentContents(
   source: string,
   destination: string,
-  index: PackageAttachmentIndex
+  index: PackageAttachmentIndex,
+  stagedIds?: ReadonlySet<string>
 ): Promise<void> {
   await mkdir(destination, { recursive: true, mode: 0o700 })
   for (const file of index.files) {
-    await assertRegularStoragePath(source, file.name)
-    const from = join(source, file.name)
+    const path = stagedIds?.has(file.id) ? `.incoming/${file.id}` : file.name
+    await assertRegularStoragePath(source, path)
+    const from = join(source, path)
     const to = join(destination, file.name)
     await linkOrCopyPackageAttachment(from, to)
   }
@@ -50,19 +58,27 @@ export async function snapshotPackageAttachments(
   session: SessionPackageRequest,
   destination: string,
   excludedResourceKeys: readonly string[] = [],
-  archiveIdentity: SessionPackageRequest = session
+  archiveIdentity: SessionPackageRequest = session,
+  prepared?: PreparedAttachmentSnapshot
 ): Promise<PackageAttachmentIndex | null> {
   sessionPackageRequestSchema.parse(session)
   const key = `uploads/attachment/${session.projectId}/${session.sessionId}`
-  try {
-    await assertRegularStoragePath(root, key + '/attachment.json')
-  } catch (error) {
-    if ((error as NodeJS.ErrnoException).code === 'ENOENT') return null
-    throw error
+  if (!prepared) {
+    try {
+      await assertRegularStoragePath(root, key + '/attachment.json')
+    } catch (error) {
+      if ((error as NodeJS.ErrnoException).code === 'ENOENT') return null
+      throw error
+    }
   }
   const source = join(root, key)
-  const stored = packageAttachmentIndexSchema.parse(
-    JSON.parse(await readFileWithinLimit(join(source, 'attachment.json'), PACKAGE_MAX_JSON_BYTES))
+  const stored = filterInactivePackageIntroduction(
+    prepared?.index ??
+      packageAttachmentIndexSchema.parse(
+        JSON.parse(
+          await readFileWithinLimit(join(source, 'attachment.json'), PACKAGE_MAX_JSON_BYTES)
+        )
+      )
   )
   if (stored.projectId !== session.projectId || stored.sessionId !== session.sessionId)
     throw new Error('Session package attachment ownership mismatch.')
@@ -79,6 +95,11 @@ export async function snapshotPackageAttachments(
     )
   }
   if (!index.files.length && !index.resourceReferences?.length) return null
-  await copyPackageAttachmentContents(source, join(destination, 'attachment'), index)
+  await copyPackageAttachmentContents(
+    source,
+    join(destination, 'attachment'),
+    index,
+    prepared?.stagedIds
+  )
   return index
 }

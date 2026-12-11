@@ -47,6 +47,7 @@ type AcquirePathPreviewRequest = ManagedPreviewPresentation & {
     | { source: 'packageAttachment' }
     | { source: 'caseAttachment'; projectId?: never; sessionId?: never }
     | { source: 'staged-edit' }
+    | { source: 'html-draft-frame'; path: 'draft.html' }
   )
 
 export type AcquireManagedPreviewRequest =

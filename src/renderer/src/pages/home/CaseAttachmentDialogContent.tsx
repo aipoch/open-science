@@ -1,6 +1,7 @@
 import {
   lazy,
   Suspense,
+  useCallback,
   useId,
   useLayoutEffect,
   useRef,
@@ -9,6 +10,7 @@ import {
   type ReactNode
 } from 'react'
 import { LoaderCircle } from 'lucide-react'
+import { Tabs } from 'radix-ui'
 import { useTranslation } from 'react-i18next'
 import { ErrorNotice } from '@/components/error-notice'
 import * as Dialog from '@/components/ui/dialog'
@@ -17,6 +19,7 @@ import { ResizablePanel, ResizablePanelGroup } from '@/components/ui/resizable'
 import { VerticalResizeHandle } from '@/components/ui/vertical-resize-handle'
 import { useMediaQuery } from '@/hooks/useMediaQuery'
 import { isRemoteWebSurface } from '@/lib/session-package-capabilities'
+import { resolveIntroductionImage } from '@/lib/package-attachments/use-package-introduction'
 import { cn } from '@/lib/utils'
 import {
   caseAttachmentPreviewPath,
@@ -24,7 +27,9 @@ import {
   type CaseAttachmentProgress
 } from '../../../../shared/case-attachments'
 import {
-  PACKAGE_NOTE_FILENAME,
+  filterInactivePackageIntroduction,
+  getPackageIntroduction,
+  getPackageIntroductionFormat,
   packageResourceKey,
   resolvePackageNoteLink,
   type PackageAttachmentIndex,
@@ -42,15 +47,34 @@ const PreviewFileContent = lazy(() =>
 
 type AttachmentFile = PackageAttachmentIndex['files'][number]
 type Selection = { file: AttachmentFile } | { resource: PackageResource }
+const selectionKey = (selection: Selection): string =>
+  'file' in selection ? selection.file.id : packageResourceKey(selection.resource)
+const selectionName = (selection: Selection, introduction?: AttachmentFile): string =>
+  'resource' in selection
+    ? selection.resource.name
+    : selection.file === introduction
+      ? introduction.name
+      : (selection.file.resource?.name ?? selection.file.originalName)
 type LoadState =
   | { status: 'loading'; progress?: CaseAttachmentProgress }
   | { status: 'error' }
-  | { status: 'ready'; index: PackageAttachmentIndex | null; selection?: Selection }
-type RequestState = { requestId: string; scope: string; restoreFileId?: string; load: LoadState }
+  | {
+      status: 'ready'
+      index: PackageAttachmentIndex | null
+      selection?: Selection
+      tabs: Selection[]
+    }
+type RequestState = {
+  requestId: string
+  scope: string
+  restoreFileId?: string
+  restoreTabs?: Selection[]
+  load: LoadState
+}
 
 function defaultAttachment(index: PackageAttachmentIndex | null): Selection | undefined {
   const file =
-    index?.files.find((file) => file.name === PACKAGE_NOTE_FILENAME) ??
+    getPackageIntroduction(index) ??
     index?.files.find((file) => getPreviewFormatForFile(file) !== 'unknown')
   return file ? { file } : undefined
 }
@@ -76,6 +100,7 @@ export function CaseAttachmentDialogContent({
   const wide = useMediaQuery('(min-width: 1024px)')
   const stackedTouchAction = wide ? undefined : 'touch-auto!'
   const previewRef = useRef<HTMLElement>(null)
+  const [linkFocusRequest, setLinkFocusRequest] = useState(0)
   const attachmentToggleRef = useRef<HTMLButtonElement>(null)
   const restoreAttachmentToggleFocus = useRef(false)
   const source = isRemoteWebSurface() ? undefined : requestedSource
@@ -87,12 +112,14 @@ export function CaseAttachmentDialogContent({
   if (activeRequest && !request) setRequest(undefined)
   const requestId = request?.requestId
   const restoreFileId = request?.restoreFileId
+  const restoreTabs = request?.restoreTabs
   const expanded = Boolean(requestId)
   const load = request?.load
   const index = load?.status === 'ready' ? load.index : undefined
   const selection = load?.status === 'ready' ? load.selection : undefined
-  const selectedFile = selection && 'file' in selection ? selection.file : undefined
-  const selectedResource = selection && 'resource' in selection ? selection.resource : undefined
+  const introduction = getPackageIntroduction(index)
+  const tabs = load?.status === 'ready' ? load.tabs : []
+  const activeKey = selection && selectionKey(selection)
 
   useLayoutEffect(() => {
     // Toggling the split layout replaces the button inside the panel group.
@@ -101,6 +128,10 @@ export function CaseAttachmentDialogContent({
       attachmentToggleRef.current?.focus({ preventScroll: true })
     }
   }, [expanded])
+
+  useLayoutEffect(() => {
+    if (linkFocusRequest) previewRef.current?.focus({ preventScroll: true })
+  }, [linkFocusRequest])
 
   useLayoutEffect(() => {
     if (!requestId || !kind || !id) return
@@ -123,16 +154,37 @@ export function CaseAttachmentDialogContent({
     }
     const open = async (): Promise<void> => {
       try {
-        const { index } = await api.open({
+        const { index: openedIndex } = await api.open({
           requestId,
           source: kind === 'official' ? { kind, slug: id } : { kind, caseId: id }
         })
+        const index = openedIndex && filterInactivePackageIntroduction(openedIndex)
+        const introduction = getPackageIntroduction(index)
         const restoredFile = index?.files.find((file) => file.id === restoreFileId)
+        const selected = restoredFile ? { file: restoredFile } : defaultAttachment(index)
+        const tabs: Selection[] = introduction ? [{ file: introduction }] : []
+        if (introduction) {
+          for (const tab of restoreTabs ?? []) {
+            const file =
+              'file' in tab ? index?.files.find((file) => file.id === tab.file.id) : undefined
+            const resource =
+              'resource' in tab
+                ? index?.resourceReferences?.find(
+                    (resource) => packageResourceKey(resource) === selectionKey(tab)
+                  )
+                : undefined
+            if (file && file !== introduction) tabs.push({ file })
+            if (resource) tabs.push({ resource })
+          }
+          if (selected && !tabs.some((tab) => selectionKey(tab) === selectionKey(selected)))
+            tabs.push(selected)
+        }
         if (active)
           publish({
             status: 'ready',
             index,
-            selection: restoredFile ? { file: restoredFile } : defaultAttachment(index)
+            selection: selected,
+            tabs
           })
       } catch {
         if (active) publish({ status: 'error' })
@@ -147,49 +199,119 @@ export function CaseAttachmentDialogContent({
       stopPolling()
       void api?.close({ requestId }).catch(() => undefined)
     }
-  }, [id, kind, requestId, restoreFileId])
+  }, [id, kind, requestId, restoreFileId, restoreTabs])
 
   const start = (): void => {
     setRequest({ requestId: crypto.randomUUID(), scope, load: { status: 'loading' } })
   }
-  const select = (selection: Selection): void => {
-    setRequest((current) =>
-      current?.requestId === requestId && current?.load.status === 'ready'
-        ? { ...current, load: { ...current.load, selection } }
-        : current
+  const select = useCallback(
+    (selection: Selection): void => {
+      setRequest((current) =>
+        current?.requestId === requestId && current?.load.status === 'ready'
+          ? {
+              ...current,
+              load: {
+                ...current.load,
+                selection,
+                tabs:
+                  introduction &&
+                  !current.load.tabs.some((tab) => selectionKey(tab) === selectionKey(selection))
+                    ? [...current.load.tabs, selection]
+                    : current.load.tabs
+              }
+            }
+          : current
+      )
+    },
+    [introduction, requestId]
+  )
+  const openNoteLink = useCallback(
+    (destination: string): boolean => {
+      const target = index && resolvePackageNoteLink(index, destination)
+      if (!target) return false
+      select(target)
+      setLinkFocusRequest((count) => count + 1)
+      return true
+    },
+    [index, select]
+  )
+  const progress = load?.status === 'loading' ? load.progress : undefined
+  const renderSelection = (selection?: Selection): ReactNode => {
+    if (!requestId || !selection || !('file' in selection))
+      return (
+        <p className="p-4 text-sm text-muted-foreground">
+          {selection
+            ? t('This resource is referenced by the case and has no packaged file to preview.')
+            : index?.files.length || index?.resourceReferences?.length
+              ? t('Select an attachment to preview.')
+              : t('This case has no attachments.')}
+        </p>
+      )
+    const { file } = selection
+    const path = caseAttachmentPreviewPath(requestId, file.id, file.sha256)
+    const isPackageNote = file === introduction
+    const fileItem = {
+      ...createPreviewFileItem({
+        id: path,
+        sessionId: '',
+        path,
+        name: isPackageNote ? file.name : file.originalName,
+        mimeType: file.mimeType,
+        size: file.size,
+        source: 'caseAttachment'
+      }),
+      format: isPackageNote
+        ? getPackageIntroductionFormat(index) === 'html'
+          ? ('html' as const)
+          : ('markdown' as const)
+        : getPreviewFormatForFile(file),
+      isPackageNote
+    }
+    return (
+      <Suspense
+        fallback={
+          <div role="status" className="p-4 text-sm text-muted-foreground">
+            {t('Preparing preview')}
+          </div>
+        }
+      >
+        <PreviewFileContent
+          item={fileItem}
+          caseIntroduction={
+            isPackageNote && index
+              ? {
+                  onOpenLink: openNoteLink,
+                  resolveImage: resolveIntroductionImage(index, { requestId })
+                }
+              : undefined
+          }
+          onRetry={async () => {
+            const current = await window.api.caseAttachments
+              .progress({ requestId })
+              .catch(() => null)
+            // A live lease can retry the file in place. An expired one needs a fresh package.
+            if (!current) {
+              const replacement = crypto.randomUUID()
+              setRequest((state) =>
+                state?.requestId === requestId &&
+                state.load.status === 'ready' &&
+                state.load.selection &&
+                selectionKey(state.load.selection) === selectionKey(selection)
+                  ? {
+                      requestId: replacement,
+                      scope,
+                      restoreFileId: file.id,
+                      restoreTabs: state.load.tabs,
+                      load: { status: 'loading' }
+                    }
+                  : state
+              )
+            }
+          }}
+        />
+      </Suspense>
     )
   }
-  const openNoteLink = (destination: string): boolean => {
-    const target = index && resolvePackageNoteLink(index, destination)
-    if (!target) return false
-    previewRef.current?.focus({ preventScroll: true })
-    select(target)
-    return true
-  }
-  const progress = load?.status === 'loading' ? load.progress : undefined
-  const path =
-    requestId && selectedFile
-      ? caseAttachmentPreviewPath(requestId, selectedFile.id, selectedFile.sha256)
-      : undefined
-  const fileItem =
-    path && selectedFile
-      ? {
-          ...createPreviewFileItem({
-            id: path,
-            sessionId: '',
-            path,
-            name:
-              selectedFile.name === PACKAGE_NOTE_FILENAME
-                ? selectedFile.name
-                : selectedFile.originalName,
-            mimeType: selectedFile.mimeType,
-            size: selectedFile.size,
-            source: 'caseAttachment'
-          }),
-          format: getPreviewFormatForFile(selectedFile),
-          isPackageNote: selectedFile.name === PACKAGE_NOTE_FILENAME
-        }
-      : undefined
 
   return (
     <Dialog.Content
@@ -231,9 +353,7 @@ export function CaseAttachmentDialogContent({
                   expanded &&
                   'shrink min-h-0 max-h-[60%] flex flex-col [&>div]:min-h-0 [&>div]:flex [&>div]:flex-col [&_h2]:shrink-0 [&_[role=separator]]:shrink-0'
               )}
-              selectedKey={
-                selectedFile?.id ?? (selectedResource && packageResourceKey(selectedResource))
-              }
+              selectedKey={activeKey}
               onToggle={() => {
                 restoreAttachmentToggleFocus.current = true
                 if (expanded) setRequest(undefined)
@@ -266,12 +386,14 @@ export function CaseAttachmentDialogContent({
                 id={previewTitleId}
                 className="shrink-0 truncate border-b border-border px-4 py-2.5 text-sm font-semibold"
               >
-                {selectedResource?.name ??
-                  selectedFile?.resource?.name ??
-                  fileItem?.name ??
-                  t('File preview')}
+                {selection ? selectionName(selection, introduction) : t('File preview')}
               </h3>
-              <div className="min-h-0 flex-1 overflow-auto">
+              <div
+                className={cn(
+                  'min-h-0 flex-1',
+                  introduction && activeKey ? 'flex flex-col' : 'overflow-auto'
+                )}
+              >
                 {load?.status === 'loading' ? (
                   <div className="space-y-2 p-4 text-sm text-muted-foreground">
                     <div className="flex items-center gap-2" role="status">
@@ -304,51 +426,51 @@ export function CaseAttachmentDialogContent({
                       }}
                     />
                   </div>
-                ) : fileItem ? (
-                  <Suspense
-                    fallback={
-                      <div role="status" className="p-4 text-sm text-muted-foreground">
-                        {t('Preparing preview')}
-                      </div>
-                    }
+                ) : introduction && activeKey ? (
+                  <Tabs.Root
+                    value={activeKey}
+                    onValueChange={(value) => {
+                      const tab = tabs.find((tab) => selectionKey(tab) === value)
+                      if (tab) select(tab)
+                    }}
+                    className="flex min-h-0 min-w-0 flex-1 flex-col"
                   >
-                    <PreviewFileContent
-                      item={fileItem}
-                      onOpenPackageNoteLink={openNoteLink}
-                      onRetry={async () => {
-                        if (!requestId) return
-                        const current = await window.api.caseAttachments
-                          .progress({ requestId })
-                          .catch(() => null)
-                        // A live lease can retry the file in place. An expired one needs a fresh package.
-                        if (!current) {
-                          const replacement = crypto.randomUUID()
-                          setRequest((state) =>
-                            state?.requestId === requestId &&
-                            state.load.status === 'ready' &&
-                            state.load.selection === selection
-                              ? {
-                                  requestId: replacement,
-                                  scope,
-                                  restoreFileId: selectedFile?.id,
-                                  load: { status: 'loading' }
-                                }
-                              : state
-                          )
-                        }
-                      }}
-                    />
-                  </Suspense>
-                ) : (
-                  <p className="p-4 text-sm text-muted-foreground">
-                    {selectedResource
-                      ? t(
-                          'This resource is referenced by the case and has no packaged file to preview.'
+                    <Tabs.List
+                      aria-label={t('File preview')}
+                      className="flex shrink-0 gap-1 overflow-x-auto border-b border-border p-1"
+                    >
+                      {tabs.map((tab) => {
+                        const name = selectionName(tab, introduction)
+                        return (
+                          <Tabs.Trigger
+                            key={selectionKey(tab)}
+                            value={selectionKey(tab)}
+                            title={name}
+                            className="max-w-48 shrink-0 truncate rounded-md px-2 py-1.5 text-xs font-medium text-muted-foreground hover:bg-muted focus-visible:keyboard-focus focus-visible:-outline-offset-2 data-[state=active]:bg-primary/15 data-[state=active]:text-primary"
+                          >
+                            {name}
+                          </Tabs.Trigger>
                         )
-                      : index?.files.length || index?.resourceReferences?.length
-                        ? t('Select an attachment to preview.')
-                        : t('This case has no attachments.')}
-                  </p>
+                      })}
+                    </Tabs.List>
+                    {tabs.map((tab) => {
+                      const key = selectionKey(tab)
+                      const keepMounted = key === introduction.id
+                      return (
+                        <Tabs.Content
+                          key={key}
+                          value={key}
+                          forceMount={keepMounted || undefined}
+                          tabIndex={-1}
+                          className="min-h-0 flex-1 overflow-auto data-[state=inactive]:hidden"
+                        >
+                          {(keepMounted || key === activeKey) && renderSelection(tab)}
+                        </Tabs.Content>
+                      )
+                    })}
+                  </Tabs.Root>
+                ) : (
+                  renderSelection(selection)
                 )}
               </div>
             </section>

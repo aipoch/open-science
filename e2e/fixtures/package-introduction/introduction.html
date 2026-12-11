@@ -1,0 +1,61 @@
+<!doctype html>
+<html lang="zh-CN">
+  <head>
+    <meta charset="utf-8" />
+    <title>六日幼苗观测</title>
+    <style>
+      main {
+        max-width: 36rem;
+        margin: auto;
+        font-family: sans-serif;
+      }
+      figure {
+        display: grid;
+        gap: 0.5rem;
+      }
+      svg {
+        width: 100%;
+      }
+      polyline {
+        fill: none;
+        stroke-width: 3;
+      }
+      button[aria-pressed='true'] {
+        font-weight: bold;
+      }
+    </style>
+  </head>
+  <body>
+    <main>
+      <h1>六日幼苗观测</h1>
+      <div role="group" aria-label="株高单位">
+        <button type="button" data-unit="cm" aria-pressed="true">厘米</button>
+        <button type="button" data-unit="mm" aria-pressed="false">毫米</button>
+      </div>
+      <figure>
+        <svg viewBox="0 0 440 160" role="img" aria-labelledby="chart-title">
+          <title id="chart-title">六日平均株高：自然光组与遮阴组</title>
+          <polyline stroke="seagreen" points="45,100 117,90 189,74 261,60 333,44 405,28" />
+          <polyline stroke="sienna" points="45,100 117,94 189,88 261,78 333,70 405,64" />
+        </svg>
+        <figcaption aria-live="polite" id="reading">第 6 天，两组平均株高相差 1.8 cm。</figcaption>
+      </figure>
+      <a href="./example_data.csv">打开 example_data.csv</a>
+    </main>
+    <script>
+      const buttons = document.querySelectorAll('[data-unit]')
+      for (const button of buttons)
+        button.addEventListener('click', () => {
+          for (const option of buttons)
+            option.setAttribute('aria-pressed', String(option === button))
+          const differenceCm = 5.6 - 3.8
+          const value =
+            button.dataset.unit === 'mm'
+              ? (differenceCm * 10).toFixed(0) + ' mm'
+              : differenceCm.toFixed(1) + ' cm'
+          document.getElementById('reading').textContent =
+            '第 6 天，两组平均株高相差 ' + value + '。'
+        })
+    </script>
+  </body>
+</html>

@@ -11,6 +11,7 @@ import {
   type PackageResourceUpload,
   type PackageNotePage,
   packageAttachmentSelectionSchema,
+  packageIntroductionFormatSchema,
   type PackageAttachmentDraft
 } from './package-attachment'
 import { z } from 'zod'
@@ -324,6 +325,7 @@ export const packageOperationRequestSchema = z
       action: z.literal('read-attachment-note-page'),
       operationId: identity,
       offset: z.number().int().nonnegative(),
+      introductionFormat: packageIntroductionFormatSchema.optional(),
       pendingId: z.uuid().optional()
     }),
     z.strictObject({

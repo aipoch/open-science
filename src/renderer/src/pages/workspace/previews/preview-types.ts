@@ -1,3 +1,4 @@
+import type { PackageIntroductionReader } from '@/lib/package-attachments/use-package-introduction'
 import type { PreviewFileItem } from '@/stores/preview-workbench-contract'
 import type { Annotation } from '../../../../../shared/annotation-contract'
 import type { AnnotationValidationError } from '../../../../../shared/annotations'
@@ -20,7 +21,7 @@ export type PreviewFileRendererProps = {
   onImageEditorVersionChange?: (item: PreviewFileItem | undefined) => void
   onImageEditActionChange?: (action: PreviewImageEditAction | undefined) => void
   readOnly?: boolean
-  onOpenPackageNoteLink?: (destination: string) => boolean
+  caseIntroduction?: PackageIntroductionReader
   presentation?: 'reader' | 'search'
   annotationVersionId?: string
   annotationBlockedByHistoricalVersion?: boolean

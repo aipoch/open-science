@@ -168,3 +168,80 @@ it('selects the first previewable file and ignores a read that finishes after a 
   await act(async () => root.render(null))
   expect(close).toHaveBeenCalledExactlyOnceWith({ requestId })
 })
+
+it('opens only the chosen HTML introduction and keeps its tab when opening an indexed link', async () => {
+  const index = {
+    ...caseAttachmentIndex,
+    introductionFormat: 'html' as const,
+    files: [
+      ...caseAttachmentIndex.files,
+      { ...caseAttachmentFile('introduction.html', 'application/x-ipynb+json'), id: 'att_html' }
+    ]
+  }
+  const open = vi.fn<CaseAttachmentApi['open']>(async () => ({ index }))
+  const read = vi.fn<CaseAttachmentApi['read']>(async ({ attachmentId }) => ({
+    content:
+      attachmentId === 'att_html'
+        ? '<h1>Field report</h1><table><tr><td>Station A</td></tr></table>' +
+          '<a href="./attachment/data.txt">Read the data</a><script>Ignored code</script>'
+        : 'Verified observations',
+    encoding: 'utf8',
+    size: 100,
+    truncated: false
+  }))
+  vi.stubGlobal('api', {
+    ...window.api,
+    caseAttachments: { open, read, close: async () => undefined, progress: async () => null }
+  })
+  const dialog = await openCaseDetails()
+  await act(async () =>
+    fireEvent.click(dialog.getByRole('button', { name: 'Science package attachments' }))
+  )
+  await act(async () => vi.dynamicImportSettled())
+
+  const introduction = await dialog.findByRole('tab', { name: 'introduction.html' })
+  expect(introduction.getAttribute('aria-selected')).toBe('true')
+  expect(dialog.queryByRole('button', { name: 'introduction.md' })).toBeNull()
+  expect(read).not.toHaveBeenCalledWith(
+    expect.objectContaining({ attachmentId: 'att_introduction' })
+  )
+  const shadow = dialog.getByTestId('package-introduction-html').shadowRoot!
+  expect(shadow.querySelector('h1')?.textContent).toBe('Field report')
+  expect(shadow.querySelector('td')?.textContent).toBe('Station A')
+  expect(shadow.querySelector('script')).toBeNull()
+  await act(async () => fireEvent.click(shadow.querySelector('[role="link"]')!))
+
+  expect(dialog.getByRole('tab', { name: 'data.txt' }).getAttribute('aria-selected')).toBe('true')
+  expect(dialog.getByText('Verified observations')).toBeTruthy()
+  await act(async () => fireEvent.mouseDown(introduction, { button: 0, ctrlKey: false }))
+  expect(introduction.getAttribute('aria-selected')).toBe('true')
+  expect(
+    dialog.getByTestId('package-introduction-html').shadowRoot?.querySelector('h1')?.textContent
+  ).toBe('Field report')
+})
+
+it('does not read the inactive introduction even when the chosen format is absent', async () => {
+  const index = { ...caseAttachmentIndex, introductionFormat: 'html' as const }
+  const open = vi.fn<CaseAttachmentApi['open']>(async () => ({ index }))
+  const read = vi.fn<CaseAttachmentApi['read']>(async () => ({
+    content: 'Verified observations',
+    encoding: 'utf8',
+    size: 21,
+    truncated: false
+  }))
+  vi.stubGlobal('api', {
+    ...window.api,
+    caseAttachments: { open, read, close: async () => undefined, progress: async () => null }
+  })
+  const dialog = await openCaseDetails()
+  await act(async () =>
+    fireEvent.click(dialog.getByRole('button', { name: 'Science package attachments' }))
+  )
+  await act(async () => vi.dynamicImportSettled())
+  expect(dialog.queryByRole('tablist')).toBeNull()
+  expect(dialog.queryByRole('button', { name: 'introduction.md' })).toBeNull()
+  expect(dialog.getByText('Verified observations')).toBeTruthy()
+  expect(read).toHaveBeenCalledExactlyOnceWith(
+    expect.objectContaining({ attachmentId: 'att_data' })
+  )
+})

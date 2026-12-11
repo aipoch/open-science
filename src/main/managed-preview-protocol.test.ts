@@ -13,6 +13,27 @@ import {
 } from './managed-preview-protocol'
 
 describe('managed preview protocol', () => {
+  it('serves the editor bootstrap in the ordinary HTML sandbox until its owner releases it', async () => {
+    const resolvePath = vi.fn()
+    const resources = new (await import('./managed-preview-resources')).ManagedPreviewResources({
+      resolvePath
+    })
+    const handle = createManagedPreviewProtocolHandler(resources, undefined, {
+      isolatedDesktopOrigin: true
+    })
+    const frame = await resources.acquire(3, { source: 'html-draft-frame', path: 'draft.html' })
+    const response = await handle(new Request(frame.url))
+    expect(response.status).toBe(200)
+    expect(response.headers.get('content-security-policy')).toContain("connect-src 'none'")
+    expect(response.headers.get('content-security-policy')).toContain('sandbox allow-scripts')
+    expect(response.headers.get('content-security-policy')).not.toContain('allow-same-origin')
+    expect(await response.text()).toContain('MessageChannel')
+    expect(resolvePath).not.toHaveBeenCalled()
+    expect((await handle(new Request(frame.url), true)).status).toBe(404)
+    resources.releaseOwner(3)
+    expect((await handle(new Request(frame.url))).status).toBe(404)
+  })
+
   it.each([
     ['text/html; charset=utf-8', 'sandbox allow-scripts'],
     ['image/svg+xml', "default-src 'none'; sandbox"]

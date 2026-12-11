@@ -76,7 +76,9 @@ function createProjectQuery(projectId: string): ProjectQuery {
   }
 }
 
-export function usePackageAttachments(projectId?: string): Result & { refresh: () => void } {
+export function usePackageAttachments(
+  projectId?: string
+): Result & { refresh: () => void; pending: boolean } {
   const subscribe = useCallback(
     (listener: () => void) => {
       if (!projectId) return () => {}
@@ -98,5 +100,5 @@ export function usePackageAttachments(projectId?: string): Result & { refresh: (
     if (projectId) projectQueries.get(projectId)?.refresh()
   }, [projectId])
   const result = useSyncExternalStore(subscribe, getSnapshot)
-  return { ...result, refresh }
+  return { ...result, refresh, pending: Boolean(projectId && result === EMPTY_RESULT) }
 }

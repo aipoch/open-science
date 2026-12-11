@@ -10,12 +10,15 @@ import {
   sessionExportBlockerMessage
 } from '../archive/availability-error'
 import { readBoundedManagedFilePreview } from '../managed-file-preview'
+import type { PreparedAttachmentExport } from './package-attachment-store'
 import { legacySpecialistResources } from './package-resources'
 import {
-  PACKAGE_NOTE_FILENAME,
   PACKAGE_NOTE_PAGE_BYTES,
+  getPackageIntroduction,
+  getPackageIntroductionFormat,
   packageAttachmentDraftFromIndex,
   packageAttachmentKey,
+  packageIntroductionFilename,
   safePackageAttachmentName,
   type PackageAttachmentDraft
 } from '../../shared/package-attachment'
@@ -769,41 +772,71 @@ export class SessionPackageDesktop {
       )
         throw new Error('Package attachment selection is unavailable.')
       const session = snapshot.session
-      const note = snapshot.summary.packageAttachments.index?.files.find(
-        (f) => f.name === PACKAGE_NOTE_FILENAME
-      )
-      const source = request.pendingId
-        ? pendingPackageAttachment(request.operationId, request.pendingId).then((upload) => {
+      const index = snapshot.summary.packageAttachments.index
+      const storedFormat = getPackageIntroductionFormat(index)
+      return (async () => {
+        const range = {
+          offset: request.offset,
+          maxBytes: PACKAGE_NOTE_PAGE_BYTES,
+          encoding: 'utf8' as const
+        }
+        const readPage = async (
+          path: string,
+          size: number,
+          source: { id: string; sha256: string }
+        ): Promise<{
+          page: Awaited<ReturnType<typeof readBoundedManagedFilePreview>>
+          source: typeof source
+        }> => {
+          const page = await readBoundedManagedFilePreview(
+            path,
+            { ...range, path },
+            'Invalid preview encoding.'
+          )
+          if (page.size !== size) throw new Error('Package description changed.')
+          return { page, source }
+        }
+        const { page, source } = await (async () => {
+          if (request.pendingId) {
+            const upload = await pendingPackageAttachment(request.operationId, request.pendingId)
+            const format = request.introductionFormat ?? storedFormat
             if (
+              !upload.checksum ||
               packageAttachmentKey(safePackageAttachmentName(upload.originalName)) !==
-              PACKAGE_NOTE_FILENAME
+                packageIntroductionFilename(format)
             )
               throw new Error('Invalid package description.')
-            return upload.path
-          })
-        : note
-          ? this.options.service.packageAttachments
-              .locate(session, note.id)
-              .then((file) => file.path)
-          : Promise.reject(new Error('Unknown package description.'))
-      return source.then(async (path) => {
-        const page = await readBoundedManagedFilePreview(
-          path,
-          { path, offset: request.offset, maxBytes: PACKAGE_NOTE_PAGE_BYTES, encoding: 'utf8' },
-          'Invalid preview encoding.'
-        )
+            return readPage(upload.path, upload.size, { id: upload.id, sha256: upload.checksum })
+          }
+          const note = getPackageIntroduction(index)
+          if (!note || (request.introductionFormat && request.introductionFormat !== storedFormat))
+            throw new Error('Unknown package description.')
+          return this.options.service.packageAttachments.withFile(
+            session,
+            note.id,
+            note.sha256,
+            (file, path) => readPage(path, file.size, { id: file.id, sha256: file.sha256 })
+          )
+        })()
+        const end = page.nextOffset ?? page.size
+        if (end === request.offset && end !== 0)
+          throw new Error('Invalid package description page offset.')
+        const current = this.operations.snapshot
+        if (current?.id !== request.operationId || current.state !== 'awaiting-selection')
+          throw new Error('Package attachment selection is unavailable.')
         return {
-          ...snapshot,
+          ...current,
           summary: undefined,
           files: undefined,
           packageAttachmentDraft: undefined,
           packageNotePage: {
             offset: request.offset,
-            end: page.nextOffset ?? page.size,
-            text: page.content
+            end,
+            text: page.content,
+            source
           }
         }
-      })
+      })()
     }
     if (request.action === 'delete-attachment') {
       return this.operations.deleteAttachment(request, (session) =>
@@ -1615,6 +1648,24 @@ export class SessionPackageDesktop {
         async (signal) => {
           operationSignal = signal
           const attachmentOperationId = this.operations.snapshot!.id
+          let preparedAttachments: PreparedAttachmentExport | undefined
+          const publishPreparedAttachments = async (): Promise<void> => {
+            const prepared = preparedAttachments
+            if (!prepared) return
+            preparedAttachments = undefined
+            const publish = async (): Promise<void> => {
+              await prepared.publish()
+              this.options.onAttachmentsCommitted?.(request.projectId)
+            }
+            await this.acceptCleanup(async () => {
+              try {
+                await this.options.withDataRootWrite(publish)
+              } catch (error) {
+                // Delivery succeeded. Retry local publication without resending the archive.
+                throw new PackageCleanupPendingError({ value: undefined }, publish, error)
+              }
+            })
+          }
           let release: (() => void) | undefined
           try {
             this.options.assertCanStart?.()
@@ -1642,6 +1693,7 @@ export class SessionPackageDesktop {
                       archivedDigest = digest
                     },
                     archiveDestination: () => (localSave() ? filePath! : archive),
+                    attachmentSnapshot: () => preparedAttachments,
                     onSensitiveContent: (finding) => {
                       sensitiveFinding ??= finding
                       if (finding.evidence && evidence.length < 20) evidence.push(finding.evidence)
@@ -1655,6 +1707,7 @@ export class SessionPackageDesktop {
                           selectFiles: async (files, budgetSignal, summary, title) => {
                             beginPackageAttachmentTransfers(attachmentOperationId)
                             let excluded: import('../../shared/session-package').PackageFileSelection
+                            let localDestination: string | undefined
                             for (;;) {
                               const { packageAttachments: attachmentSelection, ...selection } =
                                 await this.operations.selectFiles(
@@ -1664,9 +1717,35 @@ export class SessionPackageDesktop {
                                   title
                                 )
                               excluded = selection
+                              const requestedDraft =
+                                this.operations.snapshot?.packageAttachmentDraft
+                              const selectedUpload = this.operations.uploadTarget
+                              if (!selectedUpload && !stage && !localDestination) {
+                                this.operations.report({ phase: 'choosing-location' })
+                                signal.throwIfAborted()
+                                const selected = await this.nativeDialog(
+                                  desktopFileInteraction().chooseSavePath(
+                                    {
+                                      title: this.options.translate('Export Session package'),
+                                      defaultPath: formatExportArchiveFilename(title),
+                                      filters: [
+                                        { name: 'Open-Science Session', extensions: ['science'] }
+                                      ]
+                                    },
+                                    callerId
+                                  ),
+                                  AbortSignal.any([signal, budgetSignal])
+                                )
+                                if (selected.canceled || !selected.filePath) {
+                                  if (requestedDraft) continue
+                                  this.operations.cancel()
+                                  signal.throwIfAborted()
+                                }
+                                localDestination = selected.filePath
+                              }
                               const index = attachmentSelection?.index
                               const draft: PackageAttachmentDraft | undefined =
-                                this.operations.snapshot?.packageAttachmentDraft ??
+                                requestedDraft ??
                                 (attachmentSelection &&
                                 !attachmentSelection.readOnly &&
                                 (attachmentSelection.resources?.length ||
@@ -1688,18 +1767,20 @@ export class SessionPackageDesktop {
                                   draft,
                                   budgetSignal
                                 )
-                                await this.options.service.packageAttachments.commit(
-                                  request,
-                                  attachmentOperationId,
-                                  draft,
-                                  true,
-                                  prepared
-                                )
+                                preparedAttachments =
+                                  await this.options.service.packageAttachments.saveForExport(
+                                    request,
+                                    attachmentOperationId,
+                                    draft,
+                                    prepared,
+                                    AbortSignal.any([signal, budgetSignal])
+                                  )
                                 excluded = {
                                   ...excluded,
                                   excludedAttachmentResourceKeys: draft.excludedResourceKeys
                                 }
-                                this.options.onAttachmentsCommitted?.(request.projectId)
+                                if (!preparedAttachments)
+                                  this.options.onAttachmentsCommitted?.(request.projectId)
                                 await discardPackageAttachmentTransfers(attachmentOperationId)
                                 break
                               } catch (error) {
@@ -1721,14 +1802,29 @@ export class SessionPackageDesktop {
                                         ? [{ ...f, id: undefined }]
                                         : []
                                   )
-                                  for (const file of fresh.index?.files ?? [])
-                                    if (!draft.files.some((f) => f.id === file.id))
+                                  const freshNote = getPackageIntroduction(fresh.index)
+                                  for (const file of fresh.index?.files ?? []) {
+                                    if (draft.files.some((f) => f.id === file.id)) continue
+                                    const replacement =
+                                      file === freshNote &&
+                                      draft.files.find(
+                                        (f) =>
+                                          !f.id &&
+                                          f.pendingId &&
+                                          !f.deleted &&
+                                          packageAttachmentKey(
+                                            safePackageAttachmentName(f.originalName)
+                                          ) === file.name
+                                      )
+                                    if (replacement) replacement.id = file.id
+                                    else
                                       draft.files.push({
                                         id: file.id,
                                         originalName: file.originalName,
                                         size: file.size,
                                         categoryId: file.categoryId
                                       })
+                                  }
                                 }
                                 summary = {
                                   ...summary,
@@ -1759,22 +1855,7 @@ export class SessionPackageDesktop {
                               this.operations.report({ phase: 'preparing' })
                               return excluded
                             }
-                            this.operations.report({ phase: 'choosing-location' })
-                            signal.throwIfAborted()
-                            const options = {
-                              title: this.options.translate('Export Session package'),
-                              defaultPath: formatExportArchiveFilename(title),
-                              filters: [{ name: 'Open-Science Session', extensions: ['science'] }]
-                            }
-                            const selected = await this.nativeDialog(
-                              desktopFileInteraction().chooseSavePath(options, callerId),
-                              AbortSignal.any([signal, budgetSignal])
-                            )
-                            if (selected.canceled || !selected.filePath) {
-                              this.operations.cancel()
-                              signal.throwIfAborted()
-                            }
-                            filePath = selected.filePath
+                            filePath = localDestination
                             this.operations.report({ phase: 'preparing' })
                             return excluded
                           }
@@ -1783,6 +1864,7 @@ export class SessionPackageDesktop {
                 )
               )
               if (localSave()) {
+                await publishPreparedAttachments()
                 if (sensitiveFinding) {
                   this.reportSensitiveContent(request, evidence, sensitiveFinding)
                   this.operations.setSensitiveContent(evidence)
@@ -1873,6 +1955,7 @@ export class SessionPackageDesktop {
                   },
                   uploadSignal
                 )
+                await publishPreparedAttachments()
                 signal.throwIfAborted()
                 const uploadedCase = { id: uploaded.id, name: uploaded.name, code: uploaded.code }
                 this.operations.completeResult({ uploadedCase, ...omissionResult })
@@ -1893,6 +1976,7 @@ export class SessionPackageDesktop {
                   validateDestination: async () => signal.throwIfAborted()
                 }
               )
+              await publishPreparedAttachments()
               if (agent && fileDigest && this.options.exportReceiptProfile) {
                 const { id: operationId, sensitiveExportDecision } = this.operations.snapshot!
                 try {
@@ -1920,8 +2004,12 @@ export class SessionPackageDesktop {
               return { saved: true, filePath }
             }, request)
           } finally {
-            release?.()
-            await discardPackageAttachmentTransfers(attachmentOperationId)
+            try {
+              await preparedAttachments?.discard()
+            } finally {
+              release?.()
+              await discardPackageAttachmentTransfers(attachmentOperationId)
+            }
           }
         },
         undefined,

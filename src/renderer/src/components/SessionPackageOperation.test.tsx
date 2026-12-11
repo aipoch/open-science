@@ -14,7 +14,7 @@ import {
   PackageOperationIndicator
 } from './SessionPackageOperation'
 import { PackageNoteEditor } from './PackageNoteEditor'
-import { PackageNoteMarkdown } from './PackageNoteMarkdown'
+import { PackageNoteMarkdown } from '@/pages/workspace/previews/PackageNoteMarkdown'
 import { sessionExportLocked, usePackageOperationStore } from '@/stores/package-operation-store'
 import { useSettingsStore } from '@/stores/settings-store'
 import { useTeamCaseStore } from '@/stores/team-cases-store'
@@ -210,6 +210,8 @@ beforeEach(() => {
     excludedStorageKeys: null,
     selectionPreset: 'full',
     threshold: '256',
+    includePdfNotes: false,
+    includeResearchFilms: false,
     teamCaseDraft: null,
     retryTeamCaseUpload: false
   })
@@ -481,7 +483,7 @@ it('keeps the attachment editor independent of file customization and preserves 
   expect(packageOperation).toHaveBeenCalledWith({
     action: 'update-attachment-draft',
     operationId: operation.id,
-    draft: expect.objectContaining({ markdown: '**Methods**' })
+    draft: expect.objectContaining({ introductionFormat: 'md', introduction: '**Methods**' })
   })
 })
 
@@ -517,13 +519,110 @@ it('keeps export unavailable until the latest attachment note has been saved', a
   ])
   expect(packageOperation).toHaveBeenLastCalledWith(
     expect.objectContaining({
-      draft: expect.objectContaining({ markdown: 'Final text to export' })
+      draft: expect.objectContaining({
+        introductionFormat: 'md',
+        introduction: 'Final text to export'
+      })
     })
   )
   await act(async () => saving.resolve(operation))
   expect(submit.disabled).toBe(false)
   await act(async () => submit.click())
   expect(packageOperation).toHaveBeenLastCalledWith(expect.objectContaining({ action: 'select' }))
+})
+
+it('restores format drafts and export options when the same export returns to selection', async () => {
+  const operation: PackageOperationSnapshot = {
+    ...snapshot,
+    summary: {
+      metadataBytes: 0,
+      retainedFiles: [],
+      pdfNotesAvailable: true,
+      researchFilms: { count: 2, sizeBytes: 4096 },
+      packageAttachments: { index: null, readOnly: false }
+    }
+  }
+  let saved = operation.packageAttachmentDraft
+  const packageOperation = vi.fn(async (request: PackageOperationRequest) => {
+    if (request.action === 'update-attachment-draft') saved = request.draft
+    return operation
+  })
+  vi.stubGlobal('api', {
+    sessions: { packageOperation, onPackageOperation: () => () => undefined }
+  })
+  usePackageOperationStore.getState().receive(operation)
+  await act(async () => root.render(<SessionPackageOperation />))
+  Element.prototype.scrollIntoView ??= () => undefined
+  const selectFormat = async (name: 'md' | 'html'): Promise<void> => {
+    const trigger = getByRole(document.body, 'combobox', { name: 'Introduction format' })
+    await act(async () => fireEvent.keyDown(trigger, { key: 'ArrowDown' }))
+    const option = getByRole(document.body, 'option', { name })
+    await act(async () => fireEvent.keyDown(option, { key: 'Enter' }))
+  }
+  const editor = (name: string): HTMLTextAreaElement =>
+    getByRole(document.body, 'textbox', { name }) as HTMLTextAreaElement
+  const pdfNotes = /Include shared PDF notes and annotations/
+  const researchFilms = /Include research films/
+  await act(async () => button('Attachments').click())
+  await act(async () =>
+    fireEvent.change(editor('introduction.md'), { target: { value: '# Markdown draft' } })
+  )
+  await selectFormat('html')
+  await act(async () =>
+    fireEvent.change(editor('introduction.html'), { target: { value: '<p>HTML draft</p>' } })
+  )
+  await act(async () => getByRole(document.body, 'checkbox', { name: pdfNotes }).click())
+  await act(async () => getByRole(document.body, 'checkbox', { name: researchFilms }).click())
+  await act(async () => button('Choose save location…').click())
+  await act(async () =>
+    usePackageOperationStore.getState().receive({
+      ...operation,
+      state: 'running',
+      progress: { phase: 'saving' }
+    })
+  )
+  expect(queryByRole(document.body, 'textbox', { name: 'introduction.html' })).toBeNull()
+  expect(queryByRole(document.body, 'checkbox', { name: pdfNotes })).toBeNull()
+  await act(async () =>
+    usePackageOperationStore.getState().receive({
+      ...operation,
+      packageAttachmentDraft: saved,
+      error: 'Export destination unavailable.'
+    })
+  )
+  await act(async () => button('Attachments').click())
+  expect(editor('introduction.html').value).toBe('<p>HTML draft</p>')
+  await selectFormat('md')
+  expect(editor('introduction.md').value).toBe('# Markdown draft')
+  expect(getByRole(document.body, 'checkbox', { name: pdfNotes, checked: true })).toBeDefined()
+  expect(getByRole(document.body, 'checkbox', { name: researchFilms, checked: true })).toBeDefined()
+
+  await act(async () => root.render(<SessionPackageOperation key="remounted" />))
+  await act(async () => button('Choose save location…').click())
+  expect(packageOperation).toHaveBeenLastCalledWith(
+    expect.objectContaining({
+      action: 'select',
+      operationId: operation.id,
+      includePdfNotes: true,
+      includeResearchFilms: true
+    })
+  )
+
+  const nextOperation = { ...operation, id: 'operation-2' }
+  await act(async () => usePackageOperationStore.getState().receive(nextOperation))
+  expect(getByRole(document.body, 'checkbox', { name: pdfNotes, checked: false })).toBeDefined()
+  expect(
+    getByRole(document.body, 'checkbox', { name: researchFilms, checked: false })
+  ).toBeDefined()
+  await act(async () => button('Choose save location…').click())
+  expect(packageOperation).toHaveBeenLastCalledWith(
+    expect.objectContaining({
+      action: 'select',
+      operationId: nextOperation.id,
+      includePdfNotes: false
+    })
+  )
+  expect(packageOperation.mock.lastCall?.[0]).not.toHaveProperty('includeResearchFilms')
 })
 
 it('keeps punctuation in clickable note mentions and honors an escaped @', async () => {
@@ -682,7 +781,7 @@ it('inserts selected attachments and resources at the note caret', async () => {
   expect(packageOperation).toHaveBeenCalledWith({
     action: 'update-attachment-draft',
     operationId: operation.id,
-    draft: expect.objectContaining({ markdown: text + ' after.' })
+    draft: expect.objectContaining({ introductionFormat: 'md', introduction: text + ' after.' })
   })
 
   await act(async () =>

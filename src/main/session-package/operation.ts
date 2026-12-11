@@ -1,6 +1,6 @@
 import type { TeamCaseUploadMetadata } from '../../shared/team-cases'
 import {
-  PACKAGE_NOTE_FILENAME,
+  isPackageIntroductionFilename,
   packageResourceKey,
   type PackageAttachmentIndex
 } from '../../shared/package-attachment'
@@ -339,7 +339,7 @@ export class SessionPackageOperation {
       !attachments ||
       attachments.readOnly ||
       !file ||
-      file.name === PACKAGE_NOTE_FILENAME ||
+      isPackageIntroductionFilename(file.name) ||
       this.attachmentRemovalOperationId === operationId
     )
       throw new Error('Package attachment selection is unavailable.')

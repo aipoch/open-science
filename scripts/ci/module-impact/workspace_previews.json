@@ -317,7 +317,15 @@
     "src/renderer/src/pages/workspace/previews/renderers/pdf-formula-prefix.test.ts",
     "src/renderer/src/pages/workspace/previews/renderers/pdf-formula-prefix.ts",
     "src/renderer/src/pages/workspace/previews/renderers/pdf-printed-url-hit.test.ts",
-    "src/renderer/src/pages/workspace/previews/renderers/pdf-printed-url-hit.ts"
+    "src/renderer/src/pages/workspace/previews/renderers/pdf-printed-url-hit.ts",
+    "src/renderer/src/pages/workspace/previews/renderers/PackageIntroductionHtmlPreview.tsx",
+    "src/renderer/src/pages/workspace/previews/PackageNoteMarkdown.tsx",
+    "src/renderer/src/pages/workspace/previews/PackageIntroductionHtml.tsx",
+    "src/renderer/src/pages/workspace/previews/HtmlPreviewFrame.tsx",
+    "src/renderer/src/pages/workspace/previews/PackageIntroductionImage.tsx",
+    "src/renderer/src/pages/workspace/previews/PackageIntroductionFrame.tsx",
+    "src/renderer/src/lib/package-attachments/package-introduction-document.ts",
+    "src/renderer/src/lib/package-attachments/package-introduction-document.test.ts"
   ],
   "interfacePaths": [
     "src/renderer/src/pages/workspace/previews/PreviewFallback.tsx",
@@ -351,7 +359,12 @@
     "src/renderer/src/pages/workspace/previews/usePreviewResourceGeneration.ts",
     "src/renderer/src/pages/workspace/previews/useUnavailablePreviewProbe.ts",
     "src/renderer/src/pages/workspace/previews/library-reference-actions.ts",
-    "src/renderer/src/pages/workspace/image-edit/image-composer-bridge.tsx"
+    "src/renderer/src/pages/workspace/image-edit/image-composer-bridge.tsx",
+    "src/renderer/src/pages/workspace/previews/PackageNoteMarkdown.tsx",
+    "src/renderer/src/pages/workspace/previews/PackageIntroductionHtml.tsx",
+    "src/renderer/src/pages/workspace/previews/HtmlPreviewFrame.tsx",
+    "src/renderer/src/pages/workspace/previews/PackageIntroductionImage.tsx",
+    "src/renderer/src/pages/workspace/previews/PackageIntroductionFrame.tsx"
   ],
   "consumerModules": [],
   "testFiles": {
@@ -459,7 +472,8 @@
       "src/renderer/src/pages/workspace/previews/use-pptx-edit-session.test.ts",
       "src/renderer/src/pages/workspace/image-edit/ImageEditor.test.tsx",
       "src/renderer/src/pages/workspace/previews/renderers/pdf-formula-prefix.test.ts",
-      "src/renderer/src/pages/workspace/previews/renderers/pdf-printed-url-hit.test.ts"
+      "src/renderer/src/pages/workspace/previews/renderers/pdf-printed-url-hit.test.ts",
+      "src/renderer/src/lib/package-attachments/package-introduction-document.test.ts"
     ],
     "contract": [
       "src/main/host-layer-dependencies.architecture.test.ts",

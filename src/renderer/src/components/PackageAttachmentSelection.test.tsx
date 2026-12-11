@@ -6,6 +6,7 @@ import { afterEach, beforeEach, expect, it, vi, type Mock } from 'vitest'
 import {
   PACKAGE_ATTACHMENT_CATEGORY_LIMIT,
   PACKAGE_ATTACHMENT_LIMIT,
+  PACKAGE_NOTE_INLINE_BYTES,
   packageAttachmentDraftFromIndex,
   packageAttachmentDraftSchema,
   type PackageAttachmentDraft,
@@ -66,7 +67,8 @@ async function render(
     request: PackageOperationRequest,
     name?: string
   ) => OperationResponse | Promise<OperationResponse> = () => null,
-  saved?: PackageAttachmentDraft
+  saved?: PackageAttachmentDraft,
+  introduction?: string
 ): Promise<{
   ui: ReturnType<typeof within>
   stageLocalFile: Mock
@@ -76,10 +78,10 @@ async function render(
 }> {
   const staged = new Map<string, string>()
   const updates: PackageAttachmentDraft[] = []
-  const stageLocalFile = vi.fn(async (file: File) => {
+  const stageLocalFile = vi.fn(async (file: File, { name }: { name: string }) => {
     const id = crypto.randomUUID()
-    staged.set(id, file.name)
-    return { id, path: `/pending/${id}`, originalName: file.name, size: file.size }
+    staged.set(id, name)
+    return { id, path: `/pending/${id}`, originalName: name, size: file.size }
   })
   const packageOperation = vi.fn(
     async (request: PackageOperationRequest): Promise<OperationResponse> => {
@@ -103,7 +105,7 @@ async function render(
     root.render(
       <PackageAttachmentSelection
         operationId={operationId}
-        selection={{ index, readOnly: false }}
+        selection={{ index, readOnly: false, introduction }}
         saved={saved}
         saveRef={saveRef}
         onSize={vi.fn()}
@@ -115,6 +117,181 @@ async function render(
   await act(async () => ui.getByRole('button', { name: 'Attachments' }).click())
   return { ui, stageLocalFile, updates, packageOperation, flush: () => saveRef.current!.flush() }
 }
+
+async function chooseFormat(trigger: HTMLElement, value: 'md' | 'html'): Promise<void> {
+  Element.prototype.scrollIntoView ??= () => undefined
+  await act(async () => fireEvent.keyDown(trigger, { key: 'ArrowDown' }))
+  const option = within(document.body).getByRole('option', { name: value })
+  await act(async () => fireEvent.keyDown(option, { key: 'Enter' }))
+}
+
+it('only submits the selected introduction while restoring both drafts during format changes', async () => {
+  const { ui, updates } = await render(savedIndex())
+  const format = ui.getByRole('combobox', { name: 'Introduction format' })
+  const source = (filename: string): HTMLTextAreaElement =>
+    ui.getByRole('textbox', { name: filename }) as HTMLTextAreaElement
+
+  expect(format.textContent).toBe('md')
+  await act(async () =>
+    fireEvent.change(source('introduction.md'), { target: { value: '# Notes' } })
+  )
+  await chooseFormat(format, 'html')
+  expect(source('introduction.html').value).toBe('')
+  expect(ui.getByRole('status').textContent).toContain('without an introduction')
+  expect(updates.at(-1)).toMatchObject({ introductionFormat: 'html', introduction: '' })
+  await act(async () =>
+    fireEvent.change(source('introduction.html'), {
+      target: { value: '<h1>HTML notes</h1>' }
+    })
+  )
+  expect(updates.at(-1)).toMatchObject({
+    introductionFormat: 'html',
+    introduction: '<h1>HTML notes</h1>'
+  })
+  await chooseFormat(format, 'md')
+  expect(source('introduction.md').value).toBe('# Notes')
+  expect(updates.at(-1)).toMatchObject({ introductionFormat: 'md', introduction: '# Notes' })
+  await chooseFormat(format, 'html')
+  expect(source('introduction.html').value).toBe('<h1>HTML notes</h1>')
+})
+
+it('opens the stored HTML introduction even when a historical Markdown file is present', async () => {
+  const index = savedIndex(2)
+  index.introductionFormat = 'html'
+  index.files[0].name = index.files[0].originalName = 'introduction.html'
+  index.files[1].name = index.files[1].originalName = 'introduction.md'
+  const { ui } = await render(index, undefined, undefined, '<h1>Saved</h1>')
+  expect(ui.getByRole('combobox', { name: 'Introduction format' }).textContent).toBe('html')
+  expect(
+    (ui.getByRole('textbox', { name: 'introduction.html' }) as HTMLTextAreaElement).value
+  ).toBe('<h1>Saved</h1>')
+  const files = within(ui.getByRole('tabpanel', { name: 'Files' }))
+  expect(files.queryByText('introduction.md')).toBeNull()
+  expect(files.queryByText('introduction.html')).toBeNull()
+})
+
+it('blocks both reserved filenames from the regular attachment picker', async () => {
+  const { ui, stageLocalFile, updates } = await render(savedIndex())
+  const fileInput = ui.getByRole('tabpanel', { name: 'Files' }).querySelector('input[multiple]')!
+  for (const name of ['Introduction.MD', 'introduction.html.']) {
+    await act(async () =>
+      fireEvent.change(fileInput, { target: { files: [new File(['notes'], name)] } })
+    )
+    expect(ui.getByRole('alert').textContent).toContain('reserved for the package introduction')
+  }
+  expect(stageLocalFile).not.toHaveBeenCalled()
+  expect(updates).toHaveLength(0)
+})
+
+it('preserves a staged large HTML replacement when switching to Markdown and back', async () => {
+  const { ui, updates, stageLocalFile } = await render(savedIndex(99), (request) => {
+    if (request.action === 'read-attachment-note-page') {
+      return {
+        ...operationResult,
+        packageNotePage: { offset: 0, end: 22, text: '<p>Large HTML draft</p>' }
+      }
+    }
+    return operationResult
+  })
+  const format = ui.getByRole('combobox', { name: 'Introduction format' })
+  await chooseFormat(format, 'html')
+  const input = container.querySelector('input[accept=".html"]')!
+  const file = new File(['a'.repeat(PACKAGE_NOTE_INLINE_BYTES + 1)], 'notes.HTML')
+  await act(async () => fireEvent.change(input, { target: { files: [file] } }))
+  const staged = updates.at(-1)?.files.at(-1)
+  expect(staged).toMatchObject({ originalName: 'introduction.html', pendingId: expect.any(String) })
+  expect(stageLocalFile).toHaveBeenCalledWith(
+    file,
+    expect.objectContaining({ name: 'introduction.html' })
+  )
+  await chooseFormat(format, 'md')
+  expect(updates.at(-1)?.files.at(-1)).toMatchObject({
+    pendingId: staged?.pendingId,
+    deleted: true
+  })
+  await chooseFormat(format, 'html')
+  expect(updates.at(-1)?.files.at(-1)).toEqual(staged)
+  expect(
+    (ui.getByRole('textbox', { name: 'introduction.html' }) as HTMLTextAreaElement).value
+  ).toBe('<p>Large HTML draft</p>')
+  await act(async () => ui.getByRole('radio', { name: 'Preview' }).click())
+  expect(ui.getByRole('region', { name: 'Preview' }).textContent).toContain('too large to preview')
+})
+
+it('keeps the saved introduction identity when an empty replacement removes its text', async () => {
+  const index = savedIndex(1)
+  index.introductionFormat = 'html'
+  index.files[0].name = index.files[0].originalName = 'introduction.html'
+  const { ui, updates } = await render(index, undefined, undefined, '<p>Original</p>')
+  await act(async () =>
+    fireEvent.change(container.querySelector('input[accept=".html"]')!, {
+      target: { files: [new File([], 'empty.html')] }
+    })
+  )
+  expect(
+    (ui.getByRole('textbox', { name: 'introduction.html' }) as HTMLTextAreaElement).value
+  ).toBe('')
+  expect(ui.getByRole('status').textContent).toContain('without an introduction')
+  expect(updates.at(-1)).toMatchObject({
+    introductionFormat: 'html',
+    introduction: '',
+    files: [{ id: index.files[0].id }]
+  })
+})
+
+it('counts a stored zero-byte introduction until the editor removes it', async () => {
+  const index = savedIndex(100)
+  index.files[0].name = index.files[0].originalName = 'introduction.md'
+  index.files[0].size = 0
+  const { ui, updates } = await render(index)
+  const input = ui.getByRole('tabpanel', { name: 'Files' }).querySelector('input[multiple]')!
+  const uploadFile = async (): Promise<void> => {
+    await act(async () =>
+      fireEvent.change(input, { target: { files: [new File(['x'], 'new.txt')] } })
+    )
+  }
+  await uploadFile()
+  expect(updates).toHaveLength(0)
+  await act(async () =>
+    fireEvent.change(container.querySelector('input[accept=".md"]')!, {
+      target: { files: [new File([], 'empty.md')] }
+    })
+  )
+  await uploadFile()
+  expect(updates.at(-1)?.files.at(-1)?.originalName).toBe('new.txt')
+})
+
+it('offers to reload a saved large introduction when its edited pages refer to older bytes', async () => {
+  const index = savedIndex(1)
+  index.introductionFormat = 'html'
+  index.files[0].name = index.files[0].originalName = 'introduction.html'
+  index.files[0].size = PACKAGE_NOTE_INLINE_BYTES + 1
+  const [file] = index.files
+  const { ui, updates } = await render(
+    index,
+    (request) =>
+      request.action === 'read-attachment-note-page'
+        ? { ...operationResult, packageNotePage: { offset: 0, end: 12, text: '<p>Fresh</p>' } }
+        : operationResult,
+    {
+      ...packageAttachmentDraftFromIndex(index),
+      introductionPages: [
+        {
+          offset: 0,
+          end: 12,
+          text: '<p>Edited</p>',
+          source: { id: file.id, sha256: 'b'.repeat(64) }
+        }
+      ]
+    }
+  )
+  const editor = ui.getByRole('textbox', { name: 'introduction.html' }) as HTMLTextAreaElement
+  expect(editor.readOnly).toBe(true)
+  expect(editor.value).toBe('<p>Fresh</p>')
+  await act(async () => ui.getByRole('button', { name: 'Reload' }).click())
+  expect(editor.readOnly).toBe(false)
+  expect(updates.at(-1)?.introductionPages).toBeUndefined()
+})
 
 it('opens the file picker directly and the folder picker from the upload menu', async () => {
   const { ui } = await render(savedIndex())
@@ -475,7 +652,7 @@ it('waits for the last note edit before removing a saved file', async () => {
     'update-attachment-draft'
   ])
   await act(async () => first.resolve(operationResult))
-  expect(updates.map(({ markdown }) => markdown)).toEqual(['First edit', 'Final note'])
+  expect(updates.map(({ introduction }) => introduction)).toEqual(['First edit', 'Final note'])
   expect(packageOperation.mock.calls.map(([request]) => request.action)).toEqual([
     'update-attachment-draft',
     'update-attachment-draft'
@@ -491,7 +668,10 @@ it('waits for the last note edit before removing a saved file', async () => {
 
 it('keeps a failed note save recoverable and out of the visible error summary', async () => {
   const { ui, updates } = await render(savedIndex(), (request) => {
-    if (request.action === 'update-attachment-draft' && request.draft.markdown === 'Edited note') {
+    if (
+      request.action === 'update-attachment-draft' &&
+      request.draft.introduction === 'Edited note'
+    ) {
       if (updates.length === 1) throw new Error('Could not write /tmp/private-workspace')
     }
     return operationResult
@@ -501,7 +681,7 @@ it('keeps a failed note save recoverable and out of the visible error summary', 
   expect(ui.getByRole('alert').textContent).toContain('Could not save changes.')
   expect(ui.getByRole('alert').textContent).not.toContain('private-workspace')
   await act(async () => ui.getByRole('button', { name: 'Retry' }).click())
-  expect(updates.map(({ markdown }) => markdown)).toEqual(['Edited note', 'Edited note'])
+  expect(updates.map(({ introduction }) => introduction)).toEqual(['Edited note', 'Edited note'])
   expect(editor.value).toBe('Edited note')
 })
 

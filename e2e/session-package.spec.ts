@@ -1197,6 +1197,216 @@ test('resizes the centered export dialog and retains the size while editing atta
   )
 })
 
+async function openIntroductionExport(app: ElectronApp): Promise<{
+  page: Page
+  projectId: string
+  dialog: Locator
+  archive: string
+  open: () => Promise<void>
+}> {
+  const first = await app.completeOnboarding()
+  const projectId = await first.evaluate(
+    async () => (await window.api.projects.create({ name: 'Introduction formats' })).id
+  )
+  const sessionId = 'introduction-formats'
+  const page = await app.restartWithSessionFixture({
+    id: sessionId,
+    projectId,
+    title: 'Introduction formats',
+    cwd: '',
+    status: 'idle',
+    messages: [],
+    createdAt: 1,
+    updatedAt: 1
+  })
+  const archive = await app.configureSessionPackageDialogs()
+  const dialog = page.getByRole('dialog', { name: 'Export Session package', exact: true })
+  const open = async (): Promise<void> => {
+    await page.evaluate((id) => void window.api.sessions.exportPackage(id), {
+      projectId,
+      sessionId
+    })
+    await dialog.getByRole('button', { name: 'Attachments', exact: true }).click()
+  }
+  await open()
+  return { page, projectId, dialog, archive, open }
+}
+
+test('switches introduction formats and saves only the selected HTML draft', async ({
+  app
+}, testInfo) => {
+  const { page, dialog, archive, open } = await openIntroductionExport(app)
+  await page.setViewportSize({ width: 1200, height: 800 })
+  const format = dialog.getByRole('combobox', { name: 'Introduction format' })
+  const mdEditor = dialog.getByRole('textbox', { name: 'introduction.md', exact: true })
+  const htmlEditor = dialog.getByRole('textbox', { name: 'introduction.html', exact: true })
+  await expect(format).toHaveText('md')
+  await dialog.getByRole('button', { name: 'Help for introduction.md' }).focus()
+  await expect(page.getByRole('tooltip')).toContainText(
+    'Only the selected introduction file (introduction.md) is included in the exported package.'
+  )
+  await mdEditor.fill('# Methods draft')
+  await format.press('Enter')
+  await expect(page.getByRole('option', { name: 'md', exact: true })).toBeFocused()
+  await page.keyboard.press('End')
+  await expect(page.getByRole('option', { name: 'html', exact: true })).toBeFocused()
+  await page.keyboard.press('Enter')
+  await expect(format).toHaveText('html')
+  await expect(htmlEditor).toHaveValue('')
+  await expect(dialog.getByText(/without an introduction/)).toBeVisible()
+
+  const uploadFiles = page.waitForEvent('filechooser')
+  await dialog.getByRole('button', { name: 'Upload files', exact: true }).click()
+  await (
+    await uploadFiles
+  ).setFiles({
+    name: 'figure & chart.png',
+    mimeType: 'image/png',
+    buffer: Buffer.from(
+      'iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAIAAACQd1PeAAAADElEQVR4nGM4VZQEAAOoAZ81a14WAAAAAElFTkSuQmCC',
+      'base64'
+    )
+  })
+  await expect(dialog.getByText('figure & chart.png', { exact: true })).toBeVisible()
+
+  const chooseHtml = page.waitForEvent('filechooser')
+  await dialog
+    .getByRole('button', {
+      name: 'Choose a local .html file to replace the contents of introduction.html'
+    })
+    .click()
+  const picker = await chooseHtml
+  expect(await picker.element().getAttribute('accept')).toBe('.html')
+  const htmlDraft = [
+    '<h1>Methods for readers</h1>',
+    '<svg aria-label="Figure" viewBox="0 0 10 10"><circle cx="5" cy="5" r="4"/></svg>',
+    '<button onclick="this.textContent=1+2">Calculate</button>',
+    '<a href="attachment/missing.csv">Missing attachment</a>',
+    '<a href="attachment/figure%20%26%20chart.png">Figure attachment</a>'
+  ].join('')
+  await picker.setFiles({
+    name: 'methods.html',
+    mimeType: 'text/html',
+    buffer: Buffer.from(htmlDraft)
+  })
+  await expect(htmlEditor).toHaveValue(htmlDraft)
+  await htmlEditor.focus()
+  await htmlEditor.evaluate((field: HTMLTextAreaElement) =>
+    field.setSelectionRange(field.value.length, field.value.length)
+  )
+  await htmlEditor.pressSequentially(' @fig')
+  const image = dialog.getByRole('option', { name: /Insert attachment image/ })
+  await expect(image).toBeVisible()
+  await image.click()
+  const withImage = `${htmlDraft} <img src="./figure%20%26%20chart.png" alt="figure &amp; chart.png">`
+  await expect(htmlEditor).toHaveValue(withImage)
+  await dialog.getByRole('radio', { name: 'Preview', exact: true }).click()
+  const previewFrame = dialog.frameLocator('iframe[title="Preview of introduction.html"]')
+  await expect(previewFrame.getByRole('heading', { name: 'Methods for readers' })).toBeVisible()
+  await previewFrame.getByRole('button', { name: 'Calculate' }).click()
+  await expect(previewFrame.getByRole('button', { name: '3' })).toBeVisible()
+  await expect(previewFrame.locator('svg circle')).toBeVisible()
+  const inlineImage = previewFrame.getByRole('img', { name: 'figure & chart.png', exact: true })
+  await expect(inlineImage).toBeVisible()
+  await expect(inlineImage).toHaveJSProperty('naturalWidth', 1)
+  const missing = previewFrame.getByRole('link', { name: 'Missing attachment' })
+  const message = 'The linked attachment could not be found in this package.'
+  const warning = dialog.locator('[data-notice-level="warning"]').filter({ hasText: message })
+  const preview = dialog.getByRole('region', { name: 'Preview' })
+  await missing.click()
+  await expect(warning.getByRole('alert')).toHaveText(message)
+  await expect(preview.getByText(message)).toHaveCount(0)
+  await expect
+    .poll(async () => {
+      const [alertBounds, previewBounds] = await Promise.all([
+        warning.boundingBox(),
+        preview.boundingBox()
+      ])
+      return Boolean(
+        alertBounds && previewBounds && alertBounds.y + alertBounds.height <= previewBounds.y
+      )
+    })
+    .toBe(true)
+  await warning.getByRole('button', { name: 'Dismiss' }).press('Enter')
+  await expect(warning).toHaveCount(0)
+  await expect(preview).toBeFocused()
+  await expect(previewFrame.getByRole('button', { name: '3' })).toBeVisible()
+  await missing.click()
+  await expect(warning).toBeVisible()
+  await dialog.getByRole('tab', { name: 'Skills' }).click()
+  await previewFrame.getByRole('link', { name: 'Figure attachment' }).click()
+  await expect(warning).toHaveCount(0)
+  await expect(dialog.getByRole('tab', { name: 'Files' })).toHaveAttribute('aria-selected', 'true')
+  await dialog.getByRole('button', { name: 'Choose save location…', exact: true }).click()
+  await expect(dialog.getByText('Session package exported', { exact: true })).toBeVisible()
+  const unpacked = testInfo.outputPath('html-introduction-export')
+  await readPackageArchive(archive, unpacked)
+  const root = join(unpacked, 'attachment')
+  const index = JSON.parse(
+    await readFile(join(root, 'attachment.json'), 'utf8')
+  ) as PackageAttachmentIndex
+  expect(index.introductionFormat).toBe('html')
+  expect(await readdir(root)).not.toContain('introduction.md')
+  expect(await readFile(join(root, 'introduction.html'), 'utf8')).toBe(withImage)
+  await dialog.getByRole('button', { name: 'Close', exact: true }).click()
+  await open()
+  await expect(format).toHaveText('html')
+  await expect(htmlEditor).toHaveValue(withImage)
+  await dialog.getByRole('radio', { name: 'Preview', exact: true }).click()
+  await expect(inlineImage).toHaveJSProperty('naturalWidth', 1)
+  await expect(previewFrame.getByRole('button', { name: 'Calculate' })).toBeVisible()
+})
+
+test('opens the imported HTML chart and its indexed CSV in separate workspace tabs', async ({
+  app
+}) => {
+  const { page, projectId, dialog: editor } = await openIntroductionExport(app)
+  await editor.getByRole('combobox', { name: 'Introduction format' }).click()
+  await page.getByRole('option', { name: 'html', exact: true }).click()
+  const fixture = resolve('e2e/fixtures/package-introduction')
+  for (const [button, filename] of [
+    ['Choose a local .html file to replace the contents of introduction.html', 'introduction.html'],
+    ['Upload files', 'example_data.csv']
+  ]) {
+    const chooser = page.waitForEvent('filechooser')
+    await editor.getByRole('button', { name: button, exact: true }).click()
+    await (await chooser).setFiles(join(fixture, filename))
+  }
+  await expect(editor.getByText('example_data.csv', { exact: true })).toBeVisible()
+  await editor.getByRole('button', { name: 'Choose save location…' }).click()
+  await expect(editor.getByText('Session package exported', { exact: true })).toBeVisible()
+  await editor.getByRole('button', { name: 'Close', exact: true }).click()
+  await page.evaluate(
+    (projectId) => void window.api.sessions.importPackage({ projectId }),
+    projectId
+  )
+  const importing = page.getByRole('dialog', { name: 'Import Session package', exact: true })
+  await importing.getByRole('button', { name: 'Import', exact: true }).click()
+  await importing.getByRole('button', { name: 'Open imported Session', exact: true }).click()
+
+  const panel = page.locator('#right-panel')
+  const note = panel.getByRole('tab', { name: 'introduction.html', exact: true })
+  await expect(note).toHaveAttribute('aria-selected', 'true')
+  const frame = panel.frameLocator('iframe[title="Preview of introduction.html"]')
+  await expect(frame.locator('svg polyline')).toHaveCount(2)
+  await expect(frame.locator('svg polyline').first()).toBeVisible()
+  await frame.getByRole('button', { name: '毫米', exact: true }).click()
+  await expect(frame.locator('#reading')).toContainText('18 mm')
+  await frame.getByRole('link', { name: '打开 example_data.csv' }).click()
+  await expect(panel.getByRole('tab', { name: 'example_data.csv', exact: true })).toHaveAttribute(
+    'aria-selected',
+    'true'
+  )
+  const table = panel.getByRole('tabpanel')
+  await expect(table.getByText('natural_light_cm', { exact: true })).toBeVisible()
+  await expect(table.getByText('5.6', { exact: true })).toBeVisible()
+  await expect(table.getByText('3.8', { exact: true })).toBeVisible()
+  await note.click()
+  await expect(note).toHaveAttribute('aria-selected', 'true')
+  await expect(frame.getByRole('heading', { name: '六日幼苗观测' })).toBeVisible()
+  await expect(frame.getByRole('button', { name: '毫米' })).toBeVisible()
+})
+
 test('commits supplemental files and Markdown only after confirming the package selection', async ({
   app
 }, testInfo) => {

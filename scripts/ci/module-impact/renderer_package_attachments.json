@@ -1,7 +1,9 @@
 {
   "ownerPaths": [
     "src/renderer/src/lib/package-attachments/package-attachment-actions.ts",
-    "src/renderer/src/lib/package-attachments/use-package-attachments.ts"
+    "src/renderer/src/lib/package-attachments/use-package-attachments.ts",
+    "src/renderer/src/lib/package-attachments/package-introduction-content.ts",
+    "src/renderer/src/lib/package-attachments/use-package-introduction.ts"
   ],
   "interfacePaths": [
     "src/renderer/src/lib/package-attachments/package-attachment-actions.ts",

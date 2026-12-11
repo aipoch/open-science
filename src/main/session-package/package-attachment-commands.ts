@@ -12,7 +12,6 @@ import {
 } from '../../shared/package-attachment'
 import type { PersistedChatSession } from '../../shared/session-persistence'
 import { assertRegularStoragePath } from '../artifacts/provenance-storage'
-import { readBoundedManagedFilePreview } from '../managed-file-preview'
 import type { ProjectRepository } from '../projects/repository'
 import type { SessionRepository } from '../session-persistence/repository'
 import { isImportedResearchSession } from '../storage/session-package-state'
@@ -91,12 +90,11 @@ export function createPackageAttachmentCommands(
       const { projectId, sessionId, attachmentId, expectedSha256, ...options } =
         packageAttachmentReadSchema.parse(raw)
       await session(projectId, sessionId)
-      return surfaces.sessionPackageService.packageAttachments.withFile(
+      return surfaces.sessionPackageService.packageAttachments.readPreview(
         { projectId, sessionId },
         attachmentId,
         expectedSha256,
-        (_file, path) =>
-          readBoundedManagedFilePreview(path, { path, ...options }, 'Invalid preview encoding.')
+        options
       )
     },
     async delete(raw) {

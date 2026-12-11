@@ -11,7 +11,9 @@ import {
   usePreviewWorkbenchStore
 } from '@/stores/preview-workbench-store'
 import {
-  PACKAGE_NOTE_FILENAME,
+  filterInactivePackageIntroduction,
+  getPackageIntroduction,
+  getPackageIntroductionFormat,
   packageResourceKey,
   type PackageAttachmentIndex,
   type PackageResource
@@ -153,7 +155,9 @@ export function PackageAttachmentBanner({
   const [unavailableReference, setUnavailableReference] = useState<string>()
   const { groups } = usePackageAttachments(projectId)
   const group = groups.find((candidate) => candidate.index.sessionId === sessionId)
-  if (!group || (!group.index.files.length && !group.index.resourceReferences?.length)) return null
+  if (!group) return null
+  const index = filterInactivePackageIntroduction(group.index)
+  if (!index.files.length && !index.resourceReferences?.length) return null
 
   const openReference = async (resource: PackageResource): Promise<void> => {
     const request = ++openRequest.current
@@ -172,7 +176,7 @@ export function PackageAttachmentBanner({
 
   return (
     <PackageAttachmentBannerView
-      index={group.index}
+      index={index}
       expanded={expanded}
       layout="workspace-overlay"
       listId={listId}
@@ -353,8 +357,9 @@ export function PackageAttachmentBannerView({
             Math.max(MIN_LIST_HEIGHT, listSize.contentHeight - sizing.clippedHeight)
           )
         : sizing?.height
-  const files = index?.files.filter((file) => !file.resource) ?? []
-  const note = files.find((file) => file.name === PACKAGE_NOTE_FILENAME)
+  const visibleIndex = index && filterInactivePackageIntroduction(index)
+  const files = visibleIndex?.files.filter((file) => !file.resource) ?? []
+  const note = getPackageIntroduction(visibleIndex)
   const resourceFiles = index?.files.filter((file) => file.resource) ?? []
   const references = index?.resourceReferences ?? []
   const resourceCount = resourceFiles.length + references.length
@@ -369,7 +374,7 @@ export function PackageAttachmentBannerView({
   const renderFile = (file: PackageAttachmentIndex['files'][number]): React.JSX.Element => (
     <AttachmentRow
       key={file.id}
-      name={file.resource?.name ?? file.originalName}
+      name={file === note ? file.name : (file.resource?.name ?? file.originalName)}
       size={file.size}
       icon={
         <FileTypeIcon
@@ -481,7 +486,7 @@ export function PackageAttachmentBannerView({
           )}
         >
           <p className="px-2.5 pb-2 text-xs leading-5 text-muted-foreground">
-            {packageAttachmentDescription(t, Boolean(note))}
+            {packageAttachmentDescription(t, note && getPackageIntroductionFormat(index))}
           </p>
           {listNotice}
           <ul className="space-y-2">

@@ -1,3 +1,19 @@
+import type {
+  PackageAttachmentDraft,
+  PackageIntroductionFormat
+} from '../../../shared/package-attachment'
+
+export type IntroductionSource = Pick<PackageAttachmentDraft, 'introduction' | 'introductionPages'>
+export type PackageIntroductionEditorMemory = {
+  inactiveSources: Partial<Record<PackageIntroductionFormat, IntroductionSource>>
+  uploadedText: Map<string, string>
+  uploadedImages: Map<string, File>
+}
+
+export function createPackageIntroductionEditorMemory(): PackageIntroductionEditorMemory {
+  return { inactiveSources: {}, uploadedText: new Map(), uploadedImages: new Map() }
+}
+
 export function createPackageAttachmentDraftSave<T>(
   write: (draft: T) => Promise<void>,
   onStateChange: (error?: { cause: unknown }) => void

@@ -7,7 +7,8 @@ import { ErrorNotice } from '@/components/error-notice'
 import { Button } from '@/components/ui/button'
 import { ConfirmActionDialog } from '@/components/ui/confirm-action-dialog'
 import {
-  PACKAGE_NOTE_FILENAME,
+  filterInactivePackageIntroduction,
+  getPackageIntroduction,
   packageAttachmentCategoryPath,
   type PackageAttachmentGroup,
   type PackageAttachmentReference
@@ -83,18 +84,20 @@ export function PackageAttachmentList({
             }
           />
         )}
-        {!error && !groups.some(({ index }) => index.files.length) && (
-          <p className="py-4 text-sm text-muted-foreground">{t('No results found')}</p>
-        )}
+        {!error &&
+          !groups.some(({ index }) => filterInactivePackageIntroduction(index).files.length) && (
+            <p className="py-4 text-sm text-muted-foreground">{t('No results found')}</p>
+          )}
         {groups.map((group) => {
-          const { projectId, sessionId, files } = group.index
+          const { projectId, sessionId, files } = filterInactivePackageIntroduction(group.index)
+          const introduction = getPackageIntroduction(group.index)
           if (!files.length) return null
           return (
             <section key={sessionId} className="space-y-2 py-2">
               <h3 className="font-medium">{group.title}</h3>
               {[
                 ...files
-                  .filter((f) => f.name === PACKAGE_NOTE_FILENAME)
+                  .filter((file) => file === introduction)
                   .map((f) => ({ id: f.id, label: '', files: [f] })),
                 ...[...group.index.categories, { id: null }].map((c) => ({
                   id: c.id ?? 'uncategorized',
@@ -103,9 +106,7 @@ export function PackageAttachmentList({
                         .map(({ name }) => name)
                         .join(' / ')
                     : t('Uncategorized'),
-                  files: files.filter(
-                    (f) => f.categoryId === c.id && f.name !== PACKAGE_NOTE_FILENAME
-                  )
+                  files: files.filter((file) => file.categoryId === c.id && file !== introduction)
                 }))
               ]
                 .filter((c) => c.files.length)
@@ -156,7 +157,7 @@ export function PackageAttachmentList({
                             className="flex items-center gap-2 py-1"
                           >
                             <button className="min-w-0 flex-1 truncate text-left" onClick={preview}>
-                              {f.originalName}
+                              {f === introduction ? f.name : f.originalName}
                             </button>
                             <Button
                               size="sm"
