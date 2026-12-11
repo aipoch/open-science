@@ -34,8 +34,9 @@ Compute. A retry completes cleanup without replaying the Notebook command. Compu
 surface for force-closing a verified original process.
 If sandbox cleanup confirmed process exit and network closure before a file deletion failed,
 the host records the original temporary-directory and receipt identities. The same retry action
-can finish that file cleanup after restart. If the original owner and durable evidence are both
-unavailable, the notice keeps the affected conversation blocked and offers a new conversation.
+can finish that file cleanup after restart. The host records confirmed stops so reopening the
+conversation restores sending. If the original owner and durable evidence are both unavailable,
+the notice keeps the affected conversation blocked and offers a new conversation.
 
 | Situation                                                         | Presentation                                                                                            | Lifetime and recovery                                                                               |
 | ----------------------------------------------------------------- | ------------------------------------------------------------------------------------------------------- | --------------------------------------------------------------------------------------------------- |

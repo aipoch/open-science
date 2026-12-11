@@ -74,7 +74,10 @@ export type ManualKernelTermination = {
   status: 'requested' | 'stopped' | 'cleanup-failed'
 }
 
-export type NotebookProcessMonitorRequest = { sourceIds?: string[] }
+export type NotebookProcessMonitorRequest = {
+  sourceIds?: string[]
+  stopScope?: { projectId: string; sessionId: string }
+}
 
 export type TerminateNotebookProcessRequest = (
   { id: string; notebookCleanupId?: string } | { ids: string[] }

@@ -1,8 +1,9 @@
 import { execFile } from 'node:child_process'
+import { readDurableJsonFile, writeDurableJsonFile } from '@aipoch/durable-files'
 import { randomUUID } from 'node:crypto'
 import { createRequire } from 'node:module'
 import { cpus, freemem, hostname, platform, totalmem, uptime } from 'node:os'
-import { basename } from 'node:path'
+import { basename, join } from 'node:path'
 import { promisify } from 'node:util'
 import type { NotebookResourceRelease } from '../../shared/notebook-resources'
 import type { NotebookOwnedResource } from './owned-resources'
@@ -41,6 +42,9 @@ type ProcessSamples = {
   processes: ProcessSample[]
   windowsSystem?: WindowsResourceSample['system']
 }
+
+type StopScope = { projectId: string; sessionId: string }
+const PROCESS_MONITOR_ID = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/u
 
 const run = promisify(execFile)
 const nativeRequire = createRequire(import.meta.url)
@@ -176,6 +180,38 @@ export class NotebookProcessMonitor {
     ]
   }
 
+  private stopConfirmationPath(id: string): string | undefined {
+    if (this.configRoot && PROCESS_MONITOR_ID.test(id))
+      return join(this.configRoot, 'notebook-file-cleanup', `stopped-${id}.json`)
+    return undefined
+  }
+
+  async confirmStopped(id: string, { projectId, sessionId }: StopScope): Promise<void> {
+    const path = this.stopConfirmationPath(id)
+    if (path) await writeDurableJsonFile(path, JSON.stringify({ projectId, sessionId }))
+  }
+
+  async wasConfirmedStopped(id: string, scope: StopScope): Promise<boolean> {
+    const path = this.stopConfirmationPath(id)
+    if (!path) return false
+    const record = await readDurableJsonFile(
+      path,
+      (contents) => {
+        const value = JSON.parse(contents)
+        if (typeof value?.projectId !== 'string' || typeof value.sessionId !== 'string')
+          throw new Error('Invalid Notebook stop confirmation.')
+        return value as StopScope
+      },
+      {},
+      { maxBytes: 8192 }
+    ).catch(() => undefined)
+    return (
+      record?.status === 'found' &&
+      record.value.projectId === scope.projectId &&
+      record.value.sessionId === scope.sessionId
+    )
+  }
+
   private addStop(
     event: Omit<ManualKernelTermination, 'id' | 'requestedAt' | 'status'>
   ): ManualKernelTermination {
@@ -247,25 +283,27 @@ export class NotebookProcessMonitor {
     )
       throw new Error('Invalid kernel selection.')
     const resources = this.resources()
-    const selected = ids.flatMap((id) => {
+    const selected: { id: string; resource: MonitoredInterpreter }[] = []
+    for (const id of ids) {
       const resource = resources.find((item) => this.id(item) === id)
       if (
         !resource &&
         !request.force &&
-        this.terminationEvents.some(
+        (this.terminationEvents.some(
           (event) =>
             event.instanceId === id &&
             event.projectId === request.projectId &&
             event.sessionId === request.sessionId &&
             event.status === 'stopped'
-        )
+        ) ||
+          (await this.wasConfirmedStopped(id, request)))
       )
-        return []
+        continue
       if (!resource) throw new Error('Notebook process no longer exists. Refresh the list.')
       if (resource.projectId !== request.projectId || resource.sessionId !== request.sessionId)
         throw new Error('Kernel does not belong to this session.')
-      return [{ id, resource }]
-    })
+      selected.push({ id, resource })
+    }
     const results = await Promise.allSettled(
       selected.map(async ({ id, resource }) => {
         if (request.force && !this.canForceClose(resource))
@@ -283,6 +321,8 @@ export class NotebookProcessMonitor {
         event.status = 'requested'
         try {
           await this.terminate(id, request.force)
+          if (resource.kind === 'shell' && resource.stopFailure)
+            await this.confirmStopped(id, resource)
           this.failedStops.delete(resource.identity)
           event.status = 'stopped'
         } catch (error) {
@@ -302,7 +342,10 @@ export class NotebookProcessMonitor {
   private sampleInFlight?: Promise<NotebookProcessMonitorSnapshot>
   private latest?: NotebookProcessMonitorSnapshot
 
-  constructor(private readonly resources: () => MonitoredInterpreter[]) {}
+  constructor(
+    private readonly resources: () => MonitoredInterpreter[],
+    private readonly configRoot?: string
+  ) {}
 
   private id(resource: MonitoredInterpreter): string {
     return this.idForIdentity(resource.identity)

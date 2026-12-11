@@ -326,6 +326,16 @@ test.describe('Notebook Shell stop recovery', () => {
       await expect(page.getByText('Stopped', { exact: true }).last()).toBeVisible()
       await expect(stat(dirname(path))).rejects.toMatchObject({ code: 'ENOENT' })
       await page.screenshot({ path: testInfo.outputPath('stopped.png') })
+      if (!liveKey && !manual) {
+        page = await app.restartAfterCrash({ force: true })
+        await page
+          .getByRole('region', { name: 'Recent sessions', exact: true })
+          .getByRole('button', { name: /^Hold the Notebook Shell stop fixture/ })
+          .click()
+        await expect(page.getByText('Stopped', { exact: true }).last()).toBeVisible()
+        await expect(page.getByText(failureTitle, { exact: true })).toHaveCount(0)
+        await page.screenshot({ path: testInfo.outputPath('stopped-after-restart.png') })
+      }
       const session = await page.evaluate(
         async () => (await window.api.sessions.loadAll()).sessions[0]
       )

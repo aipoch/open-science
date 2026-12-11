@@ -10577,7 +10577,10 @@ describe('ConversationPanel unified failure notices', () => {
       Array.from(container.querySelectorAll('button')).find(
         (button) => button.textContent === 'Retry stop'
       )!
-    expect(getProcessMonitor).toHaveBeenCalledWith({ sourceIds: [processId] })
+    expect(getProcessMonitor).toHaveBeenCalledWith({
+      sourceIds: [processId, notebookCleanupId],
+      stopScope: { projectId: activeSession.projectId, sessionId: activeSession.id }
+    })
     expect(send().disabled).toBe(true)
     await act(async () => retryStop().click())
     expect(terminateMonitoredProcess).toHaveBeenCalledWith({

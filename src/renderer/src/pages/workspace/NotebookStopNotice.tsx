@@ -26,24 +26,32 @@ export function NotebookStopNotice({
   const retrying = useRef(false)
   const processId = failure.diagnostics.requestId
   const notebookCleanupId = failure.diagnostics.notebookCleanupId
+  const stopId = processId ?? notebookCleanupId
   const canRetry = Boolean(
-    (processId || notebookCleanupId) &&
-    !isRemoteWebSurface() &&
-    window.api?.notebook?.terminateMonitoredProcess
+    stopId && !isRemoteWebSurface() && window.api?.notebook?.terminateMonitoredProcess
   )
   const recover = useEffectEvent(onRecovered)
 
   useEffect(() => {
-    if (!canRetry || !window.api.notebook.getProcessMonitor) return
+    if (!canRetry || !stopId || !window.api.notebook.getProcessMonitor) return
     let current = true
     let revision = 0
     const load = (): void => {
       const requested = ++revision
       void window.api.notebook
-        .getProcessMonitor({ sourceIds: processId ? [processId] : [] })
+        .getProcessMonitor({
+          sourceIds:
+            notebookCleanupId && notebookCleanupId !== stopId
+              ? [stopId, notebookCleanupId]
+              : [stopId],
+          stopScope: { projectId, sessionId }
+        })
         .then(({ instances, stoppedSourceIds }) => {
           if (!current || revision !== requested) return
-          if (processId && stoppedSourceIds?.includes(processId)) {
+          if (
+            stoppedSourceIds?.includes(stopId) ||
+            (notebookCleanupId && stoppedSourceIds?.includes(notebookCleanupId))
+          ) {
             recover()
             return
           }
@@ -65,17 +73,16 @@ export function NotebookStopNotice({
       current = false
       unsubscribe?.()
     }
-  }, [canRetry, processId, projectId, sessionId])
+  }, [canRetry, notebookCleanupId, processId, projectId, sessionId, stopId])
 
   const retry = async (): Promise<void> => {
-    const id = processId ?? notebookCleanupId
-    if (!id || retrying.current) return
+    if (!stopId || retrying.current) return
     retrying.current = true
     setPending(true)
     setRetryFailed(false)
     try {
       await window.api.notebook.terminateMonitoredProcess({
-        id,
+        id: stopId,
         projectId,
         sessionId,
         ...(notebookCleanupId ? { notebookCleanupId } : {})
