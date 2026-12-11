@@ -2052,6 +2052,30 @@ describe('structured message paste', () => {
     expect(document.body.textContent).not.toContain('Could not load Skills. Try pasting again.')
   })
 
+  it.each(['different', 'same'] as const)(
+    'keeps the existing Skill and reports only a different pasted Skill (%s)',
+    (kind) => {
+      useSettingsStore.setState({ skillsLoaded: true })
+      const existing =
+        kind === 'different'
+          ? { type: 'skill' as const, id: 'mpnn', name: 'ProteinMPNN' }
+          : fragment[0]
+      renderEditor({ doc: { nodes: [existing, { type: 'text', text: ' draft ' }] } })
+      editor().focus()
+      setCaret(editor(), editor().childNodes.length)
+      pasteSkill()
+      expect(domToDoc(editor()).nodes).toEqual([
+        existing,
+        { type: 'text', text: ' draft /Literature' }
+      ])
+      if (kind === 'different')
+        expect(document.body.textContent).toContain(
+          'ProteinMPNN is still selected. Literature was pasted as text.'
+        )
+      else expect(document.body.textContent).not.toContain('was pasted as text')
+    }
+  )
+
   it('replaces a selected Skill without counting it against the new paste', () => {
     useSettingsStore.setState({ skillsLoaded: true })
     const onDocChange = vi.fn()
@@ -2062,6 +2086,7 @@ describe('structured message paste', () => {
     selectContents()
     pasteSkill()
     expect(domToDoc(editor())).toEqual({ nodes: fragment })
+    expect(document.body.textContent).not.toContain('was pasted as text')
     expect(onDocChange).toHaveBeenCalledWith(
       { nodes: fragment },
       expect.objectContaining({ nodeIndex: 0 })

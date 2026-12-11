@@ -13,6 +13,7 @@ import { Button } from '@/components/ui/button'
 import { WorkspaceMessageItem } from '@/pages/workspace/WorkspaceMessageItem'
 import { WorkspaceToolActivityRowButton } from '@/pages/workspace/WorkspaceToolActivityRowButton'
 import { ComposerEditor } from '@/pages/workspace/composer/ComposerEditor'
+import { ResearchVideoButton } from '@/components/research-video-button'
 import {
   docToText,
   emptyDoc,
@@ -34,7 +35,20 @@ import type { SessionPdfContextSource } from '../../../src/shared/session-persis
 
 initI18n('en')
 document.documentElement.classList.toggle('dark', new URLSearchParams(location.search).has('dark'))
-useSettingsStore.setState({ skillsLoaded: true })
+useSettingsStore.setState({
+  skillsLoaded: true,
+  skills: [
+    {
+      id: '3d-assets',
+      name: '3d-assets',
+      displayName: '3D Assets',
+      description: '',
+      source: 'featured',
+      updatedAt: '',
+      enabled: true
+    }
+  ]
+})
 useNavigationStore.setState({
   activeProjectId: new URLSearchParams(location.search).get('project') ?? 'project'
 })
@@ -52,6 +66,14 @@ window.fetch = (input, init) =>
     : browserFetch(input, init)
 Object.defineProperty(window, 'api', {
   value: {
+    localModels: { getSnapshot: async () => ({ availability: 'ready' }) },
+    researchVideo: {
+      status: async ({ mode }: { mode: string }) =>
+        mode === 'scene-video'
+          ? { preflightError: 'This branch needs a film-ready 3D scene.' }
+          : {},
+      start: async () => ({ preflightError: 'This branch needs a film-ready 3D scene.' })
+    },
     previewResources: { acquire: transport.acquire, release: transport.release },
     managedFileVersions: {
       inspect: async () => ({
@@ -142,7 +164,16 @@ const initialDraft: ComposerDraft = {
 }
 
 export function ClipboardFixture(): React.JSX.Element {
-  const [doc, setDoc] = useState(emptyDoc)
+  const [doc, setDoc] = useState<ComposerDoc>(() => {
+    const kind = new URLSearchParams(location.search).get('layout')
+    if (kind === 'slot' || kind === 'filled-slot')
+      return {
+        nodes: [{ type: 'slot', placeholder: 'Topic', value: kind === 'slot' ? '' : 'Example' }]
+      }
+    if (kind === 'session')
+      return { nodes: [{ type: 'session', sessionId: 'source', title: 'Source' }] }
+    return emptyDoc
+  })
   const [toolExpanded, setToolExpanded] = useState(true)
   const preview = usePreviewWorkbenchStore((state) =>
     state.items.find((item) => item.id === state.activeItemId)
@@ -151,7 +182,7 @@ export function ClipboardFixture(): React.JSX.Element {
     key: number
     position: ComposerCaretPosition
   }>()
-  const docRef = useRef<ComposerDoc>(emptyDoc)
+  const docRef = useRef<ComposerDoc>(doc)
   const activeDraftKeyRef = useRef('draft')
   const draftsRef = useRef<Record<string, ComposerDraft>>({ draft: initialDraft })
   const annotationsRef = useRef<Annotation[]>([])
@@ -187,6 +218,9 @@ export function ClipboardFixture(): React.JSX.Element {
           Open-Science · Message clipboard browser test
         </header>
         <MessageScrollerProvider>
+          {new URLSearchParams(location.search).has('film') && (
+            <ResearchVideoButton projectId="project" sessionId="source" branchId="branch" />
+          )}
           <div className="h-56">
             <MessageScroller>
               <MessageScrollerViewport>

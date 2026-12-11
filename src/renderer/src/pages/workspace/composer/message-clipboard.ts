@@ -16,19 +16,16 @@ const normalizeClipboardText = (text: string): string => text.replace(/\r\n?/g, 
 
 // HTML is the interoperable clipboard carrier; its markup is never inserted into the editor.
 // The plain representation remains useful in other apps and when rich clipboard writes fail.
-export const copyMessageToClipboard = async (
+export const messageClipboardHtml = (
   text: string,
   parts: readonly MessagePart[] | undefined,
   projectId: string | undefined
-): Promise<void> => {
-  const clipboard = navigator.clipboard
+): string | undefined => {
   if (
     projectId &&
     parts?.some((part) => part.type !== 'text') &&
     normalizeClipboardText(docToText(docFromMessageParts([...parts]))) ===
-      normalizeClipboardText(text) &&
-    clipboard.write &&
-    typeof ClipboardItem !== 'undefined'
+      normalizeClipboardText(text)
   ) {
     const element = document.createElement('span')
     element.setAttribute(
@@ -36,16 +33,31 @@ export const copyMessageToClipboard = async (
       JSON.stringify({ version: 1, origin: location.origin, projectId, parts })
     )
     element.textContent = text
-    try {
-      await clipboard.write([
-        new ClipboardItem({
-          'text/plain': new Blob([text], { type: 'text/plain' }),
-          'text/html': new Blob([element.outerHTML], { type: 'text/html' })
-        })
-      ])
-      return
-    } catch {
-      // Match other rich clipboard surfaces: retain a usable plain-text copy on unsupported hosts.
+    return element.outerHTML
+  }
+  return undefined
+}
+
+export const copyMessageToClipboard = async (
+  text: string,
+  parts: readonly MessagePart[] | undefined,
+  projectId: string | undefined
+): Promise<void> => {
+  const clipboard = navigator.clipboard
+  if (clipboard.write && typeof ClipboardItem !== 'undefined') {
+    const html = messageClipboardHtml(text, parts, projectId)
+    if (html) {
+      try {
+        await clipboard.write([
+          new ClipboardItem({
+            'text/plain': new Blob([text], { type: 'text/plain' }),
+            'text/html': new Blob([html], { type: 'text/html' })
+          })
+        ])
+        return
+      } catch {
+        // Match other rich clipboard surfaces: retain a usable plain-text copy on unsupported hosts.
+      }
     }
   }
   await clipboard.writeText(text)
