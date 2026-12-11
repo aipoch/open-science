@@ -1019,7 +1019,46 @@ ${spawnEnd}`
       ? RequestError.authRequired(data, error.message)
       : RequestError.internalError(data, error.message);
   }`
+  // Codex may put the HTTP status in its message instead of codexErrorInfo.
+  // Normalize at the native boundary, before the adapter can emit that message as chat text.
+  const normalize401 = `  openScienceProvider401(error) {
+    if (!error) return error;
+    const status = this.getHttpStatusCode(error.codexErrorInfo);
+    let formatted401 = typeof error.message === "string" &&
+      error.message.startsWith("unexpected status 401 Unauthorized:") &&
+      error.message.endsWith("auth error code: invalid_api_key");
+    if (status == null && typeof error.message === "string" && error.message.startsWith("{")) {
+      try {
+        const body = JSON.parse(error.message);
+        formatted401 = body?.status === 401 && body.error?.code === "invalid_api_key";
+      } catch {
+        return error;
+      }
+    }
+    if (status !== 401 && !(status == null && formatted401)) return error;
+    return { ...error, message: "Authentication required", additionalDetails: null,
+      codexErrorInfo: { httpConnectionFailed: { httpStatusCode: 401 } } };
+  }`
   const fragments = [
+    [
+      '  async createErrorEvent(params) {',
+      `${normalize401}
+  async createErrorEvent(params) {
+    params = { ...params, error: this.openScienceProvider401(params.error) };`
+    ],
+    [
+      '  async handleFailedTurn(turn) {',
+      '  async handleFailedTurn(turn) {\n    if (turn.error) turn = { ...turn, error: this.openScienceProvider401(turn.error) };'
+    ],
+    [
+      '    if (error62 === "usageLimitExceeded") {\n      this.failure = RequestError.internalError(',
+      `    if (this.getHttpStatusCode(error62) === 401) {
+      this.failure = this.openScienceTurnFailure(params.error);
+      return null;
+    }
+    if (error62 === "usageLimitExceeded") {
+      this.failure = RequestError.internalError(`
+    ],
     [
       startup,
       `${startup}

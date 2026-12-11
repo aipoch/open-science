@@ -50,6 +50,19 @@ for (const statement of contract.statements) {
 
 const modelContext = { provider: 'Example Provider', model: 'example-model' }
 
+it('directs a rejected provider credential to Settings for HTTP 401', () => {
+  const failure: ClassifiedFailure = {
+    category: 'configuration',
+    reason: 'configuration/auth-failed',
+    diagnostics: { status: 401 }
+  }
+  expect(noticePresentation(failure)).toMatchObject({
+    descriptionKey:
+      'The provider rejected the API credentials. Check the API key in Settings before retrying.',
+    primaryAction: 'open-provider-settings'
+  })
+})
+
 it.each<ClassifiedFailure>([
   { category: 'internal', reason: 'internal/payload-expired', diagnostics: modelContext },
   { category: 'internal', reason: 'internal/payload-write-unconfirmed', diagnostics: modelContext },
