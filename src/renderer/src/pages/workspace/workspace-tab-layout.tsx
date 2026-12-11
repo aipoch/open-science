@@ -122,11 +122,12 @@ export function WorkspaceStrip({
     return () => observer.disconnect()
   }, [slots, pane, group.active])
   if (!slots[pane].strip || !hasWorkspaceStrip(layout, pane, dragged)) return null
+  const hasTabs = group.tabs.length > 0
   const content = (
     <div
       ref={listRef}
-      role="tablist"
-      aria-label={pane === 'preview' ? t('Open previews') : t('Sessions')}
+      role={hasTabs ? 'tablist' : undefined}
+      aria-label={hasTabs ? (pane === 'preview' ? t('Open previews') : t('Sessions')) : undefined}
       data-testid={pane === 'preview' ? 'preview-tab-strip' : 'conversation-tab-strip'}
       className={`scrollbar-auto-hide flex h-9 min-w-0 flex-1 items-center gap-1 overflow-x-auto rounded-md ${receiving ? 'border border-dashed border-primary/30 bg-primary/5' : ''} ${over ? 'border-solid bg-primary/10' : ''}`}
       {...events}

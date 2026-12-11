@@ -252,7 +252,34 @@ test('collapses an emptied pane and accepts tabs in its empty state after reopen
   const { left, right } = await openPair(page)
   const leftEmpty = left.getByTestId('workspace-pane-empty')
   const rightEmpty = right.getByTestId('workspace-pane-empty')
+  const leftStrip = left.getByTestId('conversation-tab-strip')
+  const rightStrip = right.getByTestId('preview-tab-strip')
   const title = (pane: Locator): Locator => pane.getByTestId('conversation-header').locator('h1')
+  const startDrag = async (source: Locator): Promise<void> => {
+    await source.hover({ position: { x: 8, y: 8 } })
+    const bounds = (await source.boundingBox())!
+    await page.mouse.down()
+    await page.mouse.move(bounds.x + 8, bounds.y + 35, { steps: 5 })
+  }
+  const expectEmptyReceivingStrip = async (
+    strip: Locator,
+    pane: 'conversation' | 'preview',
+    empty: Locator
+  ): Promise<void> => {
+    await expect(strip).toHaveAttribute('data-tab-drop-target', pane)
+    await expect(strip).toHaveCSS('border-top-style', 'dashed')
+    await expect(strip).not.toHaveAttribute('role', 'tablist')
+    await expect(strip).not.toHaveAttribute('aria-label', /./)
+    const stripBounds = (await strip.boundingBox())!
+    const emptyBounds = (await empty.boundingBox())!
+    expect(emptyBounds.y - stripBounds.y - stripBounds.height).toBeCloseTo(8, 0)
+  }
+  const dropOnStrip = async (strip: Locator): Promise<void> => {
+    await strip.hover({ position: { x: 8, y: 8 } })
+    await strip.hover({ position: { x: 12, y: 12 } })
+    await expect(strip).toHaveCSS('border-top-style', 'solid')
+    await page.mouse.up()
+  }
   const expectEmptyPane = async (pane: Locator, empty: Locator): Promise<void> => {
     const heading = empty.getByRole('heading', { name: 'Empty pane' })
     const description = empty.getByText('Drag a tab from the other pane to open it here.')
@@ -293,6 +320,39 @@ test('collapses an emptied pane and accepts tabs in its empty state after reopen
   await expect(page.locator('body')).toHaveAttribute('data-rounded-tab-drag-image', 'true')
   await capture(page, info, 'empty-conversation')
 
+  const sidebar = page.locator('#left-panel')
+  const collapseSidebar = sidebar.getByRole('button', { name: 'Collapse sidebar panel' })
+  const expandSidebar = page.getByRole('button', { name: 'Expand sidebar panel' })
+  const files = right.getByRole('tab', { name: 'Files', exact: true })
+  await collapseSidebar.click()
+  await expect(sidebar).toHaveJSProperty('clientWidth', 0)
+  await startDrag(files)
+  await expectEmptyReceivingStrip(leftStrip, 'conversation', leftEmpty)
+  await page.keyboard.press('Escape')
+  await page.mouse.up()
+  await expect(leftStrip).toHaveCount(0)
+  await expandSidebar.click()
+  await expect(collapseSidebar).toBeInViewport()
+  await collapseSidebar.click()
+  await expect(sidebar).toHaveJSProperty('clientWidth', 0)
+
+  await startDrag(files)
+  await expectEmptyReceivingStrip(leftStrip, 'conversation', leftEmpty)
+  await dropOnStrip(leftStrip)
+  const leftFiles = left.getByRole('tablist', { name: 'Sessions' }).getByRole('tab', {
+    name: 'Files',
+    selected: true
+  })
+  await expect(leftFiles).toBeVisible()
+  await expect(left.getByTestId('files-view')).toBeVisible()
+  await expect(
+    left.getByRole('button', { name: `Preview uploaded file ${evidenceFile}` })
+  ).toBeVisible()
+  await expandSidebar.click()
+  await leftFiles.dragTo(right.getByRole('tablist'))
+  await expect(left).toHaveJSProperty('clientWidth', 0)
+  await right.getByRole('button', { name: 'Expand conversation panel' }).click()
+
   await right.getByRole('tab', { name: second, exact: true }).dragTo(leftEmpty, {
     targetPosition: { x: 8, y: 8 }
   })
@@ -312,22 +372,12 @@ test('collapses an emptied pane and accepts tabs in its empty state after reopen
   await capture(page, info, 'empty-preview')
 
   const source = left.getByRole('tab', { name: first, exact: true })
-  const receivingStrip = right.getByTestId('preview-panel-top-bar').getByRole('tablist')
   const idleBounds = (await rightEmpty.boundingBox())!
   const idleBackground = await rightEmpty.evaluate((el) => getComputedStyle(el).backgroundColor)
   const idleBorder = await rightEmpty.evaluate((el) => getComputedStyle(el).borderTopColor)
-  const startDrag = async (): Promise<void> => {
-    await source.hover({ position: { x: 8, y: 8 } })
-    const sourceBounds = (await source.boundingBox())!
-    await page.mouse.down()
-    await page.mouse.move(sourceBounds.x + 8, sourceBounds.y + 35, { steps: 5 })
-    await expect(receivingStrip).toHaveAttribute('data-tab-drop-target', 'preview')
-  }
-  await expect(receivingStrip).toHaveCount(0)
-  await startDrag()
-  await expect(receivingStrip).toHaveCSS('border-top-style', 'dashed')
-  const stripBounds = (await receivingStrip.boundingBox())!
-  expect(idleBounds.y - stripBounds.y - stripBounds.height).toBeCloseTo(8, 0)
+  await expect(rightStrip).toHaveCount(0)
+  await startDrag(source)
+  await expectEmptyReceivingStrip(rightStrip, 'preview', rightEmpty)
   await rightEmpty.hover({ position: { x: 8, y: 8 } })
   await rightEmpty.hover({ position: { x: 12, y: 12 } })
   await expect(rightEmpty).not.toHaveAttribute('data-tab-drop-target', 'preview')
@@ -336,13 +386,10 @@ test('collapses an emptied pane and accepts tabs in its empty state after reopen
   expect(await rightEmpty.boundingBox()).toEqual(idleBounds)
   await page.keyboard.press('Escape')
   await page.mouse.up()
-  await expect(receivingStrip).toHaveCount(0)
+  await expect(rightStrip).toHaveCount(0)
 
-  await startDrag()
-  await receivingStrip.hover({ position: { x: 8, y: 8 } })
-  await receivingStrip.hover({ position: { x: 12, y: 12 } })
-  await expect(receivingStrip).toHaveCSS('border-top-style', 'solid')
-  await page.mouse.up()
+  await startDrag(source)
+  await dropOnStrip(rightStrip)
   await expect(right.getByText(first, { exact: true }).last()).toBeVisible()
   await expect(rightEmpty).toHaveCount(0)
 })
