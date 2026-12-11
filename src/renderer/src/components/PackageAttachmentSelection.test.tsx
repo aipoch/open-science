@@ -137,6 +137,117 @@ it('opens the file picker directly and the folder picker from the upload menu', 
   expect(filePicker).toHaveBeenCalledOnce()
 })
 
+it('announces a packed folder only after its draft is saved, including after a retry', async () => {
+  let writes = 0
+  const save = Promise.withResolvers<void>()
+  const { ui, updates, stageLocalFile } = await render(savedIndex(), async (request, fileName) => {
+    if (request.action === 'inspect-attachment-resource')
+      return {
+        ...operationResult,
+        packageResourceUpload: {
+          kind: request.kind,
+          id: `local-${request.pendingId}`,
+          pendingId: request.pendingId,
+          name: 'Screening',
+          size: 120,
+          fileName
+        }
+      }
+    if (request.action === 'update-attachment-draft' && ++writes === 1) {
+      await save.promise
+      throw new Error('Disk full')
+    }
+    return null
+  })
+  const select = (name: string): Promise<void> =>
+    act(async () => {
+      fireEvent.keyDown(ui.getByRole('tab', { name }), { key: 'Enter' })
+    })
+  await select('Skills')
+  const panel: HTMLElement = ui.getByRole('tabpanel', { name: 'Skills' })
+  const picker = panel.querySelector<HTMLInputElement>('input[webkitdirectory]')!
+  const click = vi.spyOn(picker, 'click')
+  await act(async () =>
+    fireEvent.keyDown(within(panel).getByRole('button', { name: 'Upload options' }), {
+      key: 'ArrowDown'
+    })
+  )
+  await act(async () =>
+    within(document.body).getByRole('menuitem', { name: 'Upload folder' }).click()
+  )
+  expect(click).toHaveBeenCalledOnce()
+  const skill = new File(['---\nname: screening\n---\nScreening'], 'SKILL.md')
+  Object.defineProperty(skill, 'webkitRelativePath', { value: 'screening/SKILL.md' })
+  await act(async () => fireEvent.change(picker, { target: { files: [skill] } }))
+  expect(stageLocalFile.mock.calls[0][0].name).toBe('screening.zip')
+  expect(updates[0]?.resourceUploads).toHaveLength(1)
+  expect(within(panel).queryByText('Folder packaged as screening.zip.')).toBeNull()
+  await act(async () => save.resolve())
+  expect(ui.getByRole('alert').textContent).toContain('Could not save changes.')
+  expect(within(panel).queryByText('Folder packaged as screening.zip.')).toBeNull()
+  await act(async () => ui.getByRole('button', { name: 'Retry' }).click())
+  const success = within(panel).getByRole('status')
+  expect(success.textContent).toBe('Folder packaged as screening.zip.')
+  expect(success.closest('[data-notice-level]')?.getAttribute('data-notice-level')).toBe('success')
+  await select('Connectors')
+  expect(ui.queryByRole('status')).toBeNull()
+  await select('Skills')
+  await act(async () =>
+    within(ui.getByRole('tabpanel', { name: 'Skills' }))
+      .getByRole('button', { name: 'Dismiss' })
+      .click()
+  )
+  expect(ui.queryByRole('status')).toBeNull()
+  expect(ui.getByRole('checkbox', { name: 'Screening' }).getAttribute('aria-checked')).toBe('true')
+  expect(stageLocalFile).toHaveBeenCalledOnce()
+  expect(updates[1]).toEqual(updates[0])
+  expect(window.api.uploads.deleteUpload).not.toHaveBeenCalled()
+})
+
+it('keeps cancelled, invalid and duplicate resource folders out of the draft', async () => {
+  let inspections = 0
+  const { ui, updates, stageLocalFile } = await render(savedIndex(), (request) => {
+    if (request.action !== 'inspect-attachment-resource') return null
+    if (++inspections === 1) throw new Error('Inspection unavailable')
+    return { ...operationResult, packageAttachmentDuplicate: 'Search' }
+  })
+  await act(async () =>
+    fireEvent.keyDown(ui.getByRole('tab', { name: 'Connectors' }), { key: 'Enter' })
+  )
+  const panel: HTMLElement = ui.getByRole('tabpanel', { name: 'Connectors' })
+  const input = panel.querySelector<HTMLInputElement>('input[webkitdirectory]')!
+  const upload = (files: File[]): Promise<void> =>
+    act(async () => {
+      fireEvent.change(input, { target: { files } })
+    })
+  const file = new File(['{}'], 'server.json')
+  Object.defineProperty(file, 'webkitRelativePath', { value: 'search/server.json' })
+  const reading = Promise.withResolvers<ArrayBuffer>()
+  const paused = vi
+    .spyOn(file, 'slice')
+    .mockReturnValue({ arrayBuffer: () => reading.promise } as Blob)
+  await upload([file])
+  const controls = within(panel)
+  expect(controls.getByRole('status').textContent).toBe('Packaging search…')
+  await act(async () => controls.getByRole('button', { name: 'Cancel' }).click())
+  await act(async () => reading.resolve(new ArrayBuffer(2)))
+  paused.mockRestore()
+  expect(controls.queryByRole('status')).toBeNull()
+  expect(controls.queryByRole('alert')).toBeNull()
+  expect(stageLocalFile).not.toHaveBeenCalled()
+  await upload([])
+  expect(controls.getByRole('alert').textContent).toContain('Could not package this folder.')
+  await upload([file])
+  expect(controls.getByRole('alert').textContent).toContain('Could not check this file.')
+  expect(window.api.uploads.deleteUpload).toHaveBeenCalledOnce()
+  await upload([file])
+  expect(controls.getByRole('alert').textContent).toContain(
+    'Skipped Search because it is already attached.'
+  )
+  expect(controls.queryByRole('status')).toBeNull()
+  expect(updates).toEqual([])
+})
+
 it('uploads files and folders into the category whose menu was opened', async () => {
   const { ui, updates } = await render(savedIndex(0, 1))
   const category = ui.getByRole('button', { name: 'Category 0' })

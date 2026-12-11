@@ -2,7 +2,7 @@ import { InlineNotice } from '@/components/ui/inline-notice'
 import { ErrorNotice } from '@/components/error-notice'
 import type { SkillReplacementPreview } from '@aipoch/skills/document'
 import { Upload } from 'lucide-react'
-import { useState } from 'react'
+import { useEffect, useEffectEvent, useRef, useState } from 'react'
 import { useTranslation } from 'react-i18next'
 
 import { FileDropOverlay } from '@/components/FileDropOverlay'
@@ -55,8 +55,9 @@ const SkippedNote = ({ items }: { items: SkippedEntry[] }): React.JSX.Element =>
 }
 
 type SkillUploadViewProps = {
+  attachmentFile?: File
   onUploaded: () => void
-  onWriteInstead: () => void
+  onWriteInstead?: () => void
 }
 
 // One import candidate awaiting confirmation. A bundle candidate maps one skill root inside a .zip /
@@ -135,6 +136,7 @@ const fileToBase64 = (file: File): Promise<string> =>
 // bundles, each of which may contain several skills. Everything is parsed into a checklist first;
 // nothing is written until the user picks rows and confirms.
 const SkillUploadView = ({
+  attachmentFile,
   onUploaded,
   onWriteInstead
 }: SkillUploadViewProps): React.JSX.Element => {
@@ -302,6 +304,17 @@ const SkillUploadView = ({
     }
   }
 
+  const loadedAttachment = useRef<File | undefined>(undefined)
+  const prepareAttachment = useEffectEvent((file: File) => {
+    void handleFiles([file])
+  })
+  useEffect(() => {
+    if (attachmentFile && loadedAttachment.current !== attachmentFile) {
+      loadedAttachment.current = attachmentFile
+      prepareAttachment(attachmentFile)
+    }
+  }, [attachmentFile])
+
   // Imports every checked candidate, tallying successes / skips (no-op re-imports) / failures. Bundle
   // candidates are grouped by their source file so a bundle holding many skills is decoded and unpacked
   // ONCE (one batch call) instead of re-sent per skill.
@@ -368,7 +381,7 @@ const SkillUploadView = ({
       }
     })
     setBusy(false)
-    if (imported > 0) onUploaded()
+    if (imported > 0 && (!attachmentFile || failed === 0)) onUploaded()
   }
 
   const toggle = (key: string): void =>
@@ -549,27 +562,40 @@ const SkillUploadView = ({
           <p className="mt-3 text-xs text-muted-foreground">{t(summary.key, summary.params)}</p>
         ) : null}
 
-        <div className="mt-4">
-          <Button
-            type="button"
-            variant="ghost"
-            onClick={() => {
-              setCandidates(null)
-              setErrors([])
-              setSkipped([])
-              setSelected(new Set())
-              setSummary(null)
-            }}
-            disabled={busy}
-            className="text-muted-foreground"
-          >
-            {t('Choose different files')}
-          </Button>
-        </div>
+        {!attachmentFile && (
+          <div className="mt-4">
+            <Button
+              type="button"
+              variant="ghost"
+              onClick={() => {
+                setCandidates(null)
+                setErrors([])
+                setSkipped([])
+                setSelected(new Set())
+                setSummary(null)
+              }}
+              disabled={busy}
+              className="text-muted-foreground"
+            >
+              {t('Choose different files')}
+            </Button>
+          </div>
+        )}
         <SkillImportCandidatePreview {...candidatePreview.previewProps} />
       </div>
     )
   }
+
+  if (attachmentFile)
+    return (
+      <div className="p-4">
+        {busy || candidates === null ? <p role="status">{t('Reading…')}</p> : null}
+        {errors.map((error) => (
+          <ErrorBanner key={error.key} notice={error} />
+        ))}
+        {skipped.length ? <SkippedNote items={skipped} /> : null}
+      </div>
+    )
 
   return (
     <div className="p-5">

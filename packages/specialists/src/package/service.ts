@@ -35,7 +35,8 @@ import { compareSemver } from './semver'
 import { buildDeterministicSpecialistZip } from './contribution-template'
 import {
   specialistContentModifiedSinceImport,
-  specialistLegacyPayloadContentHash
+  specialistLegacyPayloadContentHash,
+  specialistPayloadContentHash
 } from './validator'
 import {
   SpecialistPackageRecoveryError,
@@ -491,6 +492,57 @@ export class SpecialistPackageService {
     }
     this.notifyDeleteCommitted(request.id)
     return { status: 'deleted' }
+  }
+
+  async attachmentImportStatus(archiveBytes: Uint8Array): Promise<{
+    name: string
+    status: 'imported' | 'different' | 'missing'
+  }> {
+    // Reading the Skill catalog may itself enter the Specialist recovery barrier.
+    await this.recover()
+    const catalog = await this.options.catalog()
+    // Name conflicts govern installation. An independent read can still identify that version.
+    const { plan } = validateSpecialistZip(
+      archiveBytes,
+      { ...catalog, specialists: [] },
+      this.options.parseSkillDocument
+    )
+    if (!plan) throw new Error('Could not inspect the Specialist package.')
+    const { specialists } = await this.options.repository.getAll()
+    const current = specialists.find(({ id }) => id === plan.specialistId)
+    const name = plan.payload.name
+    if (!current) {
+      const sameName = specialists.some((item) => item.name.toLowerCase() === name.toLowerCase())
+      return { name, status: sameName ? 'different' : 'missing' }
+    }
+    const baseline = current.importBaseline
+    const matchesProfile = baseline?.packageContentDigest
+      ? baseline.packageContentDigest === plan.contentHash &&
+        !specialistContentModifiedSinceImport({ ...current, importBaseline: baseline })
+      : specialistPayloadContentHash({
+          ...current,
+          capabilityMode: undefined,
+          skillIds: [...effectiveSpecialistSkillIds(current, catalog)],
+          connectorIds: [...effectiveSpecialistConnectorIds(current, catalog)]
+        }) ===
+        specialistPayloadContentHash({
+          ...plan.payload,
+          skillIds: plan.skillIds,
+          connectorIds: plan.connectorIds.map((id) => catalog.connectorAliases?.[id] ?? id)
+        })
+    const matchesSkills = plan.skills.every(
+      (skill) =>
+        skill.disposition === 'reuse-owned' ||
+        skill.disposition === 'reuse-standalone' ||
+        (skill.disposition === 'reuse-builtin' &&
+          catalog.skills.some(
+            (installed) =>
+              installed.id === skill.localId && installed.contentHash === skill.contentHash
+          ))
+    )
+    const matches =
+      current.packageVersion === plan.packageVersion && matchesProfile && matchesSkills
+    return { name, status: matches ? 'imported' : 'different' }
   }
 
   async validateAttachment(

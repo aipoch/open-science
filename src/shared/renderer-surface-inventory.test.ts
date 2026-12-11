@@ -56,6 +56,7 @@ const GENERATED_SOURCE_OMISSIONS = [
   'researchVideo.onActivityChanged',
   'packageAttachments.expandDroppedPaths',
   'packageAttachments.cancelDroppedPaths',
+  'packageAttachments.resourceStatus',
   'packagePresentation.getState',
   'packagePresentation.onStateChanged',
   'packagePresentation.cancelTransfer',

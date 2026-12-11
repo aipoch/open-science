@@ -237,6 +237,28 @@ const discoverSkillRoots = (zip: Buffer): SkillDiscovery => {
   return { roots: roots.sort((left, right) => left.subPath.localeCompare(right.subPath)), skipped }
 }
 
+// Compare portable Skill contents across archives, including locally authored Skills without an import receipt.
+export function skillArchiveFingerprints(zip: Buffer): { name: string; sha256: string }[] {
+  const { roots, skipped } = discoverSkillRoots(zip)
+  if (!roots.length || skipped.length) throw new Error('Incomplete Skill archive.')
+  return roots.map(({ files }) => {
+    assertOrdinarySkillFiles(files)
+    const document = files.find((file) => file.relativePath.toLowerCase() === 'skill.md')!
+    const raw = document.content.toString('utf8')
+    const name = parseSkillDocument(raw).name?.trim()
+    if (!name) throw new Error('Skill name unavailable.')
+    const portable = Buffer.from(canonicalSkillDocument(raw, name, { omitDisplayName: true }))
+    return {
+      name,
+      sha256: signatureOf(
+        files.map((file) =>
+          file === document ? { ...file, relativePath: 'SKILL.md', content: portable } : file
+        )
+      )
+    }
+  })
+}
+
 // Owns GitHub and ZIP discovery, preview, deduplication and import. Remote/archive work stays outside
 // the shared filesystem lock; recovery through promotion remains one transaction per operation.
 export class SkillBundleImportOwner {

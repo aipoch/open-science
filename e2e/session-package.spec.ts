@@ -6,6 +6,7 @@ import { stat, writeFile, readFile, readdir, mkdir } from 'node:fs/promises'
 import { dirname, join, resolve } from 'node:path'
 import { setTimeout as delay } from 'node:timers/promises'
 import { buildDeterministicSpecialistZip } from '@aipoch/specialists/node'
+import { strFromU8, unzipSync } from 'fflate'
 import type { PackageAttachmentIndex } from '../src/shared/package-attachment'
 import { formatPackageBytes } from '../src/shared/session-package'
 import { test, type ElectronApp } from './fixtures/electron-app'
@@ -2656,6 +2657,19 @@ test('keeps attachment tabs and rows visually consistent', async ({ app }) => {
     await expect(filesTab).not.toHaveCSS('background-color', inactiveBackground)
     await expect(skillsTab).toHaveCSS('font-weight', '500')
     await expect(skillsTab).not.toHaveCSS('color', primary)
+    const fileUpload = filesPanel.getByRole('button', { name: 'Upload files', exact: true })
+    const colors = await fileUpload.evaluate((element) => {
+      const { backgroundColor, color } = getComputedStyle(element)
+      return { backgroundColor, color }
+    })
+    await skillsTab.click()
+    const skillPanel = dialog.getByRole('tabpanel', { name: 'Skills', exact: true })
+    for (const name of ['Upload local file', 'Upload options']) {
+      const segment = skillPanel.getByRole('button', { name, exact: true })
+      await expect(segment).toHaveCSS('background-color', colors.backgroundColor)
+      await expect(segment).toHaveCSS('color', colors.color)
+    }
+    await filesTab.click()
   }
   await filesTab.press('ArrowRight')
   await expect(skillsTab).toBeFocused()
@@ -2663,6 +2677,13 @@ test('keeps attachment tabs and rows visually consistent', async ({ app }) => {
   await expect(skillsTab).toHaveCSS('font-weight', '500')
   await expect(skillsTab).toHaveCSS('border-bottom-width', '0px')
   const skills = dialog.getByRole('tabpanel', { name: 'Skills', exact: true })
+  const upload = skills.getByRole('button', { name: 'Upload local file' })
+  const options = skills.getByRole('button', { name: 'Upload options' })
+  // A transparent button border cuts a visible seam through the shared toolbar surface.
+  for (const segment of [upload, options]) {
+    await expect(segment).toHaveCSS('border-width', '0px')
+    expect(await height(segment)).toBeCloseTo(fileActionHeight)
+  }
   const boltz = skills.getByRole('checkbox', { name: 'Boltz', exact: true })
   await expectSharedRowStyle(
     skills.getByRole('listitem').filter({
@@ -2712,6 +2733,119 @@ test('keeps attachment tabs and rows visually consistent', async ({ app }) => {
   )
 })
 
+test('packages selected Skill, Connector and Specialist folders as resource ZIPs', async ({
+  app
+}, testInfo) => {
+  test.setTimeout(120000)
+  const { page, dialog, archive } = await openResourceExport(app)
+  await dialog.getByRole('button', { name: 'Attachments', exact: true }).click()
+  const folders = [
+    {
+      tab: 'Skills',
+      kind: 'skill',
+      folder: 'screening',
+      name: 'screening',
+      files: {
+        'SKILL.md': '---\nname: screening\ndescription: Screen titles\n---\nReview the titles.',
+        'references/criteria.md': 'Include controlled trials.'
+      }
+    },
+    {
+      tab: 'Connectors',
+      kind: 'connector',
+      folder: 'literature',
+      name: 'literature-search',
+      files: {
+        'source.json': JSON.stringify({
+          mcpServers: {
+            'literature-search': {
+              command: 'node',
+              args: ['search.js'],
+              env: { SEARCH_TOKEN: 'synthetic-folder-value' }
+            }
+          }
+        })
+      }
+    },
+    {
+      tab: 'Specialists',
+      kind: 'specialist',
+      folder: 'reviewer',
+      name: 'Study reviewer',
+      files: {
+        'manifest.json': JSON.stringify({
+          schema_version: 1,
+          id: 'study-reviewer',
+          version: '1.0.0',
+          exported_with_app_version: '1.0.0'
+        }),
+        'specialist.json': JSON.stringify({
+          name: 'Study reviewer',
+          description: 'Review selected studies.',
+          system_prompt: 'Review these studies.',
+          skill_ids: [],
+          connector_ids: []
+        })
+      }
+    }
+  ] satisfies Array<{
+    tab: string
+    kind: string
+    folder: string
+    name: string
+    files: Record<string, string>
+  }>
+  for (const { tab, folder, name, files } of folders) {
+    const root = testInfo.outputPath('source', folder)
+    for (const [relative, contents] of Object.entries(files)) {
+      const file = join(root, relative)
+      await mkdir(dirname(file), { recursive: true })
+      await writeFile(file, contents)
+    }
+    await dialog.getByRole('tab', { name: tab, exact: true }).click()
+    const panel = dialog.getByRole('tabpanel', { name: tab, exact: true })
+    await panel.getByRole('button', { name: 'Upload options' }).click()
+    const chooser = page.waitForEvent('filechooser')
+    await page.getByRole('menuitem', { name: 'Upload folder' }).click()
+    await (await chooser).setFiles(root)
+    const feedback = panel.locator('[data-slot="attachment-upload-error"]')
+    await expect(feedback.getByRole('status')).toHaveText(`Folder packaged as ${folder}.zip.`)
+    await expect(feedback.locator('[data-notice-level="success"]')).toBeVisible()
+    await feedback.getByRole('button', { name: 'Dismiss', exact: true }).click()
+    await expect(feedback.getByRole('status')).toBeHidden()
+    await expect(panel.getByRole('checkbox', { name, exact: true })).toBeChecked()
+  }
+  await dialog.getByRole('button', { name: 'Choose save location…' }).click()
+  await expect(dialog.getByText('Session package exported', { exact: true })).toBeVisible({
+    timeout: 30000
+  })
+  const unpacked = testInfo.outputPath('unpacked')
+  await readPackageArchive(archive, unpacked)
+  const directory = join(unpacked, 'attachment')
+  const index: PackageAttachmentIndex = JSON.parse(
+    await readFile(join(directory, 'attachment.json'), 'utf8')
+  )
+  expect(index.files.filter((file) => file.resource)).toHaveLength(folders.length)
+  for (const { folder, kind, name, files } of folders) {
+    expect(index.files).toContainEqual(
+      expect.objectContaining({
+        name: `${folder}.zip`,
+        resource: expect.objectContaining({ kind, name })
+      })
+    )
+    const entries = unzipSync(await readFile(join(directory, `${folder}.zip`)))
+    if (kind === 'connector') {
+      expect(Object.keys(entries)).toEqual(['source.json'])
+      const template = strFromU8(entries['source.json'])
+      expect(template).toContain('${SEARCH_TOKEN}')
+      expect(template).not.toContain('synthetic-folder-value')
+    } else {
+      for (const [path, contents] of Object.entries(files))
+        expect(strFromU8(entries[path])).toBe(contents)
+    }
+  }
+})
+
 test('validates local resources and exports selected session resources flat', async ({
   app
 }, testInfo) => {
@@ -2749,7 +2883,7 @@ test('validates local resources and exports selected session resources flat', as
       }
     })
   }
-  await connectors.locator('input[type=file]').setInputFiles({
+  await connectors.locator('input[type=file]:not([webkitdirectory])').setInputFiles({
     name: 'invalid.json',
     mimeType: 'application/json',
     buffer: Buffer.from('{')
@@ -2786,7 +2920,7 @@ test('validates local resources and exports selected session resources flat', as
   await connectorsTab.click()
   await expect(uploadAlert).toHaveText(invalidJson)
   await expect(connectors.getByRole('checkbox')).toHaveCount(1)
-  await connectors.locator('input[type=file]').setInputFiles({
+  await connectors.locator('input[type=file]:not([webkitdirectory])').setInputFiles({
     name: 'incomplete.json',
     mimeType: 'application/json',
     buffer: Buffer.from('{}')
@@ -2810,7 +2944,7 @@ test('validates local resources and exports selected session resources flat', as
       })
     )
   }
-  await connectors.locator('input[type=file]').setInputFiles(connectorFile)
+  await connectors.locator('input[type=file]:not([webkitdirectory])').setInputFiles(connectorFile)
   const uploadedConnectorName = 'fixture-connector, fixture-other'
   await expect(connectors.getByRole('checkbox', { name: uploadedConnectorName })).toBeChecked()
   await expect(uploadAlert).toBeHidden()
@@ -2821,7 +2955,7 @@ test('validates local resources and exports selected session resources flat', as
     name: string,
     file: ResourceUpload
   ): Promise<void> => {
-    await panel.locator('input[type=file]').setInputFiles({
+    await panel.locator('input[type=file]:not([webkitdirectory])').setInputFiles({
       ...file,
       name: `duplicate-${file.name}`
     })
@@ -2852,7 +2986,7 @@ test('validates local resources and exports selected session resources flat', as
   await expect(connectors.getByRole('checkbox', { name: /PubMed/i })).toHaveAccessibleDescription(
     'Reference only · From this session'
   )
-  await connectors.locator('input[type=file]').setInputFiles(connectorFile)
+  await connectors.locator('input[type=file]:not([webkitdirectory])').setInputFiles(connectorFile)
   await expect(connectors.getByRole('checkbox', { name: uploadedConnectorName })).toBeChecked()
 
   await dialog.getByRole('tab', { name: 'Specialists', exact: true }).click()
@@ -2887,11 +3021,11 @@ test('validates local resources and exports selected session resources flat', as
     mimeType: 'application/zip',
     buffer: Buffer.from(specialistArchive)
   }
-  await specialists.locator('input[type=file]').setInputFiles(specialistFile)
+  await specialists.locator('input[type=file]:not([webkitdirectory])').setInputFiles(specialistFile)
   const specialist = specialists.getByRole('checkbox', { name: 'Package UI fixture' })
   await expect(specialist).toBeChecked()
   await removeLocalResource(specialists, 'Package UI fixture')
-  await specialists.locator('input[type=file]').setInputFiles(specialistFile)
+  await specialists.locator('input[type=file]:not([webkitdirectory])').setInputFiles(specialistFile)
   await expect(specialist).toBeChecked()
   await dialog.getByRole('tab', { name: 'Skills', exact: true }).click()
   const skillSource = (name: string): Buffer =>
@@ -2926,14 +3060,16 @@ test('validates local resources and exports selected session resources flat', as
     { name: 'omit-methods', file: skillFile('omit-methods'), format: 'MD' }
   ]
   for (const { name, file, format } of uploadedSkills) {
-    await skills.locator('input[type=file]').setInputFiles(file)
+    await skills.locator('input[type=file]:not([webkitdirectory])').setInputFiles(file)
     await expect(skills.getByRole('checkbox', { name })).toBeChecked()
     await expect(skills.getByRole('checkbox', { name })).toHaveAccessibleDescription(
       `${formatPackageBytes(file.buffer.byteLength)} · ${format} · Local upload`
     )
   }
   await removeLocalResource(skills, 'omit-methods')
-  await skills.locator('input[type=file]').setInputFiles(skillFile('omit-methods'))
+  await skills
+    .locator('input[type=file]:not([webkitdirectory])')
+    .setInputFiles(skillFile('omit-methods'))
   await skills.getByRole('checkbox', { name: 'omit-methods' }).uncheck()
   const dataName = 'Data [A] (1)#%.csv'
   await dialog.locator('input[type=file][multiple]').setInputFiles({
@@ -3209,7 +3345,80 @@ test('validates local resources and exports selected session resources flat', as
   await expect(
     rightPanel.getByRole('tab', { name: 'package-methods.zip', exact: true })
   ).toHaveAttribute('aria-selected', 'true')
+  const status = rightPanel.getByRole('button', { name: /This Skill has not been imported/ })
+  await expect(status).toHaveAttribute('aria-expanded', 'false')
+  const fileCard = rightPanel.getByTestId('preview-card')
+  const before = await fileCard.boundingBox()
+  await status.click()
+  const importDetails = page.getByRole('dialog', { name: 'Import details', exact: true })
+  await expect(importDetails.getByText('Not imported', { exact: false })).toBeVisible()
+  const islandBox = await status.locator('..').boundingBox()
+  expect(islandBox!.x).toBeCloseTo(before!.x)
+  expect(islandBox!.width).toBeCloseTo(before!.width)
+  expect(before!.y - islandBox!.y - islandBox!.height).toBeCloseTo(8)
+  await expect
+    .poll(async () => {
+      const box = await importDetails.boundingBox()
+      return box && [box.x, box.width]
+    })
+    .toEqual([islandBox!.x, islandBox!.width])
+  expect(await fileCard.boundingBox()).toEqual(before)
+  await page.keyboard.press('Escape')
+  await expect(importDetails).toBeHidden()
+  const island = rightPanel.getByTestId('package-resource-import-status')
+  const importButton = island.getByRole('button', { name: 'Import', exact: true })
+  await expect(importButton).toBeVisible()
+  await expect(importButton).toHaveAttribute('data-variant', 'default')
+  const captureImportStatus = async (name: string, title: string): Promise<void> => {
+    if (process.env.OPEN_SCIENCE_E2E_ATTACHMENT_SCREENSHOTS !== '1') return
+    await page.evaluate(() => window.api.locale.setPreference({ preference: 'zh-Hans' }))
+    try {
+      await expect(island.getByRole('status')).toHaveText(title)
+      await fileCard.click({ position: { x: 12, y: 12 } })
+      const panel = (await rightPanel.boundingBox())!
+      const bar = (await island.boundingBox())!
+      await page.screenshot({
+        path: testInfo.outputPath(name),
+        clip: {
+          x: panel.x,
+          y: panel.y,
+          width: panel.width,
+          height: bar.y + bar.height - panel.y + 48
+        }
+      })
+    } finally {
+      await page.evaluate(() => window.api.locale.setPreference({ preference: 'en' }))
+    }
+  }
+  await captureImportStatus('resource-before-import.png', '该技能未导入')
+  await importButton.click()
+  const review = page.getByRole('dialog', { name: 'Import', exact: true })
+  await review.getByRole('checkbox', { name: 'Select package-methods', exact: true }).check()
+  await expect(importDetails).toBeHidden()
+  await review.getByRole('button', { name: 'Import selected (1)' }).click()
+  await expect(review).toBeHidden()
+  await expect(
+    rightPanel.getByRole('button', { name: /This Skill has been imported/ })
+  ).toBeVisible()
+  await expect(importButton).toBeHidden()
+  await captureImportStatus('resource-after-import.png', '该技能已导入')
+  await banner.getByRole('button', { name: uploadedConnectorName, exact: true }).click()
+  await importButton.click()
+  await expect(review.getByRole('button', { name: 'Use configuration' })).toBeEnabled()
+  await review.getByRole('button', { name: 'Cancel', exact: true }).click()
+  await expect(review).toBeHidden()
+  await expect(importButton).toBeVisible()
+  await banner.getByRole('button', { name: 'Package UI fixture', exact: true }).click()
+  await importButton.click()
+  const installSpecialist = review.getByRole('button', { name: 'Import and configure' })
+  await installSpecialist.click()
+  await expect(installSpecialist).toBeHidden()
+  await review.getByRole('button', { name: 'Close', exact: true }).first().click()
+  await expect(review).toBeHidden()
+  await expect(island.getByRole('status')).toHaveText('This Specialist has been imported')
+  await expect(importButton).toBeHidden()
   await noteTab.click()
+  await expect(rightPanel.getByTestId('package-resource-import-status')).toHaveCount(0)
   await rightPanel.getByRole('link', { name: /^PubMed$/i }).click()
   await expect(
     rightPanel.getByRole('tabpanel').getByText('Resource ID', { exact: true })

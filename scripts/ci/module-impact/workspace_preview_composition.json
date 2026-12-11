@@ -20,7 +20,9 @@
     "src/renderer/src/pages/workspace/previews/PreviewToolContent.plan.test.tsx",
     "src/renderer/src/pages/workspace/previews/PreviewToolContent.reviewer.integration.test.tsx",
     "src/renderer/src/pages/workspace/previews/PreviewToolContent.test.tsx",
-    "src/renderer/src/pages/workspace/previews/PreviewToolContent.tsx"
+    "src/renderer/src/pages/workspace/previews/PreviewToolContent.tsx",
+    "src/renderer/src/pages/workspace/PackageResourceImportDialog.tsx",
+    "src/renderer/src/pages/workspace/PackageResourceImportStatus.tsx"
   ],
   "interfacePaths": [
     "src/renderer/src/pages/workspace/FilePreviewDialog.tsx",

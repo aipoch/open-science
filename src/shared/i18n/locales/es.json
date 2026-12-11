@@ -298,6 +298,9 @@
     "This ZIP does not contain a complete Specialist package. Export it again from Specialists and retry.": "Este ZIP no contiene un paquete de especialista completo. Vuelva a exportarlo desde Especialistas e inténtelo de nuevo.",
     "Could not check this file. Reopen the export dialog and try again.": "No se pudo comprobar este archivo. Vuelva a abrir la ventana de exportación e inténtelo de nuevo.",
     "Upload or drop folders to keep up to four folder levels. Files in deeper folders appear directly in the fourth level.": "Al subir o arrastrar carpetas, se conservan hasta cuatro niveles. Los archivos de las carpetas más profundas se colocan directamente en el cuarto nivel.",
+    "Folder packaged as {{name}}.": "La carpeta se ha empaquetado como {{name}}.",
+    "Packaging {{name}}…": "Empaquetando {{name}}…",
+    "Could not package this folder. Check its contents and try again.": "No se pudo empaquetar esta carpeta. Revise su contenido y vuelva a intentarlo.",
     "Upload folder": "Subir carpeta",
     "Upload options": "Opciones de carga",
     "Upload to {{name}}": "Subir a «{{name}}»",
@@ -9681,6 +9684,21 @@
     "If access is already enabled, quit and reopen the app.": "Si ya ha permitido el acceso, cierre la aplicación y vuelva a abrirla.",
     "Open System Settings → Privacy & Security → Microphone.": "Abra Ajustes del Sistema → Privacidad y seguridad → Micrófono.",
     "Start dictation": "Iniciar dictado",
-    "Insert dictation": "Insertar dictado"
+    "Insert dictation": "Insertar dictado",
+    "Import details": "Detalles de la importación",
+    "Resource name": "Nombre del recurso",
+    "Local match": "Coincidencia local",
+    "Checking import status…": "Comprobando el estado de importación…",
+    "Could not check import status": "No se pudo comprobar el estado de importación",
+    "This version has not been imported": "Esta versión aún no se ha importado",
+    "Imported {{matched}} of {{total}}": "Importados {{matched}} de {{total}}",
+    "This Skill has been imported": "Esta habilidad se ha importado",
+    "This Skill has not been imported": "Esta habilidad aún no se ha importado",
+    "This Connector has been imported": "Este conector se ha importado",
+    "This Connector has not been imported": "Este conector aún no se ha importado",
+    "This Specialist has been imported": "Este especialista se ha importado",
+    "This Specialist has not been imported": "Este especialista aún no se ha importado",
+    "Different version installed": "Hay otra versión instalada",
+    "Not imported": "Sin importar"
   }
 }

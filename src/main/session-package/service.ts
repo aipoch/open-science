@@ -1,3 +1,6 @@
+import { buffer as readStreamBuffer } from 'node:stream/consumers'
+import { CONNECTOR_TEMPLATE_ZIP_MAX_BYTES } from '../../shared/package-resource-input'
+import { readPackageConnectorTemplate } from './package-connector-template'
 import { PackageAttachmentStore } from './package-attachment-store'
 import {
   snapshotPackageAttachments,
@@ -6,6 +9,8 @@ import {
 import {
   hasExtendedPackageAttachmentCapacity,
   hasNestedPackageAttachmentFolders,
+  hasPackageConnectorArchives,
+  isPackageConnectorArchive,
   hasPackageResources,
   packageAttachmentIndexSchema
 } from '../../shared/package-attachment'
@@ -404,7 +409,8 @@ const fileContainsWebRuntimeData = async (
 const assertWebShareableFile = async (
   path: string,
   projection: WebEvidenceProjection | undefined,
-  signal: AbortSignal
+  signal: AbortSignal,
+  contents?: Buffer
 ): Promise<void> => {
   if (!projection) return
   let tail = ''
@@ -415,7 +421,10 @@ const assertWebShareableFile = async (
   const seenInvocations = new Set<string>()
   const seenRestricted = new Set<string>()
   const seenAttributableRestricted = new Set<string>()
-  for await (const chunk of createReadStream(path, { highWaterMark: 64 * 1024, signal })) {
+  const chunks = contents
+    ? [contents]
+    : createReadStream(path, { highWaterMark: 64 * 1024, signal })
+  for await (const chunk of chunks) {
     await paceFileIo(chunk.length, signal)
     signal.throwIfAborted()
     decoder ??= new TextDecoder(
@@ -434,7 +443,11 @@ const assertWebShareableFile = async (
     seenRuntimeField ||= /"(?:next_cursor|cursor|model_service_id|handle)\\*"\s*:\s*\\*"/.test(text)
     if (!checkedRuntimeFields && seenWebIdentity && seenRuntimeField) {
       try {
-        if (await fileContainsWebRuntimeData(path, decoder.encoding, signal))
+        if (
+          contents
+            ? containsWebRuntimeData(JSON.parse(text))
+            : await fileContainsWebRuntimeData(path, decoder.encoding, signal)
+        )
           throw new WebPackagePolicyError()
       } catch (error) {
         throw new WebPackagePolicyError(error)
@@ -1258,11 +1271,21 @@ export class SessionPackageService {
       index: NonNullable<typeof attachmentIndex>,
       projection: WebEvidenceProjection | undefined
     ): Promise<void> => {
-      for (const name of ['attachment.json', ...index.files.map((file) => file.name)]) {
-        const location = `attachment/${name}`
+      for (const file of [undefined, ...index.files]) {
+        const location = `attachment/${file?.name ?? 'attachment.json'}`
         const path = join(directory, location)
-        await assertWebShareableFile(path, projection, this.signal)
-        await checkSensitive(() => assertShareableFile(path, this.signal, location))
+        if (file && isPackageConnectorArchive(file)) {
+          // Apply the JSON sharing checks to the actual template inside the new ZIP envelope.
+          const bytes = await readStreamBuffer(
+            createReadStream(path, { end: CONNECTOR_TEMPLATE_ZIP_MAX_BYTES, signal: this.signal })
+          )
+          const { contents: template } = readPackageConnectorTemplate(file.originalName, bytes)
+          await assertWebShareableFile(path, projection, this.signal, Buffer.from(template))
+          await checkSensitive(() => assertShareable(template, this.signal, location))
+        } else {
+          await assertWebShareableFile(path, projection, this.signal)
+          await checkSensitive(() => assertShareableFile(path, this.signal, location))
+        }
       }
     }
     const filmOrigin =
@@ -1631,6 +1654,7 @@ export class SessionPackageService {
             (feature) =>
               feature !== 'attachment' &&
               feature !== 'attachment-resources-v1' &&
+              feature !== 'attachment-connector-zip-v1' &&
               feature !== 'attachment-folders-v1' &&
               feature !== 'attachment-capacity-v1'
           )
@@ -1640,6 +1664,8 @@ export class SessionPackageService {
             const features = (forwarded.requiredFeatures ??= [])
             features.push('attachment')
             if (hasPackageResources(attachmentIndex)) features.push('attachment-resources-v1')
+            if (hasPackageConnectorArchives(attachmentIndex))
+              features.push('attachment-connector-zip-v1')
             if (hasNestedPackageAttachmentFolders(attachmentIndex))
               features.push('attachment-folders-v1')
             if (hasExtendedPackageAttachmentCapacity(attachmentIndex))
@@ -2237,6 +2263,9 @@ export class SessionPackageService {
           ...(attachmentIndex ? (['attachment'] as const) : []),
           ...(attachmentIndex && hasPackageResources(attachmentIndex)
             ? (['attachment-resources-v1'] as const)
+            : []),
+          ...(attachmentIndex && hasPackageConnectorArchives(attachmentIndex)
+            ? (['attachment-connector-zip-v1'] as const)
             : []),
           ...(attachmentIndex && hasNestedPackageAttachmentFolders(attachmentIndex)
             ? (['attachment-folders-v1'] as const)

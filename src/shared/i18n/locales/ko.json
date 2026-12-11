@@ -296,6 +296,9 @@
     "This ZIP does not contain a complete Specialist package. Export it again from Specialists and retry.": "이 ZIP에 완전한 스페셜리스트 패키지가 없습니다. 스페셜리스트에서 다시 내보낸 후 시도하세요.",
     "Could not check this file. Reopen the export dialog and try again.": "이 파일을 확인할 수 없습니다. 내보내기 창을 다시 열고 재시도하세요.",
     "Upload or drop folders to keep up to four folder levels. Files in deeper folders appear directly in the fourth level.": "폴더를 업로드하거나 끌어다 놓으면 최대 4단계까지 유지됩니다. 더 깊은 폴더의 파일은 4단계 폴더에 바로 배치됩니다.",
+    "Folder packaged as {{name}}.": "폴더를 {{name}} 파일로 압축했습니다.",
+    "Packaging {{name}}…": "{{name}} 압축 중…",
+    "Could not package this folder. Check its contents and try again.": "이 폴더를 압축할 수 없습니다. 내용을 확인한 후 다시 시도하세요.",
     "Upload folder": "폴더 업로드",
     "Upload options": "업로드 옵션",
     "Upload to {{name}}": "‘{{name}}’에 업로드",
@@ -9307,6 +9310,21 @@
     "If access is already enabled, quit and reopen the app.": "이미 접근을 허용했다면 앱을 종료한 후 다시 여세요.",
     "Open System Settings → Privacy & Security → Microphone.": "시스템 설정 → 개인정보 보호 및 보안 → 마이크를 여세요.",
     "Start dictation": "받아쓰기 시작",
-    "Insert dictation": "받아쓰기 내용 삽입"
+    "Insert dictation": "받아쓰기 내용 삽입",
+    "Import details": "가져오기 세부 정보",
+    "Resource name": "리소스 이름",
+    "Local match": "로컬 일치 여부",
+    "Checking import status…": "가져오기 상태 확인 중…",
+    "Could not check import status": "가져오기 상태를 확인할 수 없습니다",
+    "This version has not been imported": "이 버전은 아직 가져오지 않았습니다",
+    "Imported {{matched}} of {{total}}": "{{total}}개 중 {{matched}}개 가져옴",
+    "This Skill has been imported": "이 스킬을 가져왔습니다",
+    "This Skill has not been imported": "이 스킬은 아직 가져오지 않았습니다",
+    "This Connector has been imported": "이 커넥터를 가져왔습니다",
+    "This Connector has not been imported": "이 커넥터는 아직 가져오지 않았습니다",
+    "This Specialist has been imported": "이 스페셜리스트를 가져왔습니다",
+    "This Specialist has not been imported": "이 스페셜리스트는 아직 가져오지 않았습니다",
+    "Different version installed": "다른 버전이 설치되어 있습니다",
+    "Not imported": "가져오지 않음"
   }
 }

@@ -207,6 +207,51 @@ describe('PreviewPanel', () => {
     })
   }
 
+  it('keeps the latest catalog result and drops attachment details when switching files', async () => {
+    const status = {
+      kind: 'skill',
+      name: 'Methods',
+      sessionTitle: 'Analysis',
+      items: [{ name: 'Methods', status: 'imported' }]
+    } as const
+    const late = Promise.withResolvers<typeof status>()
+    const query = vi
+      .fn()
+      .mockReturnValueOnce(late.promise)
+      .mockResolvedValueOnce({
+        ...status,
+        items: [
+          { name: 'Methods', status: 'imported' },
+          { name: 'Review', status: 'missing' }
+        ]
+      })
+    window.api.packageAttachments = {
+      resourceStatus: query
+    } as unknown as Window['api']['packageAttachments']
+    const workbench = usePreviewWorkbenchStore.getState()
+    workbench.upsertAndActivateItem(
+      createFileItem({
+        source: 'packageAttachment',
+        path: 'att_methods:' + 'a'.repeat(64),
+        attachmentResource: { kind: 'skill', importedSession: true }
+      })
+    )
+    await renderPanel()
+    const island = (): Element | null =>
+      container.querySelector('[data-testid="package-resource-import-status"]')
+    expect(island()?.textContent).toContain('Checking import status')
+    await act(async () => {
+      window.dispatchEvent(new Event('focus'))
+    })
+    expect(island()?.textContent).toContain('Imported 1 of 2')
+    await act(async () => late.resolve(status))
+    expect(island()?.textContent).toContain('Imported 1 of 2')
+    await act(async () => {
+      workbench.upsertAndActivateItem(createFileItem({ id: 'ordinary' }))
+    })
+    expect(island()).toBeNull()
+  })
+
   it('labels artifact tabs by their source session and follows renames', async () => {
     const sessions: ChatSession[] = ['RNA analysis', 'Sample QC'].map((title, index) => ({
       id: 'session-' + index,

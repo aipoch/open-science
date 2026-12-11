@@ -6979,7 +6979,12 @@ it('exports reference-only connectors attempted inside a failed Notebook REPL ru
       previewSkillArchive: vi.fn()
     },
     async () => [],
-    () => ({ previewExport: vi.fn(), export: vi.fn(), validateAttachment: vi.fn() })
+    () => ({
+      attachmentImportStatus: vi.fn(),
+      previewExport: vi.fn(),
+      export: vi.fn(),
+      validateAttachment: vi.fn()
+    })
   )
   const exporter = new SessionPackageService({
     resources,
@@ -7232,5 +7237,154 @@ it('imports the replacement and both ordinary files at the destinations written 
     if (!link || !('file' in link)) throw new Error('Expected an imported attachment link')
     expect(link.file.resource).toBeUndefined()
     expect(await readFile(join(importedDir, link.file.name), 'utf8')).toBe(text)
+  }
+})
+
+it('round trips Skill, Connector and Specialist folders through export, import and forwarding', async () => {
+  const { packPackageResourceFolder } = await import('../../shared/package-resource-folder')
+  const { readPackageConnectorTemplate } = await import('./package-connector-template')
+  const source = await createProvenanceTestFixture()
+  const target = await createProvenanceTestFixture()
+  fixtures.push(source, target)
+  initDataRoot(source.storageRoot)
+  const scope = { projectId: 'project-1', sessionId: 'session-1' }
+  await source.client.project.create({ data: { id: scope.projectId, name: 'Research' } })
+  await new SessionRepository(source.storageRoot).saveSession({
+    id: scope.sessionId,
+    projectId: scope.projectId,
+    title: 'Connector folder',
+    cwd: '',
+    status: 'idle',
+    messages: [],
+    createdAt: 1,
+    updatedAt: 2
+  })
+  const { UserSkillRepository } = await import('@aipoch/skills')
+  const { parseSkillDocument } = await import('@aipoch/skills/document')
+  const { validateSpecialistZip } = await import('@aipoch/specialists/node')
+  const skills = new UserSkillRepository(source.storageRoot)
+  const resources = new SessionPackageResources(
+    {
+      listSkills: vi.fn(),
+      listConnectors: vi.fn(),
+      buildSkillExport: vi.fn(),
+      buildCustomServerTemplateExport: vi.fn(),
+      previewSkillArchive: (zip) => skills.previewZip(zip)
+    },
+    vi.fn(),
+    () => ({
+      attachmentImportStatus: vi.fn(),
+      previewExport: vi.fn(),
+      export: vi.fn(),
+      validateAttachment: async (zip) =>
+        validateSpecialistZip(
+          zip,
+          {
+            appVersion: '1.0.0',
+            builtinSkills: [],
+            skills: [],
+            connectorIds: [],
+            protectedSpecialistIds: []
+          },
+          parseSkillDocument
+        ).preview
+    })
+  )
+  const exporter = new SessionPackageService({
+    storageRoot: source.storageRoot,
+    getClient: async () => source.client
+  })
+  const importer = new SessionPackageService({
+    storageRoot: target.storageRoot,
+    getClient: async () => target.client
+  })
+  const op = randomUUID()
+  beginPackageAttachmentTransfers(op)
+  try {
+    const template = { mcpServers: { research: { command: 'research-mcp' } } }
+    const folders: Record<'connector' | 'skill' | 'specialist', Record<string, string>> = {
+      connector: { 'config.json': JSON.stringify(template) },
+      skill: {
+        'SKILL.md':
+          '---\nname: digest-notes\ndescription: Collect notes.\n---\nRead references/notes.md.',
+        'references/notes.md': 'Notes'
+      },
+      specialist: {
+        'manifest.json': JSON.stringify({
+          schema_version: 1,
+          id: 'synthesis',
+          version: '1.0.0',
+          exported_with_app_version: '1.0.0'
+        }),
+        'specialist.json': JSON.stringify({
+          name: 'Synthesizer',
+          description: 'Synthesizes notes.',
+          system_prompt: 'Organize notes.',
+          skill_ids: [],
+          connector_ids: []
+        })
+      }
+    }
+    const signal = new AbortController().signal
+    const uploads = []
+    for (const kind of ['connector', 'skill', 'specialist'] as const) {
+      const members = Object.entries(folders[kind]).map(([path, content]) =>
+        Object.defineProperty(new File([content], path.split('/').at(-1)!), 'webkitRelativePath', {
+          value: `${kind}/${path}`
+        })
+      )
+      const zip = await packPackageResourceFolder(kind, members, signal)
+      const path = join(source.storageRoot, zip.name)
+      await writeFile(path, Buffer.from(await zip.arrayBuffer()))
+      const id = randomUUID()
+      await recordPackageAttachmentTransfer(`pkg-${op}-${randomUUID()}`, {
+        id,
+        path,
+        name: zip.name,
+        originalName: zip.name,
+        size: zip.size,
+        sessionId: '.pending'
+      })
+      const item = await resources.inspect(op, kind, id)
+      expect(item).toHaveProperty('pendingId', id)
+      if (!('pendingId' in item)) throw Error('Expected a valid resource')
+      uploads.push(item)
+    }
+    const draft = { baseRevision: 0, categories: [], files: [], resourceUploads: uploads }
+    await exporter.packageAttachments.commit(
+      scope,
+      op,
+      draft,
+      false,
+      resources.prepare(op, [], null, draft, signal)
+    )
+    const archive = join(source.storageRoot, 'export.science')
+    await exporter.exportTo(scope, archive)
+    initDataRoot(target.storageRoot)
+    const imported = await importer.importFrom(archive)
+    expect((await importer.readOrigin(imported)).sourceManifest.requiredFeatures).toContain(
+      'attachment-connector-zip-v1'
+    )
+    const index = await importer.packageAttachments.read(imported)
+    expect(index?.files).toMatchObject(
+      uploads.map(({ kind }) => ({
+        originalName: kind + '.zip',
+        resource: { kind },
+        mimeType: 'application/zip'
+      }))
+    )
+    const forwarded = join(target.storageRoot, 'forwarded.science')
+    await importer.exportTo(imported, forwarded)
+    const directory = join(target.storageRoot, 'unpacked')
+    expect((await readPackageArchive(forwarded, directory)).requiredFeatures).toContain(
+      'attachment-connector-zip-v1'
+    )
+    const bytes = await readFile(join(directory, 'attachment/connector.zip'))
+    expect(JSON.parse(readPackageConnectorTemplate('connector.zip', bytes).contents)).toEqual(
+      template
+    )
+  } finally {
+    await discardPackageAttachmentTransfers(op)
+    await Promise.all([exporter.close(), importer.close()])
   }
 })

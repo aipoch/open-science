@@ -470,6 +470,9 @@ const toPersistedPreviewState = (state: PreviewStoreState): PersistedPreviewStat
       path: item.path,
       format: item.format,
       name: item.name,
+      ...(item.attachmentResource !== undefined
+        ? { attachmentResource: item.attachmentResource }
+        : {}),
       ...(item.isPackageNote !== undefined ? { isPackageNote: item.isPackageNote } : {}),
       ...(item.mimeType ? { mimeType: item.mimeType } : {}),
       ...(item.size !== undefined ? { size: item.size } : {}),
@@ -514,6 +517,9 @@ const toRestoredSlice = (
       // Re-evaluate the format from current name/MIME metadata, falling back to the stored result.
       format: currentFormat === 'unknown' ? (item.format as PreviewFileFormat) : currentFormat,
       name: item.name,
+      ...(item.attachmentResource !== undefined
+        ? { attachmentResource: item.attachmentResource }
+        : {}),
       ...(item.isPackageNote !== undefined ? { isPackageNote: item.isPackageNote } : {}),
       ...(mimeType ? { mimeType } : {}),
       ...(upload?.size !== undefined || item.size !== undefined

@@ -126,6 +126,30 @@ describe('SpecialistPackageService', () => {
     expect(incomplete.diagnostics[0].code).toBe('package.archive-layout-invalid')
   })
 
+  it('reads current attachment status without consuming an open installation confirmation', async () => {
+    const repository = new SpecialistRepository(storageDir)
+    const service: SpecialistPackageService = createPackageService({
+      storageDir,
+      repository,
+      // Host Skill reads enter the same recovery barrier independently.
+      catalog: () => service.withRecoveryBarrier(async () => catalog)
+    })
+    const bytes = validZip()
+    const pending = await service.preview(bytes)
+    expect(await service.attachmentImportStatus(bytes)).toMatchObject({ status: 'missing' })
+    await service.install({ candidateToken: pending.candidateToken })
+    expect(await service.attachmentImportStatus(bytes)).toMatchObject({ status: 'imported' })
+    expect(await service.attachmentImportStatus(validZip({ version: '1.4.0' }))).toMatchObject({
+      status: 'different'
+    })
+    await new SpecialistService(repository).update({
+      id: 'research-synth',
+      revision: 1,
+      description: 'Local edits.'
+    })
+    expect(await service.attachmentImportStatus(bytes)).toMatchObject({ status: 'different' })
+  })
+
   it('previews a custom export with owned portable Skills selected by default', async () => {
     const repository = new SpecialistRepository(storageDir)
     await repository.insert({

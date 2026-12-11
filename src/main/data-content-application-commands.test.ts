@@ -425,6 +425,7 @@ const WRAPPED_COMMAND_KEYS = [
   'packageAttachmentCancelDrop',
   'packageAttachmentList',
   'packageAttachmentRead',
+  'packageAttachmentResourceStatus',
   'packageAttachmentDelete',
   'packageAttachmentStageForChat',
 
@@ -597,6 +598,7 @@ describe('Data and content application commands', () => {
     const router = createApplicationCommandRouter()
     const deps = createDependencies()
     const owner = {
+      resourceStatus: vi.fn().mockResolvedValue(null),
       list: vi.fn().mockResolvedValue([]),
       read: vi
         .fn()
@@ -654,9 +656,9 @@ describe('Data and content application commands', () => {
       )
     ).toEqual(Array(4).fill('rejected'))
     expect(deps.withDataRootWrite).not.toHaveBeenCalled()
-    Object.keys(owner).forEach(() =>
+    for (let index = 0; index < 4; index++) {
       deps.withDataRootWrite.mockRejectedValueOnce(new Error('Storage migration in progress'))
-    )
+    }
     const guarded = await invokeAll(remoteCaller)
     expect(guarded.map((result) => result.status)).toEqual(Array(4).fill('rejected'))
     Object.values(owner).forEach((operation) => expect(operation).not.toHaveBeenCalled())
@@ -666,6 +668,14 @@ describe('Data and content application commands', () => {
     expect(deps.withDataRootWrite).toHaveBeenCalledTimes(8)
     expect(owner.list).toHaveBeenCalledWith(project)
     expect(owner.read).toHaveBeenCalledWith(file)
+    const query = dataContentApplicationCommands.packageAttachmentResourceStatus
+    await expect(
+      router.dispatcher.invoke(query, invocation([removal], remoteCaller))
+    ).rejects.toThrow()
+    await expect(
+      router.dispatcher.invoke(query, invocation([removal], electronCaller))
+    ).resolves.toBeNull()
+    expect(owner.resourceStatus).toHaveBeenCalledWith(removal)
     expect(owner.delete).toHaveBeenCalledWith(removal)
     expect(owner.stageForChat).toHaveBeenCalledWith(
       expect.objectContaining({
@@ -967,6 +977,7 @@ describe('Data and content application commands', () => {
         'packageAttachments:cancel-dropped-paths',
         'packageAttachments:list',
         'packageAttachments:read',
+        'packageAttachments:resource-status',
         'packageAttachments:delete',
         'packageAttachments:stage-for-chat',
         'project-files:get-overview',

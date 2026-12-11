@@ -3,6 +3,7 @@
 // Only restart-durable content is stored: file previews and the Session-scoped Subagents selection.
 // Notebook and other tool tabs are runtime-only and re-appear from their existing owners.
 
+import type { PackageResourceKind } from './package-attachment'
 import { parseComputeOutputPreviewKey } from './compute'
 import type { ProjectFileOriginSession } from './project-files'
 
@@ -27,6 +28,7 @@ export type PersistedPreviewFileItem = {
   format: string
   name: string
   isPackageNote?: boolean
+  attachmentResource?: { kind: PackageResourceKind; importedSession: boolean } | null
   mimeType?: string
   size?: number
   mtimeMs?: number
@@ -166,6 +168,17 @@ const sanitizePreviewFileItem = (
   if (source) item.source = source
   if (source === 'packageAttachment' && typeof value.isPackageNote === 'boolean') {
     item.isPackageNote = value.isPackageNote
+  }
+  if (source === 'packageAttachment') {
+    const hint = value.attachmentResource
+    if (hint === null) item.attachmentResource = null
+    else if (
+      isRecord(hint) &&
+      typeof hint.importedSession === 'boolean' &&
+      (hint.kind === 'skill' || hint.kind === 'connector' || hint.kind === 'specialist')
+    ) {
+      item.attachmentResource = { kind: hint.kind, importedSession: hint.importedSession }
+    }
   }
   if (mimeType) item.mimeType = mimeType
   if (size !== undefined) item.size = size

@@ -33,6 +33,7 @@ import type {
 import { usePreviewWorkbenchStore } from '@/stores/preview-workbench-store'
 import { workbenchPreviewGuardScope } from '@/stores/preview-leave-guard'
 
+import { PackageResourceImportStatus } from './PackageResourceImportStatus'
 import { ExtensionPreservingFileName } from './ExtensionPreservingFileName'
 import { FileTypeIcon } from './file-type-icon'
 import { PreviewFileSurface, type PreviewFileSurfaceHandle } from './PreviewFileSurface'
@@ -1038,6 +1039,19 @@ const PreviewPanelSurface = ({
             />
           </div>
         ) : null}
+        {panelState === 'open' &&
+          activeItem?.type === 'file' &&
+          activeItem.source === 'packageAttachment' &&
+          typeof window.api?.packageAttachments?.resourceStatus === 'function' &&
+          activeItem.projectId &&
+          !activeItem.isPackageNote &&
+          activeItem.attachmentResource !== null && (
+            <PackageResourceImportStatus
+              key={activeContentKey}
+              item={activeItem}
+              projectId={activeItem.projectId}
+            />
+          )}
         {actionFailure && actionFailure.projectId === activeProjectId ? (
           <div
             className="mx-2 my-2 max-h-[50%] shrink-0 overflow-y-auto"
@@ -1067,7 +1081,8 @@ const PreviewPanelSurface = ({
         <div
           className={cn(
             'min-h-0 min-w-0 flex-1',
-            (activeItem?.type === 'file' || activeItem?.type === 'source') && 'pl-2 pr-1'
+            (activeItem?.type === 'file' || activeItem?.type === 'source') && 'pl-2 pr-1',
+            activeItem?.type === 'file' && activeItem.source === 'packageAttachment' && 'pr-2'
           )}
         >
           {!activeItem ? (

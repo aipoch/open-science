@@ -296,6 +296,9 @@
     "This ZIP does not contain a complete Specialist package. Export it again from Specialists and retry.": "这个 ZIP 里的专家包不完整。请从「专家」页重新导出后重试。",
     "Could not check this file. Reopen the export dialog and try again.": "暂时无法检查这个文件。请重新打开导出窗口后重试。",
     "Upload or drop folders to keep up to four folder levels. Files in deeper folders appear directly in the fourth level.": "上传或拖入文件夹时，最多保留四级目录。更深层级的文件会直接平铺在对应的第四级文件夹中。",
+    "Folder packaged as {{name}}.": "文件夹已打包为 {{name}}。",
+    "Packaging {{name}}…": "正在打包 {{name}}…",
+    "Could not package this folder. Check its contents and try again.": "无法打包此文件夹，请检查内容后重试。",
     "Upload folder": "上传文件夹",
     "Upload options": "上传选项",
     "Upload to {{name}}": "上传到「{{name}}」",
@@ -9309,6 +9312,21 @@
     "If access is already enabled, quit and reopen the app.": "如果已允许访问，请退出并重新打开应用。",
     "Open System Settings → Privacy & Security → Microphone.": "请打开“系统设置 → 隐私与安全性 → 麦克风”。",
     "Start dictation": "开始听写",
-    "Insert dictation": "插入听写文字"
+    "Insert dictation": "插入听写文字",
+    "Import details": "导入详情",
+    "Resource name": "资源名称",
+    "Local match": "本地匹配",
+    "Checking import status…": "正在检查导入状态…",
+    "Could not check import status": "暂时无法确认导入状态",
+    "This version has not been imported": "此版本未导入",
+    "Imported {{matched}} of {{total}}": "已导入 {{matched}} / {{total}} 项",
+    "This Skill has been imported": "该技能已导入",
+    "This Skill has not been imported": "该技能未导入",
+    "This Connector has been imported": "该连接器已导入",
+    "This Connector has not been imported": "该连接器未导入",
+    "This Specialist has been imported": "该专家已导入",
+    "This Specialist has not been imported": "该专家未导入",
+    "Different version installed": "本机已有其他版本",
+    "Not imported": "未导入"
   }
 }
